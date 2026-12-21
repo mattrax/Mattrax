@@ -13,6 +13,14 @@ pub mod prelude {
 /// Types used as operation parameters and responses.
 #[allow(clippy::all)]
 pub mod types {
+    ///`AccountDetails`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct AccountDetails {
+        pub email: ::std::string::String,
+        pub has_billing: bool,
+        pub id: ::std::string::String,
+    }
+
     ///`AccountResponse`
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct AccountResponse {
@@ -33,10 +41,117 @@ pub mod types {
         pub tag: ::std::option::Option<::std::string::String>,
     }
 
+    ///`ApproveLinkRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+    pub struct ApproveLinkRequest {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub user_code: ::std::option::Option<::std::string::String>,
+    }
+
+    ///`CheckoutResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct CheckoutResponse {
+        pub checkout_url: ::std::string::String,
+    }
+
+    ///`CreateLinkRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct CreateLinkRequest {
+        pub local_tenant_id: ::std::string::String,
+        pub public_key: ::std::string::String,
+        pub server_origin: ::std::string::String,
+        pub server_version: ::std::string::String,
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///`CreateLinkResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct CreateLinkResponse {
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub authorize_url: ::std::option::Option<::std::string::String>,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub expires_at: ::std::option::Option<i64>,
+        pub link_id: ::std::string::String,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub user_code: ::std::option::Option<::std::string::String>,
+    }
+
+    ///`DenyLinkRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
+    pub struct DenyLinkRequest {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub user_code: ::std::option::Option<::std::string::String>,
+    }
+
     ///`HealthResponse`
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct HealthResponse {
         pub ok: bool,
+    }
+
+    ///`LinkSummary`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct LinkSummary {
+        pub approved: bool,
+        pub expires_at: i64,
+        pub fingerprint: ::std::string::String,
+        pub link_id: ::std::string::String,
+        pub server_origin: ::std::string::String,
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///`PortalResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct PortalResponse {
+        pub url: ::std::string::String,
+    }
+
+    ///`RekeyCodeResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct RekeyCodeResponse {
+        pub code: ::std::string::String,
+        pub expires_at: i64,
+    }
+
+    ///`RekeyLinkRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct RekeyLinkRequest {
+        pub code: ::std::string::String,
+        pub local_tenant_id: ::std::string::String,
+        pub public_key: ::std::string::String,
+        pub server_origin: ::std::string::String,
+    }
+
+    ///`RekeyLinkResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct RekeyLinkResponse {
+        pub link_id: ::std::string::String,
+    }
+
+    ///`SendEmailRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct SendEmailRequest {
+        pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        pub template_id: ::std::string::String,
+        pub to: ::std::string::String,
+    }
+
+    ///`SendEmailResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct SendEmailResponse {
+        pub message_id: ::std::string::String,
+    }
+
+    ///`SignApnsCsrRequest`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct SignApnsCsrRequest {
+        pub csr_der: ::std::string::String,
+    }
+
+    ///`SignApnsCsrResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct SignApnsCsrResponse {
+        pub plist: ::std::string::String,
     }
 
     ///`StartEmailLoginRequest`
@@ -52,11 +167,336 @@ pub mod types {
         pub login_id: ::std::string::String,
     }
 
+    ///`TenantDetails`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct TenantDetails {
+        pub billing_status: ::std::string::String,
+        pub can_resubscribe: bool,
+        pub created_at: i64,
+        pub fingerprint: ::std::string::String,
+        pub link_id: ::std::string::String,
+        pub local_tenant_id: ::std::string::String,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub rekey_code_expires_at: ::std::option::Option<i64>,
+        pub server_origin: ::std::string::String,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub server_version: ::std::option::Option<::std::string::String>,
+        pub status: TenantDetailsStatus,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub subscription: ::std::option::Option<TenantSubscription>,
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///`TenantDetailsStatus`
+    #[derive(
+        :: serde :: Deserialize,
+        :: serde :: Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd,
+    )]
+    pub enum TenantDetailsStatus {
+        #[serde(rename = "pending")]
+        Pending,
+        #[serde(rename = "active")]
+        Active,
+        #[serde(rename = "revoked")]
+        Revoked,
+    }
+
+    impl ::std::fmt::Display for TenantDetailsStatus {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Pending => f.write_str("pending"),
+                Self::Active => f.write_str("active"),
+                Self::Revoked => f.write_str("revoked"),
+            }
+        }
+    }
+
+    impl ::std::str::FromStr for TenantDetailsStatus {
+        type Err = self::error::ConversionError;
+        fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "pending" => Ok(Self::Pending),
+                "active" => Ok(Self::Active),
+                "revoked" => Ok(Self::Revoked),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+
+    impl ::std::convert::TryFrom<&str> for TenantDetailsStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    impl ::std::convert::TryFrom<::std::string::String> for TenantDetailsStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    ///`TenantList`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct TenantList {
+        pub tenants: ::std::vec::Vec<TenantSummary>,
+    }
+
+    ///`TenantResponse`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct TenantResponse {
+        pub kind: TenantResponseKind,
+        pub link_id: ::std::string::String,
+        pub local_tenant_id: ::std::string::String,
+        pub server_origin: ::std::string::String,
+        pub status: TenantResponseStatus,
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///`TenantResponseKind`
+    #[derive(
+        :: serde :: Deserialize,
+        :: serde :: Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd,
+    )]
+    pub enum TenantResponseKind {
+        #[serde(rename = "self_hosted")]
+        SelfHosted,
+        #[serde(rename = "hosted")]
+        Hosted,
+    }
+
+    impl ::std::fmt::Display for TenantResponseKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::SelfHosted => f.write_str("self_hosted"),
+                Self::Hosted => f.write_str("hosted"),
+            }
+        }
+    }
+
+    impl ::std::str::FromStr for TenantResponseKind {
+        type Err = self::error::ConversionError;
+        fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "self_hosted" => Ok(Self::SelfHosted),
+                "hosted" => Ok(Self::Hosted),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+
+    impl ::std::convert::TryFrom<&str> for TenantResponseKind {
+        type Error = self::error::ConversionError;
+        fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    impl ::std::convert::TryFrom<::std::string::String> for TenantResponseKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    ///`TenantResponseStatus`
+    #[derive(
+        :: serde :: Deserialize,
+        :: serde :: Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd,
+    )]
+    pub enum TenantResponseStatus {
+        #[serde(rename = "pending")]
+        Pending,
+        #[serde(rename = "active")]
+        Active,
+        #[serde(rename = "revoked")]
+        Revoked,
+    }
+
+    impl ::std::fmt::Display for TenantResponseStatus {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Pending => f.write_str("pending"),
+                Self::Active => f.write_str("active"),
+                Self::Revoked => f.write_str("revoked"),
+            }
+        }
+    }
+
+    impl ::std::str::FromStr for TenantResponseStatus {
+        type Err = self::error::ConversionError;
+        fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "pending" => Ok(Self::Pending),
+                "active" => Ok(Self::Active),
+                "revoked" => Ok(Self::Revoked),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+
+    impl ::std::convert::TryFrom<&str> for TenantResponseStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    impl ::std::convert::TryFrom<::std::string::String> for TenantResponseStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    ///`TenantSubscription`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct TenantSubscription {
+        pub cancel_at_period_end: bool,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub current_period_end: ::std::option::Option<i64>,
+        #[serde(deserialize_with = "::std::option::Option::deserialize")]
+        pub free_until: ::std::option::Option<i64>,
+        pub status: ::std::string::String,
+    }
+
+    ///`TenantSummary`
+    #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
+    pub struct TenantSummary {
+        pub billing_status: ::std::string::String,
+        pub created_at: i64,
+        pub link_id: ::std::string::String,
+        pub server_origin: ::std::string::String,
+        pub status: TenantSummaryStatus,
+        pub tenant_name: ::std::string::String,
+    }
+
+    ///`TenantSummaryStatus`
+    #[derive(
+        :: serde :: Deserialize,
+        :: serde :: Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd,
+    )]
+    pub enum TenantSummaryStatus {
+        #[serde(rename = "pending")]
+        Pending,
+        #[serde(rename = "active")]
+        Active,
+        #[serde(rename = "revoked")]
+        Revoked,
+    }
+
+    impl ::std::fmt::Display for TenantSummaryStatus {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Pending => f.write_str("pending"),
+                Self::Active => f.write_str("active"),
+                Self::Revoked => f.write_str("revoked"),
+            }
+        }
+    }
+
+    impl ::std::str::FromStr for TenantSummaryStatus {
+        type Err = self::error::ConversionError;
+        fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "pending" => Ok(Self::Pending),
+                "active" => Ok(Self::Active),
+                "revoked" => Ok(Self::Revoked),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+
+    impl ::std::convert::TryFrom<&str> for TenantSummaryStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
+    impl ::std::convert::TryFrom<::std::string::String> for TenantSummaryStatus {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+
     ///`VerifyEmailLoginRequest`
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct VerifyEmailLoginRequest {
         pub code: ::std::string::String,
         pub login_id: ::std::string::String,
+    }
+
+    /// Error types.
+    pub mod error {
+        /// Error from a `TryFrom` or `FromStr` implementation.
+        pub struct ConversionError(::std::borrow::Cow<'static, str>);
+        impl ::std::error::Error for ConversionError {}
+        impl ::std::fmt::Display for ConversionError {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> Result<(), ::std::fmt::Error> {
+                ::std::fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl ::std::fmt::Debug for ConversionError {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> Result<(), ::std::fmt::Error> {
+                ::std::fmt::Debug::fmt(&self.0, f)
+            }
+        }
+
+        impl From<&'static str> for ConversionError {
+            fn from(value: &'static str) -> Self {
+                Self(value.into())
+            }
+        }
+
+        impl From<String> for ConversionError {
+            fn from(value: String) -> Self {
+                Self(value.into())
+            }
+        }
     }
 }
 
@@ -351,7 +791,7 @@ impl Client {
     ///Sends a `GET` request to `/services/api/v1/account`
     pub async fn get_account<'a>(
         &'a self,
-    ) -> Result<ResponseValue<types::AccountResponse>, Error<types::ApiError>> {
+    ) -> Result<ResponseValue<types::AccountDetails>, Error<types::ApiError>> {
         let url = format!("{}/services/api/v1/account", self.baseurl,);
         let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
         header_map.append(
@@ -378,6 +818,845 @@ impl Client {
         match response.status().as_u16() {
             200u16 => ResponseValue::from_response(response).await,
             401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///The account's self-hosted tenants, newest first.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/account/tenants`
+    pub async fn list_tenants<'a>(
+        &'a self,
+    ) -> Result<ResponseValue<types::TenantList>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/account/tenants", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "list_tenants",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///One of the account's tenants, with its subscription read from Stripe.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/account/tenants/{id}`
+    pub async fn get_account_tenant<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::TenantDetails>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/account/tenants/{}",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "get_account_tenant",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///A Stripe Customer Portal URL for the account's subscriptions and
+    /// invoices. A browser endpoint: POSTs must carry an `Origin` header equal
+    /// to the Services origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/account/portal`
+    pub async fn create_portal_session<'a>(
+        &'a self,
+    ) -> Result<ResponseValue<types::PortalResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/account/portal", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_portal_session",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///A Stripe Checkout URL that starts a new subscription, with no free
+    /// period, for an active tenant that has no live subscription. A browser
+    /// endpoint: POSTs must carry an `Origin` header equal to the Services
+    /// origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to
+    /// `/services/api/v1/account/tenants/{id}/checkout`
+    pub async fn create_tenant_checkout<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::CheckoutResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/account/tenants/{}/checkout",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_tenant_checkout",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///A one-time code, valid for an hour, that lets a server take over an
+    /// active tenant's link. A new code replaces the old one. A browser
+    /// endpoint: POSTs must carry an `Origin` header equal to the Services
+    /// origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to
+    /// `/services/api/v1/account/tenants/{id}/rekey-code`
+    pub async fn create_rekey_code<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::RekeyCodeResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/account/tenants/{}/rekey-code",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_rekey_code",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Revokes the tenant's link. Its subscription cancels at the end of the
+    /// period. A browser endpoint: POSTs must carry an `Origin` header equal to
+    /// the Services origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/account/tenants/{id}/revoke`
+    pub async fn revoke_tenant<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<()>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/account/tenants/{}/revoke",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "revoke_tenant",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            204u16 => Ok(ResponseValue::empty(response)),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Creates a pending self-hosted link that expires in an hour. A repeated
+    /// call with the same public key returns the same link with a new user
+    /// code, or only `link_id` once it is approved or active. A key used by
+    /// another link fails with 409 `public_key_in_use`. Limited per network and
+    /// in total, with `retry-after` on 429. Signed by the new key, with
+    /// `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key`
+    /// in the body, and the other signing headers.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenant-links`
+    pub async fn create_link<'a>(
+        &'a self,
+        body: &'a types::CreateLinkRequest,
+    ) -> Result<ResponseValue<types::CreateLinkResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/tenant-links", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "create_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///For the authorize page. Answers only for pending links; others are 404
+    /// `link_not_found`.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/tenant-links/{id}/summary`
+    pub async fn get_link_summary<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Result<ResponseValue<types::LinkSummary>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/tenant-links/{}/summary",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "get_link_summary",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Approves a pending link for the signed-in account and returns the Stripe
+    /// Checkout URL that activates it. The approving account gets the same
+    /// Checkout URL back without the code; other accounts get 403 `forbidden`.
+    /// A wrong code is 403 `code_invalid`, and the fifth expires the link. A
+    /// browser endpoint: POSTs must carry an `Origin` header equal to the
+    /// Services origin, or they fail with 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/approve`
+    pub async fn approve_link<'a>(
+        &'a self,
+        id: &'a str,
+        body: &'a types::ApproveLinkRequest,
+    ) -> Result<ResponseValue<types::CheckoutResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/tenant-links/{}/approve",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "approve_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Expires a pending link at once. Needs the user code, unless the
+    /// signed-in account approved the link. A browser endpoint: POSTs must
+    /// carry an `Origin` header equal to the Services origin, or they fail with
+    /// 403 `forbidden`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/deny`
+    pub async fn deny_link<'a>(
+        &'a self,
+        id: &'a str,
+        body: &'a types::DenyLinkRequest,
+    ) -> Result<ResponseValue<()>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/tenant-links/{}/deny",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "deny_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            204u16 => Ok(ResponseValue::empty(response)),
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Swaps an active self-hosted link's key for the one in the body. The code
+    /// works once; a retry after a successful swap succeeds again. A wrong,
+    /// expired or used code is 403 `code_invalid`. The previous key then gets
+    /// 403 `link_key_replaced`. Signed by the new key, with `X-Mattrax-Key-Id:
+    /// sha256:<hex>` naming the fingerprint of `public_key` in the body, and
+    /// the other signing headers.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/rekey`
+    pub async fn rekey_link<'a>(
+        &'a self,
+        id: &'a str,
+        body: &'a types::RekeyLinkRequest,
+    ) -> Result<ResponseValue<types::RekeyLinkResponse>, Error<types::ApiError>> {
+        let url = format!(
+            "{}/services/api/v1/tenant-links/{}/rekey",
+            self.baseurl,
+            encode_path(&id.to_string()),
+        );
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "rekey_link",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///The link's state. Never refused for billing, so a server can always
+    /// learn its billing status from the header. While the link is pending this
+    /// is the only call it may make, and it answers 403 `link_not_active`.
+    /// Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`,
+    /// `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
+    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
+    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
+    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
+    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
+    /// `link_not_found`.
+    ///
+    ///Sends a `GET` request to `/services/api/v1/tenants/me`
+    pub async fn get_tenant<'a>(
+        &'a self,
+    ) -> Result<ResponseValue<types::TenantResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/tenants/me", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .get(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "get_tenant",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Revokes the link. Its subscription cancels at the end of the period. A
+    /// revoked link answers `link_revoked` and cannot be re-keyed; link again
+    /// to get a new one. Signed by the tenant link's key: `X-Mattrax-Key-Id:
+    /// tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
+    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
+    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
+    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
+    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
+    /// `link_not_found`.
+    ///
+    ///Sends a `DELETE` request to `/services/api/v1/tenants/me`
+    pub async fn unlink_tenant<'a>(&'a self) -> Result<ResponseValue<()>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/tenants/me", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .delete(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "unlink_tenant",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            204u16 => Ok(ResponseValue::empty(response)),
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Vendor-signs an APNs certificate request. Limited to 10 a day per
+    /// tenant. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body
+    /// returns the first result without counting against caps; a different body
+    /// fails with 409 `request_id_reused`, and a retry while the first is still
+    /// running with 409 `request_in_progress` and `retry-after`. Signed by the
+    /// tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`,
+    /// `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and
+    /// `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response
+    /// carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`,
+    /// 403 `link_key_replaced` (signed by the link's previous key),
+    /// `link_revoked` or `link_not_active`, or 404 `link_not_found`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenants/me/apns/sign`
+    pub async fn sign_apns_csr<'a>(
+        &'a self,
+        body: &'a types::SignApnsCsrRequest,
+    ) -> Result<ResponseValue<types::SignApnsCsrResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/tenants/me/apns/sign", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "sign_apns_csr",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            402u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            _ => Err(Error::UnexpectedResponse(response)),
+        }
+    }
+
+    ///Sends one templated email from Mattrax. Templates: `login_code` with `{
+    /// code }`, never refused for billing; `apns_certificate_expiring` with `{
+    /// expires_at }` (Unix seconds). Unknown templates or params that do not
+    /// match are 400 `invalid_template_params`. Caps per tenant, recipient and
+    /// template return 429 with `retry-after`; when the shared daily email
+    /// quota runs out the answer is 503 with `retry-after` at the next UTC
+    /// midnight. Idempotent by `X-Mattrax-Request-Id`: a retry with the same
+    /// body returns the first result without counting against caps; a different
+    /// body fails with 409 `request_id_reused`, and a retry while the first is
+    /// still running with 409 `request_in_progress` and `retry-after`. Signed
+    /// by the tenant link's key: `X-Mattrax-Key-Id: tl_...`,
+    /// `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
+    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
+    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
+    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
+    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
+    /// `link_not_found`.
+    ///
+    ///Sends a `POST` request to `/services/api/v1/tenants/me/email`
+    pub async fn send_email<'a>(
+        &'a self,
+        body: &'a types::SendEmailRequest,
+    ) -> Result<ResponseValue<types::SendEmailResponse>, Error<types::ApiError>> {
+        let url = format!("{}/services/api/v1/tenants/me/email", self.baseurl,);
+        let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+        header_map.append(
+            ::reqwest::header::HeaderName::from_static("api-version"),
+            ::reqwest::header::HeaderValue::from_static(Self::api_version()),
+        );
+        #[allow(unused_mut)]
+        let mut request = self
+            .client
+            .post(url)
+            .header(
+                ::reqwest::header::ACCEPT,
+                ::reqwest::header::HeaderValue::from_static("application/json"),
+            )
+            .json(&body)
+            .headers(header_map)
+            .build()?;
+        let info = OperationInfo {
+            operation_id: "send_email",
+        };
+        self.pre(&mut request, &info).await?;
+        let result = self.exec(request, &info).await;
+        self.post(&result, &info).await?;
+        let response = result?;
+        match response.status().as_u16() {
+            200u16 => ResponseValue::from_response(response).await,
+            400u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            401u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            402u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            403u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            404u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            409u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            429u16 => Err(Error::ErrorResponse(
+                ResponseValue::from_response(response).await?,
+            )),
+            503u16 => Err(Error::ErrorResponse(
                 ResponseValue::from_response(response).await?,
             )),
             _ => Err(Error::UnexpectedResponse(response)),

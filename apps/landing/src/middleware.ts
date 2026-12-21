@@ -1,6 +1,6 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
 import { handlePostHog, isPostHogProxyPath } from "~/lib/posthog-proxy";
-import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
+import { API_PREFIX, CHECKOUT_RETURN_PATH, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
 
 const LEGACY_LEGAL_REDIRECTS: Record<string, string> = {
   "/privacy": "/legal/privacy",
@@ -23,7 +23,8 @@ const middleware: StartMiddleware = async (event, next) => {
     url.pathname === API_PREFIX ||
     url.pathname.startsWith(`${API_PREFIX}/`) ||
     url.pathname === VENDOR_CSR_PATH ||
-    url.pathname === VENDOR_CERTIFICATE_PATH
+    url.pathname === VENDOR_CERTIFICATE_PATH ||
+    url.pathname === CHECKOUT_RETURN_PATH
   ) {
     const { handleServicesApi } = await import("~/services/worker");
     return await handleServicesApi(request);

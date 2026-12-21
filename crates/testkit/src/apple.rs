@@ -150,9 +150,6 @@ impl TestServer {
                 apple_id: "it@example.test".to_owned(),
                 encrypted_key,
                 csr_der: None,
-                link_id: None,
-                poll_token: None,
-                verification_url: None,
                 created_by: actor.clone(),
                 created_at: now,
             })

@@ -54,6 +54,10 @@ impl Mailer for MailBox {
         });
         Ok(())
     }
+
+    async fn send_raw(&self, _to: &Email, _subject: &str, _body: &str) -> Result<(), MailError> {
+        Ok(())
+    }
 }
 
 /// Configures a [`TestServer`].

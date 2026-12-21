@@ -21,6 +21,7 @@ pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
 mod oauth_sql;
+pub mod services;
 pub mod sql;
 mod sql_impl;
 
@@ -45,6 +46,10 @@ pub use apple::{
     AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
     NewAppleCa, NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
     NewAppleScepChallenge, NewAppleUserChannel,
+};
+pub use services::{
+    NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxRow, ServiceOutboxState,
+    TenantServiceLink, TenantServiceLinkStatus,
 };
 
 /// A storage backend for Mattrax metadata.
@@ -955,6 +960,93 @@ pub trait Depot: Send + Sync {
     ) -> Result<Vec<AppleCommandRecord>, Error> {
         let _ = (tenant, device_id);
         Err(unsupported("apple command list"))
+    }
+
+    // Services links and outbox
+    async fn tenant_service_link_get(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<TenantServiceLink>, Error> {
+        let _ = tenant;
+        Err(unsupported("get tenant service link"))
+    }
+    async fn tenant_service_link_list(&self) -> Result<Vec<TenantServiceLink>, Error> {
+        Err(unsupported("list tenant service links"))
+    }
+    async fn tenant_service_link_save(&self, link: &TenantServiceLink) -> Result<(), Error> {
+        let _ = link;
+        Err(unsupported("save tenant service link"))
+    }
+    async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
+        let _ = tenant;
+        Err(unsupported("delete tenant service link"))
+    }
+    async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
+        let _ = tenant;
+        Err(unsupported("list tenant accounts"))
+    }
+    async fn service_outbox_insert(
+        &self,
+        row: NewServiceOutboxRow,
+    ) -> Result<ServiceOutboxRow, Error> {
+        let _ = row;
+        Err(unsupported("insert service outbox row"))
+    }
+    async fn service_outbox_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<ServiceOutboxRow>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("get service outbox row"))
+    }
+    async fn service_outbox_list_for_tenant(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Vec<ServiceOutboxRow>, Error> {
+        let _ = tenant;
+        Err(unsupported("list service outbox rows"))
+    }
+    /// Claim pending rows due at `now`, leasing them until `lease_until`.
+    async fn service_outbox_claim_due(
+        &self,
+        now: Timestamp,
+        lease_until: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<ServiceOutboxRow>, Error> {
+        let _ = (now, lease_until, limit);
+        Err(unsupported("claim service outbox rows"))
+    }
+    async fn service_outbox_save(&self, row: &ServiceOutboxRow) -> Result<bool, Error> {
+        let _ = row;
+        Err(unsupported("save service outbox row"))
+    }
+    async fn service_outbox_fail_pending(
+        &self,
+        tenant: &TenantId,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        let _ = (tenant, error, now);
+        Err(unsupported("fail pending service outbox rows"))
+    }
+    async fn service_outbox_make_due(
+        &self,
+        tenant: &TenantId,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        let _ = (tenant, now);
+        Err(unsupported("make service outbox rows due"))
+    }
+    /// Move pending rows past `expires_at` to failed and return them.
+    async fn service_outbox_expire(&self, now: Timestamp) -> Result<Vec<ServiceOutboxRow>, Error> {
+        let _ = now;
+        Err(unsupported("expire service outbox rows"))
+    }
+    /// Delete done rows after 7 days and failed rows after 30 days.
+    async fn service_outbox_prune(&self, now: Timestamp) -> Result<u32, Error> {
+        let _ = now;
+        Err(unsupported("prune service outbox rows"))
     }
 
     async fn apple_apns_request_create(

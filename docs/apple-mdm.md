@@ -74,13 +74,15 @@ immediately, so a yearly renewal needs no deployment. The server pushes with
 the most recently imported certificate.
 
 Apple only accepts a push certificate request when it is signed by an Apple
-MDM vendor certificate. Mattrax Services (`https://mattrax.app`) will sign
-tenants' CSRs for tenants linked to it, with a vendor key held in AWS KMS; see
-`LANDING_SERVICES_PLAN.md`. Linking is not available yet, so
-`mttx apple apns setup` currently fails with `503 services-signing-unavailable`.
-Until then, sign the CSR with your own MDM vendor certificate, upload the
-resulting plist at <https://identity.apple.com/pushcert> and import the
-certificate with its key:
+MDM vendor certificate. When the tenant is linked to Mattrax Services
+(`https://mattrax.app`), `mttx apple apns setup` generates the APNs key and CSR
+on the server and queues the CSR for Mattrax Services to vendor-sign with its
+KMS-held key, then downloads the signed plist. Link a tenant with
+`mttx services link` first; the tenant's key signs every Services request (see
+`LANDING_SERVICES_PLAN.md`). Unlinked tenants get
+`503 services-signing-unavailable`: sign the CSR with your own MDM vendor
+certificate, upload the resulting plist at
+<https://identity.apple.com/pushcert> and import the certificate with its key:
 `mttx apple apns import cert.pem --key key.pem --apple-id it@acme.example`.
 Import validates the certificate chain, dates, topic (`com.apple.mgmt.*`) and
 that it matches the key, then makes it the active certificate.

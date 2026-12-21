@@ -10,8 +10,9 @@ use base64::Engine as _;
 use mttx_api::{
     ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
     AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS,
-    START_APPLE_APNS_REQUEST,
+    START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
+use mttx_depot::TenantServiceLinkStatus;
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -19,6 +20,7 @@ use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
 use crate::auth::{TenantScopeLayer, internal, problem};
+use crate::services;
 use crate::state::ApiState;
 
 pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
@@ -47,17 +49,75 @@ fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummar
     })
 }
 
-/// Vendor signing now needs a linked Mattrax Services tenant, which is not
-/// available yet. Until it is, admins sign with their own MDM vendor
-/// certificate and import the result.
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
     let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
-    START_APPLE_APNS_REQUEST.handle_with((layer,), move |_req| async move {
-        Err(problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "services-signing-unavailable",
-            "APNs signing through Mattrax Services is not available yet. Sign the push certificate request with your own Apple MDM vendor certificate, then run `mttx apple apns import cert.pem --key key.pem --apple-id <apple id>`",
-        ))
+    START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
+            let linked = state
+                .depot
+                .tenant_service_link_get(&tenant)
+                .await
+                .map_err(internal)?
+                .filter(|link| {
+                    link.status == TenantServiceLinkStatus::Active
+                        && link.encrypted_private_key.is_some()
+                });
+            if linked.is_none() {
+                return Err(problem(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "services-signing-unavailable",
+                    "APNs signing through Mattrax Services needs a linked tenant. Sign the push certificate request with your own Apple MDM vendor certificate, then run `mttx apple apns import cert.pem --key key.pem --apple-id <apple id>`",
+                ));
+            }
+            let now = state.now();
+            let id = new_request_id();
+            let key = apple_certs::PrivateKey::generate_rsa_2048()
+                .map_err(|error| internal(format!("generate APNs key: {error}")))?;
+            let organization = state
+                .depot
+                .tenant_get(&tenant)
+                .await
+                .map_err(internal)?
+                .map(|tenant| tenant.name)
+                .unwrap_or_else(|| tenant.to_string());
+            let csr_der = apple_certs::generate_csr(&key, Some(&organization), Some("Mattrax"))
+                .map_err(|error| internal(format!("generate APNs CSR: {error}")))?;
+            let fingerprint = apple_certs::csr_public_key_sha256(&csr_der)
+                .map_err(|error| internal(format!("fingerprint APNs CSR: {error}")))?;
+            let key_pem = key
+                .to_pkcs8_pem()
+                .map_err(|error| internal(error.to_string()))?;
+            let encrypted_key = state
+                .crypto
+                .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
+                .map_err(internal)?;
+            state
+                .depot
+                .apple_apns_request_create(NewAppleApnsRequest {
+                    id: id.clone(),
+                    tenant_id: tenant.clone(),
+                    apple_id: req.payload.apple_id.clone(),
+                    encrypted_key,
+                    csr_der: Some(csr_der.clone()),
+                    created_by: caller.actor(),
+                    created_at: now,
+                })
+                .await
+                .map_err(internal)?;
+            let csr_b64 = base64::engine::general_purpose::STANDARD.encode(&csr_der);
+            let outbox = services::enqueue_apns_sign(&state, &tenant, &csr_b64, &id, now)
+                .await
+                .map_err(internal)?;
+            Ok(Responses::new(StartAppleApnsResponse {
+                id,
+                verification_url: String::new(),
+                csr_fingerprint: fingerprint,
+                outbox_id: Some(outbox.id),
+            }))
+        }
     })
 }
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
@@ -184,9 +244,6 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                             apple_id: apple_id.to_owned(),
                             encrypted_key,
                             csr_der: None,
-                            link_id: None,
-                            poll_token: None,
-                            verification_url: None,
                             created_by: caller.actor(),
                             created_at: now,
                         })
@@ -245,7 +302,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .map_err(internal)?;
 
             let pending_index = records.iter().position(|record| {
-                record.link_id.is_some()
+                record.csr_der.is_some()
                     && matches!(
                         AppleApnsRequestState::parse(&record.state),
                         Some(AppleApnsRequestState::Pending | AppleApnsRequestState::Signed)
@@ -263,7 +320,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     Some(AppleApnsPending {
                         id: record.id.clone(),
                         apple_id: record.apple_id.clone(),
-                        verification_url: record.verification_url.clone().unwrap_or_default(),
+                        verification_url: String::new(),
                         state,
                         created_at: record.created_at,
                         plist: record
@@ -286,20 +343,14 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
 
             let active = active_record(&records).and_then(summary);
             let mut warnings = Vec::new();
-            if let Some(active) = &active {
-                let verb = if active.not_after <= now {
-                    Some("expired")
-                } else if active.not_after < now.add_days(30) {
-                    Some("expires")
-                } else {
-                    None
-                };
-                if let Some(verb) = verb {
-                    warnings.push(format!(
-                        "APNs certificate {verb} on {}; renew it with Apple ID {} using mttx apple apns setup",
-                        active.not_after, active.apple_id
-                    ));
-                }
+            if let Some(active) = &active
+                && let Some(warning) =
+                    crate::handlers_services::apns_expiry_warning(active.not_after, now)
+            {
+                warnings.push(format!(
+                    "{} (Apple ID {})",
+                    warning.message, active.apple_id
+                ));
             }
             let mut history: Vec<_> = records.iter().filter_map(summary).collect();
             history.sort_by_key(|item| std::cmp::Reverse(item.imported_at));

@@ -113,12 +113,12 @@ function loginCode(): string {
 
 const codeHash = (loginId: string, code: string) => hash(`${loginId}:${code}`);
 
-function isDailyLimit(cause: unknown): boolean {
+export function isDailyLimit(cause: unknown): boolean {
   const record = cause as { code?: unknown; message?: unknown } | null;
   return String(record?.code ?? "").includes("E_DAILY_LIMIT_EXCEEDED") || String(record?.message ?? "").includes("E_DAILY_LIMIT_EXCEEDED");
 }
 
-function secondsUntilUtcMidnight(now: number): number {
+export function secondsUntilUtcMidnight(now: number): number {
   return DAY - (now % DAY);
 }
 

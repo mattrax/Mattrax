@@ -11,10 +11,28 @@ import { Clock, Effect, Layer } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { API_PREFIX, BadRequest, ServicesApi, type ApiError } from "./api";
-import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
-import { BurstLimit, Mailer, ServicesConfig, VendorTrust } from "./platform";
+import { CHECKOUT_RETURN_PATH, STRIPE_WEBHOOK_PATH, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
+import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { logout, requireAccount, requireSameOrigin, startEmailLogin, verifyEmailLogin } from "./accounts";
+import { checkoutReturn, handleStripeWebhook } from "./billing";
+import { LinkStore } from "./link-store";
+import {
+  approveLink,
+  createLink,
+  createPortalSession,
+  createRekeyCode,
+  createTenantCheckout,
+  denyLink,
+  getAccount,
+  getAccountTenant,
+  linkSummary,
+  listTenants,
+  rekeyLink,
+  revokeTenant,
+} from "./links";
 import { AccountStore, AuditStore, VendorStore } from "./store";
+import { Stripe } from "./stripe";
+import { getTenant, sendEmail, signApnsCsr, unlinkTenant } from "./tenant";
 import { pendingCsrPem, uploadVendorCertificate, vendorHealth } from "./vendor";
 
 /** Requests with larger bodies are rejected before they are read. */
@@ -24,7 +42,17 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const SCALAR_VERSION = "1.88.2";
 const SCALAR_INTEGRITY = "sha384-vKVX4PnhFVREy/cOisjGw8WYNsEQEIeg9rgRioa/oWYHDcL2dwfuvOcr5KPzWbnN";
 
-type RouteServices = VendorStore | AccountStore | AuditStore | ServicesConfig | Mailer | BurstLimit | VendorTrust;
+type RouteServices =
+  | VendorStore
+  | AccountStore
+  | AuditStore
+  | LinkStore
+  | ServicesConfig
+  | Mailer
+  | BurstLimit
+  | VendorTrust
+  | Vendor
+  | Stripe;
 
 /** Capture the services once, so each request only needs the request itself. */
 const captureServices = Effect.gen(function* () {
@@ -66,15 +94,55 @@ const AccountHandlers = HttpApiBuilder.group(
   "account",
   Effect.fn(function* (handlers) {
     const provide = yield* captureServices;
-    return handlers.handle("getAccount", () => provide(requireAccount.pipe(Effect.map(({ id, email }) => ({ id, email })))));
+    const browser = <A, E, R extends RouteServices | HttpServerRequest.HttpServerRequest>(effect: Effect.Effect<A, E, R>) =>
+      provide(requireSameOrigin.pipe(Effect.andThen(effect)));
+    return handlers
+      .handle("getAccount", () => provide(getAccount()))
+      .handle("listTenants", () => provide(listTenants()))
+      .handle("getAccountTenant", ({ params }) => provide(getAccountTenant(params.id)))
+      .handle("createPortalSession", () => browser(createPortalSession()))
+      .handle("createTenantCheckout", ({ params }) => browser(createTenantCheckout(params.id)))
+      .handle("createRekeyCode", ({ params }) => browser(createRekeyCode(params.id)))
+      .handle("revokeTenant", ({ params }) => browser(revokeTenant(params.id)));
+  }),
+);
+
+const LinksHandlers = HttpApiBuilder.group(
+  ServicesApi,
+  "links",
+  Effect.fn(function* (handlers) {
+    const provide = yield* captureServices;
+    const browser = <A, E, R extends RouteServices | HttpServerRequest.HttpServerRequest>(effect: Effect.Effect<A, E, R>) =>
+      provide(requireSameOrigin.pipe(Effect.andThen(effect)));
+    return handlers
+      .handle("createLink", ({ payload }) => provide(createLink(payload)))
+      .handle("getLinkSummary", ({ params }) => provide(linkSummary(params.id)))
+      .handle("approveLink", ({ params, payload }) => browser(approveLink(params.id, payload)))
+      .handle("denyLink", ({ params, payload }) => browser(denyLink(params.id, payload)))
+      .handle("rekeyLink", ({ params, payload }) => provide(rekeyLink(params.id, payload)));
+  }),
+);
+
+const TenantHandlers = HttpApiBuilder.group(
+  ServicesApi,
+  "tenant",
+  Effect.fn(function* (handlers) {
+    const provide = yield* captureServices;
+    return handlers
+      .handle("getTenant", () => provide(getTenant()))
+      .handle("signApnsCsr", ({ payload }) => provide(signApnsCsr(payload)))
+      .handle("sendEmail", ({ payload }) => provide(sendEmail(payload)))
+      .handle("unlinkTenant", () => provide(unlinkTenant()));
   }),
 );
 
 const ERROR_STATUS: Record<ApiError["_tag"], number> = {
   BadRequest: 400,
   Unauthorized: 401,
+  PaymentRequired: 402,
   Forbidden: 403,
   NotFound: 404,
+  Conflict: 409,
   PayloadTooLarge: 413,
   TooManyRequests: 429,
   ServiceUnavailable: 503,
@@ -83,7 +151,7 @@ const ERROR_STATUS: Record<ApiError["_tag"], number> = {
 const errorResponse = (error: ApiError) =>
   HttpServerResponse.jsonUnsafe({ _tag: error._tag, code: error.code, message: error.message }, { status: ERROR_STATUS[error._tag] });
 
-/** The renewal endpoints are plain routes: they are for the operator's page, not the SDK. */
+/** The renewal endpoints, Stripe's webhook and Checkout return are plain routes: they are not for the SDK. */
 const VendorRoutes = Layer.unwrap(
   Effect.gen(function* () {
     const provide = yield* captureServices;
@@ -118,6 +186,21 @@ const VendorRoutes = Layer.unwrap(
           }),
         ),
       ),
+      // Stripe needs the raw body to check its signature, so this is not an HttpApi endpoint.
+      HttpRouter.add("POST", STRIPE_WEBHOOK_PATH, (request) =>
+        respond(
+          Effect.gen(function* () {
+            const body = yield* request.text.pipe(
+              Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "Could not read the request body." })),
+            );
+            yield* handleStripeWebhook(body, request.headers["stripe-signature"]);
+            return HttpServerResponse.jsonUnsafe({ received: true });
+          }),
+        ),
+      ),
+      HttpRouter.add("GET", CHECKOUT_RETURN_PATH, (request) =>
+        respond(checkoutReturn(new URL(request.originalUrl, "http://localhost").searchParams.get("session_id"))),
+      ),
     );
   }),
 );
@@ -146,15 +229,15 @@ const DocsRoute = HttpRouter.add(
   }),
 );
 
-/** The API and renewal routes. Needs the database, config, mailer, burst limiter and trust store. */
+/** The API and renewal routes. Needs the database, config, mailer, burst limiter, trust store, vendor key and Stripe. */
 export const ServicesRoutes = Layer.mergeAll(
   HttpApiBuilder.layer(ServicesApi, { openapiPath: `${API_PREFIX}/openapi.json` }).pipe(
-    Layer.provide([SystemHandlers, AuthHandlers, AccountHandlers]),
+    Layer.provide([SystemHandlers, AuthHandlers, AccountHandlers, LinksHandlers, TenantHandlers]),
   ),
   VendorRoutes,
   DocsRoute,
 ).pipe(
-  Layer.provide([VendorStore.layer, AccountStore.layer, AuditStore.layer]),
+  Layer.provide([VendorStore.layer, AccountStore.layer, AuditStore.layer, LinkStore.layer]),
   Layer.provide(HttpServer.layerServices),
 );
 

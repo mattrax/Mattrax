@@ -39,12 +39,21 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
             };
 
             let error = (!errors.is_empty()).then(|| errors.join("; "));
+            let login = if state.mailer.is_some()
+                || crate::services::has_active_link(&state)
+                    .await
+                    .unwrap_or(false)
+            {
+                mttx_api::LoginMode::Email
+            } else {
+                mttx_api::LoginMode::TokenOnly
+            };
             let health = Health {
                 version,
                 storage: storage_status,
                 depot: depot_status,
                 registration: state.registration,
-                login: state.login_mode(),
+                login,
                 error,
             };
             if health.error.is_some() {

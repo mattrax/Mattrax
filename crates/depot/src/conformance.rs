@@ -31,6 +31,10 @@ use crate::apple::{
     NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge,
     NewAppleUserChannel,
 };
+use crate::services::{
+    NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxState, TenantServiceLink,
+    TenantServiceLinkStatus,
+};
 use crate::{
     Caller, CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
     DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceActionCancelOutcome,
@@ -120,6 +124,7 @@ pub async fn run(depot: &dyn Depot) {
     test_android_cleanup(depot).await;
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
+    test_tenant_services(depot).await;
     auth::run(depot).await;
     concurrency::run(depot).await;
 }
@@ -4569,9 +4574,6 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
             apple_id: "apple-id-1".to_owned(),
             encrypted_key: "encrypted-key".to_owned(),
             csr_der: Some(vec![0x30, 0x82, 0x01]),
-            link_id: Some("link-1".to_owned()),
-            poll_token: Some("poll-1".to_owned()),
-            verification_url: Some("https://example.test/verify".to_owned()),
             created_by: creator.clone(),
             created_at: now,
         })
@@ -4603,9 +4605,6 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
             apple_id: "apple-id-2".to_owned(),
             encrypted_key: "encrypted-key-2".to_owned(),
             csr_der: None,
-            link_id: None,
-            poll_token: None,
-            verification_url: None,
             created_by: creator.clone(),
             created_at: now2,
         })
@@ -4665,6 +4664,156 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert_eq!(completed.imported_by, Some(importer));
     assert_eq!(completed.completed_at, Some(now4));
     assert_eq!(completed.updated_at, now4);
+}
+
+async fn test_tenant_services(depot: &dyn Depot) {
+    let owner = email("services-owner");
+    let tenant = TenantId::generate();
+    let now = ok(Timestamp::parse("2026-06-01T00:00:00Z"));
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: tenant.clone(),
+                name: "Services".to_owned(),
+                created_at: now,
+            },
+            &owner,
+        )
+        .await);
+    // tenant_create adds the owner to tenant_accounts.
+    assert_eq!(ok(depot.tenant_accounts_list(&tenant).await), vec![owner]);
+
+    let link = TenantServiceLink {
+        tenant_id: tenant.clone(),
+        link_id: format!("tl_{}", TenantId::generate()),
+        status: TenantServiceLinkStatus::Pending,
+        encrypted_private_key: Some(b"encrypted-key".to_vec()),
+        next_private_key: None,
+        billing_status: None,
+        last_success_at: None,
+        last_error_code: None,
+        last_error_message: None,
+        last_error_at: None,
+        apns_expiry_notice: None,
+        created_at: now,
+    };
+    ok(depot.tenant_service_link_save(&link).await);
+    assert_eq!(
+        ok(depot.tenant_service_link_get(&tenant).await),
+        Some(link.clone())
+    );
+    assert!(
+        ok(depot.tenant_service_link_list().await)
+            .iter()
+            .any(|item| item.tenant_id == tenant)
+    );
+    let active = TenantServiceLink {
+        status: TenantServiceLinkStatus::Active,
+        billing_status: Some("trialing".to_owned()),
+        last_success_at: Some(now),
+        last_error_code: Some("billing_required".to_owned()),
+        last_error_message: Some("fix billing".to_owned()),
+        last_error_at: Some(now),
+        next_private_key: Some(b"next-key".to_vec()),
+        apns_expiry_notice: Some("123:30".to_owned()),
+        ..link.clone()
+    };
+    ok(depot.tenant_service_link_save(&active).await);
+    assert_eq!(
+        ok(depot.tenant_service_link_get(&tenant).await),
+        Some(active.clone())
+    );
+
+    let id = format!("so_{}", TenantId::generate());
+    let row = ok(depot
+        .service_outbox_insert(NewServiceOutboxRow {
+            id: id.clone(),
+            tenant_id: tenant.clone(),
+            kind: ServiceOutboxKind::Email,
+            payload: "encrypted payload".to_owned(),
+            next_attempt_at: now,
+            expires_at: now.add_days(1),
+            created_at: now,
+        })
+        .await);
+    assert_eq!(row.state, ServiceOutboxState::Pending);
+    assert_eq!(
+        ok(depot.service_outbox_get(&tenant, &id).await),
+        Some(row.clone())
+    );
+    assert_eq!(
+        ok(depot.service_outbox_list_for_tenant(&tenant).await),
+        vec![row.clone()]
+    );
+    let claimed = ok(depot
+        .service_outbox_claim_due(now, now.add_minutes(2), 10)
+        .await);
+    assert!(claimed.iter().any(|item| item.id == id));
+    // The lease prevents a second replica claiming it during the window.
+    let claimed_again = ok(depot
+        .service_outbox_claim_due(now, now.add_minutes(2), 10)
+        .await);
+    assert!(!claimed_again.iter().any(|item| item.id == id));
+    let mut done = row.clone();
+    done.state = ServiceOutboxState::Done;
+    done.attempts = 1;
+    done.result = Some("message-id".to_owned());
+    done.completed_at = Some(now);
+    assert!(ok(depot.service_outbox_save(&done).await));
+    assert_eq!(ok(depot.service_outbox_get(&tenant, &id).await), Some(done));
+
+    let failed_id = format!("so_{}", TenantId::generate());
+    ok(depot
+        .service_outbox_insert(NewServiceOutboxRow {
+            id: failed_id.clone(),
+            tenant_id: tenant.clone(),
+            kind: ServiceOutboxKind::ApnsSign,
+            payload: "encrypted payload".to_owned(),
+            next_attempt_at: now.add_days(2),
+            expires_at: now.add_seconds(30),
+            created_at: now,
+        })
+        .await);
+    assert_eq!(ok(depot.service_outbox_make_due(&tenant, now).await), 1);
+    let expired = ok(depot.service_outbox_expire(now.add_minutes(1)).await);
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].id, failed_id);
+    let stored = some(
+        ok(depot.service_outbox_get(&tenant, &failed_id).await),
+        "expired row",
+    );
+    assert_eq!(stored.state, ServiceOutboxState::Failed);
+    assert_eq!(stored.last_error.as_deref(), Some("expired"));
+
+    // pending rows can be failed in bulk, and old rows pruned.
+    let pending_id = format!("so_{}", TenantId::generate());
+    ok(depot
+        .service_outbox_insert(NewServiceOutboxRow {
+            id: pending_id.clone(),
+            tenant_id: tenant.clone(),
+            kind: ServiceOutboxKind::Email,
+            payload: "payload".to_owned(),
+            next_attempt_at: now,
+            expires_at: now.add_days(1),
+            created_at: now,
+        })
+        .await);
+    assert_eq!(
+        ok(depot
+            .service_outbox_fail_pending(&tenant, "revoked", now)
+            .await),
+        1
+    );
+    let stored = some(
+        ok(depot.service_outbox_get(&tenant, &pending_id).await),
+        "failed row",
+    );
+    assert_eq!(stored.state, ServiceOutboxState::Failed);
+    assert!(ok(depot.service_outbox_prune(now.add_days(31)).await) >= 1);
+    assert_eq!(ok(depot.service_outbox_get(&tenant, &id).await), None);
+
+    assert!(ok(depot.tenant_service_link_delete(&tenant).await));
+    assert_eq!(ok(depot.tenant_service_link_get(&tenant).await), None);
 }
 
 async fn test_apple_purge(depot: &dyn Depot) {
@@ -4776,9 +4925,6 @@ async fn test_apple_purge(depot: &dyn Depot) {
             apple_id: "apple-id".to_owned(),
             encrypted_key: "encrypted".to_owned(),
             csr_der: None,
-            link_id: None,
-            poll_token: None,
-            verification_url: None,
             created_by: account(&owner),
             created_at: now,
         })

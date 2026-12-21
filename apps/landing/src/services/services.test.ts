@@ -1,286 +1,33 @@
-import { DatabaseSync } from "node:sqlite";
-import { readdirSync, readFileSync } from "node:fs";
-import { Clock, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
-import {
-  appleTrustStore,
-  assembleCsr,
-  base64ToBytes,
-  bytesToBase64,
-  csrPublicKey,
-  decodePem,
-  type TrustStore,
-  validateRsaCsr,
-  vendorCsrInfo,
-} from "./apple";
-import {
-  concat,
-  encode,
-  encodeBitString,
-  encodeNull,
-  encodeOid,
-  encodeSequence,
-  encodeSet,
-  encodeUtf8,
-} from "./der";
-import { BurstLimit, MailError, Mailer, type Mail, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import { dailyCron } from "./cron";
+import { appleTrustStore, base64ToBytes, bytesToBase64, csrPublicKey, decodePem, validateRsaCsr } from "./apple";
+import { BurstLimit, MailError, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { servicesNextPath } from "./paths";
 import { EMAIL_DAILY_QUOTA } from "./email";
 import { ServicesRoutes } from "./server";
-import { AccountStore, AuditStore, Database, VendorStore } from "./store";
+import { Database } from "./store";
 import { signPushCsr } from "./vendor";
 import { issuedBy, parseCertificate } from "./x509";
-
-/** Just enough of D1's API over node:sqlite to run the real migrations and queries. */
-function migratedDatabase(): DatabaseSync {
-  const db = new DatabaseSync(":memory:");
-  const migrations = new URL("../../migrations/", import.meta.url);
-  for (const file of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) {
-    db.exec(readFileSync(new URL(file, migrations), "utf8"));
-  }
-  return db;
-}
-
-function sqliteD1(db: DatabaseSync): D1Database {
-  const statement = (sql: string, args: unknown[]) => ({
-    sql,
-    args,
-    bind: (...next: unknown[]) => statement(sql, next),
-    first: async () => (db.prepare(sql).get(...(args as never[])) as unknown) ?? null,
-    all: async () => ({ results: db.prepare(sql).all(...(args as never[])) }),
-    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...(args as never[])).changes) } }),
-  });
-  const batch = async (statements: ReturnType<typeof statement>[]) => {
-    db.exec("BEGIN");
-    try {
-      const results = [];
-      for (const item of statements) results.push(await item.run());
-      db.exec("COMMIT");
-      return results;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
-  return { prepare: (sql: string) => statement(sql, []), batch } as unknown as D1Database;
-}
-
-// --- Test keys and certificates ------------------------------------------------
-
-const DAY = 24 * 60 * 60;
-const TEAM_ID = "TEAM123456";
-const START = Date.UTC(2026, 11, 21) / 1000;
-const rsa = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-
-const rsaKey = async (bits = 2048) =>
-  (await crypto.subtle.generateKey({ ...rsa, modulusLength: bits, publicExponent: new Uint8Array([1, 0, 1]) }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-const p384Key = async () =>
-  (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"])) as CryptoKeyPair;
-const spkiOf = async (key: CryptoKey) => new Uint8Array(await crypto.subtle.exportKey("spki", key));
-
-const name = (...attributes: [string, string][]) =>
-  encodeSequence(...attributes.map(([type, value]) => encodeSet(encodeSequence(encodeOid(type), encodeUtf8(value)))));
-const CN = "2.5.4.3";
-const OU = "2.5.4.11";
-const O = "2.5.4.10";
-
-function utcTime(seconds: number) {
-  const iso = new Date(seconds * 1000).toISOString();
-  const text = `${iso.slice(2, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}Z`;
-  return encode(0x17, new TextEncoder().encode(text));
-}
-
-/** ECDSA in WebCrypto is `r || s`; X.509 wants `SEQUENCE { r, s }`. */
-function ecdsaDer(raw: Uint8Array) {
-  const integer = (bytes: Uint8Array) => {
-    let start = 0;
-    while (start < bytes.length - 1 && bytes[start] === 0) start++;
-    const trimmed = bytes.subarray(start);
-    return encode(0x02, trimmed[0]! & 0x80 ? concat(new Uint8Array([0]), trimmed) : concat(trimmed));
-  };
-  const half = raw.length / 2;
-  return encodeSequence(integer(raw.subarray(0, half)), integer(raw.subarray(half)));
-}
-
-interface Issuer {
-  readonly key: CryptoKey;
-  readonly name: Uint8Array<ArrayBuffer>;
-}
-
-async function issue(options: {
-  issuer: Issuer;
-  subject: Uint8Array<ArrayBuffer>;
-  spki: Uint8Array<ArrayBuffer>;
-  notBefore: number;
-  notAfter: number;
-  ca?: boolean;
-}) {
-  const ecdsa = options.issuer.key.algorithm.name === "ECDSA";
-  const algorithm = ecdsa
-    ? encodeSequence(encodeOid("1.2.840.10045.4.3.3"))
-    : encodeSequence(encodeOid("1.2.840.113549.1.1.11"), encodeNull());
-  const basicConstraints = encodeSequence(
-    encodeOid("2.5.29.19"),
-    encode(0x04, options.ca ? encodeSequence(encode(0x01, new Uint8Array([0xff]))) : encodeSequence()),
-  );
-  const tbs = encodeSequence(
-    encode(0xa0, encode(0x02, new Uint8Array([2]))),
-    encode(0x02, crypto.getRandomValues(new Uint8Array(8)).map((byte, i) => (i === 0 ? byte & 0x7f : byte))),
-    algorithm,
-    options.issuer.name,
-    encodeSequence(utcTime(options.notBefore), utcTime(options.notAfter)),
-    options.subject,
-    options.spki,
-    encode(0xa3, encodeSequence(basicConstraints)),
-  );
-  const raw = new Uint8Array(
-    await crypto.subtle.sign(ecdsa ? { name: "ECDSA", hash: "SHA-384" } : rsa.name, options.issuer.key, tbs),
-  );
-  return encodeSequence(tbs, algorithm, encodeBitString(ecdsa ? ecdsaDer(raw) : raw));
-}
-
-// An RSA root and an ECDSA P-384 intermediate, like Apple Root CA and WWDR G6's mix.
-const vendorKey = await rsaKey();
-const rootKey = await rsaKey();
-const root: Issuer = { key: rootKey.privateKey, name: name([CN, "Test Root CA"]) };
-const intermediateKey = await p384Key();
-const intermediate: Issuer = { key: intermediateKey.privateKey, name: name([CN, "Test WWDR"], [OU, "G6"]) };
-const trust: TrustStore = {
-  roots: [
-    parseCertificate(
-      await issue({ issuer: root, subject: root.name, spki: await spkiOf(rootKey.publicKey), notBefore: 0, notAfter: START + 3650 * DAY, ca: true }),
-    ),
-  ],
-  intermediates: [
-    parseCertificate(
-      await issue({
-        issuer: root,
-        subject: intermediate.name,
-        spki: await spkiOf(intermediateKey.publicKey),
-        notBefore: 0,
-        notAfter: START + 3650 * DAY,
-        ca: true,
-      }),
-    ),
-  ],
-};
-
-interface VendorCertificateOptions {
-  issuer?: Issuer;
-  subject?: Uint8Array<ArrayBuffer>;
-  spki?: Uint8Array<ArrayBuffer>;
-  notBefore?: number;
-  notAfter?: number;
-}
-
-const vendorSubject = (teamId = TEAM_ID, commonName = "MDM Vendor: Mattrax") => name([CN, commonName], [OU, teamId], [O, "Mattrax"]);
-
-async function vendorCertificate(now: number, options: VendorCertificateOptions = {}) {
-  return issue({
-    issuer: options.issuer ?? intermediate,
-    subject: options.subject ?? vendorSubject(),
-    spki: options.spki ?? (await spkiOf(vendorKey.publicKey)),
-    notBefore: options.notBefore ?? now - DAY,
-    notAfter: options.notAfter ?? now + 365 * DAY,
-  });
-}
-
-async function makeCsr(bits = 2048) {
-  const key = await rsaKey(bits);
-  const info = vendorCsrInfo(await spkiOf(key.publicKey));
-  return assembleCsr(info, new Uint8Array(await crypto.subtle.sign(rsa.name, key.privateKey, info)));
-}
-
-// --- Harness -------------------------------------------------------------------
-
-interface RequestOptions {
-  raw?: string;
-  /** Defaults to 192.0.2.1. */
-  ip?: string;
-  /** Defaults to the Services origin; null sends none. */
-  origin?: string | null;
-  cookie?: string;
-}
-
-interface Harness {
-  now(): number;
-  advance(seconds: number): void;
-  mails: Mail[];
-  burstAllowed: { value: boolean };
-  sql: DatabaseSync;
-  request(
-    method: string,
-    path: string,
-    body?: unknown,
-    options?: RequestOptions,
-  ): Promise<{ status: number; body: any; text: string; headers: Headers }>;
-  cron(): Promise<void>;
-  run<A, E>(effect: Effect.Effect<A, E, VendorStore | Vendor | VendorTrust>): Promise<A>;
-}
-
-function harness(): Harness {
-  let now = START * 1000;
-  const mails: Mail[] = [];
-  const burstAllowed = { value: true };
-  const sql = migratedDatabase();
-  const clock: Clock.Clock = {
-    currentTimeMillisUnsafe: () => now,
-    currentTimeMillis: Effect.sync(() => now),
-    currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
-    currentTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
-    monotonicTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
-    monotonicTimeNanos: Effect.sync(() => BigInt(now) * 1_000_000n),
-    sleep: () => Effect.void,
-  };
-  const services = Layer.mergeAll(
-    Layer.succeed(Database, sqliteD1(sql)),
-    Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", appleTeamId: TEAM_ID, operatorEmail: "ops@mattrax.test" }),
-    Layer.succeed(Mailer, { send: (mail) => Effect.sync(() => (mails.push(mail), null)) }),
-    Layer.succeed(BurstLimit, { allow: () => Effect.sync(() => burstAllowed.value) }),
-    Layer.succeed(VendorTrust, trust),
-    Vendor.layerMemory(vendorKey),
-    Layer.succeed(Clock.Clock, clock),
-  );
-  const { handler } = HttpRouter.toWebHandler(ServicesRoutes.pipe(Layer.provide(services)), { disableLogger: true });
-  const cronLayer = Layer.mergeAll(VendorStore.layer, AccountStore.layer, AuditStore.layer).pipe(
-    Layer.provideMerge(services),
-  );
-  const run = <A, E>(effect: Effect.Effect<A, E, any>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(cronLayer), Effect.provideService(Clock.Clock, clock)) as Effect.Effect<A, E>);
-  return {
-    now: () => Math.floor(now / 1000),
-    advance: (seconds) => (now += seconds * 1000),
-    mails,
-    burstAllowed,
-    sql,
-    cron: () => run(dailyCron()),
-    run,
-    async request(method, path, body, options = {}) {
-      const headers = new Headers({ "content-type": "application/json", "cf-connecting-ip": options.ip ?? "192.0.2.1" });
-      const origin = options.origin === undefined ? "https://mattrax.test" : options.origin;
-      if (origin !== null) headers.set("origin", origin);
-      if (options.cookie) headers.set("cookie", options.cookie);
-      const response = await handler(
-        new Request(`https://mattrax.test${path}`, {
-          method,
-          headers,
-          body: options.raw ?? (body === undefined ? undefined : JSON.stringify(body)),
-        }),
-      );
-      const text = await response.text();
-      let parsed: unknown = null;
-      try {
-        parsed = JSON.parse(text);
-      } catch {}
-      return { status: response.status, body: parsed, text, headers: response.headers };
-    },
-  };
-}
+import {
+  DAY,
+  type Harness,
+  harness,
+  intermediate,
+  makeCsr,
+  p384Key,
+  type RequestOptions,
+  rsa,
+  rsaKey,
+  spkiOf,
+  sqliteD1,
+  TEAM_ID,
+  TEST_CONFIG,
+  trust,
+  vendorCertificate,
+  vendorKey,
+  vendorSubject,
+} from "./test-support";
 
 let api: Harness;
 beforeEach(() => {
@@ -502,7 +249,7 @@ describe("Services account login", () => {
     const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
 
     expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).body).toEqual(response.body);
-    expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).body).toEqual(response.body);
+    expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).body).toEqual({ ...response.body, has_billing: false });
 
     // A code works once, and a later login reaches the same account.
     expect((await verify(loginId, latestCode())).body.code).toBe("code_invalid");
@@ -649,8 +396,10 @@ describe("login code caps", () => {
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(Database, sqliteD1(api.sql)),
-            Layer.succeed(ServicesConfig, { publicUrl: "https://mattrax.test", appleTeamId: TEAM_ID, operatorEmail: "ops@mattrax.test" }),
+            Layer.succeed(ServicesConfig, TEST_CONFIG),
             failing,
+            api.stripe.layer,
+            Vendor.layerMemory(vendorKey),
             Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
             Layer.succeed(VendorTrust, trust),
           ),

@@ -10,8 +10,9 @@ use mttx_api::{
     CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
     DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
     ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
-    Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
-    TenantList, TenantServices, UploadedPartInput,
+    Problem, PutSecretRequest, SecretList, ServiceOutboxItem, StartAppleApnsRequest,
+    StartAppleApnsResponse, StartTenantLinkRequest, StartTenantLinkResponse, TenantList,
+    TenantServices, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -882,6 +883,56 @@ impl Client {
     ) -> Result<TenantServices, Error> {
         self.send_json::<TenantServices, ()>(
             Method::GET,
+            &format!("/tenants/{tenant}/services"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_tenant_services_link(
+        &mut self,
+        tenant: &TenantId,
+        request: &StartTenantLinkRequest,
+    ) -> Result<StartTenantLinkResponse, Error> {
+        self.send_json(
+            Method::POST,
+            &format!("/tenants/{tenant}/services/link"),
+            Some(request),
+        )
+        .await
+    }
+
+    pub async fn get_tenant_service_outbox(
+        &mut self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<ServiceOutboxItem, Error> {
+        self.send_json::<ServiceOutboxItem, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/services/outbox/{}", url_escape(id)),
+            None,
+        )
+        .await
+    }
+
+    pub async fn retry_tenant_services(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<TenantServices, Error> {
+        self.send_json::<TenantServices, ()>(
+            Method::POST,
+            &format!("/tenants/{tenant}/services/retry"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn unlink_tenant_services(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<TenantServices, Error> {
+        self.send_json::<TenantServices, ()>(
+            Method::DELETE,
             &format!("/tenants/{tenant}/services"),
             None,
         )

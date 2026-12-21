@@ -39,6 +39,7 @@ pub mod oauth;
 pub mod oidc;
 pub mod pki;
 pub mod purge;
+pub mod services;
 pub mod sso;
 pub mod state;
 pub mod system;

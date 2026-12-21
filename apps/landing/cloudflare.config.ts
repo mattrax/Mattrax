@@ -53,6 +53,14 @@ export default defineConfig((ctx) => ({
       // Placeholder: our Apple Developer Team ID. The vendor certificate's subject must carry it.
       APPLE_TEAM_ID: bindings.text("REPLACE_WITH_APPLE_TEAM_ID"),
       OPERATOR_EMAIL: bindings.text("hello@mattrax.app"),
+      // Stripe billing for tenant links. The two secrets are set with
+      // `cf secret put`, or in .dev.vars for development. The API key is a
+      // restricted key limited to customers, Checkout, subscriptions and the
+      // billing portal.
+      STRIPE_API_KEY: bindings.secret(),
+      STRIPE_WEBHOOK_SECRET: bindings.secret(),
+      // Placeholder: the $10/month self-hosted tenant price.
+      STRIPE_PRICE_SELF_HOSTED: bindings.text("price_REPLACE_WITH_SELF_HOSTED_PRICE_ID"),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
     },

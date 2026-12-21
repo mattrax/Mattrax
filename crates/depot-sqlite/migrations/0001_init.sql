@@ -428,9 +428,6 @@ CREATE TABLE apple_apns_requests (
   apple_id                  TEXT NOT NULL,
   encrypted_key             TEXT NOT NULL,
   csr_der                   BLOB NULL,
-  link_id                   TEXT NULL,
-  poll_token                TEXT NULL,
-  verification_url          TEXT NULL,
   state                     TEXT NOT NULL,
   plist                     BLOB NULL,
   certificate_pem           TEXT NULL,
@@ -467,3 +464,37 @@ CREATE INDEX idx_device_actions_device
   ON device_actions(tenant_id, device_id, requested_at);
 CREATE INDEX idx_device_actions_type
   ON device_actions(tenant_id, device_id, action_type);
+
+-- Tenant links to Mattrax Services and their outbox
+CREATE TABLE tenant_service_links (
+  tenant_id             TEXT PRIMARY KEY REFERENCES tenants(id),
+  link_id               TEXT NOT NULL UNIQUE,
+  status                TEXT NOT NULL CHECK (status IN ('pending','active','revoked','replaced')),
+  encrypted_private_key BLOB NULL,
+  next_private_key      BLOB NULL,
+  billing_status        TEXT NULL,
+  last_success_at       TEXT NULL,
+  last_error_code       TEXT NULL,
+  last_error_message    TEXT NULL,
+  last_error_at         TEXT NULL,
+  apns_expiry_notice    TEXT NULL,
+  created_at            TEXT NOT NULL
+);
+
+CREATE TABLE service_outbox (
+  id              TEXT PRIMARY KEY,
+  tenant_id       TEXT NOT NULL REFERENCES tenants(id),
+  kind            TEXT NOT NULL CHECK (kind IN ('email','apns_sign')),
+  payload         TEXT NOT NULL,
+  state           TEXT NOT NULL CHECK (state IN ('pending','done','failed')),
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT NOT NULL,
+  locked_until    TEXT NULL,
+  expires_at      TEXT NOT NULL,
+  last_error      TEXT NULL,
+  result          TEXT NULL,
+  completed_at    TEXT NULL,
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX service_outbox_due ON service_outbox (state, next_attempt_at);
+CREATE INDEX service_outbox_tenant ON service_outbox (tenant_id, state);

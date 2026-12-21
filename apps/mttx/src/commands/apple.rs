@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api::{AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest};
+use mttx_api::{
+    AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest, ServiceOutboxState,
+};
 use mttx_client::Client;
 use mttx_client::config as config_file;
 use mttx_config::{PolicyEntry, ResolvedConfig};
@@ -98,18 +100,48 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 active.topic, active.not_after
             );
         }
-        let apple_id = match apple_id_arg
-            .or_else(|| active.as_ref().map(|active| active.apple_id.clone()))
-        {
-            Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-            _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
-        };
+        let apple_id =
+            match apple_id_arg.or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
+                Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+                _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
+            };
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }
         let created = client.start_apple_apns_request(&tenant, &apple_id).await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
+        if let Some(outbox_id) = &created.outbox_id {
+            println!("Waiting for Mattrax Services to sign the CSR...");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(24 * 60 * 60);
+            loop {
+                if tokio::time::Instant::now() > deadline {
+                    return Err("timed out waiting for the signing request".into());
+                }
+                let item = client.get_tenant_service_outbox(&tenant, outbox_id).await?;
+                match item.state {
+                    ServiceOutboxState::Done => {
+                        let plist = item.result.ok_or_else(|| {
+                            crate::error::msg(
+                                "the signing request finished without a plist".to_owned(),
+                            )
+                        })?;
+                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
+                        return Ok::<(), Error>(());
+                    }
+                    ServiceOutboxState::Failed => {
+                        return Err(format!(
+                            "the signing request failed: {}",
+                            item.last_error
+                                .unwrap_or_else(|| "unknown error".to_owned())
+                        )
+                        .into());
+                    }
+                    ServiceOutboxState::Pending => {}
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
         println!("Open this URL to verify your email and approve the CSR:");
         println!("  {}", created.verification_url);
         if !no_open {
@@ -131,26 +163,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             match pending.state {
                 AppleApnsRequestState::Signed => {
                     if let Some(plist) = pending.plist {
-                        let bytes = base64::Engine::decode(
-                            &base64::engine::general_purpose::STANDARD,
-                            plist,
-                        )
-                        .map_err(|error| format!("invalid plist encoding: {error}"))?;
-                        std::fs::write(&output_path, bytes).map_err(|error| {
-                            format!("could not write '{}': {error}", output_path.display())
-                        })?;
-                        println!("Wrote {}", output_path.display());
-                        println!(
-                            "Sign in to https://identity.apple.com/pushcert as {apple_id} and upload it."
-                        );
-                        if let Some(active) = &active {
-                            println!(
-                                "Choose Renew on the existing certificate for {}. Creating a new certificate changes the topic and every enrolled device would have to re-enroll.",
-                                active.topic
-                            );
-                        }
-                        println!("Then download the certificate and run:");
-                        println!("  mttx apple apns import <certificate.pem>");
+                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
                         return Ok::<(), Error>(());
                     }
                 }
@@ -168,6 +181,29 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     })
+}
+
+fn finish_plist(
+    output_path: &PathBuf,
+    plist: &str,
+    apple_id: &str,
+    active: Option<&AppleApnsCertificateSummary>,
+) -> Result<(), Error> {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, plist)
+        .map_err(|error| format!("invalid plist encoding: {error}"))?;
+    std::fs::write(output_path, bytes)
+        .map_err(|error| format!("could not write '{}': {error}", output_path.display()))?;
+    println!("Wrote {}", output_path.display());
+    println!("Sign in to https://identity.apple.com/pushcert as {apple_id} and upload it.");
+    if let Some(active) = active {
+        println!(
+            "Choose Renew on the existing certificate for {}. Creating a new certificate changes the topic and every enrolled device would have to re-enroll.",
+            active.topic
+        );
+    }
+    println!("Then download the certificate and run:");
+    println!("  mttx apple apns import <certificate.pem>");
+    Ok(())
 }
 
 fn open_browser(url: &str) -> Result<(), std::io::Error> {
@@ -296,7 +332,9 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             println!("  Id: {}", pending.id);
             println!("  State: {}", pending.state.as_str());
             println!("  Apple ID: {}", pending.apple_id);
-            println!("  Verification URL: {}", pending.verification_url);
+            if !pending.verification_url.is_empty() {
+                println!("  Verification URL: {}", pending.verification_url);
+            }
             if let Some(error) = pending.error {
                 println!("  Error: {error}");
             }

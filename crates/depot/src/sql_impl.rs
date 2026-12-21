@@ -798,30 +798,82 @@ fn apple_apns_request_from_row(
         Ok(row_opt_text(row, index, operation)?.map(str::to_owned))
     };
     let csr_der: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
-    let plist: Option<Vec<u8>> = row.try_get_unchecked(9).db(operation)?;
+    let plist: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
     Ok(AppleApnsRequestRecord {
         id: row_text(row, 0, operation)?.to_owned(),
         tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
         apple_id: row_text(row, 2, operation)?.to_owned(),
         encrypted_key: row_text(row, 3, operation)?.to_owned(),
         csr_der,
-        link_id: opt_text(5)?,
-        poll_token: opt_text(6)?,
-        verification_url: opt_text(7)?,
-        state: row_text(row, 8, operation)?.to_owned(),
+        state: row_text(row, 5, operation)?.to_owned(),
         plist,
-        certificate_pem: opt_text(10)?,
-        topic: opt_text(11)?,
-        fingerprint: opt_text(12)?,
-        not_before: opt_ts(row_opt_text(row, 13, operation)?, operation)?,
-        not_after: opt_ts(row_opt_text(row, 14, operation)?, operation)?,
-        created_by: decode_actor(row_text(row, 15, operation)?, operation)?,
-        imported_by: row_opt_text(row, 16, operation)?
+        certificate_pem: opt_text(7)?,
+        topic: opt_text(8)?,
+        fingerprint: opt_text(9)?,
+        not_before: opt_ts(row_opt_text(row, 10, operation)?, operation)?,
+        not_after: opt_ts(row_opt_text(row, 11, operation)?, operation)?,
+        created_by: decode_actor(row_text(row, 12, operation)?, operation)?,
+        imported_by: row_opt_text(row, 13, operation)?
             .map(|value| decode_actor(value, operation))
             .transpose()?,
-        created_at: decode_ts(row_text(row, 17, operation)?, operation)?,
-        updated_at: decode_ts(row_text(row, 18, operation)?, operation)?,
-        completed_at: opt_ts(row_opt_text(row, 19, operation)?, operation)?,
+        created_at: decode_ts(row_text(row, 14, operation)?, operation)?,
+        updated_at: decode_ts(row_text(row, 15, operation)?, operation)?,
+        completed_at: opt_ts(row_opt_text(row, 16, operation)?, operation)?,
+    })
+}
+
+fn tenant_service_link_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<mttx_depot::services::TenantServiceLink, Error> {
+    let encrypted_private_key: Option<Vec<u8>> = row.try_get_unchecked(3).db(operation)?;
+    let next_private_key: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
+    let status_text = row_text(row, 2, operation)?;
+    let status = mttx_depot::services::TenantServiceLinkStatus::parse(status_text)
+        .ok_or_else(|| data_error(operation, format!("invalid service link status '{status_text}'")))?;
+    Ok(mttx_depot::services::TenantServiceLink {
+        tenant_id: TenantId::parse(row_text(row, 0, operation)?).db(operation)?,
+        link_id: row_text(row, 1, operation)?.to_owned(),
+        status,
+        encrypted_private_key,
+        next_private_key,
+        billing_status: row_opt_text(row, 5, operation)?.map(str::to_owned),
+        last_success_at: opt_ts(row_opt_text(row, 6, operation)?, operation)?,
+        last_error_code: row_opt_text(row, 7, operation)?.map(str::to_owned),
+        last_error_message: row_opt_text(row, 8, operation)?.map(str::to_owned),
+        last_error_at: opt_ts(row_opt_text(row, 9, operation)?, operation)?,
+        apns_expiry_notice: row_opt_text(row, 10, operation)?.map(str::to_owned),
+        created_at: decode_ts(row_text(row, 11, operation)?, operation)?,
+    })
+}
+
+fn service_outbox_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<mttx_depot::services::ServiceOutboxRow, Error> {
+    let kind_text = row_text(row, 2, operation)?;
+    let kind = mttx_depot::services::ServiceOutboxKind::parse(kind_text)
+        .ok_or_else(|| data_error(operation, format!("invalid service outbox kind '{kind_text}'")))?;
+    let state_text = row_text(row, 4, operation)?;
+    let state = mttx_depot::services::ServiceOutboxState::parse(state_text)
+        .ok_or_else(|| data_error(operation, format!("invalid service outbox state '{state_text}'")))?;
+    let attempts_text: i64 = row.try_get_unchecked(5).db(operation)?;
+    let attempts = u32::try_from(attempts_text)
+        .map_err(|_| data_error(operation, format!("invalid service outbox attempts {attempts_text}")))?;
+    Ok(mttx_depot::services::ServiceOutboxRow {
+        id: row_text(row, 0, operation)?.to_owned(),
+        tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
+        kind,
+        payload: row_text(row, 3, operation)?.to_owned(),
+        state,
+        attempts,
+        next_attempt_at: decode_ts(row_text(row, 6, operation)?, operation)?,
+        locked_until: opt_ts(row_opt_text(row, 7, operation)?, operation)?,
+        expires_at: decode_ts(row_text(row, 8, operation)?, operation)?,
+        last_error: row_opt_text(row, 9, operation)?.map(str::to_owned),
+        result: row_opt_text(row, 10, operation)?.map(str::to_owned),
+        completed_at: opt_ts(row_opt_text(row, 11, operation)?, operation)?,
+        created_at: decode_ts(row_text(row, 12, operation)?, operation)?,
     })
 }
 
@@ -1297,6 +1349,8 @@ impl Depot for $depot {
         const OP: &str = "finish tenant purge";
         let mut tx = begin_tx(&self.pool, OP).await?;
         const PURGE_STATEMENTS: &[&str] = &[
+            "DELETE FROM service_outbox WHERE tenant_id = ?",
+            "DELETE FROM tenant_service_links WHERE tenant_id = ?",
             "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
             "DELETE FROM apple_commands WHERE tenant_id = ?",
             "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
@@ -5127,9 +5181,6 @@ impl Depot for $depot {
             apple_id: request.apple_id,
             encrypted_key: request.encrypted_key,
             csr_der: request.csr_der,
-            link_id: request.link_id,
-            poll_token: request.poll_token,
-            verification_url: request.verification_url,
             state: "pending".to_owned(),
             plist: None,
             certificate_pem: None,
@@ -5146,18 +5197,14 @@ impl Depot for $depot {
         let created_by = serde_json::to_string(&record.created_by).db(OP)?;
         sqlx::query(
             "INSERT INTO apple_apns_requests
-                (id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token,
-                 verification_url, state, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (id, tenant_id, apple_id, encrypted_key, csr_der, state, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(record.id.as_str())
         .bind(record.tenant_id.as_str())
         .bind(record.apple_id.as_str())
         .bind(record.encrypted_key.as_str())
         .bind(record.csr_der.as_deref())
-        .bind(record.link_id.as_deref())
-        .bind(record.poll_token.as_deref())
-        .bind(record.verification_url.as_deref())
         .bind(record.state.as_str())
         .bind(created_by)
         .bind(encode_ts(record.created_at))
@@ -5249,6 +5296,376 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         Ok(result.rows_affected() > 0)
+    }
+
+        async fn tenant_service_link_get(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<mttx_depot::services::TenantServiceLink>, Error> {
+        const OP: &str = "get tenant service link";
+        let sql = format!(
+            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links WHERE tenant_id = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| tenant_service_link_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn tenant_service_link_list(&self) -> Result<Vec<mttx_depot::services::TenantServiceLink>, Error> {
+        const OP: &str = "list tenant service links";
+        let sql = format!(
+            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links ORDER BY created_at, tenant_id"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| tenant_service_link_from_row(row, OP))
+            .collect()
+    }
+
+        async fn tenant_service_link_save(&self, link: &mttx_depot::services::TenantServiceLink) -> Result<(), Error> {
+        const OP: &str = "save tenant service link";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let existing: Option<($text,)> = sqlx::query_as(
+            "SELECT tenant_id FROM tenant_service_links WHERE tenant_id = ?",
+        )
+        .bind(link.tenant_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+        if existing.is_some() {
+            sqlx::query(
+                "UPDATE tenant_service_links SET
+                    link_id = ?, status = ?, encrypted_private_key = ?, next_private_key = ?,
+                    billing_status = ?, last_success_at = ?, last_error_code = ?, last_error_message = ?,
+                    last_error_at = ?, apns_expiry_notice = ?, created_at = ?
+                 WHERE tenant_id = ?",
+            )
+            .bind(link.link_id.as_str())
+            .bind(link.status.as_str())
+            .bind(link.encrypted_private_key.as_deref())
+            .bind(link.next_private_key.as_deref())
+            .bind(link.billing_status.as_deref())
+            .bind(link.last_success_at.map(encode_ts))
+            .bind(link.last_error_code.as_deref())
+            .bind(link.last_error_message.as_deref())
+            .bind(link.last_error_at.map(encode_ts))
+            .bind(link.apns_expiry_notice.as_deref())
+            .bind(encode_ts(link.created_at))
+            .bind(link.tenant_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        } else {
+            sqlx::query(
+                "INSERT INTO tenant_service_links
+                    (tenant_id, link_id, status, encrypted_private_key, next_private_key,
+                     billing_status, last_success_at, last_error_code, last_error_message,
+                     last_error_at, apns_expiry_notice, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(link.tenant_id.as_str())
+            .bind(link.link_id.as_str())
+            .bind(link.status.as_str())
+            .bind(link.encrypted_private_key.as_deref())
+            .bind(link.next_private_key.as_deref())
+            .bind(link.billing_status.as_deref())
+            .bind(link.last_success_at.map(encode_ts))
+            .bind(link.last_error_code.as_deref())
+            .bind(link.last_error_message.as_deref())
+            .bind(link.last_error_at.map(encode_ts))
+            .bind(link.apns_expiry_notice.as_deref())
+            .bind(encode_ts(link.created_at))
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(())
+    }
+
+        async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
+        const OP: &str = "delete tenant service link";
+        let result = sqlx::query("DELETE FROM tenant_service_links WHERE tenant_id = ?")
+            .bind(tenant.as_str())
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
+        const OP: &str = "list tenant accounts";
+        let rows: Vec<($text,)> = sqlx::query_as(
+            "SELECT email FROM tenant_accounts WHERE tenant_id = ? ORDER BY email",
+        )
+        .bind(tenant.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        rows.into_iter()
+            .map(|(email,)| decode_email(email.as_str(), OP))
+            .collect()
+    }
+
+        async fn service_outbox_insert(
+        &self,
+        row: mttx_depot::services::NewServiceOutboxRow,
+    ) -> Result<mttx_depot::services::ServiceOutboxRow, Error> {
+        const OP: &str = "insert service outbox row";
+        let stored = mttx_depot::services::ServiceOutboxRow {
+            id: row.id,
+            tenant_id: row.tenant_id,
+            kind: row.kind,
+            payload: row.payload,
+            state: mttx_depot::services::ServiceOutboxState::Pending,
+            attempts: 0,
+            next_attempt_at: row.next_attempt_at,
+            locked_until: None,
+            expires_at: row.expires_at,
+            last_error: None,
+            result: None,
+            completed_at: None,
+            created_at: row.created_at,
+        };
+        sqlx::query(
+            "INSERT INTO service_outbox
+                (id, tenant_id, kind, payload, state, attempts, next_attempt_at,
+                 expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(stored.id.as_str())
+        .bind(stored.tenant_id.as_str())
+        .bind(stored.kind.as_str())
+        .bind(stored.payload.as_str())
+        .bind(stored.state.as_str())
+        .bind(i64::from(stored.attempts))
+        .bind(encode_ts(stored.next_attempt_at))
+        .bind(encode_ts(stored.expires_at))
+        .bind(encode_ts(stored.created_at))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(stored)
+    }
+
+        async fn service_outbox_get(
+        &self,
+        tenant: &TenantId,
+        id: &str,
+    ) -> Result<Option<mttx_depot::services::ServiceOutboxRow>, Error> {
+        const OP: &str = "get service outbox row";
+        let sql = format!(
+            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? AND id = ?"
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.as_ref()
+            .map(|row| service_outbox_from_row(row, OP))
+            .transpose()
+    }
+
+        async fn service_outbox_list_for_tenant(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
+        const OP: &str = "list service outbox rows";
+        let sql = format!(
+            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? ORDER BY created_at, id"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| service_outbox_from_row(row, OP))
+            .collect()
+    }
+
+        async fn service_outbox_claim_due(
+        &self,
+        now: Timestamp,
+        lease_until: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
+        const OP: &str = "claim service outbox rows";
+        let now_text = encode_ts(now);
+        let lease_text = encode_ts(lease_until);
+        let lock = row_lock_clause();
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let sql = format!(
+            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox
+             WHERE state = 'pending' AND next_attempt_at <= ?
+               AND (locked_until IS NULL OR locked_until <= ?)
+             ORDER BY next_attempt_at, id LIMIT ?{lock}"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&now_text)
+            .bind(&now_text)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await
+            .db(OP)?;
+        let mut claimed = Vec::new();
+        for row in &rows {
+            let mut row = service_outbox_from_row(row, OP)?;
+            let result = sqlx::query(
+                "UPDATE service_outbox SET locked_until = ?
+                 WHERE id = ? AND state = 'pending'
+                   AND (locked_until IS NULL OR locked_until <= ?)",
+            )
+            .bind(&lease_text)
+            .bind(row.id.as_str())
+            .bind(&now_text)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if result.rows_affected() > 0 {
+                row.locked_until = Some(lease_until);
+                claimed.push(row);
+            }
+        }
+        tx.commit().await.db(OP)?;
+        Ok(claimed)
+    }
+
+        async fn service_outbox_save(
+        &self,
+        row: &mttx_depot::services::ServiceOutboxRow,
+    ) -> Result<bool, Error> {
+        const OP: &str = "save service outbox row";
+        let result = sqlx::query(
+            "UPDATE service_outbox SET
+                kind = ?, payload = ?, state = ?, attempts = ?, next_attempt_at = ?,
+                locked_until = ?, expires_at = ?, last_error = ?, result = ?, completed_at = ?
+             WHERE id = ?",
+        )
+        .bind(row.kind.as_str())
+        .bind(row.payload.as_str())
+        .bind(row.state.as_str())
+        .bind(i64::from(row.attempts))
+        .bind(encode_ts(row.next_attempt_at))
+        .bind(row.locked_until.map(encode_ts))
+        .bind(encode_ts(row.expires_at))
+        .bind(row.last_error.as_deref())
+        .bind(row.result.as_deref())
+        .bind(row.completed_at.map(encode_ts))
+        .bind(row.id.as_str())
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn service_outbox_fail_pending(
+        &self,
+        tenant: &TenantId,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        const OP: &str = "fail pending service outbox rows";
+        let result = sqlx::query(
+            "UPDATE service_outbox SET state = 'failed', last_error = ?, locked_until = NULL, completed_at = ?
+             WHERE tenant_id = ? AND state = 'pending'",
+        )
+        .bind(error)
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
+    }
+
+        async fn service_outbox_make_due(
+        &self,
+        tenant: &TenantId,
+        now: Timestamp,
+    ) -> Result<u32, Error> {
+        const OP: &str = "make service outbox rows due";
+        let result = sqlx::query(
+            "UPDATE service_outbox SET next_attempt_at = ?, locked_until = NULL
+             WHERE tenant_id = ? AND state = 'pending' AND expires_at > ?",
+        )
+        .bind(encode_ts(now))
+        .bind(tenant.as_str())
+        .bind(encode_ts(now))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
+    }
+
+        async fn service_outbox_expire(
+        &self,
+        now: Timestamp,
+    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
+        const OP: &str = "expire service outbox rows";
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let lock = row_lock_clause();
+        let sql = format!(
+            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox
+             WHERE state = 'pending' AND expires_at <= ? ORDER BY expires_at, id{lock}"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&now_text)
+            .fetch_all(&mut *tx)
+            .await
+            .db(OP)?;
+        let mut expired = Vec::new();
+        for row in &rows {
+            let mut row = service_outbox_from_row(row, OP)?;
+            let result = sqlx::query(
+                "UPDATE service_outbox SET state = 'failed', last_error = 'expired',
+                    locked_until = NULL, completed_at = ?
+                 WHERE id = ? AND state = 'pending' AND expires_at <= ?",
+            )
+            .bind(&now_text)
+            .bind(row.id.as_str())
+            .bind(&now_text)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if result.rows_affected() > 0 {
+                row.state = mttx_depot::services::ServiceOutboxState::Failed;
+                row.last_error = Some("expired".to_owned());
+                row.locked_until = None;
+                row.completed_at = Some(now);
+                expired.push(row);
+            }
+        }
+        tx.commit().await.db(OP)?;
+        Ok(expired)
+    }
+
+        async fn service_outbox_prune(&self, now: Timestamp) -> Result<u32, Error> {
+        const OP: &str = "prune service outbox rows";
+        let cutoffs = now.add_days(-30);
+        let done_cutoff = now.add_days(-7);
+        let result = sqlx::query(
+            "DELETE FROM service_outbox
+             WHERE (state = 'done' AND COALESCE(completed_at, created_at) <= ?)
+                OR (state = 'failed' AND COALESCE(completed_at, created_at) <= ?)",
+        )
+        .bind(encode_ts(done_cutoff))
+        .bind(encode_ts(cutoffs))
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
     }
 }
 

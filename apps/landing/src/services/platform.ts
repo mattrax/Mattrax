@@ -9,6 +9,10 @@ export interface ServicesConfigShape {
   readonly appleTeamId: string;
   /** Who gets vendor certificate renewal reminders and email quota alerts. */
   readonly operatorEmail: string;
+  /** The Stripe price for a self-hosted tenant's monthly subscription. */
+  readonly stripePriceSelfHosted: string;
+  /** Verifies `Stripe-Signature` on webhooks. */
+  readonly stripeWebhookSecret: string;
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(

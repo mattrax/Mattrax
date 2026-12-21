@@ -29,7 +29,7 @@ interface Row {
 export class Database extends Context.Service<Database, D1Database>()("mattrax/services/Database") {}
 
 /** D1 returns BLOBs as ArrayBuffer or number[] depending on the path; node:sqlite as Uint8Array. */
-function blob(value: unknown): Uint8Array<ArrayBuffer> {
+export function blob(value: unknown): Uint8Array<ArrayBuffer> {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)) as Uint8Array<ArrayBuffer>;
   if (Array.isArray(value)) return Uint8Array.from(value as number[]);
@@ -335,6 +335,46 @@ export interface EmailAuditEvent {
   readonly metadata: Record<string, string | number | boolean | null>;
 }
 
+export interface AuditEvent {
+  readonly id: string;
+  readonly actor: string;
+  readonly event: string;
+  readonly accountId?: string | null;
+  readonly linkId?: string | null;
+  readonly recipient?: string | null;
+  readonly outcome?: string | null;
+  readonly metadata?: Record<string, string | number | boolean | null>;
+}
+
+/** A tenant write's audit event, reserved before the work so caps and retries are exact. */
+export interface Reservation {
+  readonly id: string;
+  readonly linkId: string;
+  readonly requestId: string;
+  readonly bodySha256: string;
+  readonly actor: string;
+  readonly event: string;
+  readonly recipient: string | null;
+  readonly metadata: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * One cap over the last day of audit events. `where` may use ?3 (the link
+ * ID), ?5 (the event) and ?8 (the recipient).
+ */
+export interface CapFilter {
+  readonly where: string;
+  readonly limit: number;
+}
+
+export interface RequestEvent {
+  readonly id: string;
+  readonly state: "pending" | "done";
+  readonly reserved_at: number | null;
+  readonly body_sha256: string | null;
+  readonly outcome: string | null;
+}
+
 /** Email audit events are kept for 90 days, other events for 2 years. */
 export const EMAIL_AUDIT_RETENTION_SECONDS = 90 * DAY;
 export const AUDIT_RETENTION_SECONDS = 730 * DAY;
@@ -354,6 +394,110 @@ const makeAudit = Effect.gen(function* () {
         .run(),
     ).pipe(Effect.asVoid);
 
+  /** Record a finished event, such as `link_activated`. */
+  const record = (event: AuditEvent, now: number) =>
+    run(() =>
+      db
+        .prepare(
+          `INSERT INTO audit_events (id, occurred_at, account_id, tenant_link_id, actor, event, outcome, recipient, metadata)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+        )
+        .bind(
+          event.id,
+          now,
+          event.accountId ?? null,
+          event.linkId ?? null,
+          event.actor,
+          event.event,
+          event.outcome ?? null,
+          event.recipient ?? null,
+          JSON.stringify(event.metadata ?? {}),
+        )
+        .run(),
+    ).pipe(Effect.asVoid);
+
+  /** The event a tenant's earlier request with this ID reserved or finished. */
+  const findRequest = (linkId: string, requestId: string) =>
+    run(() =>
+      db
+        .prepare(
+          `SELECT id, state, reserved_at, body_sha256, outcome FROM audit_events
+           WHERE tenant_link_id = ?1 AND request_id = ?2`,
+        )
+        .bind(linkId, requestId)
+        .first<RequestEvent>(),
+    );
+
+  const reservationArgs = (reservation: Reservation, now: number) => [
+    reservation.id,
+    now,
+    reservation.linkId,
+    reservation.actor,
+    reservation.event,
+    reservation.requestId,
+    reservation.bodySha256,
+    reservation.recipient,
+    JSON.stringify(reservation.metadata),
+    now - DAY,
+  ];
+
+  /**
+   * Reserve a pending event unless a cap is full or the request ID is taken,
+   * in one statement, so concurrent requests cannot overshoot a cap. The
+   * conflict target repeats the partial index's condition, and the SELECT
+   * keeps a WHERE clause so SQLite does not read ON CONFLICT as part of it.
+   */
+  const reserve = (reservation: Reservation, caps: readonly [CapFilter, ...CapFilter[]], now: number) => {
+    const where = caps
+      .map(({ where, limit }) => `(SELECT count(*) FROM audit_events WHERE ${where} AND occurred_at > ?10) < ${limit}`)
+      .join(" AND ");
+    return run(() =>
+      db
+        .prepare(
+          `INSERT INTO audit_events (id, occurred_at, tenant_link_id, actor, event, state, reserved_at, request_id,
+             body_sha256, recipient, metadata)
+           SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?2, ?6, ?7, ?8, ?9 WHERE ${where}
+           ON CONFLICT (tenant_link_id, request_id) WHERE request_id IS NOT NULL DO NOTHING`,
+        )
+        .bind(...reservationArgs(reservation, now))
+        .run(),
+    ).pipe(Effect.map((result) => result.meta.changes > 0));
+  };
+
+  /** Seconds until every full cap has room again. */
+  const capRetryAfter = (reservation: Reservation, caps: readonly CapFilter[], now: number) =>
+    Effect.forEach(caps, ({ where, limit }) =>
+      run(() =>
+        db
+          .prepare(
+            `SELECT occurred_at FROM audit_events WHERE ${where} AND occurred_at > ?10
+             ORDER BY occurred_at DESC LIMIT 1 OFFSET ${limit - 1}`,
+          )
+          .bind(...reservationArgs(reservation, now))
+          .first<{ occurred_at: number }>(),
+      ).pipe(Effect.map((row) => (row ? row.occurred_at + DAY - now : 0))),
+    ).pipe(Effect.map((waits) => Math.max(1, ...waits)));
+
+  /** Take over a stale reservation, only if nobody else has since. */
+  const takeOver = (id: string, reservedAt: number, now: number) =>
+    run(() =>
+      db
+        .prepare("UPDATE audit_events SET reserved_at = ?3 WHERE id = ?1 AND state = 'pending' AND reserved_at = ?2")
+        .bind(id, reservedAt, now)
+        .run(),
+    ).pipe(Effect.map((result) => result.meta.changes > 0));
+
+  const complete = (id: string, outcome: string) =>
+    run(() =>
+      db
+        .prepare("UPDATE audit_events SET state = 'done', reserved_at = NULL, outcome = ?2 WHERE id = ?1")
+        .bind(id, outcome)
+        .run(),
+    ).pipe(Effect.asVoid);
+
+  /** Failed work leaves nothing behind, so the retry can reserve again. */
+  const release = (id: string) =>
+    run(() => db.prepare("DELETE FROM audit_events WHERE id = ?1 AND state = 'pending'").bind(id).run()).pipe(Effect.asVoid);
   /**
    * Every email sent since `since`: email audit events (including reserved
    * ones, which are being sent) and Services login codes.
@@ -381,7 +525,7 @@ const makeAudit = Effect.gen(function* () {
         .run(),
     ).pipe(Effect.asVoid);
 
-  return { recordEmail, emailsSentSince, deleteOld } as const;
+  return { recordEmail, record, findRequest, reserve, capRetryAfter, takeOver, complete, release, emailsSentSince, deleteOld } as const;
 });
 
 export class AuditStore extends Context.Service<AuditStore, Effect.Success<typeof makeAudit>>()(

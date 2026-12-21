@@ -476,9 +476,6 @@ CREATE TABLE apple_apns_requests (
   apple_id                VARCHAR(255) NOT NULL,
   encrypted_key           LONGTEXT NOT NULL,
   csr_der                 LONGBLOB NULL,
-  link_id                 VARCHAR(255) NULL,
-  poll_token              VARCHAR(512) NULL,
-  verification_url        VARCHAR(1024) NULL,
   state                   VARCHAR(32) NOT NULL,
   plist                   LONGBLOB NULL,
   certificate_pem         LONGTEXT NULL,
@@ -516,4 +513,42 @@ CREATE TABLE device_actions (
   CONSTRAINT fk_device_actions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   INDEX idx_device_actions_device (tenant_id, device_id, requested_at),
   INDEX idx_device_actions_type (tenant_id, device_id, action_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE tenant_service_links (
+  tenant_id               VARCHAR(64) NOT NULL,
+  link_id                 VARCHAR(128) NOT NULL,
+  status                  VARCHAR(32) NOT NULL,
+  encrypted_private_key   LONGBLOB NULL,
+  next_private_key        LONGBLOB NULL,
+  billing_status          VARCHAR(64) NULL,
+  last_success_at         VARCHAR(40) NULL,
+  last_error_code         VARCHAR(128) NULL,
+  last_error_message      TEXT NULL,
+  last_error_at           VARCHAR(40) NULL,
+  apns_expiry_notice      VARCHAR(128) NULL,
+  created_at              VARCHAR(40) NOT NULL,
+  PRIMARY KEY (tenant_id),
+  CONSTRAINT uq_tenant_service_links_link_id UNIQUE (link_id),
+  CONSTRAINT fk_tenant_service_links_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE service_outbox (
+  id              VARCHAR(128) NOT NULL,
+  tenant_id       VARCHAR(64) NOT NULL,
+  kind            VARCHAR(32) NOT NULL,
+  payload         LONGTEXT NOT NULL,
+  state           VARCHAR(32) NOT NULL,
+  attempts        BIGINT NOT NULL DEFAULT 0,
+  next_attempt_at VARCHAR(40) NOT NULL,
+  locked_until    VARCHAR(40) NULL,
+  expires_at      VARCHAR(40) NOT NULL,
+  last_error      TEXT NULL,
+  result          LONGTEXT NULL,
+  completed_at    VARCHAR(40) NULL,
+  created_at      VARCHAR(40) NOT NULL,
+  PRIMARY KEY (id),
+  CONSTRAINT fk_service_outbox_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
+  INDEX service_outbox_due (state, next_attempt_at),
+  INDEX service_outbox_tenant (tenant_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

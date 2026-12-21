@@ -11,6 +11,14 @@ export const VENDOR_CERTIFICATE_PATH = "/services/vendor/certificate";
 /** Services account pages. */
 export const LOGIN_PAGE_PATH = "/services/login";
 export const ACCOUNT_PAGE_PATH = "/services/account";
+/** Where an admin approves a pending tenant link: `/services/authorize/<link id>`. */
+export const AUTHORIZE_PAGE_PATH = "/services/authorize";
+/** Stripe Checkout's success URL; activates the link and redirects to its page. */
+export const CHECKOUT_RETURN_PATH = "/services/checkout/return";
+/** Stripe sends billing events here. */
+export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/v1/stripe/webhook`;
+/** A tenant's page on mattrax.app. Servers link here, so it is not stored or returned. */
+export const tenantPagePath = (linkId: string) => `${ACCOUNT_PAGE_PATH}/tenants/${linkId}`;
 
 /** Browser endpoints for Services accounts. */
 export const AUTH_START_PATH = `${API_PREFIX}/v1/auth/email/start`;
@@ -18,6 +26,9 @@ export const AUTH_VERIFY_PATH = `${API_PREFIX}/v1/auth/email/verify`;
 export const AUTH_SESSION_PATH = `${API_PREFIX}/v1/auth/session`;
 export const AUTH_LOGOUT_PATH = `${API_PREFIX}/v1/auth/logout`;
 export const ACCOUNT_PATH = `${API_PREFIX}/v1/account`;
+export const ACCOUNT_TENANTS_PATH = `${API_PREFIX}/v1/account/tenants`;
+export const ACCOUNT_PORTAL_PATH = `${API_PREFIX}/v1/account/portal`;
+export const TENANT_LINKS_PATH = `${API_PREFIX}/v1/tenant-links`;
 
 /**
  * Where to go after signing in: a `/services/` page on this origin, so the

@@ -108,6 +108,10 @@ impl Mailer for CaptureMailer {
             .push((to.as_str().to_owned(), code.to_owned()));
         Ok(())
     }
+
+    async fn send_raw(&self, _to: &Email, _subject: &str, _body: &str) -> Result<(), MailError> {
+        Ok(())
+    }
 }
 
 pub struct TempDir {

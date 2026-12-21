@@ -27,7 +27,7 @@ use url::Url;
 
 use crate::auth::{
     append_query, bad_request, client_ip, conflict, forbidden, gone, internal, internal_code,
-    not_found, problem_with, rate_limited, rate_limited_exhausted, unauthorized_code,
+    not_found, problem, problem_with, rate_limited, rate_limited_exhausted, unauthorized_code,
 };
 use crate::crypto;
 use crate::oauth::{ClientSnapshot, PasskeyChallenge, display_user_code};
@@ -294,13 +294,21 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
         async move {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
-            let Some(mailer) = state.mailer.clone() else {
+            let email = req.payload.email.clone();
+            let mailer = state.mailer.clone();
+            let service_link = if mailer.is_none() {
+                crate::services::active_link_for_account(&state, &email)
+                    .await
+                    .map_err(internal)?
+            } else {
+                None
+            };
+            if mailer.is_none() && service_link.is_none() {
                 return Err(forbidden(
                     "email-login-disabled",
                     "email sign-in is disabled on this server",
                 ));
-            };
-            let email = req.payload.email.clone();
+            }
             if let Err(retry) =
                 state
                     .limits
@@ -336,12 +344,24 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
                 })
                 .await
                 .map_err(internal)?;
+            if let Some(mailer) = mailer {
+                mailer.send_code(&email, &code).await.map_err(|error| {
+                    problem(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "email-send-failed",
+                        error.to_string(),
+                    )
+                })?;
+            } else if let Some((tenant, link)) = service_link {
+                crate::services::send_login_code_via_services(
+                    &state, &tenant, &link, &email, &code,
+                )
+                .await
+                .map_err(|error| {
+                    problem(StatusCode::SERVICE_UNAVAILABLE, "email-send-failed", error)
+                })?;
+            }
             let login_id_response = login_id.clone();
-            tokio::spawn(async move {
-                if let Err(error) = mailer.send_code(&email, &code).await {
-                    eprintln!("could not send sign-in code: {error}");
-                }
-            });
             Ok::<_, Errors<()>>(Responses::new(StartLoginResponse {
                 login_id: login_id_response,
                 expires_at,

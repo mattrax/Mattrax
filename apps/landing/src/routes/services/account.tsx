@@ -1,30 +1,40 @@
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, LoadingState } from "@mattrax/ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, LoadingState } from "@mattrax/ui";
 import { Meta, Title } from "@solidjs/meta";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import SurfaceEdges from "~/components/surface-edges";
-import { ACCOUNT_PAGE_PATH, ACCOUNT_PATH, AUTH_LOGOUT_PATH, LOGIN_PAGE_PATH } from "~/services/paths";
+import { redirectToLogin, ServicesError, servicesFetch } from "~/services/client";
+import { ACCOUNT_PATH, ACCOUNT_TENANTS_PATH, AUTH_LOGOUT_PATH, LOGIN_PAGE_PATH, tenantPagePath } from "~/services/paths";
 
 interface Account {
   readonly id: string;
   readonly email: string;
 }
 
-const loginUrl = () => `${LOGIN_PAGE_PATH}?next=${encodeURIComponent(ACCOUNT_PAGE_PATH)}`;
+interface TenantSummary {
+  readonly link_id: string;
+  readonly tenant_name: string;
+  readonly server_origin: string;
+  readonly status: "pending" | "active" | "revoked";
+  readonly billing_status: string;
+}
 
-/** The signed-in Services account. Rendered on demand, never prerendered. */
+/** The signed-in Services account and its tenants. Rendered on demand, never prerendered. */
 export default function ServicesAccountPage() {
   const [account, setAccount] = createSignal<Account | null>(null);
+  const [tenants, setTenants] = createSignal<readonly TenantSummary[]>([]);
   const [failed, setFailed] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
 
   onSettled(() => {
-    void fetch(ACCOUNT_PATH)
-      .then(async (response) => {
-        if (response.status === 401) return window.location.replace(loginUrl());
-        if (!response.ok) throw new Error(String(response.status));
-        setAccount((await response.json()) as Account);
+    void Promise.all([servicesFetch<Account>(ACCOUNT_PATH), servicesFetch<{ tenants: TenantSummary[] }>(ACCOUNT_TENANTS_PATH)])
+      .then(([current, list]) => {
+        setTenants(list.tenants);
+        setAccount(current);
       })
-      .catch(() => setFailed(true));
+      .catch((cause) => {
+        if (cause instanceof ServicesError && cause.status === 401) return redirectToLogin();
+        setFailed(true);
+      });
   });
 
   const logout = async () => {
@@ -60,17 +70,50 @@ export default function ServicesAccountPage() {
             }
           >
             {(current) => (
-              <Card>
-                <CardHeader>
-                  <CardTitle>Account</CardTitle>
-                  <CardDescription>Signed in as {current().email}</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <Button type="button" variant="outline" class="w-full" pending={busy()} disabled={busy()} onClick={logout}>
-                    Sign out
-                  </Button>
-                </CardContent>
-              </Card>
+              <>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Tenants</CardTitle>
+                    <CardDescription>
+                      <Show when={tenants().length > 0} fallback={<>Link a tenant with <code>mttx services link</code> on its server.</>}>
+                        Self-hosted tenants linked to this account.
+                      </Show>
+                    </CardDescription>
+                  </CardHeader>
+                  <Show when={tenants().length > 0}>
+                    <CardContent>
+                      <ul class="divide-y divide-border">
+                        <For each={tenants()}>
+                          {(tenant) => (
+                            <li>
+                              <a class="flex items-center justify-between gap-3 py-2 hover:text-brand" href={tenantPagePath(tenant.link_id)}>
+                                <span class="min-w-0">
+                                  <span class="block truncate text-sm font-medium">{tenant.tenant_name}</span>
+                                  <span class="block truncate text-xs text-muted-foreground">{tenant.server_origin}</span>
+                                </span>
+                                <Badge variant={tenant.status === "active" ? "success" : tenant.status === "revoked" ? "destructive" : "outline"}>
+                                  {tenant.status}
+                                </Badge>
+                              </a>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </CardContent>
+                  </Show>
+                </Card>
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Account</CardTitle>
+                    <CardDescription>Signed in as {current().email}</CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <Button type="button" variant="outline" class="w-full" pending={busy()} disabled={busy()} onClick={logout}>
+                      Sign out
+                    </Button>
+                  </CardContent>
+                </Card>
+              </>
             )}
           </Show>
         </div>

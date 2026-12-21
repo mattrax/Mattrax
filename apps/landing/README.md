@@ -94,9 +94,28 @@ the Solid Start handler to add the daily cron.
   (`src/services/accounts.ts`): sign-in by an 8-digit emailed code, then a
   30-day session cookie. Login code caps and wrong-attempt limits are counted
   in D1. Every browser POST must carry an `Origin` equal to `PUBLIC_URL`.
-- The daily cron (`src/services/cron.ts`) also deletes expired sessions and
-  old login codes and audit events, and emails `OPERATOR_EMAIL` when the last
-  24 hours' email passes 70% of `EMAIL_DAILY_QUOTA` in `src/services/email.ts`.
+- Tenant links (`src/services/links.ts`, `link-store.ts`) connect a
+  self-hosted tenant to Services. A server creates a pending link with
+  `POST /services/api/v1/tenant-links`, signed by the link's new ML-DSA-65
+  key; an admin approves it with its user code on `/services/authorize/<id>`
+  and goes through Stripe Checkout, which activates it. Owners manage tenants
+  on `/services/account/tenants/<id>`: billing portal, resubscribing,
+  re-key codes and revocation.
+- Server requests are signed (`src/services/signing.ts` builds the canonical
+  string, `signed.ts` verifies it). `crates/services-sdk/tests/fixtures/request_signature.json`
+  holds test vectors that the Rust signer must match.
+- The signed tenant API (`src/services/tenant.ts`) signs APNs CSRs and sends
+  templated email (`templates.ts`). Both are idempotent by request ID and
+  capped per tenant through audit event reservations.
+- Billing (`src/services/billing.ts`, `stripe.ts`) mirrors Stripe. Every
+  stored status is fetched from Stripe; the webhook at
+  `/services/api/v1/stripe/webhook` only says what to fetch, and
+  `/services/checkout/return` is Checkout's success URL.
+- The daily cron (`src/services/cron.ts`) also re-syncs every subscription,
+  deletes expired sessions, old login codes and audit events, pending links a
+  day after they expire and expired re-key codes, and emails `OPERATOR_EMAIL`
+  when the last 24 hours' email passes 70% of `EMAIL_DAILY_QUOTA` in
+  `src/services/email.ts`.
 - `/services/api/openapi.json` is the OpenAPI document and
   `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
   pinned version and SRI hash.
@@ -108,8 +127,10 @@ Bindings are declared in `cloudflare.config.ts`: the `DB` D1 database (schema
 in `migrations/`), the `EMAIL` Email Service binding sending as
 `hello@mattrax.app`, the `AWS` federated credential and `VENDOR_KEY_ARN` for
 the KMS vendor key (set up in `infra/`, see `infra/README.md`),
-`APPLE_TEAM_ID`, `OPERATOR_EMAIL` and the `BURST_LIMIT` rate limiter. There are
-no secrets. Federated credentials only work in the deployed Worker, so
+`APPLE_TEAM_ID`, `OPERATOR_EMAIL`, `STRIPE_PRICE_SELF_HOSTED` and the
+`BURST_LIMIT` rate limiter. The only secrets are `STRIPE_API_KEY` (a
+restricted key) and `STRIPE_WEBHOOK_SECRET`; set them with
+`cf secret put`, or in `.dev.vars` for development. Federated credentials only work in the deployed Worker, so
 development signs with a throwaway in-memory key. Apply the migrations locally
 and run the tests:
 

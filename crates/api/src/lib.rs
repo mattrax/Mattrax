@@ -1848,6 +1848,28 @@ pub struct TenantLinkInfo {
     pub id: String,
     /// Where the link is in its lifecycle.
     pub status: TenantLinkStatus,
+    /// The last `Mattrax-Billing-Status` reported by Services, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_status: Option<String>,
+    /// When the last signed Services call succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<Timestamp>,
+    /// The last error from Services, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<TenantLinkError>,
+    /// Services writes waiting to be sent.
+    pub outbox_pending: u32,
+}
+
+/// The last error recorded on a tenant's link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TenantLinkError {
+    /// Stable error code from Services, or a local transport error code.
+    pub code: String,
+    /// Human-readable description.
+    pub message: String,
+    /// When the error was recorded.
+    pub at: Timestamp,
 }
 
 /// A problem with a tenant that an administrator should fix.
@@ -1874,6 +1896,20 @@ impl TenantWarning {
     pub const APNS_CERTIFICATE_EXPIRING: &'static str = "apns_certificate_expiring";
     /// The tenant's APNs push certificate has expired.
     pub const APNS_CERTIFICATE_EXPIRED: &'static str = "apns_certificate_expired";
+    /// Mattrax Services refused a call because the subscription needs attention.
+    pub const SERVICES_BILLING_REQUIRED: &'static str = "services_billing_required";
+    /// Queued Services requests are failing or have failed.
+    pub const SERVICES_OUTBOX_STUCK: &'static str = "services_outbox_stuck";
+    /// Mattrax Services revoked the tenant link.
+    pub const SERVICES_LINK_REVOKED: &'static str = "services_link_revoked";
+    /// Another server re-keyed the tenant link and now holds it.
+    pub const SERVICES_LINK_REPLACED: &'static str = "services_link_replaced";
+    /// Services rejected this server's request signature.
+    pub const SERVICES_SIGNATURE_INVALID: &'static str = "services_signature_invalid";
+    /// Mattrax Services could not be reached when unlinking.
+    pub const SERVICES_UNLINK_FAILED: &'static str = "services_unlink_failed";
+    /// Another Mattrax Services call failed and needs attention.
+    pub const SERVICES_LINK_ERROR: &'static str = "services_link_error";
 }
 
 /// A tenant's Mattrax Services status and warnings.
@@ -1897,6 +1933,131 @@ pub const GET_TENANT_SERVICES: Endpoint<
         "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The tenant's Services status.")));
+
+/// Request to start linking a tenant or re-key an existing link.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct StartTenantLinkRequest {
+    /// The link to re-key instead of creating a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekey_of: Option<String>,
+    /// The one-time re-key code from mattrax.app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The result of starting a link or re-keying it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct StartTenantLinkResponse {
+    /// The link's identifier, starting with `tl_`.
+    pub link_id: String,
+    /// Where the link is in its lifecycle.
+    pub status: TenantLinkStatus,
+    /// The fingerprint of the key this server holds (`sha256:...`).
+    pub fingerprint: String,
+    /// Where the person approves the link in a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorize_url: Option<String>,
+    /// The code the person types into the authorize page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    /// When the pending link expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
+}
+
+/// `POST /tenants/{tenant}/services/link`.
+pub const START_TENANT_SERVICES_LINK: Endpoint<
+    Input<TenantPath, (), (), Json<StartTenantLinkRequest>>,
+    response::Ok<StartTenantLinkResponse>,
+    (),
+    With<Services, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link")
+    .annotate(OpenAPI::Summary("Link or re-key a tenant's Mattrax Services connection"))
+    .annotate(OpenAPI::Description(
+        "Starts linking the tenant to Mattrax Services and returns the authorize link, user code and key fingerprint. With `rekey_of` and `code` it re-keys an existing link instead and returns once the link is active.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The link or re-key result.")));
+
+/// Path addressing one service outbox row.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ServiceOutboxPath {
+    /// The tenant's identifier.
+    pub tenant: TenantId,
+    /// The outbox row identifier.
+    pub id: String,
+}
+
+/// Where a service outbox row is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceOutboxState {
+    Pending,
+    Done,
+    Failed,
+}
+
+/// One queued Services request.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ServiceOutboxItem {
+    /// The row identifier, also sent as `X-Mattrax-Request-Id`.
+    pub id: String,
+    /// Where the row is in its lifecycle.
+    pub state: ServiceOutboxState,
+    /// How many attempts have been made.
+    pub attempts: u32,
+    /// When the row was queued.
+    pub created_at: Timestamp,
+    /// When the row stops being retried.
+    pub expires_at: Timestamp,
+    /// The worker's outcome, such as a message ID or signed plist (base64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// The last error, if the row is failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// `GET /tenants/{tenant}/services/outbox/{id}`.
+pub const GET_TENANT_SERVICES_OUTBOX: Endpoint<
+    Input<ServiceOutboxPath>,
+    response::Ok<ServiceOutboxItem>,
+    (),
+    With<Services, (TenantScope<TenantsRead>,)>,
+> = Endpoint::get(
+    "getTenantServicesOutbox",
+    "/tenants/:tenant/services/outbox/:id",
+)
+.annotate(OpenAPI::Summary("Get a queued Services request"))
+.annotate(OpenAPI::Description(
+    "Returns one service outbox row's state and result.",
+))
+.responses(Response::new().annotate(OpenAPI::Description("The outbox row.")));
+
+/// `POST /tenants/{tenant}/services/retry`.
+pub const RETRY_TENANT_SERVICES: Endpoint<
+    Input<TenantPath>,
+    response::Ok<TenantServices>,
+    (),
+    With<Services, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::post("retryTenantServices", "/tenants/:tenant/services/retry")
+    .annotate(OpenAPI::Summary("Retry Services requests now"))
+    .annotate(OpenAPI::Description(
+        "Drains due service outbox rows now and makes a signed Services request to refresh the link's billing status and clear stale errors.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The refreshed Services status.")));
+
+/// `DELETE /tenants/{tenant}/services`.
+pub const UNLINK_TENANT_SERVICES: Endpoint<
+    Input<TenantPath>,
+    response::Ok<TenantServices>,
+    (),
+    With<Services, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services")
+    .annotate(OpenAPI::Summary("Unlink a tenant from Mattrax Services"))
+    .annotate(OpenAPI::Description(
+        "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The Services status after unlinking.")));
 // ---------------------------------------------------------------------------
 // Apple device management admin DTOs and endpoints
 // ---------------------------------------------------------------------------
@@ -1915,10 +2076,13 @@ pub struct StartAppleApnsRequest {
 pub struct StartAppleApnsResponse {
     /// Identifier of the signing request, shown with the pending request in the APNs status.
     pub id: String,
-    /// Verification URL to open in a browser to approve the request.
+    /// Verification URL to open in a browser to approve the request. Empty when signed through Mattrax Services.
     pub verification_url: String,
     /// SHA-256 fingerprint of the certificate signing request, shown on the verification page.
     pub csr_fingerprint: String,
+    /// The service outbox row carrying the signing request when signed through Mattrax Services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox_id: Option<String>,
 }
 
 /// Where an Apple APNs signing request is in its lifecycle.

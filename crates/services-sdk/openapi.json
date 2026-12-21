@@ -244,11 +244,11 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "AccountResponse",
+            "description": "AccountDetails",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountResponse"
+                  "$ref": "#/components/schemas/AccountDetails"
                 }
               }
             }
@@ -266,10 +266,1113 @@
         },
         "description": "The signed-in Services account."
       }
+    },
+    "/services/api/v1/account/tenants": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "listTenants",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "TenantList",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "The account's self-hosted tenants, newest first."
+      }
+    },
+    "/services/api/v1/account/tenants/{id}": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "getAccountTenant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "TenantDetails",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "One of the account's tenants, with its subscription read from Stripe."
+      }
+    },
+    "/services/api/v1/account/portal": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "createPortalSession",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "PortalResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "A Stripe Customer Portal URL for the account's subscriptions and invoices. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+      }
+    },
+    "/services/api/v1/account/tenants/{id}/checkout": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "createTenantCheckout",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "CheckoutResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "A Stripe Checkout URL that starts a new subscription, with no free period, for an active tenant that has no live subscription. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+      }
+    },
+    "/services/api/v1/account/tenants/{id}/rekey-code": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "createRekeyCode",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "RekeyCodeResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RekeyCodeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "A one-time code, valid for an hour, that lets a server take over an active tenant's link. A new code replaces the old one. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+      }
+    },
+    "/services/api/v1/account/tenants/{id}/revoke": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "operationId": "revokeTenant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Revokes the tenant's link. Its subscription cancels at the end of the period. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+      }
+    },
+    "/services/api/v1/tenant-links": {
+      "post": {
+        "tags": [
+          "links"
+        ],
+        "operationId": "createLink",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "CreateLinkResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Creates a pending self-hosted link that expires in an hour. A repeated call with the same public key returns the same link with a new user code, or only `link_id` once it is approved or active. A key used by another link fails with 409 `public_key_in_use`. Limited per network and in total, with `retry-after` on 429. Signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body, and the other signing headers.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/tenant-links/{id}/summary": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "operationId": "getLinkSummary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "LinkSummary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkSummary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "For the authorize page. Answers only for pending links; others are 404 `link_not_found`."
+      }
+    },
+    "/services/api/v1/tenant-links/{id}/approve": {
+      "post": {
+        "tags": [
+          "links"
+        ],
+        "operationId": "approveLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "CheckoutResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Approves a pending link for the signed-in account and returns the Stripe Checkout URL that activates it. The approving account gets the same Checkout URL back without the code; other accounts get 403 `forbidden`. A wrong code is 403 `code_invalid`, and the fifth expires the link. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/tenant-links/{id}/deny": {
+      "post": {
+        "tags": [
+          "links"
+        ],
+        "operationId": "denyLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Expires a pending link at once. Needs the user code, unless the signed-in account approved the link. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DenyLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/tenant-links/{id}/rekey": {
+      "post": {
+        "tags": [
+          "links"
+        ],
+        "operationId": "rekeyLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "RekeyLinkResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RekeyLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Swaps an active self-hosted link's key for the one in the body. The code works once; a retry after a successful swap succeeds again. A wrong, expired or used code is 403 `code_invalid`. The previous key then gets 403 `link_key_replaced`. Signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body, and the other signing headers.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RekeyLinkRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/tenants/me": {
+      "get": {
+        "tags": [
+          "tenant"
+        ],
+        "operationId": "getTenant",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "TenantResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "The link's state. Never refused for billing, so a server can always learn its billing status from the header. While the link is pending this is the only call it may make, and it answers 403 `link_not_active`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`."
+      },
+      "delete": {
+        "tags": [
+          "tenant"
+        ],
+        "operationId": "unlinkTenant",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Revokes the link. Its subscription cancels at the end of the period. A revoked link answers `link_revoked` and cannot be re-keyed; link again to get a new one. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`."
+      }
+    },
+    "/services/api/v1/tenants/me/apns/sign": {
+      "post": {
+        "tags": [
+          "tenant"
+        ],
+        "operationId": "signApnsCsr",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SignApnsCsrResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignApnsCsrResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "PaymentRequired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Vendor-signs an APNs certificate request. Limited to 10 a day per tenant. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body returns the first result without counting against caps; a different body fails with 409 `request_id_reused`, and a retry while the first is still running with 409 `request_in_progress` and `retry-after`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignApnsCsrRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/services/api/v1/tenants/me/email": {
+      "post": {
+        "tags": [
+          "tenant"
+        ],
+        "operationId": "sendEmail",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SendEmailResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendEmailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "PaymentRequired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "TooManyRequests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Sends one templated email from Mattrax. Templates: `login_code` with `{ code }`, never refused for billing; `apns_certificate_expiring` with `{ expires_at }` (Unix seconds). Unknown templates or params that do not match are 400 `invalid_template_params`. Caps per tenant, recipient and template return 429 with `retry-after`; when the shared daily email quota runs out the answer is 503 with `retry-after` at the next UTC midnight. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body returns the first result without counting against caps; a different body fails with 409 `request_id_reused`, and a retry while the first is still running with 409 `request_in_progress` and `retry-after`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendEmailRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AccountDetails": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "has_billing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "has_billing"
+        ]
+      },
       "AccountResponse": {
         "type": "object",
         "properties": {
@@ -304,6 +1407,88 @@
           "message"
         ]
       },
+      "ApproveLinkRequest": {
+        "type": "object",
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "CheckoutResponse": {
+        "type": "object",
+        "properties": {
+          "checkout_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkout_url"
+        ]
+      },
+      "CreateLinkRequest": {
+        "type": "object",
+        "properties": {
+          "public_key": {
+            "type": "string"
+          },
+          "local_tenant_id": {
+            "type": "string"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "local_tenant_id",
+          "tenant_name",
+          "server_origin",
+          "server_version"
+        ]
+      },
+      "CreateLinkResponse": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "authorize_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "user_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "expires_at": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "link_id",
+          "authorize_url",
+          "user_code",
+          "expires_at"
+        ]
+      },
+      "DenyLinkRequest": {
+        "type": "object",
+        "properties": {
+          "user_code": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "properties": {
@@ -313,6 +1498,149 @@
         },
         "required": [
           "ok"
+        ]
+      },
+      "LinkSummary": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer"
+          },
+          "approved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "link_id",
+          "tenant_name",
+          "server_origin",
+          "fingerprint",
+          "expires_at",
+          "approved"
+        ]
+      },
+      "PortalResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "RekeyCodeResponse": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "expires_at"
+        ]
+      },
+      "RekeyLinkRequest": {
+        "type": "object",
+        "properties": {
+          "public_key": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "local_tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "code",
+          "server_origin",
+          "local_tenant_id"
+        ]
+      },
+      "RekeyLinkResponse": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_id"
+        ]
+      },
+      "SendEmailRequest": {
+        "type": "object",
+        "properties": {
+          "template_id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "template_id",
+          "to",
+          "params"
+        ]
+      },
+      "SendEmailResponse": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ]
+      },
+      "SignApnsCsrRequest": {
+        "type": "object",
+        "properties": {
+          "csr_der": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "csr_der"
+        ]
+      },
+      "SignApnsCsrResponse": {
+        "type": "object",
+        "properties": {
+          "plist": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plist"
         ]
       },
       "StartEmailLoginRequest": {
@@ -339,6 +1667,188 @@
         "required": [
           "login_id",
           "expires_at"
+        ]
+      },
+      "TenantDetails": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "revoked"
+            ]
+          },
+          "billing_status": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "local_tenant_id": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string",
+            "nullable": true
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "subscription": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TenantSubscription"
+              }
+            ],
+            "nullable": true
+          },
+          "can_resubscribe": {
+            "type": "boolean"
+          },
+          "rekey_code_expires_at": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "link_id",
+          "tenant_name",
+          "server_origin",
+          "status",
+          "billing_status",
+          "created_at",
+          "local_tenant_id",
+          "server_version",
+          "fingerprint",
+          "subscription",
+          "can_resubscribe",
+          "rekey_code_expires_at"
+        ]
+      },
+      "TenantList": {
+        "type": "object",
+        "properties": {
+          "tenants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TenantSummary"
+            }
+          }
+        },
+        "required": [
+          "tenants"
+        ]
+      },
+      "TenantResponse": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "self_hosted",
+              "hosted"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "revoked"
+            ]
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "local_tenant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_id",
+          "kind",
+          "status",
+          "tenant_name",
+          "server_origin",
+          "local_tenant_id"
+        ]
+      },
+      "TenantSubscription": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "free_until": {
+            "type": "integer",
+            "nullable": true
+          },
+          "current_period_end": {
+            "type": "integer",
+            "nullable": true
+          },
+          "cancel_at_period_end": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "free_until",
+          "current_period_end",
+          "cancel_at_period_end"
+        ]
+      },
+      "TenantSummary": {
+        "type": "object",
+        "properties": {
+          "link_id": {
+            "type": "string"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "server_origin": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "revoked"
+            ]
+          },
+          "billing_status": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "link_id",
+          "tenant_name",
+          "server_origin",
+          "status",
+          "billing_status",
+          "created_at"
         ]
       },
       "VerifyEmailLoginRequest": {
@@ -369,6 +1879,12 @@
     },
     {
       "name": "account"
+    },
+    {
+      "name": "links"
+    },
+    {
+      "name": "tenant"
     }
   ]
 }

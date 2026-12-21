@@ -252,7 +252,11 @@ pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, i
 
 pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
 
-pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token, verification_url, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
+pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
+
+pub const TENANT_SERVICE_LINK_COLUMNS: &str = "tenant_id, link_id, status, encrypted_private_key, next_private_key, billing_status, last_success_at, last_error_code, last_error_message, last_error_at, apns_expiry_notice, created_at";
+
+pub const SERVICE_OUTBOX_COLUMNS: &str = "id, tenant_id, kind, payload, state, attempts, next_attempt_at, locked_until, expires_at, last_error, result, completed_at, created_at";
 
 pub fn decode_device_platform(
     value: &str,

@@ -62,6 +62,8 @@ the only publisher.
 | Public origin | `MATTRAX_PUBLIC_URL` | — |
 | Encryption key | `MATTRAX_SECRET_KEY` | Required in release builds |
 | Mattrax Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app` |
+| SMTP for email | `MATTRAX_SMTP_URL` | — (or `log:` to log codes) |
+| Email sender | `MATTRAX_EMAIL_FROM` | Required with `MATTRAX_SMTP_URL` |
 
 `MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
 `openssl rand -base64 32`. Keep it stable: it encrypts secrets and PKI keys at
@@ -76,3 +78,29 @@ Database URLs use `sqlite://<path>` or
 
 Back up the data directory, or the configured database and storage backend. The
 server creates missing database tables on startup.
+
+## Mattrax Services
+
+A tenant can link to Mattrax Services for APNs certificate signing and email.
+Link it from its configuration directory with `mttx services link` (or answer
+yes when `mttx init` offers it). Linking shows a user code and fingerprint and
+opens <https://mattrax.app> to sign in, enter the code and add billing. The
+server generates an ML-DSA-65 key for the link, keeps its private key encrypted
+at rest, and signs every request to Services. Linking is optional: the server
+works without Services, but you must supply your own Apple MDM vendor
+certificate and SMTP.
+
+`mttx services status` shows the link, billing status, outbox count and any
+warnings; `mttx services retry` retries queued Services requests and refreshes
+the link; `mttx services unlink` revokes and removes the link. Queued APNs
+signing requests and email are retried in the background and retained in the
+service outbox. Email uses SMTP when `MATTRAX_SMTP_URL` is configured, and
+otherwise Mattrax Services when the tenant is linked; sign-in codes are sent
+synchronously with one attempt. Linked tenants also receive
+`apns_certificate_expiring` emails 30 and 7 days before their APNs certificate
+expires. Tenant warnings never affect `GET /api/v1/health`: a failing Services
+link or certificate expiry never restarts the container.
+
+To re-key a link (for example after moving a tenant to a new server), open the
+tenant's page on mattrax.app, create a one-time re-key code, and run
+`mttx services link --rekey tl_... --code <code>` on the new server.

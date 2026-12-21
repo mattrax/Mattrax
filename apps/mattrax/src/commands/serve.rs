@@ -268,6 +268,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 });
             }
             tokio::spawn(purge::run(Arc::clone(&state)));
+            tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state), Some(management_tls)));
             serve(state, &listen).await
         })?;

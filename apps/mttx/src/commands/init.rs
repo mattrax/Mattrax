@@ -194,6 +194,26 @@ async fn init(directory: &Path) -> Result<(), Error> {
 
     println!("Created tenant {}", tenant.id);
     println!("Wrote {}", config_path.display());
+    if prompt::stdin_is_terminal()
+        && prompt::confirm(
+            "Link this tenant to Mattrax Services for APNs signing and email?",
+            false,
+        )?
+    {
+        match Client::new(&server) {
+            Ok(mut client) => {
+                if let Err(error) =
+                    super::services::link_tenant(&mut client, &tenant.id, None, None, true).await
+                {
+                    eprintln!("warning: could not link the tenant: {error}");
+                    eprintln!("Run `mttx services link` to try again later.");
+                }
+            }
+            Err(error) => {
+                eprintln!("warning: could not link the tenant: {error}");
+            }
+        }
+    }
     println!();
     println!("Next steps:");
     println!("  1. Run `mttx validate` to check the configuration");

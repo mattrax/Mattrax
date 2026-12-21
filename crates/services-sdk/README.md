@@ -15,3 +15,14 @@ crates/services-sdk/generate.sh          # rewrites src/generated.rs
 The landing tests fail if `openapi.json` is out of date. `openapi.json` is
 an OpenAPI 3.0 copy of the 3.1 document served at
 `/services/api/openapi.json`, because progenitor only reads 3.0.
+
+`tests/fixtures/request_signature.json` holds request-signing test vectors
+(an ML-DSA-65 test key, request fields, the canonical string and a valid
+signature). The landing tests verify them with WebCrypto; the Rust signer in
+`src/signing.rs` builds the same canonical strings and verifies the same
+signatures. `SignedClient` wraps the generated API types and signs every
+request with `aws-lc-rs` ML-DSA-65, returning typed `ErrorCode`s and the
+`Mattrax-Billing-Status` header. aws-lc-rs is the only dependency here that
+needs a C toolchain; on Windows x86/x86-64 its build needs NASM unless the
+`prebuilt-nasm` feature or `AWS_LC_SYS_PREBUILT_NASM=1` is used (CMake is not
+needed for non-FIPS builds).

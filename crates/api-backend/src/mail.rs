@@ -31,10 +31,19 @@ impl fmt::Display for MailError {
 
 impl std::error::Error for MailError {}
 
-/// Delivers sign-in codes.
+/// Delivers sign-in codes and simple template notifications.
 #[async_trait]
 pub trait Mailer: Send + Sync {
     async fn send_code(&self, to: &Email, code: &str) -> Result<(), MailError>;
+
+    /// Send a pre-rendered message. Used for local SMTP delivery of templates
+    /// such as APNs expiry reminders when Services is not the transport.
+    async fn send_raw(&self, to: &Email, subject: &str, body: &str) -> Result<(), MailError> {
+        let _ = (to, subject, body);
+        Err(MailError(
+            "this mailer does not support template emails".to_owned(),
+        ))
+    }
 }
 
 /// Writes sign-in codes to the server log.
@@ -45,6 +54,14 @@ pub struct LogMailer;
 impl Mailer for LogMailer {
     async fn send_code(&self, to: &Email, code: &str) -> Result<(), MailError> {
         println!("[mail] sign-in code for {to}: {code}");
+        Ok(())
+    }
+
+    async fn send_raw(&self, to: &Email, subject: &str, body: &str) -> Result<(), MailError> {
+        println!(
+            "[mail] {to}: {subject}
+{body}"
+        );
         Ok(())
     }
 }
@@ -60,6 +77,13 @@ pub struct SmtpMailer {
 impl Mailer for SmtpMailer {
     async fn send_code(&self, to: &Email, code: &str) -> Result<(), MailError> {
         let message = format_message(&self.from, to.as_str(), code);
+        send_smtp(&self.config, &self.from.address, to.as_str(), &message)
+            .await
+            .map_err(|error| MailError(format!("could not send email: {error}")))
+    }
+
+    async fn send_raw(&self, to: &Email, subject: &str, body: &str) -> Result<(), MailError> {
+        let message = format_raw_message(&self.from, to.as_str(), subject, body);
         send_smtp(&self.config, &self.from.address, to.as_str(), &message)
             .await
             .map_err(|error| MailError(format!("could not send email: {error}")))
@@ -260,6 +284,17 @@ fn format_message(from: &Mailbox, to: &str, code: &str) -> String {
     );
     format!(
         "Date: {date}\r\nFrom: {}\r\nTo: <{to}>\r\nSubject: Your Mattrax sign-in code\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}",
+        from.header()
+    )
+}
+
+fn format_raw_message(from: &Mailbox, to: &str, subject: &str, body: &str) -> String {
+    let date = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc2822)
+        .unwrap_or_else(|_| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+    let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+    format!(
+        "Date: {date}\r\nFrom: {}\r\nTo: <{to}>\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}",
         from.header()
     )
 }

@@ -316,11 +316,8 @@ pub struct AppleApnsRequestRecord {
     pub tenant_id: TenantId,
     pub apple_id: String,
     pub encrypted_key: String,
-    /// Signing-service fields. Absent when a certificate was imported with its own key.
+    /// Certificate request sent through Services. Absent when a certificate was imported with its own key.
     pub csr_der: Option<Vec<u8>>,
-    pub link_id: Option<String>,
-    pub poll_token: Option<String>,
-    pub verification_url: Option<String>,
     pub state: String,
     pub plist: Option<Vec<u8>>,
     pub certificate_pem: Option<String>,
@@ -343,9 +340,6 @@ pub struct NewAppleApnsRequest {
     pub apple_id: String,
     pub encrypted_key: String,
     pub csr_der: Option<Vec<u8>>,
-    pub link_id: Option<String>,
-    pub poll_token: Option<String>,
-    pub verification_url: Option<String>,
     pub created_by: Actor,
     pub created_at: Timestamp,
 }

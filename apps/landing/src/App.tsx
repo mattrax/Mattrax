@@ -17,6 +17,8 @@ import "~/styles/app.css";
 const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
 const ServicesLoginPage = lazy(() => import("~/routes/services/login"));
 const ServicesAccountPage = lazy(() => import("~/routes/services/account"));
+const ServicesTenantPage = lazy(() => import("~/routes/services/tenant"));
+const ServicesAuthorizePage = lazy(() => import("~/routes/services/authorize"));
 
 const routes = defineRoutes([
   { path: "/", component: HomePage },
@@ -27,6 +29,8 @@ const routes = defineRoutes([
   { path: "/services/vendor", component: ServicesVendorPage },
   { path: "/services/login", component: ServicesLoginPage },
   { path: "/services/account", component: ServicesAccountPage },
+  { path: "/services/account/tenants/:id", component: ServicesTenantPage },
+  { path: "/services/authorize/:id", component: ServicesAuthorizePage },
   { path: "*404", component: NotFoundPage },
 ]);
 
