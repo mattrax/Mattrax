@@ -1,6 +1,7 @@
 import {
   AUTHOR_URL,
   DISCORD_URL,
+  DOCS_URL,
   GITHUB_URL,
   PRIVACY_URL,
   SECURITY_URL,
@@ -46,10 +47,15 @@ export default function Footer() {
         <nav aria-label="Footer" class="w-full md:w-auto">
           <div class="grid grid-cols-2 gap-x-6 md:flex md:items-center md:gap-x-6">
             <div>
-              <h2 id="footer-community" class={headingClass}>
-                Community
+              <h2 id="footer-resources" class={headingClass}>
+                Resources
               </h2>
-              <ul aria-labelledby="footer-community" class={listClass}>
+              <ul aria-labelledby="footer-resources" class={listClass}>
+                <li>
+                  <a href={DOCS_URL} class={mutedLinkClass}>
+                    <span class="footer-link-label">Docs</span>
+                  </a>
+                </li>
                 <li>
                   <a
                     href={GITHUB_URL}

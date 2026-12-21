@@ -20,6 +20,12 @@ export default defineConfig({
   server: {
     port: 9060,
     proxy: {
+      // The docs dev server (pnpm doc) listens on 9061 with base /docs/.
+      "/docs": {
+        target: "http://127.0.0.1:9061",
+        changeOrigin: false,
+        ws: true,
+      },
       "/ph_4DkU/static": {
         target: "https://us-assets.i.posthog.com",
         changeOrigin: true,

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "vp build",
+    "build": "pnpm --dir ../.. doc:build && vp build && node scripts/copy-docs.mjs",
     "preview": "vp preview",
     "typecheck": "tsc --noEmit",
     "deploy": "cf deploy"

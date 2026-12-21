@@ -1,4 +1,4 @@
-import { GET_STARTED_URL } from "~/lib/links";
+import { DOCS_URL, GET_STARTED_URL } from "~/lib/links";
 import { PillButton } from "./button";
 
 export default function Nav() {
@@ -20,9 +20,17 @@ export default function Nav() {
             decoding="async"
           />
         </a>
-        <PillButton href={GET_STARTED_URL} size="sm" class="px-4" disabled tooltip="Launching soon">
-          Get Started
-        </PillButton>
+        <div class="flex items-center gap-3">
+          <a
+            href={DOCS_URL}
+            class="footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm px-2 text-[14px] font-medium text-ink outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+          >
+            <span class="footer-link-label">Docs</span>
+          </a>
+          <PillButton href={GET_STARTED_URL} size="sm" class="px-4" disabled tooltip="Launching soon">
+            Get Started
+          </PillButton>
+        </div>
       </nav>
     </header>
   );

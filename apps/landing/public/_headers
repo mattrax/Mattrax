@@ -3,6 +3,10 @@
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Rspress emits content-hashed docs CSS, JS and fonts under /docs/static.
+/docs/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
 # Public images and icons are not fingerprinted. Cache them briefly and allow
 # stale responses to be served while they revalidate in the background.
 /*.png

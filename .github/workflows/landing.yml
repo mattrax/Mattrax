@@ -39,6 +39,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -52,7 +55,8 @@ jobs:
 
       - run: pnpm --filter @mattrax/landing typecheck
 
-      # Generate the images and build the landing page and Worker bundle.
+      # Build the landing page and Rspress docs, then copy docs into the
+      # Worker's static assets under /docs/.
       - run: pnpm --filter @mattrax/landing build
 
       # Validate the exact Build Output that the deploy jobs publish.
@@ -115,6 +119,9 @@ jobs:
           set -euo pipefail
           for url in \
             "https://mattrax.app/" \
+            "https://mattrax.app/docs/" \
+            "https://mattrax.app/docs/apple-mdm" \
+            "https://mattrax.app/docs/llms.txt" \
             "https://mattrax.app/manifest.webmanifest" \
             "https://mattrax.app/privacy" \
             "https://mattrax.app/terms" \
@@ -163,6 +170,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
