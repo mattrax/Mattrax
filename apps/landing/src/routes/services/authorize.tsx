@@ -36,9 +36,9 @@ export default function ServicesAuthorizePage() {
       if (session.status === 401) return redirectToLogin();
       try {
         setSummary(await servicesFetch<LinkSummary>(`${TENANT_LINKS_PATH}/${encodeURIComponent(linkId())}/summary`));
-      } catch (cause) {
-        if (cause instanceof ServicesError && cause.status === 404) setMissing(true);
-        else setError(errorMessage(cause));
+      } catch (error_) {
+        if (error_ instanceof ServicesError && error_.status === 404) setMissing(true);
+        else setError(errorMessage(error_));
       }
     })();
   });
@@ -48,9 +48,9 @@ export default function ServicesAuthorizePage() {
     setError(null);
     try {
       await action();
-    } catch (cause) {
-      if (cause instanceof ServicesError && cause.code === "link_not_found") setMissing(true);
-      else setError(errorMessage(cause));
+    } catch (error_) {
+      if (error_ instanceof ServicesError && error_.code === "link_not_found") setMissing(true);
+      else setError(errorMessage(error_));
     } finally {
       setBusy(false);
     }

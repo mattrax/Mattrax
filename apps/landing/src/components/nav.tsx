@@ -4,7 +4,7 @@ import { PillButton } from "./button";
 
 export default function Nav() {
   return (
-    <header class="site-nav bg-canvas">
+    <header class="bg-canvas pb-2 pt-[max(0.5rem,calc(var(--edge-top-height)_+_0.25rem))]">
       <nav aria-label="Primary" class="shell flex items-center justify-between gap-2 sm:gap-4">
         <a
           href="/"

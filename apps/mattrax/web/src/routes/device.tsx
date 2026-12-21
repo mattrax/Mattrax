@@ -3,14 +3,8 @@ import { Button, Input } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import AppShell from "~/components/app-shell";
 import ConsentCard from "~/components/consent-card";
-import {
-  apiRequest,
-  currentPathWithQuery,
-  firstSearchValue,
-  loadSession,
-  type AuthRequestContext,
-  type DecisionStatus,
-} from "~/lib/auth";
+import { apiRequest, currentPathWithQuery, firstSearchValue, loadSession } from '~/lib/auth';
+import type { AuthRequestContext, DecisionStatus } from '~/lib/auth';
 
 export default function DevicePage() {
   const navigate = useNavigate();
@@ -39,21 +33,22 @@ export default function DevicePage() {
         return;
       }
       setContext(info);
-    } catch (err) {
+    } catch (error_) {
       setContext(null);
-      setError(err instanceof Error ? err.message : "That code is not valid or has expired.");
+      setError(error_ instanceof Error ? error_.message : "That code is not valid or has expired.");
     } finally {
       setBusy(false);
     }
   };
 
   const decide = async (decision: "approve" | "deny") => {
-    if (!context()) return;
+    const current = context();
+    if (!current) return;
     setBusy(true);
     setError(null);
     try {
       const response = await apiRequest<{ status: DecisionStatus }>(
-        `/auth/requests/${encodeURIComponent(context()!.id)}`,
+        `/auth/requests/${encodeURIComponent(current.id)}`,
         { method: "POST", body: { decision } },
       );
       setDone(
@@ -61,8 +56,8 @@ export default function DevicePage() {
           ? "Approved. You can return to your device or terminal."
           : "Denied. You can close this window.",
       );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not complete the request.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not complete the request.");
     } finally {
       setBusy(false);
     }

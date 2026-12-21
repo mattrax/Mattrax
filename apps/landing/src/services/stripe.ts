@@ -88,8 +88,10 @@ export function formEncode(params: Params): string {
   const out = new URLSearchParams();
   const add = (prefix: string, value: Params[string]) => {
     if (value === null || value === undefined) return;
-    if (Array.isArray(value)) value.forEach((item, index) => add(`${prefix}[${index}]`, item));
-    else if (typeof value === "object") {
+    if (Array.isArray(value)) {
+      const items = value as readonly (string | Params)[];
+      items.forEach((item, index) => add(`${prefix}[${index}]`, item));
+    } else if (typeof value === "object") {
       for (const [key, child] of Object.entries(value as Params)) add(prefix ? `${prefix}[${key}]` : key, child);
     } else out.append(prefix, String(value));
   };
@@ -97,11 +99,39 @@ export function formEncode(params: Params): string {
   return out.toString();
 }
 
-function subscriptionFrom(raw: any): StripeSubscription {
+interface StripeRawSubscription {
+  readonly id: string;
+  readonly status: string;
+  readonly customer: string | { readonly id: string } | null;
+  readonly metadata?: Record<string, string> | null;
+  readonly cancel_at_period_end?: boolean | null;
+  readonly trial_end?: number | null;
+  readonly current_period_end?: number | null;
+  readonly items?: { readonly data?: readonly { readonly current_period_end?: number | null }[] } | null;
+}
+
+interface StripeRawSubscriptionList {
+  readonly data: readonly StripeRawSubscription[];
+  readonly has_more?: boolean;
+}
+
+interface StripeRawCheckoutSession {
+  readonly id: string;
+  readonly status: string;
+  readonly url?: string | null;
+  readonly client_reference_id?: string | null;
+  readonly subscription?: string | { readonly id: string } | null;
+}
+
+interface StripeErrorBody {
+  readonly error?: { readonly code?: string | null; readonly message?: string | null } | null;
+}
+
+function subscriptionFrom(raw: StripeRawSubscription): StripeSubscription {
   return {
     id: raw.id,
     status: raw.status,
-    customer: typeof raw.customer === "string" ? raw.customer : raw.customer?.id,
+    customer: typeof raw.customer === "string" ? raw.customer : (raw.customer?.id ?? ""),
     metadata: raw.metadata ?? {},
     cancel_at_period_end: Boolean(raw.cancel_at_period_end),
     trial_end: raw.trial_end ?? null,
@@ -109,7 +139,7 @@ function subscriptionFrom(raw: any): StripeSubscription {
   };
 }
 
-function sessionFrom(raw: any): StripeCheckoutSession {
+function sessionFrom(raw: StripeRawCheckoutSession): StripeCheckoutSession {
   return {
     id: raw.id,
     status: raw.status,
@@ -120,9 +150,14 @@ function sessionFrom(raw: any): StripeCheckoutSession {
 }
 
 function makeFetchClient(apiKey: string): StripeShape {
-  const call = (method: "GET" | "POST" | "DELETE", path: string, params?: Params, idempotencyKey?: string) =>
+  const call = <T = unknown>(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    params?: Params,
+    idempotencyKey?: string,
+  ) =>
     Effect.tryPromise({
-      try: async () => {
+      try: async (): Promise<T> => {
         const query = method === "GET" && params ? `?${formEncode(params)}` : "";
         const headers: Record<string, string> = {
           authorization: `Bearer ${apiKey}`,
@@ -130,20 +165,19 @@ function makeFetchClient(apiKey: string): StripeShape {
         };
         if (method === "POST") headers["content-type"] = "application/x-www-form-urlencoded";
         if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
-        const response = await fetch(`${STRIPE_API}${path}${query}`, {
-          method,
-          headers,
-          body: method === "POST" ? formEncode(params ?? {}) : undefined,
-        });
-        const body = (await response.json().catch(() => null)) as any;
+        const init: RequestInit = { method, headers };
+        if (method === "POST") init.body = formEncode(params ?? {});
+        const response = await fetch(`${STRIPE_API}${path}${query}`, init);
+        const body = await response.json<unknown>().catch(() => null);
         if (!response.ok) {
+          const errorBody = body as StripeErrorBody | null;
           throw new StripeError({
             status: response.status,
-            code: body?.error?.code ?? null,
-            message: body?.error?.message ?? `Stripe returned ${response.status}`,
+            code: errorBody?.error?.code ?? null,
+            message: errorBody?.error?.message ?? `Stripe returned ${response.status}`,
           });
         }
-        return body;
+        return body as T;
       },
       catch: (cause) =>
         cause instanceof StripeError ? cause : new StripeError({ status: null, code: null, message: String(cause) }),
@@ -151,11 +185,11 @@ function makeFetchClient(apiKey: string): StripeShape {
 
   return {
     createCustomer: ({ email, accountId }, idempotencyKey) =>
-      call("POST", "/v1/customers", { email, metadata: { account_id: accountId } }, idempotencyKey).pipe(
-        Effect.map((raw) => ({ id: raw.id as string })),
+      call<{ id: string }>("POST", "/v1/customers", { email, metadata: { account_id: accountId } }, idempotencyKey).pipe(
+        Effect.map((raw) => ({ id: raw.id })),
       ),
     createCheckoutSession: (params) =>
-      call("POST", "/v1/checkout/sessions", {
+      call<StripeRawCheckoutSession>("POST", "/v1/checkout/sessions", {
         mode: "subscription",
         customer: params.customer,
         client_reference_id: params.linkId,
@@ -168,7 +202,8 @@ function makeFetchClient(apiKey: string): StripeShape {
         success_url: params.successUrl,
         cancel_url: params.cancelUrl,
       }).pipe(Effect.map(sessionFrom)),
-    getCheckoutSession: (id) => call("GET", `/v1/checkout/sessions/${encodeURIComponent(id)}`).pipe(Effect.map(sessionFrom)),
+    getCheckoutSession: (id) =>
+      call<StripeRawCheckoutSession>("GET", `/v1/checkout/sessions/${encodeURIComponent(id)}`).pipe(Effect.map(sessionFrom)),
     expireCheckoutSession: (id) =>
       call("POST", `/v1/checkout/sessions/${encodeURIComponent(id)}/expire`).pipe(
         Effect.asVoid,
@@ -176,7 +211,7 @@ function makeFetchClient(apiKey: string): StripeShape {
         Effect.catchIf((error) => error.status === 400, () => Effect.void),
       ),
     getSubscription: (id) =>
-      call("GET", `/v1/subscriptions/${encodeURIComponent(id)}`).pipe(
+      call<StripeRawSubscription>("GET", `/v1/subscriptions/${encodeURIComponent(id)}`).pipe(
         Effect.map(subscriptionFrom),
         Effect.catchIf(
           (error) => error.status === 404,
@@ -195,12 +230,16 @@ function makeFetchClient(apiKey: string): StripeShape {
         Effect.catchIf((error) => error.status === 404 || error.status === 400, () => Effect.void),
       ),
     listSubscriptions: (startingAfter) =>
-      call("GET", "/v1/subscriptions", { status: "all", limit: 100, starting_after: startingAfter ?? undefined }).pipe(
-        Effect.map((raw) => ({ data: (raw.data as any[]).map(subscriptionFrom), hasMore: Boolean(raw.has_more) })),
+      call<StripeRawSubscriptionList>("GET", "/v1/subscriptions", {
+        status: "all",
+        limit: 100,
+        starting_after: startingAfter ?? undefined,
+      }).pipe(
+        Effect.map((raw) => ({ data: raw.data.map(subscriptionFrom), hasMore: Boolean(raw.has_more) })),
       ),
     createPortalSession: ({ customer, returnUrl }) =>
-      call("POST", "/v1/billing_portal/sessions", { customer, return_url: returnUrl }).pipe(
-        Effect.map((raw) => ({ url: raw.url as string })),
+      call<{ url: string }>("POST", "/v1/billing_portal/sessions", { customer, return_url: returnUrl }).pipe(
+        Effect.map((raw) => ({ url: raw.url })),
       ),
   };
 }
@@ -233,7 +272,8 @@ export async function verifyStripeSignature(
   ]);
   const message = new TextEncoder().encode(`${timestamp}.${payload}`);
   for (const signature of signatures) {
-    const bytes = Uint8Array.from(signature.match(/../g)!, (pair) => parseInt(pair, 16));
+    const pairs = signature.match(/../g) ?? [];
+    const bytes = Uint8Array.from(pairs, (pair) => Number.parseInt(pair, 16));
     // crypto.subtle.verify compares in constant time.
     if (await crypto.subtle.verify("HMAC", key, bytes, message)) return true;
   }

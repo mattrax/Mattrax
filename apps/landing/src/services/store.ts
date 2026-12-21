@@ -267,7 +267,9 @@ const makeAccounts = Effect.gen(function* () {
         )
         .bind(id, email, now)
         .first<Account>(),
-    ).pipe(Effect.map((row) => row!));
+    ).pipe(
+      Effect.flatMap((row) => (row ? Effect.succeed(row) : Effect.die(new Error("failed to create account")))),
+    );
 
   const createSession = (tokenHash: string, accountId: string, now: number, expiresAt: number) =>
     run(() =>

@@ -2,14 +2,8 @@ import { useNavigate, useSearchParams } from "@solidjs/router";
 import { Button, Input } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import AppShell from "~/components/app-shell";
-import {
-  apiRequest,
-  firstSearchValue,
-  loadSession,
-  looksLikeEmail,
-  safeNext,
-  type BrowserSessionInfo,
-} from "~/lib/auth";
+import { apiRequest, firstSearchValue, loadSession, looksLikeEmail, safeNext } from '~/lib/auth';
+import type { BrowserSessionInfo } from '~/lib/auth';
 import { passkeyLogin } from "~/lib/webauthn";
 
 type Provider = { key: string; id: string; name: string; protocol: "saml" | "oidc" };
@@ -69,8 +63,8 @@ export default function LoginPage() {
       });
       if (next()) params.set("next", next());
       navigate(`/login/code?${params.toString()}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send a sign-in code.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not send a sign-in code.");
     } finally {
       setBusy(false);
     }
@@ -87,8 +81,8 @@ export default function LoginPage() {
     try {
       await passkeyLogin(value);
       navigate(next() || "/passkey", { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Passkey sign-in failed.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Passkey sign-in failed.");
     } finally {
       setBusy(false);
     }
@@ -123,7 +117,14 @@ export default function LoginPage() {
           </div>
         }
       >
-        <form onSubmit={continueWithEmail} class="space-y-4" novalidate aria-labelledby="auth-heading">
+        <form
+          onSubmit={(event) => {
+            void continueWithEmail(event);
+          }}
+          class="space-y-4"
+          novalidate
+          aria-labelledby="auth-heading"
+        >
           <div class="space-y-1.5">
             <label for="email" class="text-sm font-medium text-muted-foreground">
               Work email

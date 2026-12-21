@@ -56,8 +56,8 @@ export default function ServicesVendorPage() {
       const data = (await response.json().catch(() => null)) as { message?: string; not_after?: number } | null;
       if (!response.ok) throw new Error(data?.message ?? "Upload failed. Try again.");
       setExpiresAt(data?.not_after ?? null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Upload failed. Try again.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Upload failed. Try again.");
     } finally {
       setBusy(false);
     }
@@ -126,7 +126,7 @@ export default function ServicesVendorPage() {
                       onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)}
                     />
                   </Field>
-                  <Button type="button" class="w-full" pending={busy()} disabled={!file() || busy()} onClick={upload}>
+                  <Button type="button" class="w-full" pending={busy()} disabled={!file() || busy()} onClick={() => void upload()}>
                     Upload certificate
                   </Button>
                 </Show>

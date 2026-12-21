@@ -74,6 +74,8 @@ jobs:
 
       - run: pnpm --filter @mattrax/landing typecheck
 
+      - run: pnpm lint
+
       # Includes the check that crates/services-sdk/openapi.json is current.
       - run: pnpm --filter @mattrax/landing test
 

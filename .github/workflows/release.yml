@@ -120,6 +120,9 @@ jobs:
       - name: Typecheck web UI
         run: pnpm typecheck
 
+      - name: Lint web UI
+        run: pnpm lint
+
       - name: Build web UI
         run: pnpm build
 

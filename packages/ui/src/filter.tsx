@@ -440,7 +440,9 @@ function FieldPicker(props: {
           rows={() => model().rows}
           optionCount={() => model().options.length}
           onActivate={(index) => {
-            const field = fieldById().get(model().options[index]!.fieldId!);
+            const fieldId = model().options[index]?.fieldId;
+            if (fieldId === undefined) return;
+            const field = fieldById().get(fieldId);
 
             if (field) props.onPick(field);
           }}
@@ -453,17 +455,18 @@ function FieldPicker(props: {
               );
 
             const field = fieldById().get(row.fieldId);
+            const optionIndex = row.optionIndex;
 
-            if (!field) return null;
+            if (!field || optionIndex === undefined) return null;
 
             return (
               <FieldOptionRow
-                id={`${listId}-option-${row.optionIndex}`}
+                id={`${listId}-option-${optionIndex}`}
                 option={{ value: field.id, label: field.label, icon: field.icon }}
-                position={row.optionIndex! + 1}
+                position={optionIndex + 1}
                 setSize={model().options.length}
-                onFocus={() => trackOption(row.optionIndex!)}
-                onPointerEnter={() => trackOption(row.optionIndex!)}
+                onFocus={() => trackOption(optionIndex)}
+                onPointerEnter={() => trackOption(optionIndex)}
                 onClick={() => props.onPick(field)}
               />
             );
@@ -558,19 +561,22 @@ function ValueEditor(props: {
             if (option) toggle(option.value);
           }}
           renderRow={(row, trackOption) => {
-            const option = optionById().get(row.fieldId!);
+            const fieldId = row.fieldId;
+            const optionIndex = row.optionIndex;
+            if (fieldId === undefined || optionIndex === undefined) return null;
+            const option = optionById().get(fieldId);
 
             if (!option) return null;
 
             return (
               <FieldOptionRow
-                id={`${listId}-option-${row.optionIndex}`}
+                id={`${listId}-option-${optionIndex}`}
                 option={option}
                 selected={props.condition.values.includes(option.value)}
-                position={row.optionIndex! + 1}
+                position={optionIndex + 1}
                 setSize={options().length}
-                onFocus={() => trackOption(row.optionIndex!)}
-                onPointerEnter={() => trackOption(row.optionIndex!)}
+                onFocus={() => trackOption(optionIndex)}
+                onPointerEnter={() => trackOption(optionIndex)}
                 onClick={() => toggle(option.value)}
               />
             );

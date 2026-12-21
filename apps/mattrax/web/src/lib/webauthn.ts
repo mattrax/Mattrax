@@ -17,28 +17,60 @@ function bufferToB64url(value: ArrayBuffer | null): string | undefined {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
-type ChallengeResponse = { challenge_id: string; publicKey: Record<string, unknown> };
+type CredentialDescriptorJson = {
+  id: string;
+  type: PublicKeyCredentialType;
+  transports?: AuthenticatorTransport[];
+};
+
+type ChallengeResponse<Options> = { challenge_id: string; publicKey: Options };
+
+type PublicKeyRequestOptionsJson = {
+  challenge: string;
+  rpId?: string;
+  allowCredentials?: CredentialDescriptorJson[];
+  timeout?: number;
+  userVerification?: UserVerificationRequirement;
+  extensions?: AuthenticationExtensionsClientInputs;
+};
+
+type PublicKeyCreationOptionsJson = {
+  challenge: string;
+  rp: PublicKeyCredentialRpEntity;
+  user: { id: string; name: string; displayName: string };
+  pubKeyCredParams: PublicKeyCredentialParameters[];
+  timeout?: number;
+  attestation?: AttestationConveyancePreference;
+  authenticatorSelection?: AuthenticatorSelectionCriteria;
+  excludeCredentials?: CredentialDescriptorJson[];
+  extensions?: AuthenticationExtensionsClientInputs;
+};
 
 export async function passkeyLogin(email: string): Promise<void> {
-  const options = await apiRequest<ChallengeResponse>("/auth/passkey/options", {
+  const options = await apiRequest<ChallengeResponse<PublicKeyRequestOptionsJson>>("/auth/passkey/options", {
     method: "POST",
     body: { mode: "login", email },
   });
-  const publicKey = { ...options.publicKey } as Record<string, unknown>;
-  publicKey.challenge = b64urlToBuffer(publicKey.challenge as string);
-  if (Array.isArray(publicKey.allowCredentials)) {
-    publicKey.allowCredentials = (publicKey.allowCredentials as Array<Record<string, unknown>>).map(
-      (entry) => ({ ...entry, id: b64urlToBuffer(entry.id as string) }),
-    );
+  const { challenge, allowCredentials, ...rest } = options.publicKey;
+  const publicKey: PublicKeyCredentialRequestOptions = {
+    ...rest,
+    challenge: b64urlToBuffer(challenge),
+  };
+  if (allowCredentials) {
+    publicKey.allowCredentials = allowCredentials.map((entry) => ({
+      ...entry,
+      id: b64urlToBuffer(entry.id),
+    }));
   }
-  const credential = (await navigator.credentials.get({ publicKey: publicKey as unknown as PublicKeyCredentialRequestOptions })) as PublicKeyCredential | null;
+  const credential = await navigator.credentials.get({ publicKey });
   if (!credential) throw new Error("Passkey sign-in was cancelled.");
-  const response = credential.response as AuthenticatorAssertionResponse;
+  const passkey = credential as PublicKeyCredential;
+  const response = passkey.response as AuthenticatorAssertionResponse;
   const result = await apiRequest<{ csrf_token?: string }>("/auth/passkey/verify", {
     method: "POST",
     body: {
       challenge_id: options.challenge_id,
-      id: credential.id,
+      id: passkey.id,
       authenticatorData: bufferToB64url(response.authenticatorData),
       signature: bufferToB64url(response.signature),
       clientDataJSON: bufferToB64url(response.clientDataJSON),
@@ -49,29 +81,32 @@ export async function passkeyLogin(email: string): Promise<void> {
 }
 
 export async function passkeyRegister(): Promise<void> {
-  const options = await apiRequest<ChallengeResponse>("/auth/passkey/options", {
+  const options = await apiRequest<ChallengeResponse<PublicKeyCreationOptionsJson>>("/auth/passkey/options", {
     method: "POST",
     body: { mode: "register" },
   });
-  const publicKey = { ...options.publicKey } as Record<string, unknown>;
-  publicKey.challenge = b64urlToBuffer(publicKey.challenge as string);
-  const user = { ...(publicKey.user as Record<string, unknown>) };
-  user.id = b64urlToBuffer(user.id as string);
-  publicKey.user = user;
-  if (Array.isArray(publicKey.excludeCredentials)) {
-    publicKey.excludeCredentials = (publicKey.excludeCredentials as Array<Record<string, unknown>>).map(
-      (entry) => ({ ...entry, id: b64urlToBuffer(entry.id as string) }),
-    );
+  const { challenge, user, excludeCredentials, ...rest } = options.publicKey;
+  const publicKey: PublicKeyCredentialCreationOptions = {
+    ...rest,
+    challenge: b64urlToBuffer(challenge),
+    user: { ...user, id: b64urlToBuffer(user.id) },
+  };
+  if (excludeCredentials) {
+    publicKey.excludeCredentials = excludeCredentials.map((entry) => ({
+      ...entry,
+      id: b64urlToBuffer(entry.id),
+    }));
   }
-  const credential = (await navigator.credentials.create({ publicKey: publicKey as unknown as PublicKeyCredentialCreationOptions })) as PublicKeyCredential | null;
+  const credential = await navigator.credentials.create({ publicKey });
   if (!credential) throw new Error("Passkey registration was cancelled.");
-  const response = credential.response as AuthenticatorAttestationResponse;
+  const passkey = credential as PublicKeyCredential;
+  const response = passkey.response as AuthenticatorAttestationResponse;
   const transports = typeof response.getTransports === "function" ? response.getTransports() : [];
   await apiRequest("/auth/passkey/verify", {
     method: "POST",
     body: {
       challenge_id: options.challenge_id,
-      id: credential.id,
+      id: passkey.id,
       transports,
       attestationObject: bufferToB64url(response.attestationObject),
       clientDataJSON: bufferToB64url(response.clientDataJSON),

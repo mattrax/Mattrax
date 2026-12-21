@@ -12,11 +12,13 @@ import { isDailyLimit, secondsUntilUtcMidnight, setRetryAfter } from "./accounts
 import { base64ToBytes, bytesToBase64 } from "./apple";
 import { requireBilling, revokeLink } from "./billing";
 import { conflict, invalidRequest, newId, normaliseEmail, nowSeconds, rateLimited, servicesUnavailable } from "./common";
-import { type TenantLink } from "./link-store";
+import type { TenantLink } from './link-store';
 import { Mailer } from "./platform";
-import { authenticateLink, type SignedRequest } from "./signed";
+import { authenticateLink } from './signed';
+import type { SignedRequest } from './signed';
 import { sha256Hex, signPushCsr } from "./vendor";
-import { AuditStore, type CapFilter, type RequestEvent, type Reservation } from "./store";
+import { AuditStore } from './store';
+import type { CapFilter, RequestEvent, Reservation } from './store';
 import { BadRequest } from "./api";
 import { isTemplateId, renderTemplate } from "./templates";
 
@@ -137,7 +139,7 @@ export const signApnsCsr = Effect.fn("tenant.signApnsCsr")(function* (input: { r
   const link = yield* requireBilling(authenticated.link);
   let csr: Uint8Array<ArrayBuffer>;
   try {
-    csr = base64ToBytes(input.csr_der.replace(/\s+/g, ""));
+    csr = base64ToBytes(input.csr_der.replaceAll(/\s+/g, ""));
   } catch {
     return yield* invalidRequest("csr_der must be base64 of a DER CSR.");
   }
@@ -161,7 +163,7 @@ export const signApnsCsr = Effect.fn("tenant.signApnsCsr")(function* (input: { r
 export interface SendEmailInput {
   readonly template_id: string;
   readonly to: string;
-  readonly params: { readonly [key: string]: unknown };
+  readonly params: unknown;
 }
 
 const invalidTemplateParams = (message: string) => new BadRequest({ code: "invalid_template_params", message });

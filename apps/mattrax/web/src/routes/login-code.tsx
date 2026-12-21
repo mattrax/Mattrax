@@ -62,8 +62,8 @@ export default function LoginCodePage() {
       setNotice("A new verification code has been sent.");
       startCooldown();
       codeInput?.focus();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not resend the code.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not resend the code.");
     } finally {
       setBusy(false);
     }
@@ -91,8 +91,8 @@ export default function LoginCodePage() {
         body: { login_id: loginId(), code: code() },
       });
       navigate(next() || "/passkey", { replace: true });
-    } catch (err) {
-      const problem = (err as { problem?: { code?: string; attempts_left?: number } }).problem;
+    } catch (error_) {
+      const problem = (error_ as { problem?: { code?: string; attempts_left?: number } }).problem;
       if (problem?.code === "wrong-code") {
         const left = problem.attempts_left ?? 0;
         if (left <= 0) {
@@ -105,7 +105,7 @@ export default function LoginCodePage() {
         setExpired(true);
         setError("That code has expired. Request a new code.");
       } else {
-        setError(err instanceof Error ? err.message : "Could not verify the code.");
+        setError(error_ instanceof Error ? error_.message : "Could not verify the code.");
       }
     } finally {
       setBusy(false);

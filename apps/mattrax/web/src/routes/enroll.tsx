@@ -2,13 +2,8 @@ import { useNavigate, useParams } from "@solidjs/router";
 import { Button } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import AppShell from "~/components/app-shell";
-import {
-  apiRequest,
-  currentPathWithQuery,
-  loadSession,
-  type Account,
-  type DecisionStatus,
-} from "~/lib/auth";
+import { apiRequest, currentPathWithQuery, loadSession } from '~/lib/auth';
+import type { Account, DecisionStatus } from '~/lib/auth';
 
 type EnrollmentContext = {
   tenant_id: string;
@@ -23,7 +18,7 @@ type EnrollmentContext = {
 
 export default function EnrollPage() {
   const navigate = useNavigate();
-  const params = useParams() as { session?: string };
+  const params = useParams<{ session?: string }>();
   const sessionId = () => params.session ?? "";
   const [context, setContext] = createSignal<EnrollmentContext | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -38,8 +33,8 @@ export default function EnrollPage() {
         { method: "POST", body: { decision } },
       );
       window.location.href = response.redirect_to;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not complete enrollment.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not complete enrollment.");
     } finally {
       setBusy(false);
     }
@@ -54,13 +49,13 @@ export default function EnrollPage() {
           `/enroll/${encodeURIComponent(sessionId())}/context`,
         );
         setContext(info);
-      } catch (err) {
-        const status = (err as { status?: number }).status;
+      } catch (error_) {
+        const status = (error_ as { status?: number }).status;
         if (status === 401) {
           navigate(`/login?next=${encodeURIComponent(currentPathWithQuery())}`, { replace: true });
           return;
         }
-        setError(err instanceof Error ? err.message : "This enrollment request could not be loaded.");
+        setError(error_ instanceof Error ? error_.message : "This enrollment request could not be loaded.");
       }
     })();
   });

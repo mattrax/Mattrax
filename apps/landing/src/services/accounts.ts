@@ -78,11 +78,12 @@ export function ipPrefix(ip: string | undefined): string {
     const [head = "", tail = ""] = value.split("::", 2);
     const left = head ? head.split(":") : [];
     const right = value.includes("::") && tail ? tail.split(":") : [];
-    const groups = value.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+    const zeroGroups = Array.from({ length: Math.max(0, 8 - left.length - right.length) }, () => "0");
+    const groups = value.includes("::") ? [...left, ...zeroGroups, ...right] : left;
     if (groups.length >= 4 && groups.slice(0, 4).every((group) => /^[0-9a-f]{1,4}$/i.test(group))) {
       return `${groups
         .slice(0, 4)
-        .map((group) => parseInt(group, 16).toString(16))
+        .map((group) => Number.parseInt(group, 16).toString(16))
         .join(":")}::/64`;
     }
   }
@@ -104,10 +105,10 @@ function normaliseEmail(value: string): string | null {
 
 function loginCode(): string {
   // Rejection sampling keeps every 8-digit code equally likely.
-  const limit = Math.floor(0x1_0000_0000 / 100_000_000) * 100_000_000;
+  const limit = Math.floor(0x1_00_00_00_00 / 100_000_000) * 100_000_000;
   for (;;) {
     const [value] = crypto.getRandomValues(new Uint32Array(1));
-    if (value! < limit) return String(value! % 100_000_000).padStart(8, "0");
+    if (value < limit) return String(value % 100_000_000).padStart(8, "0");
   }
 }
 
@@ -188,7 +189,7 @@ export const verifyEmailLogin = Effect.fn("accounts.verifyEmailLogin")(function*
 }) {
   const store = yield* AccountStore;
   const now = yield* nowSeconds;
-  const code = input.code.replace(/\s+/g, "");
+  const code = input.code.replaceAll(/\s+/g, "");
   if (!/^\d{8}$/.test(code)) {
     return yield* new BadRequest({ code: "invalid_request", message: "The code is 8 digits." });
   }

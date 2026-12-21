@@ -56,7 +56,7 @@ export default function HomePage() {
       />
       <script
         type="application/ld+json"
-        innerHTML={JSON.stringify(STRUCTURED_DATA).replaceAll("<", "\\u003c")}
+        innerHTML={JSON.stringify(STRUCTURED_DATA).replaceAll("<", String.raw`\u003c`)}
       />
       <SurfaceEdges />
       <div>

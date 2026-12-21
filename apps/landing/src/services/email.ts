@@ -5,7 +5,8 @@
  * here.
  */
 import { Clock, Effect } from "effect";
-import { Mailer, ServicesConfig, type Mail } from "./platform";
+import { Mailer, ServicesConfig } from './platform';
+import type { Mail } from './platform';
 import { AuditStore } from "./store";
 import { randomToken } from "./vendor";
 
@@ -15,7 +16,7 @@ const DAY = 24 * 60 * 60;
  * Our assumed Cloudflare Email daily sending quota. Cloudflare does not
  * publish it; set this to the number Cloudflare confirms for our account.
  */
-export const EMAIL_DAILY_QUOTA = 5_000;
+export const EMAIL_DAILY_QUOTA = 5000;
 /** The operator is alerted once a day's sends pass this share of the quota. */
 export const EMAIL_QUOTA_ALERT_RATIO = 0.7;
 

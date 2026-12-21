@@ -67,12 +67,12 @@ function randomBase32(length: number): string {
 export function normaliseCode(value: string): string {
   return value
     .toUpperCase()
-    .replace(/[\s-]+/g, "")
-    .replace(/O/g, "0")
-    .replace(/[IL]/g, "1");
+    .replaceAll(/[\s-]+/g, "")
+    .replaceAll('O', "0")
+    .replaceAll(/[IL]/g, "1");
 }
 
-const groups = (code: string, size: number) => code.match(new RegExp(`.{1,${size}}`, "g"))!.join("-");
+const groups = (code: string, size: number) => code.match(new RegExp(`.{1,${size}}`, "g"))?.join("-") ?? "";
 
 /** 8 characters (40 bits); a pending link dies after 5 wrong guesses. */
 export const newUserCode = () => groups(randomBase32(8), 4);
@@ -82,7 +82,7 @@ export const codeHash = (linkId: string, code: string) => hash(`${linkId}:${norm
 
 export function decodePublicKey(value: string): Uint8Array<ArrayBuffer> | null {
   try {
-    const bytes = base64ToBytes(value.replace(/\s+/g, ""));
+    const bytes = base64ToBytes(value.replaceAll(/\s+/g, ""));
     return bytes.length === ML_DSA_65_PUBLIC_KEY_BYTES ? bytes : null;
   } catch {
     return null;
@@ -108,12 +108,12 @@ export function normaliseOrigin(value: string): string | null {
 /** 1-64 printable characters, with no control or invisible formatting characters. */
 export function normaliseTenantName(value: string): string | null {
   const name = value.trim();
-  const length = [...name].length;
+  const length = Array.from(name).length;
   return length >= 1 && length <= 64 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name) ? name : null;
 }
 
 export function validLocalTenantId(value: string): boolean {
-  return /^[\x21-\x7e]{1,128}$/.test(value);
+  return /^[\u0021-\u007e]{1,128}$/.test(value);
 }
 
 /** Deliberately loose: the email proves the address works. */

@@ -53,7 +53,30 @@ export interface BillingAccount {
   readonly stripeCustomerId: string | null;
 }
 
-const fromRow = (row: any): TenantLink => ({
+interface TenantLinkRow {
+  readonly id: string;
+  readonly kind: LinkKind;
+  readonly account_id: string | null;
+  readonly local_tenant_id: string;
+  readonly tenant_name: string;
+  readonly server_origin: string;
+  readonly server_version: string | null;
+  readonly public_key: unknown;
+  readonly previous_public_key: unknown;
+  readonly status: LinkStatus;
+  readonly user_code_hash: string | null;
+  readonly user_code_attempts: number;
+  readonly expires_at: number | null;
+  readonly rekey_code_hash: string | null;
+  readonly rekey_code_expires_at: number | null;
+  readonly checkout_session_id: string | null;
+  readonly stripe_subscription_id: string | null;
+  readonly stripe_status: string | null;
+  readonly stripe_checked_at: number | null;
+  readonly created_at: number;
+}
+
+const fromRow = (row: TenantLinkRow): TenantLink => ({
   id: row.id,
   kind: row.kind,
   accountId: row.account_id,
@@ -89,14 +112,14 @@ const make = Effect.gen(function* () {
     run(() => db.prepare(sql).bind(...args).run()).pipe(Effect.map((result) => result.meta.changes > 0));
 
   const get = (id: string) =>
-    run(() => db.prepare("SELECT * FROM tenant_links WHERE id = ?1").bind(id).first()).pipe(
+    run(() => db.prepare("SELECT * FROM tenant_links WHERE id = ?1").bind(id).first<TenantLinkRow>()).pipe(
       Effect.map((row) => (row ? fromRow(row) : null)),
     );
 
   const getByPublicKey = (publicKey: Uint8Array<ArrayBuffer>) =>
-    run(() => db.prepare("SELECT * FROM tenant_links WHERE public_key = ?1").bind(publicKey).first()).pipe(
-      Effect.map((row) => (row ? fromRow(row) : null)),
-    );
+    run(() =>
+      db.prepare("SELECT * FROM tenant_links WHERE public_key = ?1").bind(publicKey).first<TenantLinkRow>(),
+    ).pipe(Effect.map((row) => (row ? fromRow(row) : null)));
 
   /** Insert a pending self-hosted link unless a cap is full, in one statement. */
   const createPending = (link: NewPendingLink, now: number) => {
@@ -307,7 +330,7 @@ const make = Effect.gen(function* () {
            ORDER BY created_at DESC, id`,
         )
         .bind(accountId, now)
-        .all(),
+        .all<TenantLinkRow>(),
     ).pipe(Effect.map((result) => result.results.map(fromRow)));
 
   /** Pending links go 24 hours after expiry, so a late Checkout completion still finds them. */

@@ -1,6 +1,7 @@
 /** An in-memory Stripe for tests. Only the calls billing makes, with the state they read back. */
 import { Effect, Layer } from "effect";
-import { Stripe, StripeError, type NewCheckoutSession, type StripeCheckoutSession, type StripeSubscription } from "./stripe";
+import { Stripe, StripeError } from './stripe';
+import type { NewCheckoutSession, StripeCheckoutSession, StripeSubscription } from './stripe';
 
 interface FakeSession extends StripeCheckoutSession, NewCheckoutSession {}
 
@@ -46,8 +47,8 @@ export function fakeStripe(now: () => number): FakeStripe {
       customer,
       metadata: { link_id: linkId },
       cancel_at_period_end: false,
-      trial_end: trialDays ? now() + trialDays * 86400 : null,
-      current_period_end: now() + (trialDays ?? 30) * 86400,
+      trial_end: trialDays ? now() + trialDays * 86_400 : null,
+      current_period_end: now() + (trialDays ?? 30) * 86_400,
     };
     subscriptions.set(subscription.id, subscription);
     return subscription;
@@ -80,8 +81,12 @@ export function fakeStripe(now: () => number): FakeStripe {
         const session = sessions.get(id);
         if (!session) throw new Error(`no session ${id}`);
         // Stripe expires sessions on its own once expires_at passes.
-        if (session.status === "open" && session.expiresAt <= now()) sessions.set(id, { ...session, status: "expired", url: null });
-        return sessions.get(id)!;
+        if (session.status === "open" && session.expiresAt <= now()) {
+          const expired: FakeSession = { ...session, status: "expired", url: null };
+          sessions.set(id, expired);
+          return expired;
+        }
+        return session;
       }),
     expireCheckoutSession: (id) =>
       call(`expireCheckoutSession ${id}`, () => {
@@ -118,14 +123,17 @@ export function fakeStripe(now: () => number): FakeStripe {
     down,
     pageSize,
     complete(sessionId, status) {
-      const session = sessions.get(sessionId)!;
+      const session = sessions.get(sessionId);
+      if (!session) throw new Error(`no session ${sessionId}`);
       const subscription = addSubscription(session.linkId, status ?? (session.trialDays ? "trialing" : "active"), session.customer, session.trialDays);
       sessions.set(sessionId, { ...session, status: "complete", url: null, subscription: subscription.id });
       return subscription;
     },
     addSubscription: (linkId, status) => addSubscription(linkId, status),
     setStatus(subscriptionId, status) {
-      subscriptions.set(subscriptionId, { ...subscriptions.get(subscriptionId)!, status });
+      const subscription = subscriptions.get(subscriptionId);
+      if (!subscription) throw new Error(`no subscription ${subscriptionId}`);
+      subscriptions.set(subscriptionId, { ...subscription, status });
     },
   };
 }

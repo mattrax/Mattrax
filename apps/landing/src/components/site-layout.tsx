@@ -1,5 +1,6 @@
 import { useLocation } from "@solidjs/router";
-import { createEffect, type ParentProps } from "solid-js";
+import { createEffect } from 'solid-js';
+import type { ParentProps } from 'solid-js';
 import Footer from "./footer";
 import Nav from "./nav";
 

@@ -29,7 +29,8 @@ import {
   servicesUnavailable,
   validLocalTenantId,
 } from "./common";
-import { LinkStore, type TenantLink } from "./link-store";
+import { LinkStore } from './link-store';
+import type { TenantLink } from './link-store';
 import { AUTHORIZE_PAGE_PATH, tenantPagePath } from "./paths";
 import { BurstLimit, ServicesConfig } from "./platform";
 import { sendWorkerEmail } from "./email";
@@ -103,7 +104,9 @@ export const createLink = Effect.fn("links.create")(function* (input: CreateLink
     }
     const code = newUserCode();
     if (!(yield* links.resetUserCode(existing.id, yield* codeHash(existing.id, code), now))) return yield* inUse();
-    return pending(existing.id, code, existing.expiresAt!);
+    const expiresAt = existing.expiresAt;
+    if (expiresAt === null) return yield* inUse();
+    return pending(existing.id, code, expiresAt);
   }
 
   const id = newId("tl");
@@ -140,7 +143,8 @@ export const linkSummary = Effect.fn("links.summary")(function* (id: string) {
   const links = yield* LinkStore;
   const link = yield* links.get(id);
   const now = yield* nowSeconds;
-  if (!link || link.kind !== "self_hosted" || link.status !== "pending" || (link.expiresAt ?? 0) <= now) {
+  const expiresAt = link?.expiresAt ?? 0;
+  if (!link || link.kind !== "self_hosted" || link.status !== "pending" || expiresAt <= now) {
     return yield* linkNotFound();
   }
   return {
@@ -148,7 +152,7 @@ export const linkSummary = Effect.fn("links.summary")(function* (id: string) {
     tenant_name: link.tenantName,
     server_origin: link.serverOrigin,
     fingerprint: yield* Effect.promise(() => keyFingerprint(link.publicKey)),
-    expires_at: link.expiresAt!,
+    expires_at: expiresAt,
     approved: link.accountId !== null,
   };
 });
@@ -163,7 +167,8 @@ const selfHosted = (id: string) =>
 export const approveLink = Effect.fn("links.approve")(function* (id: string, input: { readonly user_code?: string | undefined }) {
   const links = yield* LinkStore;
   const session = yield* requireAccount;
-  const account = (yield* links.billingAccount(session.id))!;
+  const account = yield* links.billingAccount(session.id);
+  if (!account) return yield* forbidden("This account has no billing profile.");
   const now = yield* nowSeconds;
   const base = yield* publicUrl;
   const tenantPage = { checkout_url: `${base}${tenantPagePath(id)}` };
@@ -187,7 +192,9 @@ export const approveLink = Effect.fn("links.approve")(function* (id: string, inp
       const fresh = yield* selfHosted(id);
       if (counted || !fresh || fresh.accountId === null) return yield* codeInvalid();
     }
-    link = (yield* selfHosted(id))!;
+    const updated = yield* selfHosted(id);
+    if (!updated) return yield* linkNotFound();
+    link = updated;
   }
   if (link.accountId !== account.id) return yield* forbidden("Another account approved this tenant.");
   if (link.status === "active") return tenantPage;
@@ -373,7 +380,9 @@ export const createPortalSession = Effect.fn("links.portal")(function* () {
 export const createTenantCheckout = Effect.fn("links.checkout")(function* (id: string) {
   const links = yield* LinkStore;
   const stripe = yield* Stripe;
-  let { session, link } = yield* ownedLink(id);
+  const owned = yield* ownedLink(id);
+  const session = owned.session;
+  let link = owned.link;
   if (link.status === "revoked") return yield* linkRevoked();
   if (link.status !== "active") return yield* linkNotActive();
   if (link.stripeSubscriptionId) {
@@ -387,7 +396,8 @@ export const createTenantCheckout = Effect.fn("links.checkout")(function* (id: s
   if (isLive(link.stripeStatus)) {
     return yield* invalidRequest("This tenant already has a subscription. Manage it in the billing portal.");
   }
-  const account = (yield* links.billingAccount(session.id))!;
+  const account = yield* links.billingAccount(session.id);
+  if (!account) return yield* forbidden("This account has no billing profile.");
   return { checkout_url: yield* checkoutUrl(link, account, { trial: false }) };
 });
 

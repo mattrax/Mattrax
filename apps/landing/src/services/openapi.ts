@@ -48,8 +48,10 @@ function downgradeSchema(value: Json): Json {
   return out;
 }
 
+const asJsonObject = (value: unknown): JsonObject => value as JsonObject;
+
 /** The OpenAPI 3.1 document the Worker serves. */
-export const openApiSpec = () => OpenApi.fromApi(ServicesApi) as unknown as JsonObject;
+export const openApiSpec = (): JsonObject => asJsonObject(structuredClone(OpenApi.fromApi(ServicesApi)));
 
 /**
  * The OpenAPI 3.0 document the Rust SDK is generated from. Every error

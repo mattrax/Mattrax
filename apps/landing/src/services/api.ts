@@ -395,7 +395,7 @@ export class TenantGroup extends HttpApiGroup.make("tenant")
     HttpApiEndpoint.post("signApnsCsr", "/tenants/me/apns/sign", {
       payload: Schema.Struct({
         /** Base64 of the tenant's APNs CSR in DER. */
-        csr_der: Schema.String.check(Schema.isMaxLength(16384)),
+        csr_der: Schema.String.check(Schema.isMaxLength(16_384)),
       }).annotate({ identifier: "SignApnsCsrRequest" }),
       success: Schema.Struct({
         /** Base64 of the signed plist to upload to Apple's Push Certificates Portal. */

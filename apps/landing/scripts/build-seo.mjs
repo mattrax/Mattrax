@@ -16,14 +16,13 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Resvg } from "@resvg/resvg-js";
 import satori from "satori";
 
 const SITE_URL = "https://mattrax.app";
 const OG_PREFIX = `${SITE_URL}/og/`;
 
-const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const appRoot = path.resolve(import.meta.dirname, "..");
 const outputRoot = path.join(appRoot, ".cloudflare/output");
 const version = (await readdir(outputRoot, { withFileTypes: true }))
   .filter((entry) => entry.isDirectory())
@@ -185,11 +184,11 @@ for await (const file of htmlFiles(assets)) {
 
   // og:image and twitter:image share the URL; rewrite every attribute holding it.
   const versioned = `${image}?v=${await versionOf(target)}`;
-  const pattern = new RegExp(`"${image.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\?v=\\w+)?"`, "g");
+  const pattern = new RegExp(`"${image.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}(\\?v=\\w+)?"`, "g");
   await writeFile(file, html.replaceAll(pattern, `"${versioned}"`));
 }
 
-sitemap.sort();
+sitemap.sort((a, b) => a.localeCompare(b));
 await writeFile(
   path.join(assets, "sitemap.xml"),
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${sitemap

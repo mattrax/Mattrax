@@ -23,11 +23,11 @@ const MAX_DEPTH_BYTES = 4;
 function readTlv(input: Uint8Array<ArrayBuffer>, offset: number): { tlv: Tlv; next: number } {
   const start = offset;
   if (offset >= input.length) throw new DerError("unexpected end of input");
-  const first = input[offset++]!;
+  const first = input[offset++];
   const tagNumber = first & 0x1f;
   if (tagNumber === 0x1f) throw new DerError("high tag numbers are not supported");
   if (offset >= input.length) throw new DerError("missing length");
-  let length = input[offset++]!;
+  let length = input[offset++];
   if (length & 0x80) {
     const count = length & 0x7f;
     if (count === 0) throw new DerError("indefinite lengths are not allowed in DER");
@@ -35,7 +35,7 @@ function readTlv(input: Uint8Array<ArrayBuffer>, offset: number): { tlv: Tlv; ne
     length = 0;
     for (let i = 0; i < count; i++) {
       if (offset >= input.length) throw new DerError("truncated length");
-      length = length * 256 + input[offset++]!;
+      length = length * 256 + input[offset++];
     }
   }
   const end = offset + length;
@@ -109,7 +109,7 @@ export function oid(tlv: Tlv): string {
       value = 0;
     }
   }
-  if (bytes[bytes.length - 1]! & 0x80) throw new DerError("truncated object identifier");
+  if ((bytes.at(-1) ?? 0) & 0x80) throw new DerError("truncated object identifier");
   return arcs.join(".");
 }
 
@@ -124,7 +124,7 @@ export function bitString(tlv: Tlv): Uint8Array<ArrayBuffer> {
 export function unsignedInteger(tlv: Tlv): Uint8Array<ArrayBuffer> {
   let bytes = expectUniversal(tlv, TAG_INTEGER, false).content;
   if (bytes.length === 0) throw new DerError("empty integer");
-  if (bytes[0]! & 0x80) throw new DerError("negative integer");
+  if (bytes[0] & 0x80) throw new DerError("negative integer");
   while (bytes.length > 1 && bytes[0] === 0) bytes = bytes.subarray(1);
   return bytes;
 }
@@ -164,7 +164,7 @@ export function encodeOid(dotted: string): Uint8Array<ArrayBuffer> {
     for (let rest = Math.floor(value / 128); rest > 0; rest = Math.floor(rest / 128)) chunk.unshift((rest & 0x7f) | 0x80);
     bytes.push(...chunk);
   };
-  push(arcs[0]! * 40 + arcs[1]!);
+  push(arcs[0] * 40 + arcs[1]);
   for (const arc of arcs.slice(2)) push(arc);
   return encode(TAG_OID, new Uint8Array(bytes));
 }
@@ -189,7 +189,7 @@ export function decodeString(tlv: Tlv): string {
     case 30: {
       // BMPString is UTF-16BE.
       let out = "";
-      for (let i = 0; i + 1 < tlv.content.length; i += 2) out += String.fromCharCode((tlv.content[i]! << 8) | tlv.content[i + 1]!);
+      for (let i = 0; i + 1 < tlv.content.length; i += 2) out += String.fromCharCode((tlv.content[i] << 8) | tlv.content[i + 1]);
       return out;
     }
     default:
@@ -214,8 +214,8 @@ export function decodeTime(tlv: Tlv): number {
   } else {
     throw new DerError("invalid time");
   }
-  const [, , month, day, hour, minute, second] = match.map(Number) as number[];
-  return Date.UTC(year, month! - 1, day!, hour!, minute!, second!) / 1000;
+  const [, , month, day, hour, minute, second] = match.map<number>(Number);
+  return Date.UTC(year, month - 1, day, hour, minute, second) / 1000;
 }
 
 function expectPrimitive(tlv: Tlv): Tlv {

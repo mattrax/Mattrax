@@ -45,7 +45,8 @@ To run the dev server over HTTPS instead, run `pnpm dev:cert` and
 | `pnpm test`          | Run the Vitest suites.                           |
 | `pnpm test:e2e`      | Run the Playwright browser tests over CDP.       |
 | `pnpm typecheck`     | Typecheck the workspace.                         |
-| `pnpm format`        | Run formatting and linting through Vite Plus.    |
+| `pnpm lint`          | Lint the workspace with the Cloudflare preset.   |
+| `pnpm lint:fix`      | Apply safe lint fixes across the workspace.      |
 | `pnpm doc`           | Start the documentation site locally.            |
 | `pnpm doc:build`     | Build the documentation site.                    |
 | `pnpm web dev`       | Run only the web app (and its API Worker).       |

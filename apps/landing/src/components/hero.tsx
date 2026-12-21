@@ -2,43 +2,49 @@ import { GET_STARTED_URL } from "~/lib/links";
 import { prefersReducedMotion } from "~/lib/motion";
 import { PillButton } from "./button";
 import CommitFlow from "./commit-flow";
-import "./hero/hero.css";
 
 const enterStyle = (index: number) => ({ "--enter-index": index });
 
+const heroEnterClass =
+  "motion-safe:[[data-navigated]_&]:animate-matt-reveal motion-safe:[[data-navigated]_&]:[animation-delay:calc(60ms_+_var(--enter-index,0)*75ms)]";
+
+function scrollToBento(event: MouseEvent) {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const target = document.getElementById("bento");
+  if (!target) return;
+
+  event.preventDefault();
+  target.scrollIntoView({
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+    block: "start",
+  });
+
+  const heading = document.getElementById("bento-title");
+  if (heading) {
+    if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+    heading.focus({ preventScroll: true });
+  }
+}
+
 export default function Hero() {
-  const scrollToBento = (event: MouseEvent) => {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
-    const target = document.getElementById("bento");
-    if (!target) return;
-
-    event.preventDefault();
-    target.scrollIntoView({
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
-      block: "start",
-    });
-
-    const heading = document.getElementById("bento-title");
-    if (heading) {
-      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
-      heading.focus({ preventScroll: true });
-    }
-  };
-
   return (
     <section
       aria-labelledby="hero-title"
       class="shell flex flex-col items-start gap-10 pb-16 pt-9 sm:gap-12 sm:pt-12 xl:flex-row xl:items-center xl:gap-14 xl:pb-[88px] xl:pt-[72px]"
     >
       <div class="flex w-full max-w-[600px] flex-col items-start gap-[26px] xl:w-[600px] xl:max-w-none xl:shrink-0">
-        <h1 id="hero-title" class="hero-title hero-enter" style={enterStyle(0)}>
+        <h1
+          id="hero-title"
+          class={`font-mono text-[clamp(2.375rem,0.9rem_+_5.1vw,4.25rem)] leading-none font-bold tracking-[-0.044em] text-ink ${heroEnterClass}`}
+          style={enterStyle(0)}
+        >
           MDM without
           <br />
           surprises.
         </h1>
 
         <p
-          class="hero-enter max-w-[600px] text-[16px] leading-[25px] text-ink-muted sm:text-[17px] sm:leading-[26px]"
+          class={`max-w-[600px] text-[16px] leading-[25px] text-ink-muted sm:text-[17px] sm:leading-[26px] ${heroEnterClass}`}
           style={enterStyle(1)}
         >
           Mattrax is open-source device management for IT teams. See what a change will do before it
@@ -47,7 +53,7 @@ export default function Hero() {
         </p>
 
         <div
-          class="hero-enter flex flex-wrap items-center gap-x-5 gap-y-2 pt-1.5"
+          class={`flex flex-wrap items-center gap-x-5 gap-y-2 pt-1.5 ${heroEnterClass}`}
           style={enterStyle(2)}
         >
           <PillButton href={GET_STARTED_URL} arrow disabled tooltip="Launching soon">
@@ -71,7 +77,7 @@ export default function Hero() {
       </div>
 
       <div
-        class="hero-live w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
+        class="@container w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
         style={enterStyle(3)}
       >
         <CommitFlow />

@@ -68,7 +68,7 @@ export function authorizationHeader(signature: Uint8Array): string {
 
 export function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> | null {
   try {
-    const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+    const binary = atob(value.replaceAll('-', "+").replaceAll('_', "/"));
     return Uint8Array.from(binary, (char) => char.charCodeAt(0));
   } catch {
     return null;
@@ -78,7 +78,7 @@ export function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> | null 
 export function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary).replaceAll('+', "-").replaceAll('/', "_").replace(/=+$/, "");
 }
 
 /** Verify a pure ML-DSA-65 signature (empty context) over `message`. False for a malformed key. */

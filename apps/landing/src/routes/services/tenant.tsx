@@ -60,10 +60,10 @@ export default function ServicesTenantPage() {
   const load = async () => {
     try {
       setTenant(await servicesFetch<TenantDetails>(path()));
-    } catch (cause) {
-      if (cause instanceof ServicesError && cause.status === 401) return redirectToLogin();
-      if (cause instanceof ServicesError && cause.status === 404) return setMissing(true);
-      setError(errorMessage(cause));
+    } catch (error_) {
+      if (error_ instanceof ServicesError && error_.status === 401) return redirectToLogin();
+      if (error_ instanceof ServicesError && error_.status === 404) return setMissing(true);
+      setError(errorMessage(error_));
     }
   };
   onSettled(() => void load());
@@ -72,7 +72,7 @@ export default function ServicesTenantPage() {
     setBusy(name);
     setError(null);
     void action()
-      .catch((cause) => setError(errorMessage(cause)))
+      .catch((error_: unknown) => setError(errorMessage(error_)))
       .finally(() => setBusy(null));
   };
 

@@ -173,6 +173,7 @@ snapshots:
 		"excludeLinksFromLockfile": false,
 		"catalogs": {
 			"default": {
+				"@cloudflare/oxlint-config": "0.3.0",
 				"@cloudflare/vite-plugin": {
 					"specifier": "^2.2.0",
 					"version": "2.2.0",
@@ -287,6 +288,7 @@ snapshots:
 	"projects": {
 		".": {
 			"devDependencies": {
+				"@cloudflare/oxlint-config": "catalog:",
 				"@fontsource-variable/geist": "catalog:",
 				"@rspress/core": "catalog:",
 				"@rspress/plugin-llms": "catalog:",
@@ -422,6 +424,31 @@ snapshots:
 			"integrity": "sha512-1D7zqrBkcsWfGkITn6AnXmn3naP1oyxZSWk+zXIC2y7FCcwEJcEh7pJvufc445HqjErAYa0ciIGYFJkPP0bD7w==",
 			"dependencies": {
 				"zod": "4.6.6",
+			},
+		},
+
+		"@cloudflare/oxlint-config@0.3.0": {
+			"integrity": "sha512-Lvfa85b0LU0RSGxsQRBKRJT4OKsYbpyrvbDjebBRlEzZHzm6BlOnCYplUD9Pj9baA10XhKbrzFCkdJaFK8E3Ww==",
+			"engines": {"node": "^22.18.0 || >=24.0.0"},
+			"peerDependencies": {
+				"oxlint": {
+					"specifier": "^1.94.0",
+					"version": "1.98.0",
+					"optional": true,
+				},
+				"tsrs": {
+					"specifier": ">=7.1.0-beta.tsrs2",
+					"version": "7.1.0-rc.5",
+					"optional": true,
+				},
+				"vite-plus": {
+					"specifier": ">=1.7.0",
+					"version": "1.11.0",
+					"optional": true,
+				},
+			},
+			"dependencies": {
+				"@nkzw/oxlint-config": "4.2.1",
 			},
 		},
 
@@ -1195,6 +1222,45 @@ snapshots:
 			"optional": true,
 			"dependencies": {
 				"@tybys/wasm-util": "0.10.5",
+			},
+		},
+
+		"@nkzw/eslint-plugin@3.0.0": {
+			"integrity": "sha512-J6Ms/OzUxx7BNBggCKOqFWbESgAJYjvXvekCjjpxVJA2fBv5xOsC5P+2WDYqQUMCvDOU3GxBgG/jrmbqf+/wQA==",
+			"peerDependencies": {
+				"eslint": {
+					"specifier": ">= 9",
+					"optional": true,
+				},
+			},
+		},
+
+		"@nkzw/oxlint-config@4.2.1": {
+			"integrity": "sha512-I3AV7Bq8Ix4VoOj/u4BdBQOVcpEaKQe/jl/8djZXG5KYLG6/P9/eSQADKinj5NyAL6Eo9DRvU7frJi8jx47t6w==",
+			"peerDependencies": {
+				"eslint-plugin-perfectionist": {
+					"specifier": "^5.14.0",
+					"optional": true,
+				},
+				"oxlint": {
+					"specifier": ">=1.94.0",
+					"version": "1.98.0",
+					"optional": true,
+				},
+				"tsrs": {
+					"specifier": ">=0.25.0-ts7.1.0-beta || ^7.1.0-beta.tsrs2",
+					"version": "7.1.0-rc.5",
+					"optional": true,
+				},
+				"vite-plus": {
+					"specifier": ">=1.7.0",
+					"version": "1.11.0",
+					"optional": true,
+				},
+			},
+			"dependencies": {
+				"@nkzw/eslint-plugin": "3.0.0",
+				"eslint-plugin-no-only-tests": "3.4.0",
 			},
 		},
 
@@ -3485,6 +3551,11 @@ snapshots:
 		"escape-string-regexp@5.0.0": {
 			"integrity": "sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw==",
 			"engines": {"node": ">=12"},
+		},
+
+		"eslint-plugin-no-only-tests@3.4.0": {
+			"integrity": "sha512-4S3/9Nb7A2tiMcpzEQE9bQSlpeOz6WJkgryBuou/SA8W2x2c8Zf4j0NvTKBjv6qNhF9T79tmkecm/0CHqV0UGg==",
+			"engines": {"node": ">=5.0.0"},
 		},
 
 		"estree-util-attach-comments@3.0.0": {

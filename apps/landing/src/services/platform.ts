@@ -1,6 +1,7 @@
 /** Side-effecting dependencies of the services API, as swappable Effect services. */
 import { Context, Data, Effect, Layer } from "effect";
-import { appleTrustStore, base64ToBytes, bytesToBase64, type TrustStore } from "./apple";
+import { appleTrustStore, base64ToBytes, bytesToBase64 } from './apple';
+import type { TrustStore } from './apple';
 
 export interface ServicesConfigShape {
   /** Public origin that links in email point at, such as `https://mattrax.app`. */
@@ -136,6 +137,6 @@ export class Vendor extends Context.Service<
         true,
         ["sign", "verify"],
       ),
-    ).pipe(Effect.map((key) => Vendor.layerMemory(key as CryptoKeyPair))),
+    ).pipe(Effect.map((key) => Vendor.layerMemory(key))),
   );
 }

@@ -8,9 +8,11 @@ import { Effect } from "effect";
 import { HttpEffect, HttpServerResponse } from "effect/http";
 import { ACCOUNT_PAGE_PATH, AUTHORIZE_PAGE_PATH, tenantPagePath } from "./paths";
 import { ServicesConfig } from "./platform";
-import { LinkStore, type BillingAccount, type TenantLink } from "./link-store";
+import { LinkStore } from './link-store';
+import type { BillingAccount, TenantLink } from './link-store';
 import { AuditStore } from "./store";
-import { Stripe, verifyStripeSignature, type StripeCheckoutSession, type StripeError, type StripeSubscription } from "./stripe";
+import { Stripe, verifyStripeSignature } from './stripe';
+import type { StripeCheckoutSession, StripeError, StripeSubscription } from './stripe';
 import { HEADER_BILLING_STATUS } from "./signing";
 import { billingRequired, HOUR, invalidRequest, MINUTE, newId, nowSeconds, servicesUnavailable } from "./common";
 
@@ -234,7 +236,10 @@ export const checkoutUrl = Effect.fn("billing.checkoutUrl")(function* (
       successUrl: `${base}/services/checkout/return?session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: options.trial ? `${base}${AUTHORIZE_PAGE_PATH}/${link.id}` : tenantPage,
     });
-    if (yield* links.setCheckoutSession(link.id, link.checkoutSessionId, session.id)) return session.url!;
+    if (yield* links.setCheckoutSession(link.id, link.checkoutSessionId, session.id)) {
+      if (!session.url) return yield* servicesUnavailable("Could not start Checkout. Try again.");
+      return session.url;
+    }
     // A concurrent request stored its own session first: use that one and retire ours.
     yield* stripe.expireCheckoutSession(session.id);
     const stored = (yield* links.get(link.id))?.checkoutSessionId;
@@ -289,7 +294,9 @@ export const resyncSubscriptions = Effect.fn("billing.resync")(function* () {
       yield* syncSubscription(subscription).pipe(Effect.catchTag("StripeError", logStripe("syncing a subscription")));
     }
     if (!page.hasMore || page.data.length === 0) return;
-    startingAfter = page.data.at(-1)!.id;
+    const last = page.data.at(-1);
+    if (!last) return;
+    startingAfter = last.id;
   }
 });
 /**
@@ -304,9 +311,10 @@ export const handleStripeWebhook = Effect.fn("billing.webhook")(function* (paylo
   if (!(yield* Effect.promise(() => verifyStripeSignature(payload, signatureHeader, config.stripeWebhookSecret, now)))) {
     return yield* invalidRequest("Stripe-Signature does not verify.");
   }
-  let event: { type?: unknown; data?: { object?: { id?: unknown } } } | null = null;
+  type StripeEvent = { type?: unknown; data?: { object?: { id?: unknown } } };
+  let event: StripeEvent | null = null;
   try {
-    event = JSON.parse(payload);
+    event = JSON.parse(payload) as StripeEvent;
   } catch {
     return yield* invalidRequest("The event is not JSON.");
   }

@@ -1,8 +1,7 @@
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const appRoot = path.resolve(import.meta.dirname, "..");
 const outputRoot = path.join(appRoot, ".cloudflare/output");
 
 const versions = (await readdir(outputRoot, { withFileTypes: true }))

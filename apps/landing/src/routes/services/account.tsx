@@ -31,8 +31,8 @@ export default function ServicesAccountPage() {
         setTenants(list.tenants);
         setAccount(current);
       })
-      .catch((cause) => {
-        if (cause instanceof ServicesError && cause.status === 401) return redirectToLogin();
+      .catch((error: unknown) => {
+        if (error instanceof ServicesError && error.status === 401) return redirectToLogin();
         setFailed(true);
       });
   });
@@ -108,7 +108,7 @@ export default function ServicesAccountPage() {
                     <CardDescription>Signed in as {current().email}</CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <Button type="button" variant="outline" class="w-full" pending={busy()} disabled={busy()} onClick={logout}>
+                    <Button type="button" variant="outline" class="w-full" pending={busy()} disabled={busy()} onClick={() => void logout()}>
                       Sign out
                     </Button>
                   </CardContent>

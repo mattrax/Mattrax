@@ -3,7 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { Clock, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { assembleCsr, type TrustStore, vendorCsrInfo } from "./apple";
+import { assembleCsr, vendorCsrInfo } from './apple';
+import type { TrustStore } from './apple';
 import {
   concat,
   encode,
@@ -14,12 +15,14 @@ import {
   encodeSet,
   encodeUtf8,
 } from "./der";
-import { BurstLimit, MailError, Mailer, type Mail, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import type { Mail, MailError } from "./platform";
 import { dailyCron } from "./cron";
 import { ServicesRoutes } from "./server";
 import { AccountStore, AuditStore, Database, VendorStore } from "./store";
 import { LinkStore } from "./link-store";
-import { fakeStripe, type FakeStripe } from "./stripe.fake";
+import { fakeStripe } from './stripe.fake';
+import type { FakeStripe } from './stripe.fake';
 import { parseCertificate } from "./x509";
 
 /** Just enough of D1's API over node:sqlite to run the real migrations and queries. */
@@ -53,7 +56,9 @@ export function sqliteD1(db: DatabaseSync): D1Database {
       throw error;
     }
   };
-  return { prepare: (sql: string) => statement(sql, []), batch } as unknown as D1Database;
+  // SAFETY: node:sqlite implements the subset of D1 the services use.
+  const asD1Database = (db: unknown): D1Database => db as D1Database;
+  return asD1Database({ prepare: (sql: string) => statement(sql, []), batch });
 }
 
 // --- Test keys and certificates ------------------------------------------------
@@ -75,9 +80,9 @@ export const rsaKey = async (bits = 2048) =>
   (await crypto.subtle.generateKey({ ...rsa, modulusLength: bits, publicExponent: new Uint8Array([1, 0, 1]) }, true, [
     "sign",
     "verify",
-  ])) as CryptoKeyPair;
+  ]));
 export const p384Key = async () =>
-  (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"]));
 export const spkiOf = async (key: CryptoKey) => new Uint8Array(await crypto.subtle.exportKey("spki", key));
 
 export const name = (...attributes: [string, string][]) =>
@@ -98,7 +103,7 @@ export function ecdsaDer(raw: Uint8Array) {
     let start = 0;
     while (start < bytes.length - 1 && bytes[start] === 0) start++;
     const trimmed = bytes.subarray(start);
-    return encode(0x02, trimmed[0]! & 0x80 ? concat(new Uint8Array([0]), trimmed) : concat(trimmed));
+    return encode(0x02, trimmed[0] & 0x80 ? concat(new Uint8Array([0]), trimmed) : concat(trimmed));
   };
   const half = raw.length / 2;
   return encodeSequence(integer(raw.subarray(0, half)), integer(raw.subarray(half)));
@@ -283,7 +288,9 @@ export function harness(): Harness {
       let parsed: unknown = null;
       try {
         parsed = JSON.parse(text);
-      } catch {}
+      } catch {
+        // Non-JSON responses leave the body null.
+      }
       return { status: response.status, body: parsed, text, headers: response.headers };
     },
   };

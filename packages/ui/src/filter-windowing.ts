@@ -57,7 +57,7 @@ export const visibleFilterRows = (
 
   while (low < high) {
     const middle = (low + high) >>> 1;
-    const entry = entries[middle]!;
+    const entry = entries[middle];
 
     if (entry.top + entry.row.height <= firstEdge) low = middle + 1;
     else high = middle;
@@ -68,7 +68,7 @@ export const visibleFilterRows = (
 
   while (low < high) {
     const middle = (low + high) >>> 1;
-    const entry = entries[middle]!;
+    const entry = entries[middle];
 
     if (entry.top < lastEdge) low = middle + 1;
     else high = middle;

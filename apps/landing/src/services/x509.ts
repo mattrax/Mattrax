@@ -2,20 +2,8 @@
  * Just enough X.509 to check an uploaded Apple MDM vendor certificate: its
  * names, validity, public key and extensions, and that its issuer signed it.
  */
-import {
-  bitString,
-  children,
-  decodeString,
-  decodeTime,
-  DerError,
-  expectUniversal,
-  oid,
-  parseExact,
-  sequence,
-  TAG_OID,
-  type Tlv,
-  unsignedInteger,
-} from "./der";
+import { bitString, children, decodeString, decodeTime, DerError, expectUniversal, oid, parseExact, sequence, TAG_OID, unsignedInteger } from './der';
+import type { Tlv } from './der';
 
 export interface NameAttribute {
   readonly type: string;
@@ -66,7 +54,7 @@ const CURVES: Record<string, { readonly name: string; readonly bytes: number }> 
 function algorithmIdentifier(tlv: Tlv): { readonly oid: string; readonly parameters: Tlv | undefined } {
   const fields = sequence(tlv);
   if (fields.length < 1 || fields.length > 2) throw new DerError("invalid AlgorithmIdentifier");
-  return { oid: oid(fields[0]!), parameters: fields[1] };
+  return { oid: oid(fields[0]), parameters: fields[1] };
 }
 
 function parseName(tlv: Tlv): NameAttribute[] {
@@ -90,11 +78,13 @@ function parseExtensions(tlv: Tlv | undefined): Extension[] {
     const fields = sequence(extension);
     const critical = fields.length === 3;
     if (fields.length < 2 || fields.length > 3) throw new DerError("invalid extension");
-    if (critical && (fields[1]!.tagNumber !== 1 || fields[1]!.content.length !== 1)) throw new DerError("invalid critical flag");
+    if (critical && (fields[1].tagNumber !== 1 || fields[1].content.length !== 1)) throw new DerError("invalid critical flag");
+    const value = fields.at(-1);
+    if (!value) throw new DerError("invalid extension");
     return {
-      oid: oid(fields[0]!),
-      critical: critical && fields[1]!.content[0] !== 0,
-      value: expectUniversal(fields[fields.length - 1]!, 4, false).content,
+      oid: oid(fields[0]),
+      critical: critical && fields[1].content[0] !== 0,
+      value: expectUniversal(value, 4, false).content,
     };
   });
 }
@@ -163,7 +153,7 @@ export async function issuedBy(certificate: Certificate, issuer: Certificate): P
   const signature = SIGNATURE_ALGORITHMS[certificate.signatureAlgorithm];
   if (!signature) return false;
   const [algorithm] = sequence(parseExact(issuer.spki));
-  const keyAlgorithm = algorithmIdentifier(algorithm!);
+  const keyAlgorithm = algorithmIdentifier(algorithm);
   if (signature.kind === "rsa") {
     if (keyAlgorithm.oid !== OID_RSA_ENCRYPTION) return false;
     const key = await crypto.subtle.importKey("spki", issuer.spki, { name: "RSASSA-PKCS1-v1_5", hash: signature.hash }, false, [

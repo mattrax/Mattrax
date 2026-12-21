@@ -41,6 +41,8 @@ export function servicesNextPath(next: string | null, origin: string): string {
     if (url.origin === origin && url.pathname.startsWith("/services/") && !url.pathname.startsWith(`${API_PREFIX}/`)) {
       return `${url.pathname}${url.search}${url.hash}`;
     }
-  } catch {}
+  } catch {
+    // Malformed URLs fall back to the account page.
+  }
   return ACCOUNT_PAGE_PATH;
 }

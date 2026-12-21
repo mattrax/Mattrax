@@ -28,8 +28,8 @@ export default function PasskeyPage() {
     try {
       await passkeyRegister();
       setMessage("Passkey added.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add a passkey.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not add a passkey.");
     } finally {
       setBusy(false);
     }

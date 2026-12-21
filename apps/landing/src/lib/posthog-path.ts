@@ -10,7 +10,7 @@
 export const POSTHOG_PROXY_PREFIX = "/ph_4DkU";
 
 export function encodePostHogPath(path: string): string {
-  return btoa(path).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(path).replaceAll('+', "-").replaceAll('/', "_").replace(/=+$/, "");
 }
 
 /**
@@ -21,7 +21,7 @@ export function encodePostHogPath(path: string): string {
 export function decodePostHogPath(rest: string): string {
   if (/^[A-Za-z0-9_-]+$/.test(rest)) {
     try {
-      const decoded = atob(rest.replace(/-/g, "+").replace(/_/g, "/"));
+      const decoded = atob(rest.replaceAll('-', "+").replaceAll('_', "/"));
       if (decoded.startsWith("/")) return decoded;
     } catch {
       // Not base64url; treat it as a plain path.

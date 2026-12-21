@@ -41,8 +41,8 @@ export default function ServicesLoginPage() {
     setError(null);
     try {
       await action();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Something went wrong. Try again.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Something went wrong. Try again.");
     } finally {
       setBusy(false);
     }

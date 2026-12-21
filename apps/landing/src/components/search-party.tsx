@@ -1,10 +1,26 @@
-import "./search-party.css";
-
 /**
  * The 404 illustration: a tablet, a laptop and a phone searching for the
  * missing page with flashlights. Geometry matches the "404 G — Search Party"
  * frame in the landing design file, on a 1000 × 440 canvas.
  */
+const torchClass = {
+  tablet:
+    "[transform-box:view-box] [transform-origin:104px_300px] motion-safe:animate-search-sweep",
+  laptop:
+    "[transform-box:view-box] [transform-origin:618px_286px] motion-safe:animate-search-sweep-laptop",
+  phone:
+    "[transform-box:view-box] [transform-origin:880px_290px] motion-safe:animate-search-sweep-phone",
+} as const;
+
+const eyesClass = {
+  tablet:
+    "[transform-box:fill-box] [transform-origin:center] motion-safe:animate-search-blink",
+  laptop:
+    "[transform-box:fill-box] [transform-origin:center] motion-safe:animate-search-blink-laptop",
+  phone:
+    "[transform-box:fill-box] [transform-origin:center] motion-safe:animate-search-blink-phone",
+} as const;
+
 export default function SearchParty() {
   return (
     <svg
@@ -14,7 +30,7 @@ export default function SearchParty() {
       overflow="visible"
       role="img"
       aria-label="404, page not found. A tablet, a laptop and a phone search for it with flashlights."
-      class="search-party h-auto w-full max-w-[1000px] text-ink"
+      class="h-auto w-full max-w-[1000px] text-ink"
     >
       <defs>
         <linearGradient
@@ -58,19 +74,19 @@ export default function SearchParty() {
 
       {/* Beams sit behind the 404 so it reads as lit from below. */}
       <path
-        class="search-torch"
+        class={torchClass.tablet}
         data-device="tablet"
         d="M82.4 280.5 L95.9 272 L9.3 -51.2 L-170.2 61 Z"
         fill="url(#search-beam-tablet)"
       />
       <path
-        class="search-torch"
+        class={torchClass.laptop}
         data-device="laptop"
         d="M614 257.2 L629.8 259.4 L762.4 -24.9 L564.9 -52.7 Z"
         fill="url(#search-beam-laptop)"
       />
       <path
-        class="search-torch"
+        class={torchClass.phone}
         data-device="phone"
         d="M889 262.3 L902.3 271.3 L1113.6 100.2 L968.5 2.3 Z"
         fill="url(#search-beam-phone)"
@@ -107,7 +123,7 @@ export default function SearchParty() {
         <rect x="140" y="250" width="130" height="172" rx="18" fill="currentColor" />
         <rect x="147" y="266" width="116" height="140" rx="8" fill="url(#search-screen)" />
         <circle cx="204.5" cy="258.5" r="2.5" fill="#3a3a36" />
-        <g class="search-eyes" data-device="tablet">
+        <g class={eyesClass.tablet} data-device="tablet">
           <ellipse cx="181.4" cy="327.2" rx="5.7" ry="7.2" fill="currentColor" />
           <circle cx="181.8" cy="324.2" r="1.9" fill="#ffffff" />
           <ellipse cx="221" cy="327.2" rx="5.7" ry="7.2" fill="currentColor" />
@@ -135,7 +151,7 @@ export default function SearchParty() {
           fill="currentColor"
         />
         <path d="M478 406 L522 406 L519 410 L481 410 Z" fill="#3a3a36" />
-        <g class="search-eyes" data-device="laptop">
+        <g class={eyesClass.laptop} data-device="laptop">
           <ellipse cx="481.6" cy="343.8" rx="6" ry="7.6" fill="currentColor" />
           <circle cx="482" cy="340.6" r="2" fill="#ffffff" />
           <ellipse cx="523.2" cy="343.8" rx="6" ry="7.6" fill="currentColor" />
@@ -161,7 +177,7 @@ export default function SearchParty() {
         <rect x="772" y="282" width="70" height="138" rx="16" fill="currentColor" />
         <rect x="777" y="287" width="60" height="128" rx="11" fill="url(#search-screen)" />
         <rect x="794" y="292" width="26" height="8" rx="4" fill="currentColor" />
-        <g class="search-eyes" data-device="phone">
+        <g class={eyesClass.phone} data-device="phone">
           <ellipse cx="797.3" cy="343.1" rx="3.4" ry="4.4" fill="currentColor" />
           <circle cx="797.6" cy="341.2" r="1.2" fill="#ffffff" />
           <ellipse cx="821.3" cy="343.1" rx="3.4" ry="4.4" fill="currentColor" />
@@ -184,17 +200,17 @@ export default function SearchParty() {
         stroke-width="5"
         stroke-linecap="round"
       />
-      <g class="search-torch" data-device="tablet">
+      <g class={torchClass.tablet} data-device="tablet">
         <path d="M102.9 307.7 L111.4 302.4 L98.7 282.1 L90.2 287.4 Z" fill="#3a3a36" />
         <path d="M89.4 287.9 L99.5 281.6 L96.8 271.5 L81.5 281 Z" fill="currentColor" />
         <path d="M82.9 281.3 L96.5 272.9 L95.4 271.2 L81.8 279.6 Z" fill="#f2c14e" />
       </g>
-      <g class="search-torch" data-device="laptop">
+      <g class={torchClass.laptop} data-device="laptop">
         <path d="M612.2 291.2 L622.1 292.6 L625.5 268.9 L615.6 267.5 Z" fill="#3a3a36" />
         <path d="M614.6 267.3 L626.4 269 L630.8 259.5 L613 257 Z" fill="currentColor" />
         <path d="M613.8 258.1 L629.7 260.4 L630 258.4 L614.1 256.2 Z" fill="#f2c14e" />
       </g>
-      <g class="search-torch" data-device="phone">
+      <g class={torchClass.phone} data-device="phone">
         <path d="M872.5 292.2 L880.8 297.8 L894.2 277.9 L885.9 272.3 Z" fill="#3a3a36" />
         <path d="M885.1 271.7 L895 278.4 L903.1 271.8 L888.2 261.8 Z" fill="currentColor" />
         <path d="M888.5 263.1 L901.7 272.1 L902.8 270.4 L889.6 261.5 Z" fill="#f2c14e" />

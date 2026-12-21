@@ -9,32 +9,15 @@ import { ServicesRoutes } from "./server";
 import { Database } from "./store";
 import { signPushCsr } from "./vendor";
 import { issuedBy, parseCertificate } from "./x509";
-import {
-  DAY,
-  type Harness,
-  harness,
-  intermediate,
-  makeCsr,
-  p384Key,
-  type RequestOptions,
-  rsa,
-  rsaKey,
-  spkiOf,
-  sqliteD1,
-  TEAM_ID,
-  TEST_CONFIG,
-  trust,
-  vendorCertificate,
-  vendorKey,
-  vendorSubject,
-} from "./test-support";
+import { DAY, harness, intermediate, makeCsr, p384Key, rsa, rsaKey, spkiOf, sqliteD1, TEAM_ID, TEST_CONFIG, trust, vendorCertificate, vendorKey, vendorSubject } from './test-support';
+import type { Harness, RequestOptions } from './test-support';
 
 let api: Harness;
 beforeEach(() => {
   api = harness();
 });
 
-const latestToken = () => /#token=([A-Za-z0-9_-]+)/.exec(api.mails.at(-1)!.text)![1]!;
+const latestToken = () => /#token=([A-Za-z0-9_-]+)/.exec(api.mails.at(-1)!.text)![1];
 const upload = (certificate: Uint8Array<ArrayBuffer>, token = latestToken()) =>
   api.request("POST", "/services/vendor/certificate", { token, certificate: bytesToBase64(certificate) });
 const health = () => api.request("GET", "/services/api/v1/health");
@@ -53,8 +36,8 @@ describe("vendor certificate renewal", () => {
     await api.cron();
 
     expect(api.mails).toHaveLength(1);
-    expect(api.mails[0]!.to).toBe("ops@mattrax.test");
-    expect(api.mails[0]!.text).toContain("https://mattrax.test/services/vendor#token=");
+    expect(api.mails[0].to).toBe("ops@mattrax.test");
+    expect(api.mails[0].text).toContain("https://mattrax.test/services/vendor#token=");
 
     const csr = await api.request("GET", "/services/vendor/csr");
     expect(csr.status).toBe(200);
@@ -152,16 +135,16 @@ describe("APNs CSR signing", () => {
     await goLive();
     const csr = await makeCsr();
     const plist = new TextDecoder().decode(await api.run(signPushCsr(csr)));
-    const [csrData, signature] = [...plist.matchAll(/<data>([^<]+)<\/data>/g)].map((match) => base64ToBytes(match[1]!));
-    expect(bytesToBase64(csrData!)).toBe(bytesToBase64(csr));
-    expect(await crypto.subtle.verify(rsa.name, vendorKey.publicKey, signature!, csr)).toBe(true);
-    const chain = decodePem(plist.replace(/&#10;/g, "\n")).map((block) => parseCertificate(block.der));
+    const [csrData, signature] = [...plist.matchAll(/<data>([^<]+)<\/data>/g)].map((match) => base64ToBytes(match[1]));
+    expect(bytesToBase64(csrData)).toBe(bytesToBase64(csr));
+    expect(await crypto.subtle.verify(rsa.name, vendorKey.publicKey, signature, csr)).toBe(true);
+    const chain = decodePem(plist.replaceAll('&#10;', "\n")).map((block) => parseCertificate(block.der));
     expect(chain.map((certificate) => certificate.subjectDer.length)).toEqual([
-      chain[0]!.subjectDer.length,
-      trust.intermediates[0]!.subjectDer.length,
-      trust.roots[0]!.subjectDer.length,
+      chain[0].subjectDer.length,
+      trust.intermediates[0].subjectDer.length,
+      trust.roots[0].subjectDer.length,
     ]);
-    expect(await issuedBy(chain[0]!, trust.intermediates[0]!)).toBe(true);
+    expect(await issuedBy(chain[0], trust.intermediates[0])).toBe(true);
   });
 
   it("rejects weak CSRs", async () => {
@@ -179,7 +162,7 @@ describe("KMS vendor key", () => {
         requests.push({ url, target: new Headers(init.headers).get("x-amz-target"), body: JSON.parse(init.body as string) });
         return Response.json({ Signature: bytesToBase64(new Uint8Array([1, 2, 3])) });
       },
-    } as unknown as AwsCredentialBinding;
+    } as AwsCredentialBinding;
     const keyArn = "arn:aws:kms:us-east-1:123456789012:key/mrk-1234";
     const message = new TextEncoder().encode("csr");
     const signature = await Effect.runPromise(
@@ -207,7 +190,7 @@ describe("KMS vendor key", () => {
 // --- Services accounts ---------------------------------------------------------
 
 const AUTH = "/services/api/v1/auth";
-const latestCode = () => /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1]!;
+const latestCode = () => /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
 
 async function startLogin(email: string, options: RequestOptions = {}) {
   return api.request("POST", `${AUTH}/email/start`, { email }, options);
@@ -230,7 +213,7 @@ async function signIn(email: string) {
   const loginId = await requestCode(email);
   const response = await verify(loginId, latestCode());
   expect(response.status).toBe(200);
-  const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+  const cookie = response.headers.get("set-cookie")!.split(";")[0];
   return { account: response.body as { id: string; email: string }, cookie };
 }
 
@@ -246,7 +229,7 @@ describe("Services account login", () => {
     expect(response.headers.get("set-cookie")).toMatch(
       /^__Host-mattrax_session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax$/,
     );
-    const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+    const cookie = response.headers.get("set-cookie")!.split(";")[0];
 
     expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).body).toEqual(response.body);
     expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).body).toEqual({ ...response.body, has_billing: false });
@@ -259,7 +242,7 @@ describe("Services account login", () => {
   it("only stores hashes of codes and session tokens", async () => {
     const loginId = await requestCode("person@example.com");
     const code = latestCode();
-    const token = (await verify(loginId, code)).headers.get("set-cookie")!.split(";")[0]!.split("=")[1]!;
+    const token = (await verify(loginId, code)).headers.get("set-cookie")!.split(";")[0].split("=")[1];
     const dump = JSON.stringify([
       api.sql.prepare("SELECT * FROM account_login_codes").all(),
       api.sql.prepare("SELECT * FROM account_sessions").all(),
@@ -304,8 +287,8 @@ describe("Services account login", () => {
         await api.request("POST", `${AUTH}/logout`, undefined, { origin, cookie }),
         await api.request("POST", "/services/vendor/certificate", { token: "x", certificate: "x" }, { origin }),
       ];
-      expect(responses.map((response) => [response.status, response.body.code])).toEqual(
-        Array(4).fill([403, "forbidden"]),
+      expect(responses.map((response): [number, unknown] => [response.status, response.body.code])).toEqual(
+        Array.from({ length: 4 }, (): [number, string] => [403, "forbidden"]),
       );
     }
     // The rejected logout left the session alone.
@@ -415,7 +398,8 @@ describe("login code caps", () => {
       }),
     );
     expect(response.status).toBe(503);
-    expect(((await response.json()) as { code: string }).code).toBe("services_unavailable");
+    const body = await response.json<{ code: string }>();
+    expect(body.code).toBe("services_unavailable");
     expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
     expect(api.sql.prepare("SELECT count(*) AS n FROM account_login_codes").get()).toEqual({ n: 0 });
   });
@@ -502,7 +486,7 @@ describe("daily cron", () => {
 it("only sends people back to Services pages on this origin after login", () => {
   const origin = "https://mattrax.test";
   expect(servicesNextPath("/services/authorize/tl_x?a=1", origin)).toBe("/services/authorize/tl_x?a=1");
-  for (const next of [null, "", "/", "https://evil.test/services/x", "//evil.test/services/x", "/\\evil.test/services/x", "javascript:alert(1)", "/services/api/v1/auth/logout"]) {
+  for (const next of [null, "", "/", "https://evil.test/services/x", "//evil.test/services/x", String.raw`/\evil.test/services/x`, "javascript:alert(1)", "/services/api/v1/auth/logout"]) {
     expect(servicesNextPath(next, origin)).toBe("/services/account");
   }
 });

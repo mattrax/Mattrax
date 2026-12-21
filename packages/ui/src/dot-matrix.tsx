@@ -88,7 +88,8 @@ export default function DotMatrix(props: DotMatrixProps) {
   const shape = () => (state() === "success" ? CHECK : state() === "error" ? CROSS : undefined);
 
   const lit = (row: number, col: number) => {
-    if (shape()) return shape()!.has(key(row, col));
+    const currentShape = shape();
+    if (currentShape) return currentShape.has(key(row, col));
     if (determinate()) return fillRank(row, col) < litCount();
 
     return true;

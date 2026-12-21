@@ -11,7 +11,8 @@ import {
   verifyMlDsa65,
 } from "./signing";
 import { TENANT_CAPS } from "./tenant";
-import { DAY, type Harness, harness, makeCsr, type RequestOptions, vendorCertificate, WEBHOOK_SECRET } from "./test-support";
+import { DAY, harness, makeCsr, vendorCertificate, WEBHOOK_SECRET } from './test-support';
+import type { Harness, RequestOptions } from './test-support';
 import { MailError } from "./platform";
 import { Effect } from "effect";
 
@@ -103,10 +104,10 @@ async function createLink(key?: Key, options: SignOptions = {}) {
 
 async function signIn(email: string) {
   const start = await api.request("POST", `${V1}/auth/email/start`, { email });
-  const code = /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1]!;
+  const code = /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
   const response = await api.request("POST", `${V1}/auth/email/verify`, { login_id: start.body.login_id, code });
   expect(response.status).toBe(200);
-  return { cookie: response.headers.get("set-cookie")!.split(";")[0]!, accountId: response.body.id as string };
+  return { cookie: response.headers.get("set-cookie")!.split(";")[0], accountId: response.body.id as string };
 }
 
 const approve = (linkId: string, cookie: string, user_code?: string) =>
@@ -127,7 +128,10 @@ async function activeTenant(email = "owner@example.com") {
   return { ...link, ...owner, subscription };
 }
 
-const linkRow = (id: string) => api.sql.prepare("SELECT * FROM tenant_links WHERE id = ?").get(id) as Record<string, any>;
+type LinkRow = Record<string, null | number | bigint | string | NodeJS.NonSharedUint8Array>;
+
+const linkRow = (id: string) =>
+  api.sql.prepare("SELECT * FROM tenant_links WHERE id = ?").get(id) as LinkRow;
 const auditCount = (event: string, linkId?: string) =>
   (
     api.sql
@@ -191,7 +195,9 @@ describe("request signing", () => {
       await signed("POST", path, linkBody(key), key, { keyId: (await newKey()).fingerprint }),
       await api.request("POST", path, linkBody(key), { origin: null }),
     ];
-    expect(cases.map((response) => [response.status, response.body.code])).toEqual(Array(6).fill([401, "signature_invalid"]));
+    expect(cases.map((response): [number, unknown] => [response.status, response.body.code])).toEqual(
+      Array.from({ length: 6 }, (): [number, string] => [401, "signature_invalid"]),
+    );
     // Within the window, it is accepted.
     expect((await signed("POST", path, linkBody(key), key, { timestamp: api.now() - 299 })).status).toBe(200);
   });
@@ -498,7 +504,7 @@ describe("billing", () => {
 
 async function goLive() {
   await api.cron();
-  const token = /#token=([A-Za-z0-9_-]+)/.exec(api.mails.findLast((mail) => mail.text.includes("#token="))!.text)![1]!;
+  const token = /#token=([A-Za-z0-9_-]+)/.exec(api.mails.findLast((mail) => mail.text.includes("#token="))!.text)![1];
   const certificate = await vendorCertificate(api.now());
   const response = await api.request("POST", "/services/vendor/certificate", { token, certificate: bytesToBase64(certificate) });
   expect(response.status).toBe(200);

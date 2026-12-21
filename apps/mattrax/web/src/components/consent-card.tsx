@@ -1,6 +1,7 @@
 import { Button } from "@mattrax/ui";
 import { For, Show } from "solid-js";
-import { redirectOrigin, type AuthRequestContext } from "~/lib/auth";
+import { redirectOrigin } from '~/lib/auth';
+import type { AuthRequestContext } from '~/lib/auth';
 
 export default function ConsentCard(props: {
   context: AuthRequestContext;

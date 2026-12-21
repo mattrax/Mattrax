@@ -26,8 +26,8 @@ export default function PlatformStrip() {
         >
           <For each={PLATFORMS}>
             {(platform) => (
-              <li class="platform-item flex items-center gap-2.5 rounded-full px-2.5 py-1.5 sm:px-3">
-                <platform.icon class="platform-icon size-[17px] shrink-0 text-ink-muted" />
+              <li class="group flex cursor-default items-center gap-2.5 rounded-full px-2.5 py-1.5 transition-[background-color] duration-150 ease-out hover:bg-tile sm:px-3">
+                <platform.icon class="size-[17px] shrink-0 text-ink-muted transition-[color] duration-150 ease-out group-hover:text-ink" />
                 <span class="font-sans text-[16px] leading-none font-medium whitespace-nowrap text-ink">
                   {platform.name}
                 </span>

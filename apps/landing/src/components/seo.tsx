@@ -22,7 +22,7 @@ export interface SeoProps {
  * `public/og/home.png`. The docs config uses the same scheme.
  */
 export function ogImageUrl(path: string) {
-  const slug = path.replace(/^\/+|\/+$/g, "");
+  const slug = path.replaceAll(/^\/+|\/+$/g, "");
   return `${SITE_URL}/og/${slug || "home"}.png`;
 }
 

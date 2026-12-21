@@ -34,7 +34,8 @@ import {
 import { VENDOR_PAGE_PATH } from "./paths";
 import { sendWorkerEmail } from "./email";
 import { BurstLimit, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import { VendorStore, type LiveVendorCertificate } from "./store";
+import { VendorStore } from './store';
+import type { LiveVendorCertificate } from './store';
 import { parseCertificate } from "./x509";
 
 const DAY = 24 * 60 * 60;
@@ -50,7 +51,7 @@ const nowSeconds = Effect.map(Clock.currentTimeMillis, (millis) => Math.floor(mi
 
 export function randomToken(bytes: number): string {
   const buffer = crypto.getRandomValues(new Uint8Array(bytes));
-  return bytesToBase64(buffer).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return bytesToBase64(buffer).replaceAll('+', "-").replaceAll('/', "_").replace(/=+$/, "");
 }
 
 export async function sha256Hex(data: Uint8Array<ArrayBuffer> | string): Promise<string> {
@@ -146,7 +147,7 @@ const UploadRequest = Schema.Struct({
 function certificateBytes(value: string): Uint8Array<ArrayBuffer> | null {
   try {
     if (value.includes("-----BEGIN")) return decodePem(value).find((block) => block.label === "CERTIFICATE")?.der ?? null;
-    return base64ToBytes(value.replace(/\s+/g, ""));
+    return base64ToBytes(value.replaceAll(/\s+/g, ""));
   } catch {
     return null;
   }
@@ -171,7 +172,7 @@ export const uploadVendorCertificate = Effect.fn("vendor.upload")(function* (bod
     Schema.decodeUnknownOption(UploadRequest)(
       (() => {
         try {
-          return JSON.parse(body);
+          return JSON.parse(body) as unknown;
         } catch {
           return undefined;
         }

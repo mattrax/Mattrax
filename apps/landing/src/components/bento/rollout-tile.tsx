@@ -1,5 +1,6 @@
 import { createMemo, For } from "solid-js";
 import { createTilePlayer } from "./player";
+import { bodyClass, kickerClass, tileClass, titleClass } from "./tile";
 
 const TOTAL_DEVICES = 1284;
 const COUNT_START = 250;
@@ -11,7 +12,7 @@ const DEPLOYMENTS = ["d_127", "d_128", "d_129"] as const;
 
 const easeOutCubic = (value: number) => 1 - (1 - value) ** 3;
 
-const formatCount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const formatCount = (value: number) => String(value).replaceAll(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 export default function RolloutTile() {
   const player = createTilePlayer(DURATION);
@@ -34,33 +35,33 @@ export default function RolloutTile() {
 
   return (
     <article
-      class="bt-tile bt-tile--rollout reveal"
+      class={`${tileClass} reveal`}
       data-tile="rollout"
       tabindex="0"
       ref={player.ref}
       aria-labelledby="bento-rollout-title"
     >
-      <p class="bt-kicker">Rollouts &amp; undo</p>
-      <h3 id="bento-rollout-title" class="bt-title">
+      <p class={kickerClass}>Rollouts &amp; undo</p>
+      <h3 id="bento-rollout-title" class={titleClass}>
         Undo any change in one step.
       </h3>
-      <p class="bt-body">
+      <p class={bodyClass}>
         Watch each change reach your devices, and go back to an earlier version if something
-        isn't right.
+        isn&apos;t right.
       </p>
 
-      <div class="bt-rollout" data-anim="rollout-progress">
-        <div class="bt-rollout-head">
-          <span class="bt-rollout-name" data-rollout-name>
+      <div class="flex w-full min-w-0 flex-col gap-2.5" data-anim="rollout-progress">
+        <div class="flex items-baseline justify-between gap-2 font-mono text-[12.5px] leading-[1.2] whitespace-nowrap">
+          <span class="text-ink" data-rollout-name>
             {promoted() ? "Update 129 live" : "Update 129 rolling out"}
           </span>
-          <span class="bt-rollout-count" data-rollout-count>
+          <span class="text-ink-muted tabular-nums" data-rollout-count>
             {formatCount(count())} / 1,284
           </span>
         </div>
 
         <div
-          class="bt-rollout-track"
+          class="h-1.5 w-full overflow-hidden rounded-full bg-[#e5e5e5]"
           role="progressbar"
           aria-label="Rollout progress"
           aria-valuemin={0}
@@ -68,23 +69,27 @@ export default function RolloutTile() {
           aria-valuenow={count()}
         >
           <div
-            class="bt-rollout-fill"
+            class="h-full w-full origin-left scale-x-100 rounded-full bg-ink"
             data-rollout-fill
             style={{ transform: `scaleX(${progress()})` }}
           />
         </div>
 
-        <ol class="bt-deployments" aria-label="Update history">
+        <ol class="m-0 flex list-none gap-2 p-0 pt-1.5" aria-label="Update history">
           <For each={DEPLOYMENTS}>
             {(name) => (
               <li
-                class="bt-deployment"
+                class="flex min-w-0 flex-1 basis-0 flex-col gap-0.5 rounded-lg p-2 px-2.5 font-mono outline outline-1 outline-offset-[-0.5px] outline-hairline transition-[outline-color] duration-[160ms] ease-out data-[current=true]:outline-ink max-[400px]:p-2"
                 data-deployment={name}
                 data-status={status(name)}
                 data-current={name === "d_129" ? "true" : undefined}
               >
-                <span class="bt-deploy-name">Update {name.slice(2)}</span>
-                <span class="bt-deploy-status">{status(name)}</span>
+                <span class="text-[12px] leading-[1.2] font-bold whitespace-nowrap text-ink">
+                  Update {name.slice(2)}
+                </span>
+                <span class="text-[11.5px] leading-[1.2] whitespace-nowrap text-ink-muted">
+                  {status(name)}
+                </span>
               </li>
             )}
           </For>

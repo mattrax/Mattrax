@@ -160,12 +160,13 @@ update every "Get Started" button.
 - `src/routes/legal/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and
   security pages under `/legal/*`, sharing `src/components/legal-page.tsx`.
 - `public/_redirects` — redirects legacy `/privacy`, `/terms` and `/security`
-  URLs to `/legal/*` at the edge; `src/middleware.ts` mirrors them for local
-  dev and handles the PostHog reverse proxy.
+  URLs to `/legal/*` at the edge.
+- `src/middleware.ts` — handles the PostHog reverse proxy and hosted services.
 - `src/components/` — nav, hero + live console, platform strip, bento tiles, CTA
   and footer.
 - `src/styles/app.css` — Tailwind theme tokens, shared keyframes and the
-  scroll-driven reveal/watermark animations.
+  scroll-driven reveal/watermark animations. Component styles are Tailwind
+  utilities in the components themselves.
 - `src/lib/motion.ts` — reduced-motion, visibility and scripted-sequence helpers.
 - `src/lib/analytics.ts` — PostHog initialization.
 - `src/lib/posthog-path.ts`, `src/lib/posthog-proxy.ts`, `src/middleware.ts` — PostHog reverse proxy.

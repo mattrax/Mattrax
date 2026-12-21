@@ -61,7 +61,7 @@ function loadPostHog(): void {
         capture_performance: { web_vitals: true },
       });
     })
-    .catch((error) => {
+    .catch((error: unknown) => {
       if (import.meta.env.DEV) console.error("Failed to load PostHog", error);
     });
 }

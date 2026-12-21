@@ -10,9 +10,8 @@
 // are not prerendered here and keep the plain stylesheet link.
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const appRoot = path.resolve(import.meta.dirname, "..");
 const outputRoot = path.join(appRoot, ".cloudflare/output");
 const version = (await readdir(outputRoot, { withFileTypes: true }))
   .filter((entry) => entry.isDirectory())

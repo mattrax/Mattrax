@@ -9,33 +9,10 @@
  * The vendor certificate itself is issued by Apple for a CSR we build from the
  * KMS key, and is checked here before it goes live.
  */
-import {
-  bitString,
-  DerError,
-  encode,
-  encodeBitString,
-  encodeNull,
-  encodeOid,
-  encodeSequence,
-  encodeSet,
-  encodeUtf8,
-  expectUniversal,
-  oid,
-  parseExact,
-  sequence,
-  TAG_INTEGER,
-  type Tlv,
-  unsignedInteger,
-} from "./der";
-import {
-  bytesEqual,
-  type Certificate,
-  isCa,
-  issuedBy,
-  OID_COMMON_NAME,
-  parseCertificate,
-  spkiKeyBits,
-} from "./x509";
+import { bitString, DerError, encode, encodeBitString, encodeNull, encodeOid, encodeSequence, encodeSet, encodeUtf8, expectUniversal, oid, parseExact, sequence, TAG_INTEGER, unsignedInteger } from './der';
+import type { Tlv } from './der';
+import { bytesEqual, isCa, issuedBy, OID_COMMON_NAME, parseCertificate, spkiKeyBits } from './x509';
+import type { Certificate } from './x509';
 
 export const MIN_RSA_BITS = 2048;
 export const MAX_CSR_DER_BYTES = 16 * 1024;
@@ -207,22 +184,22 @@ export class InvalidCsr extends Error {}
 function algorithmOid(tlv: Tlv): string {
   const fields = sequence(tlv);
   if (fields.length < 1 || fields.length > 2) throw new DerError("invalid AlgorithmIdentifier");
-  return oid(fields[0]!);
+  return oid(fields[0]);
 }
 
 /** Bit length of the RSA modulus in a SubjectPublicKeyInfo. */
 function rsaModulusBits(spki: Tlv): number {
   const fields = sequence(spki);
   if (fields.length !== 2) throw new DerError("invalid SubjectPublicKeyInfo");
-  if (algorithmOid(fields[0]!) !== RSA_ENCRYPTION_OID) {
+  if (algorithmOid(fields[0]) !== RSA_ENCRYPTION_OID) {
     throw new InvalidCsr("only RSA public keys are supported");
   }
-  const key = sequence(parseExact(bitString(fields[1]!)));
+  const key = sequence(parseExact(bitString(fields[1])));
   if (key.length !== 2) throw new DerError("invalid RSAPublicKey");
-  const modulus = unsignedInteger(key[0]!);
-  unsignedInteger(key[1]!);
+  const modulus = unsignedInteger(key[0]);
+  unsignedInteger(key[1]);
   if (modulus.every((byte) => byte === 0)) throw new DerError("zero RSA modulus");
-  return modulus.length * 8 - Math.clz32(modulus[0]!) + 24;
+  return modulus.length * 8 - Math.clz32(modulus[0]) + 24;
 }
 
 /**
@@ -237,10 +214,10 @@ export async function validateRsaCsr(csrDer: Uint8Array<ArrayBuffer>, minBits = 
     const [info, signatureAlgorithm, signatureValue] = parts as [Tlv, Tlv, Tlv];
     const fields = sequence(info);
     if (fields.length < 3 || fields.length > 4) throw new InvalidCsr("invalid CertificationRequestInfo");
-    const version = unsignedInteger(fields[0]!);
+    const version = unsignedInteger(fields[0]);
     if (version.length !== 1 || version[0] !== 0) throw new InvalidCsr("unsupported CSR version");
-    expectUniversal(fields[1]!, 16, true);
-    const spki = expectUniversal(fields[2]!, 16, true);
+    expectUniversal(fields[1], 16, true);
+    const spki = expectUniversal(fields[2], 16, true);
     const attributes = fields[3];
     if (attributes && (attributes.tagClass !== 2 || attributes.tagNumber !== 0 || !attributes.constructed)) {
       throw new InvalidCsr("invalid CSR attributes");
@@ -276,7 +253,7 @@ export function decodePem(pem: string): PemBlock[] {
   const blocks: PemBlock[] = [];
   const pattern = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/g;
   for (const match of pem.matchAll(pattern)) {
-    blocks.push({ label: match[1]!, der: base64ToBytes(match[2]!.replace(/\s+/g, "")) });
+    blocks.push({ label: match[1], der: base64ToBytes(match[2].replaceAll(/\s+/g, "")) });
   }
   return blocks;
 }
@@ -294,7 +271,7 @@ const ORGANIZATION_OID = "2.5.4.10";
 /** The SubjectPublicKeyInfo DER in a PKCS#10 CSR. */
 export function csrPublicKey(csrDer: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const [info] = sequence(parseExact(csrDer));
-  const spki = sequence(info!)[2];
+  const spki = sequence(info)[2];
   if (!spki) throw new DerError("CSR has no public key");
   return expectUniversal(spki, 16, true).raw;
 }
@@ -323,7 +300,7 @@ export interface TrustStore {
   readonly roots: readonly Certificate[];
 }
 
-const certificateFromPem = (pem: string) => parseCertificate(decodePem(pem)[0]!.der);
+const certificateFromPem = (pem: string) => parseCertificate(decodePem(pem)[0].der);
 
 /** The bundled Apple WWDR intermediates and roots. */
 export const appleTrustStore = (): TrustStore => ({
@@ -423,7 +400,7 @@ export async function checkVendorCertificate(
 export const chainPem = (chain: readonly Certificate[]) =>
   chain.map((certificate) => encodePem("CERTIFICATE", certificate.der)).join("\n");
 function escapeXml(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return value.replaceAll('&', "&amp;").replaceAll('<', "&lt;").replaceAll('>', "&gt;");
 }
 
 /** The XML plist Apple expects for a vendor-signed push certificate request. */
@@ -447,8 +424,8 @@ export function pushCsrPlist(chainPem: string, csrDer: Uint8Array<ArrayBuffer>, 
 
 export function bytesToBase64(bytes: Uint8Array<ArrayBuffer>): string {
   let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x80_00) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x80_00));
   }
   return btoa(binary);
 }

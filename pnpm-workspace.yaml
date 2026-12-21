@@ -4,6 +4,7 @@ packages:
   - packages/*
 
 catalog:
+  "@cloudflare/oxlint-config": 0.3.0
   "@cloudflare/vite-plugin": ^2.2.0
   "@fontsource-variable/geist": ^5.3.0
   "@fontsource-variable/jetbrains-mono": ^5.3.1

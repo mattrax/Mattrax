@@ -2,14 +2,8 @@ import { useNavigate, useSearchParams } from "@solidjs/router";
 import { createSignal, onSettled, Show } from "solid-js";
 import AppShell from "~/components/app-shell";
 import ConsentCard from "~/components/consent-card";
-import {
-  apiRequest,
-  currentPathWithQuery,
-  firstSearchValue,
-  loadSession,
-  type AuthRequestContext,
-  type DecisionStatus,
-} from "~/lib/auth";
+import { apiRequest, currentPathWithQuery, firstSearchValue, loadSession } from '~/lib/auth';
+import type { AuthRequestContext, DecisionStatus } from '~/lib/auth';
 
 export default function ConsentPage() {
   const navigate = useNavigate();
@@ -21,12 +15,13 @@ export default function ConsentPage() {
   const [done, setDone] = createSignal<string | null>(null);
 
   const decide = async (decision: "approve" | "deny") => {
-    if (!context()) return;
+    const current = context();
+    if (!current) return;
     setBusy(true);
     setError(null);
     try {
       const response = await apiRequest<{ redirect_to: string | null; status: DecisionStatus }>(
-        `/auth/requests/${encodeURIComponent(context()!.id)}`,
+        `/auth/requests/${encodeURIComponent(current.id)}`,
         { method: "POST", body: { decision } },
       );
       if (response.redirect_to) {
@@ -34,8 +29,8 @@ export default function ConsentPage() {
       } else {
         setDone(response.status === "approved" ? "Approved." : "Request denied.");
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not complete the request.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not complete the request.");
     } finally {
       setBusy(false);
     }
@@ -57,8 +52,8 @@ export default function ConsentPage() {
         if (info.client_source === "built-in") {
           await decide("approve");
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "This request could not be loaded.");
+      } catch (error_) {
+        setError(error_ instanceof Error ? error_.message : "This request could not be loaded.");
       }
     })();
   });

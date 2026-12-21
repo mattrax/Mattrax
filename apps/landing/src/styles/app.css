@@ -20,6 +20,23 @@
     monospace;
 
   --ease-swift: cubic-bezier(0.23, 1, 0.32, 1);
+
+  --animate-matt-pulse: matt-pulse 2s ease-in-out infinite;
+  --animate-matt-blink: matt-blink 1s steps(1, end) infinite;
+  --animate-matt-spin: matt-spin 1.1s linear infinite;
+  --animate-matt-reveal: matt-reveal 640ms var(--ease-swift) both;
+  --animate-bt-check-in: bt-check-in 220ms var(--ease-swift) both;
+  --animate-bt-time-in: bt-time-in 220ms ease-out both;
+  --animate-cf-ring: cf-ring 2s ease-in-out infinite;
+  --animate-cf-type: cf-type 700ms steps(var(--chars, 20), end) both;
+  --animate-cf-shift-0: cf-shift-0 520ms var(--ease-swift) both;
+  --animate-cf-shift-1: cf-shift-1 520ms var(--ease-swift) both;
+  --animate-search-sweep: search-sweep 4.8s ease-in-out infinite alternate;
+  --animate-search-sweep-laptop: search-sweep 3.6s ease-in-out -1.4s infinite alternate;
+  --animate-search-sweep-phone: search-sweep 4.2s ease-in-out -2.6s infinite alternate;
+  --animate-search-blink: search-blink 5.2s infinite;
+  --animate-search-blink-laptop: search-blink 5.2s 1.7s infinite;
+  --animate-search-blink-phone: search-blink 5.2s 3.1s infinite;
 }
 
 @supports (-webkit-touch-callout: none) {
@@ -401,6 +418,88 @@
   }
   to {
     transform: translateX(100%);
+  }
+}
+
+/* Bento tile motion. */
+@keyframes bt-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes bt-time-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Hero commit-flow motion. */
+@keyframes cf-type {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes cf-shift-0 {
+  from {
+    transform: translateY(calc(100% + 2px));
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes cf-shift-1 {
+  from {
+    transform: translateY(calc(100% + 2px));
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes cf-ring {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.35);
+  }
+}
+
+/* 404 illustration flashlights. */
+@keyframes search-sweep {
+  from {
+    transform: rotate(-6deg);
+  }
+  to {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes search-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
   }
 }
 

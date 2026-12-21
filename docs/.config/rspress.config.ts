@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type RouteMeta } from "@rspress/core";
+import { defineConfig } from '@rspress/core';
+import type { RouteMeta } from '@rspress/core';
 import { pluginLlms } from "@rspress/plugin-llms";
 
 /**
@@ -32,7 +33,7 @@ const pageUrl = (route: RouteMeta) => `${origin}${base.replace(/\/$/, "")}${rout
  * renders each one from the page's title and description after the build.
  */
 const ogImageUrl = (route: RouteMeta) => {
-  const slug = route.routePath.replace(/^\/+|\/+$/g, "");
+  const slug = route.routePath.replaceAll(/^\/+|\/+$/g, "");
   return `${origin}/og/docs${slug ? `/${slug}` : ""}.png`;
 };
 
