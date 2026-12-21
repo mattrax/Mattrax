@@ -18,7 +18,7 @@ export default function Footer() {
   return (
     <footer class="border-t border-[#1f1f1f] bg-ink text-white" data-surface="dark">
       <div class="shell flex flex-col-reverse gap-3 py-5 md:flex-row md:items-center md:justify-between md:gap-8 md:py-4">
-        <p class="text-[12.5px] leading-[1.6] text-[#6b6b6b]">
+        <p class="text-[12.5px] leading-[1.6] text-[#8a8a8a]">
           <span class="whitespace-nowrap">© {new Date().getFullYear()} Mattrax</span>
           <span aria-hidden="true" class="mx-1.5">
             ·

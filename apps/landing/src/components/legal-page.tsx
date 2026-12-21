@@ -37,7 +37,7 @@ export function LegalPage(props: LegalPageProps) {
             {props.backLabel ?? "Back to home"}
           </a>
           <header class="border-b border-hairline pb-8 sm:pb-10">
-            <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-subtle uppercase">
+            <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase">
               {props.eyebrow ?? "Legal"}
             </p>
             <h1 class="mt-5 text-[32px] leading-[1.05] font-bold tracking-[-0.045em] text-ink sm:text-[42px] lg:text-[48px]">
@@ -110,7 +110,7 @@ export function LegalDocumentLink(props: LegalDocumentLinkProps) {
         <span class="text-[15px] leading-[1.75] text-muted sm:text-[16px]">
           {props.description}
         </span>
-        <span class="mt-1 font-mono text-[11px] leading-none tracking-[1.5px] text-subtle uppercase">
+        <span class="mt-1 font-mono text-[11px] leading-none tracking-[1.5px] text-muted uppercase">
           Last updated {props.lastUpdated}
         </span>
       </span>

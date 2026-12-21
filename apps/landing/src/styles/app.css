@@ -412,13 +412,14 @@
 @media (prefers-reduced-motion: no-preference) {
   /* Never fade a whole page container or the header itself: the transparent
      background would flash through the dark body. Animate only content layers
-     inside the opaque header and main surfaces. */
-  .site-nav > nav,
-  .page-enter {
-    animation: matt-page-enter 400ms var(--ease-swift) backwards;
-  }
+     inside the opaque header and main surfaces.
 
-  .page-enter {
+     Entrances run only after a client-side navigation (site-layout.tsx sets
+     data-navigated). The first load is prerendered HTML that is already on
+     screen, and fading it in would hold back the largest contentful paint
+     until the animation ends. */
+  :root[data-navigated] .page-enter {
+    animation: matt-page-enter 400ms var(--ease-swift) backwards;
     animation-delay: 40ms;
   }
 

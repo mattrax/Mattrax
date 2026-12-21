@@ -1,4 +1,5 @@
-import type { ParentProps } from "solid-js";
+import { useLocation } from "@solidjs/router";
+import { createEffect, type ParentProps } from "solid-js";
 import Footer from "./footer";
 import Nav from "./nav";
 
@@ -8,6 +9,18 @@ import Nav from "./nav";
  * every page, and stay mounted across client-side navigation.
  */
 export default function SiteLayout(props: ParentProps) {
+  const location = useLocation();
+  let initial = true;
+  // Page entrance animations are for client-side navigation only; the first
+  // page is prerendered and must paint without waiting on a fade.
+  createEffect(
+    () => location.pathname,
+    () => {
+      if (initial) initial = false;
+      else document.documentElement.dataset.navigated = "";
+    },
+  );
+
   return (
     <>
       <a href="#main" class="skip-link">

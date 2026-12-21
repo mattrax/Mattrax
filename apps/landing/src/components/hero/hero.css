@@ -19,7 +19,9 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hero-enter,
+  /* The headline and copy only enter after a client-side navigation; see
+     .page-enter in app.css. */
+  :root[data-navigated] .hero-enter,
   .hero-live .cf-diff,
   .hero-live .cf-steps,
   .hero-live .cf-fleet {
@@ -46,6 +48,12 @@
   --cf-col-device: 112px;
   --cf-col-have: 96px;
   --cf-col-state: 84px;
+  /* The faintest text the illustration uses. Both are the lowest-contrast
+     greys that still meet WCAG AA (4.5:1) on every surface they sit on:
+     the light card's white, #f7f7f7 and #f2f2f2, and the dark card's #0b0b0b
+     and active-row #171717. */
+  --cf-faint: #6e6e6e;
+  --cf-faint-dark: #808080;
   container-type: inline-size;
   position: relative;
   display: flex;
@@ -84,7 +92,7 @@
 .cf-pr-number {
   flex: none;
   font-size: 12px;
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 .cf-pr-title {
@@ -108,7 +116,7 @@
 }
 
 .cf-file-stat {
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 .cf-lines {
@@ -130,13 +138,13 @@
 
 .cf-line-no {
   width: 2ch;
-  color: #c4c4c4;
+  color: var(--cf-faint);
   font-variant-numeric: tabular-nums;
 }
 
 .cf-line-sign {
   width: 1ch;
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 .cf-line[data-kind="-"] {
@@ -144,7 +152,7 @@
 }
 
 .cf-line[data-kind="-"] .cf-line-code {
-  color: #8a8a8a;
+  color: var(--cf-faint);
 }
 
 .cf-line[data-kind="+"] {
@@ -152,7 +160,7 @@
 }
 
 .cf-line[data-kind="+"] .cf-line-no {
-  color: var(--color-muted);
+  color: var(--cf-faint-dark);
 }
 
 .cf-line[data-kind="+"] .cf-line-sign,
@@ -210,11 +218,11 @@
 }
 
 .cf-review[data-approved="false"] .cf-review-label {
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 .cf-commit {
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 /* Deployment steps, under the diff card on wide stages. */
@@ -280,13 +288,13 @@
 }
 
 .cf-step[data-state="todo"] .cf-step-label {
-  color: var(--color-subtle);
+  color: var(--cf-faint);
 }
 
 .cf-step-detail {
   font-size: 11px;
   line-height: 14px;
-  color: var(--color-subtle);
+  color: var(--cf-faint);
   white-space: nowrap;
 }
 
@@ -407,7 +415,7 @@
   padding-bottom: 6px;
   font-size: 11px;
   line-height: 14px;
-  color: #4a4a4a;
+  color: var(--cf-faint-dark);
 }
 
 .cf-col-device {
@@ -461,7 +469,7 @@
 }
 
 .cf-os {
-  color: #5a5a5a;
+  color: var(--cf-faint-dark);
 }
 
 .cf-have,
@@ -497,12 +505,9 @@
 
 .cf-row[data-state="queued"] .cf-device,
 .cf-row[data-state="queued"] .cf-have,
-.cf-row[data-state="queued"] .cf-state {
-  color: #5a5a5a;
-}
-
+.cf-row[data-state="queued"] .cf-state,
 .cf-row[data-state="queued"] .cf-os {
-  color: #3f3f3f;
+  color: var(--cf-faint-dark);
 }
 
 .cf-row[data-state="queued"] .cf-state-dot {
@@ -558,7 +563,7 @@
 }
 
 .cf-count-pct {
-  color: #5a5a5a;
+  color: var(--cf-faint-dark);
 }
 
 /* Between loops: fade the contents, keep the card surfaces painted. */

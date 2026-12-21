@@ -8,6 +8,7 @@ export default function NotFoundPage() {
   return (
     <>
       <Title>Page not found — Mattrax</Title>
+      <Meta name="description" content="This page doesn't exist. Head back to the Mattrax home page." />
       <Meta name="robots" content="noindex" />
 
       <SurfaceEdges />
