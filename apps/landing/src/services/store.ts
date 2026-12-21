@@ -516,6 +516,14 @@ const makeAudit = Effect.gen(function* () {
         .first<{ total: number }>(),
     ).pipe(Effect.map((row) => row?.total ?? 0));
 
+  const latestEventAt = (event: string) =>
+    run(() =>
+      db
+        .prepare(`SELECT MAX(occurred_at) AS occurred_at FROM audit_events WHERE event = ?1`)
+        .bind(event)
+        .first<{ occurred_at: number | null }>(),
+    ).pipe(Effect.map((row) => row?.occurred_at ?? null));
+
   const deleteOld = (now: number) =>
     run(() =>
       db
@@ -527,7 +535,7 @@ const makeAudit = Effect.gen(function* () {
         .run(),
     ).pipe(Effect.asVoid);
 
-  return { recordEmail, record, findRequest, reserve, capRetryAfter, takeOver, complete, release, emailsSentSince, deleteOld } as const;
+  return { recordEmail, record, findRequest, reserve, capRetryAfter, takeOver, complete, release, emailsSentSince, latestEventAt, deleteOld } as const;
 });
 
 export class AuditStore extends Context.Service<AuditStore, Effect.Success<typeof makeAudit>>()(

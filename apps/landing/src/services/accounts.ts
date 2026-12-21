@@ -116,7 +116,8 @@ const codeHash = (loginId: string, code: string) => hash(`${loginId}:${code}`);
 
 export function isDailyLimit(cause: unknown): boolean {
   const record = cause as { code?: unknown; message?: unknown } | null;
-  return String(record?.code ?? "").includes("E_DAILY_LIMIT_EXCEEDED") || String(record?.message ?? "").includes("E_DAILY_LIMIT_EXCEEDED");
+  const text = `${String(record?.code ?? "")} ${String(record?.message ?? "")}`;
+  return /E_DAILY_LIMIT_EXCEEDED|LimitExceeded|Daily.*quota|quota exceeded/i.test(text);
 }
 
 export function secondsUntilUtcMidnight(now: number): number {

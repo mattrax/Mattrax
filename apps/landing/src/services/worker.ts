@@ -5,7 +5,8 @@
 import { env } from "cloudflare:workers";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "./constants";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
 import { dailyCron } from "./cron";
 import { LinkStore } from "./link-store";
@@ -15,22 +16,25 @@ import { Stripe } from "./stripe";
 /** Development has no federated credentials, so it signs with a throwaway key. */
 export const IN_MEMORY_VENDOR_KEY = "in-memory";
 
-const vendor =
-  env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
+const inMemoryVendor = env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY;
+const vendor = inMemoryVendor ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
+const keyAudit = inMemoryVendor ? KeyAudit.layerNone : KeyAudit.layerCloudTrail(env.AWS, env.VENDOR_KEY_ARN);
 
 const shared = Layer.mergeAll(
   Layer.succeed(Database, env.DB),
   Layer.succeed(ServicesConfig, {
     publicUrl: env.PUBLIC_URL,
-    appleTeamId: env.APPLE_TEAM_ID,
-    operatorEmail: env.OPERATOR_EMAIL,
+    appleTeamId: APPLE_TEAM_ID,
+    operatorEmail: OPERATOR_EMAIL,
+    vendorKeyArn: env.VENDOR_KEY_ARN,
     stripePriceSelfHosted: env.STRIPE_PRICE_SELF_HOSTED,
     // Unset in development unless .dev.vars has it; webhooks then never verify.
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
   }),
-  Mailer.layerCloudflare(env.EMAIL, env.EMAIL_FROM),
+  Mailer.layerSes(env.AWS),
   Stripe.layerFetch(env.STRIPE_API_KEY ?? ""),
   vendor,
+  keyAudit,
 );
 
 const app = ServicesRoutes.pipe(Layer.provide([shared, BurstLimit.layerCloudflare(env.BURST_LIMIT), VendorTrust.layerApple]));

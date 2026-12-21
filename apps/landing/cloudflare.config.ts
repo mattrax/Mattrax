@@ -1,7 +1,5 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 
-const EMAIL_FROM = "hello@mattrax.app";
-
 export default defineConfig((ctx) => ({
   accountId: "f8b7c4b3e3ed4fb3d04a4264e21dd18e",
   worker: {
@@ -33,8 +31,6 @@ export default defineConfig((ctx) => ({
       // Hosted services (/services/api). Tables are created by the SQL files
       // in migrations/. The database's primary is in Eastern North America.
       DB: bindings.d1({ id: "989221c1-bf46-47f0-bf72-d05646773465", name: "mattrax" }),
-      EMAIL: bindings.sendEmail({ allowedSenderAddresses: [EMAIL_FROM] }),
-      EMAIL_FROM: bindings.text(EMAIL_FROM),
       PUBLIC_URL: bindings.text(ctx.mode === "development" ? "http://localhost:9060" : "https://mattrax.app"),
       // KMS calls for the Apple MDM vendor key, signed outside the Worker.
       // The role and key come from the stack in infra/; copy its outputs here.
@@ -50,13 +46,9 @@ export default defineConfig((ctx) => ({
           ? "in-memory"
           : "arn:aws:kms:us-east-1:101829795063:key/mrk-70e91f38548f49bb922092f035768c23",
       ),
-      // The vendor certificate's subject must carry our Team ID.
-      APPLE_TEAM_ID: bindings.text("WHM4XRS262"),
-      OPERATOR_EMAIL: bindings.text("hello@mattrax.app"),
-      // Stripe billing for tenant links. The two secrets are set with
-      // `cf secret put`, or in .dev.vars for development. The API key is a
-      // restricted key limited to customers, Checkout, subscriptions and the
-      // billing portal.
+      // Stripe billing for tenant links. Set as Worker secrets, or in .dev.vars
+      // for development. STRIPE_API_KEY is the runtime restricted key;
+      // STRIPE_WEBHOOK_SECRET is the webhook signing secret.
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
       // The $10/month self-hosted price. The deploy workflow syncs Stripe and

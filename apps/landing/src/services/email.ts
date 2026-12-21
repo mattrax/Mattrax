@@ -13,10 +13,10 @@ import { randomToken } from "./vendor";
 const DAY = 24 * 60 * 60;
 
 /**
- * Our assumed Cloudflare Email daily sending quota. Cloudflare does not
- * publish it; set this to the number Cloudflare confirms for our account.
+ * The account's SES daily sending quota (currently 50,000, from AWS SES
+ * GetAccount). Update this if AWS changes the limit.
  */
-export const EMAIL_DAILY_QUOTA = 5000;
+export const EMAIL_DAILY_QUOTA = 50_000;
 /** The operator is alerted once a day's sends pass this share of the quota. */
 export const EMAIL_QUOTA_ALERT_RATIO = 0.7;
 
@@ -57,9 +57,9 @@ export const checkEmailQuota = Effect.fn("email.checkQuota")(function* () {
     to: config.operatorEmail,
     subject: "Mattrax Services is close to its daily email quota",
     text: [
-      `Mattrax Services sent ${sent} emails in the last 24 hours. The assumed Cloudflare Email quota is ${EMAIL_DAILY_QUOTA} a day.`,
+      `Mattrax Services sent ${sent} emails in the last 24 hours. The assumed SES quota is ${EMAIL_DAILY_QUOTA} a day.`,
       "",
-      "Once the quota runs out, tenant email and Services sign-in codes fail until midnight UTC. Ask Cloudflare to raise it.",
+      "Once the quota runs out, tenant email and Services sign-in codes fail until the quota resets. Request a quota increase in AWS SES.",
       "",
     ].join("\n"),
   }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the email quota alert failed", error.cause)));

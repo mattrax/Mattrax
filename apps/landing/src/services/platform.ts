@@ -2,6 +2,8 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { appleTrustStore, base64ToBytes, bytesToBase64 } from './apple';
 import type { TrustStore } from './apple';
+import { AWS_REGION, EMAIL_FROM } from "./constants";
+import { sha256HexBytes } from "./signing";
 
 export interface ServicesConfigShape {
   /** Public origin that links in email point at, such as `https://mattrax.app`. */
@@ -10,6 +12,8 @@ export interface ServicesConfigShape {
   readonly appleTeamId: string;
   /** Who gets vendor certificate renewal reminders and email quota alerts. */
   readonly operatorEmail: string;
+  /** The KMS key ARN, or the in-memory sentinel during development. */
+  readonly vendorKeyArn: string;
   /** The Stripe price for a self-hosted tenant's monthly subscription. */
   readonly stripePriceSelfHosted: string;
   /** Verifies `Stripe-Signature` on webhooks. */
@@ -28,19 +32,74 @@ export interface Mail {
   readonly text: string;
 }
 
+async function sha256Hex(text: string): Promise<string> {
+  return sha256HexBytes(new TextEncoder().encode(text));
+}
+
+function parseJson<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+interface SesResponse {
+  MessageId?: string;
+  message?: string;
+  code?: string;
+  __type?: string;
+  name?: string;
+}
+
+/**
+ * The single outgoing email function. Provider details live here; callers only
+ * build a Mail. SES v2 is called through the federated credential binding,
+ * which signs the request without exposing AWS keys to the Worker.
+ */
+export async function sendEmail(aws: AwsCredentialBinding, mail: Mail): Promise<string | null> {
+  const body = JSON.stringify({
+    FromEmailAddress: `Mattrax <${EMAIL_FROM}>`,
+    Destination: { ToAddresses: [mail.to] },
+    Content: {
+      Simple: {
+        Subject: { Data: mail.subject, Charset: "utf8" },
+        Body: { Text: { Data: mail.text, Charset: "utf8" } },
+      },
+    },
+  });
+  const response = await aws.fetch(`https://email.${AWS_REGION}.amazonaws.com/v2/email/outbound-emails`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Amz-Content-Sha256": await sha256Hex(body),
+    },
+    body,
+  });
+  const text = await response.text();
+  const result = parseJson<SesResponse>(text);
+  if (!response.ok) {
+    const message = result?.message ?? `SES SendEmail returned ${response.status}`;
+    const error = new Error(message) as Error & { code?: string };
+    error.code = result?.code ?? result?.__type ?? result?.name ?? String(response.status);
+    throw error;
+  }
+  return result?.MessageId ?? null;
+}
+
 export class Mailer extends Context.Service<
   Mailer,
   /** Resolves to the provider's message ID, when it gives one. */
   { readonly send: (mail: Mail) => Effect.Effect<string | null, MailError> }
 >()("mattrax/services/Mailer") {
-  /** Send through a Cloudflare Email Service `send_email` binding. */
-  static readonly layerCloudflare = (binding: SendEmail, from: string) =>
+  /** Send through AWS SES using the AWS federated credential binding. */
+  static readonly layerSes = (aws: AwsCredentialBinding) =>
     Layer.succeed(Mailer, {
-      send: ({ to, subject, text }) =>
+      send: (mail) =>
         Effect.tryPromise({
-          try: () => binding.send({ from: { name: "Mattrax", email: from }, to, subject, text }),
+          try: () => sendEmail(aws, mail),
           catch: (cause) => new MailError({ cause }),
-        }).pipe(Effect.map((result) => result?.messageId ?? null)),
+        }),
     });
 }
 
@@ -57,6 +116,81 @@ export class BurstLimit extends Context.Service<
           Effect.map((outcome) => outcome.success),
           Effect.catch((error) => Effect.logWarning("Burst limiter failed", error).pipe(Effect.as(true))),
         ),
+    });
+}
+
+export interface KeyAuditEvent {
+  readonly id: string;
+  readonly name: string;
+  readonly actorArn: string;
+}
+
+interface CloudTrailLookupRequest {
+  LookupAttributes: { AttributeKey: string; AttributeValue: string }[];
+  StartTime: number;
+  MaxResults: number;
+  NextToken?: string;
+}
+
+interface CloudTrailDetail {
+  userIdentity?: { arn?: string; invokedBy?: string };
+}
+
+interface CloudTrailLookupResponse {
+  Events?: { EventId?: string; EventName?: string; CloudTrailEvent?: string }[];
+  NextToken?: string;
+}
+
+export class KeyAuditError extends Data.TaggedError("KeyAuditError")<{ readonly cause: unknown }> {}
+
+/** Reads CloudTrail management events for the vendor key. */
+export class KeyAudit extends Context.Service<
+  KeyAudit,
+  { readonly lookup: (since: number) => Effect.Effect<readonly KeyAuditEvent[], KeyAuditError> }
+>()("mattrax/services/KeyAudit") {
+  static readonly layerNone = Layer.succeed(KeyAudit, { lookup: () => Effect.succeed([]) });
+
+  static readonly layerCloudTrail = (aws: AwsCredentialBinding, keyArn: string) =>
+    Layer.succeed(KeyAudit, {
+      lookup: (since) =>
+        Effect.tryPromise({
+          try: async () => {
+            const events: KeyAuditEvent[] = [];
+            let nextToken: string | undefined;
+            do {
+              const request: CloudTrailLookupRequest = {
+                LookupAttributes: [{ AttributeKey: "ResourceName", AttributeValue: keyArn }],
+                StartTime: since,
+                MaxResults: 50,
+              };
+              if (nextToken) request.NextToken = nextToken;
+              const body = JSON.stringify(request);
+              const response = await aws.fetch(`https://cloudtrail.${AWS_REGION}.amazonaws.com/`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/x-amz-json-1.1",
+                  "X-Amz-Target": "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents",
+                  "X-Amz-Content-Sha256": await sha256Hex(body),
+                },
+                body,
+              });
+              const text = await response.text();
+              if (!response.ok) throw new Error(`CloudTrail LookupEvents returned ${response.status}: ${text.slice(0, 500)}`);
+              const result = parseJson<CloudTrailLookupResponse>(text);
+              for (const event of result?.Events ?? []) {
+                let actorArn = "unknown";
+                const detail = parseJson<CloudTrailDetail>(event.CloudTrailEvent ?? "{}");
+                actorArn = detail?.userIdentity?.arn ?? detail?.userIdentity?.invokedBy ?? actorArn;
+                if (event.EventId && event.EventName) {
+                  events.push({ id: event.EventId, name: event.EventName, actorArn });
+                }
+              }
+              nextToken = result?.NextToken;
+            } while (nextToken);
+            return events;
+          },
+          catch: (cause) => new KeyAuditError({ cause }),
+        }),
     });
 }
 
@@ -91,10 +225,15 @@ export class Vendor extends Context.Service<
       const call = <A>(operation: "Sign" | "GetPublicKey", body: object) =>
         Effect.tryPromise({
           try: async () => {
+            const payload = JSON.stringify(body);
             const response = await aws.fetch(`https://kms.${region}.amazonaws.com/`, {
               method: "POST",
-              headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `TrentService.${operation}` },
-              body: JSON.stringify(body),
+              headers: {
+                "Content-Type": "application/x-amz-json-1.1",
+                "X-Amz-Target": `TrentService.${operation}`,
+                "X-Amz-Content-Sha256": await sha256Hex(payload),
+              },
+              body: payload,
             });
             const text = await response.text();
             if (!response.ok) throw new Error(`KMS ${operation} returned ${response.status}: ${text.slice(0, 500)}`);

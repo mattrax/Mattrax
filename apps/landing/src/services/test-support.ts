@@ -15,8 +15,8 @@ import {
   encodeSet,
   encodeUtf8,
 } from "./der";
-import { BurstLimit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import type { Mail, MailError } from "./platform";
+import { BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import type { KeyAuditEvent, Mail, MailError } from "./platform";
 import { dailyCron } from "./cron";
 import { ServicesRoutes } from "./server";
 import { AccountStore, AuditStore, Database, VendorStore } from "./store";
@@ -69,6 +69,7 @@ export const TEST_CONFIG = {
   publicUrl: "https://mattrax.test",
   appleTeamId: "TEAM123456",
   operatorEmail: "ops@mattrax.test",
+  vendorKeyArn: "arn:aws:kms:us-east-1:123456789012:key/test",
   stripePriceSelfHosted: "price_self_hosted",
   stripeWebhookSecret: WEBHOOK_SECRET,
 };
@@ -216,6 +217,8 @@ export interface Harness {
   mails: Mail[];
   /** Set `fail` to make the mailer fail. */
   mailer: { fail: ((mail: Mail) => Effect.Effect<string | null, MailError>) | null };
+  /** Events the fake CloudTrail lookup returns for the vendor key. */
+  keyAudit: { events: KeyAuditEvent[] };
   burstAllowed: { value: boolean };
   sql: DatabaseSync;
   stripe: FakeStripe;
@@ -233,6 +236,7 @@ export function harness(): Harness {
   let now = START * 1000;
   const mails: Mail[] = [];
   const mailer: Harness["mailer"] = { fail: null };
+  const keyAudit: Harness["keyAudit"] = { events: [] };
   const burstAllowed = { value: true };
   const sql = migratedDatabase();
   const stripe = fakeStripe(() => Math.floor(now / 1000));
@@ -249,6 +253,7 @@ export function harness(): Harness {
     Layer.succeed(Database, sqliteD1(sql)),
     Layer.succeed(ServicesConfig, TEST_CONFIG),
     Layer.succeed(Mailer, { send: (mail) => (mailer.fail ? mailer.fail(mail) : Effect.sync(() => (mails.push(mail), `msg_${mails.length}`))) }),
+    Layer.succeed(KeyAudit, { lookup: () => Effect.sync(() => keyAudit.events) }),
     stripe.layer,
     Layer.succeed(BurstLimit, { allow: () => Effect.sync(() => burstAllowed.value) }),
     Layer.succeed(VendorTrust, trust),
@@ -266,6 +271,7 @@ export function harness(): Harness {
     advance: (seconds) => (now += seconds * 1000),
     mails,
     mailer,
+    keyAudit,
     burstAllowed,
     sql,
     stripe,

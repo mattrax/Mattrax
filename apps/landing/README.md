@@ -111,11 +111,12 @@ the Solid Start handler to add the daily cron.
   stored status is fetched from Stripe; the webhook at
   `/services/api/v1/stripe/webhook` only says what to fetch, and
   `/services/checkout/return` is Checkout's success URL.
-- The daily cron (`src/services/cron.ts`) also re-syncs every subscription,
-  deletes expired sessions, old login codes and audit events, pending links a
-  day after they expire and expired re-key codes, and emails `OPERATOR_EMAIL`
-  when the last 24 hours' email passes 70% of `EMAIL_DAILY_QUOTA` in
-  `src/services/email.ts`.
+- The daily cron (`src/services/cron.ts`) also polls CloudTrail for
+  unexpected signers or changes to the vendor key (`src/services/alerts.ts`),
+  re-syncs every subscription, deletes expired sessions, old login codes and
+  audit events, pending links a day after they expire and expired re-key
+  codes, and emails the operator when the last 24 hours' email passes 70% of
+  `EMAIL_DAILY_QUOTA` in `src/services/email.ts`.
 - `/services/api/openapi.json` is the OpenAPI document and
   `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
   pinned version and SRI hash.
@@ -124,11 +125,13 @@ the Solid Start handler to add the daily cron.
   copy is stale; see `crates/services-sdk/README.md`.
 
 Bindings are declared in `cloudflare.config.ts`: the `DB` D1 database (schema
-in `migrations/`), the `EMAIL` Email Service binding sending as
-`hello@mattrax.app`, the `AWS` federated credential and `VENDOR_KEY_ARN` for
-the KMS vendor key (set up in `infra/`, see `infra/README.md`),
-`APPLE_TEAM_ID`, `OPERATOR_EMAIL`, `STRIPE_PRICE_SELF_HOSTED` and the
-`BURST_LIMIT` rate limiter. The Worker's secrets are `STRIPE_API_KEY` (a
+in `migrations/`), the `AWS` federated credential and `VENDOR_KEY_ARN` used
+for the KMS vendor key, SES email and CloudTrail polling (set up in
+`infra/`, see `infra/README.md`), `STRIPE_PRICE_SELF_HOSTED` and the
+`BURST_LIMIT` rate limiter. The sender address, operator address and Apple
+Team ID are non-secret constants in `src/services/constants.ts`. All outgoing
+email goes through `sendEmail` in `src/services/platform.ts`, which calls the
+SES v2 API with the AWS binding. The Worker's secrets are `STRIPE_API_KEY` (a
 restricted runtime key: Customers, Checkout Sessions, Subscriptions and
 Customer Portal write) and `STRIPE_WEBHOOK_SECRET`. Set the runtime key
 directly as a Cloudflare Worker secret; set both in `.dev.vars` for

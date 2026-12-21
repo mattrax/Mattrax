@@ -2,6 +2,7 @@
 import { Clock, Effect } from "effect";
 import { resyncSubscriptions } from "./billing";
 import { LinkStore } from "./link-store";
+import { checkVendorKeyActivity } from "./alerts";
 import { checkEmailQuota } from "./email";
 import { AccountStore, AuditStore } from "./store";
 import { renewVendorCertificate } from "./vendor";
@@ -25,6 +26,7 @@ export const dailyCron = Effect.fn("cron.daily")(function* () {
   // The quota check counts login codes, so it runs before cleanup deletes any.
   const exits = [
     yield* Effect.exit(renewVendorCertificate()),
+    yield* Effect.exit(checkVendorKeyActivity()),
     yield* Effect.exit(checkEmailQuota()),
     yield* Effect.exit(resyncSubscriptions()),
     yield* Effect.exit(deleteExpiredRows()),

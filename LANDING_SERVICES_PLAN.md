@@ -51,7 +51,7 @@ All caps are counted in D1. The Workers rate limit binding only supports 10- and
 | Services login codes per recipient and IP prefix (/24 or /64) | `account_login_codes` | 5 an hour, 10 a day |
 | Services login codes per recipient, from any IP | `account_login_codes` | 100 a day |
 | Services login codes per IP prefix | `account_login_codes` | 30 a day |
-| Services login codes, total | `account_login_codes` | 1,000 a day, well under the Cloudflare Email quota |
+| Services login codes, total | `account_login_codes` | 1,000 a day, well under the SES daily quota |
 | Pending links per IP prefix | `tenant_links` | 20 a day |
 | Pending links, total | `tenant_links` | 2,000 a day |
 | Tenant emails per tenant, except `login_code` | audit events | 500 a day, or 50 a day while the subscription is `trialing` |
@@ -67,10 +67,10 @@ Each email request has exactly one recipient. To reach several admins, the serve
 
 A request over a cap gets `429 rate_limited` with `retry-after` and stays queued in the server's outbox.
 
-**The Cloudflare Email quota is shared by every tenant**, so it is an outage risk, not only an abuse risk.
-- If the binding returns `E_DAILY_LIMIT_EXCEEDED`, the Worker answers `503 services_unavailable` with a `retry-after` at the next UTC midnight, so queued emails wait rather than fail.
-- The Worker records every email it sends as an audit event, including its own (re-key notices, renewal reminders, alerts), and Services login codes are rows in `account_login_codes`. The daily cron adds these up and emails `OPERATOR_EMAIL` when the day's total passes 70% of the quota. This needs no Cloudflare API token.
-- Before launch we ask Cloudflare to raise the quota.
+**The SES daily sending quota is shared by every tenant**, so it is an outage risk, not only an abuse risk.
+- If SES reports a quota or throttling error, the Worker answers `503 services_unavailable` with a `retry-after` at the next UTC midnight, so queued emails wait rather than fail.
+- The Worker records every email it sends as an audit event, including its own (re-key notices, renewal reminders, alerts), and Services login codes are rows in `account_login_codes`. The daily cron adds these up and emails the operator when the day's total passes 70% of the quota. This needs no extra AWS API call.
+- Before launch we request production access for SES and raise the quota in AWS when needed.
 
 ### Vendor key in AWS KMS
 
@@ -79,21 +79,20 @@ The Apple MDM vendor private key is generated inside KMS as a non-exportable `RS
 The key is a **multi-Region primary key** (`MultiRegion: true`, so its ID starts with `mrk-`). KMS only allows this to be set when a key is created, so we set it now. Today there is one copy, in `us-east-1`. Later we can add `AWS::KMS::ReplicaKey` copies in other regions. Each copy has the same key material, so a signature from any region verifies against the same vendor certificate, and the Worker can sign in the region nearest to it. The IAM role is global, and its policy can then list the replica ARNs.
 
 - The Worker uses a Cloudflare `federatedCredential` binding (`provider: "aws"`). Cloudflare exchanges the Worker's OIDC token for a 15-minute STS session and signs the request with SigV4 outside the Worker. The Worker never holds an AWS key, a JWT or temporary credentials.
-- The IAM role trusts `oidc.cloudflare.com/accounts/<account>/federated` with `sub = worker:<worker id>` and `sts:RoleAuthorizedByIdp = true`. Its only permissions are `kms:Sign` and `kms:GetPublicKey` on the vendor key ARN. `GetPublicKey` is used only when building a CSR.
+- The IAM role trusts `oidc.cloudflare.com/accounts/<account>/federated` with `sub = worker:<worker id>` and `sts:RoleAuthorizedByIdp = true`. Its permissions are `kms:Sign` and `kms:GetPublicKey` on the vendor key ARN, `ses:SendEmail` from `hello@mattrax.app` on the `mattrax.app` identity, and `cloudtrail:LookupEvents`. `GetPublicKey` is used only when building a CSR.
 - The Worker signs the SHA-256 digest of the tenant CSR with `RSASSA_PKCS1_V1_5_SHA_256` and `MessageType: DIGEST`. The signature is deterministic, so signing the same CSR twice gives the same plist.
 - The key ARN is a `text` binding. The vendor certificate is public and lives in D1 (see renewal below).
-- **Monitoring.** CloudTrail records every `kms:Sign` call, which gives an independent audit of vendor signing. CloudWatch alarms fire on any `kms:Sign` by a caller other than the Worker's role, and on any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` for the vendor key. The trail includes KMS events.
+- **Monitoring.** CloudTrail records every `kms:Sign` call, which gives an independent audit of vendor signing. The Worker's daily cron polls CloudTrail with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and for any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the vendor key, and emails `hello@mattrax.app` through SES. This replaces CloudWatch alarms and SNS. The trail includes KMS events and stores them in S3.
 - **Renewal keeps the same key.** Apple issues the vendor certificate for whatever CSR we upload, and nothing ties a certificate to a fresh key. We create a new key only if the old one may have been misused, for example if CloudTrail shows `kms:Sign` calls we cannot account for. Rotating on a schedule would buy little: KMS never exports the key, so the remaining risk is someone misusing the role, and a new key does nothing about that.
-- **The infrastructure is in the repository.** `apps/landing/infra/` holds a CloudFormation template and a Git sync deployment file. CloudFormation Git sync watches `main` and updates the stack in `us-east-1` whenever either file changes, so we need no CI job and no Terraform state. The template defines:
+- **The infrastructure is in the repository.** `apps/landing/infra/` holds a CloudFormation template deployed by the Infra GitHub Actions workflow through AWS OIDC. The stack lives in `us-east-1` and needs no Terraform state. The template defines:
   - the Cloudflare OIDC provider;
   - the IAM role, trusting only this Worker;
   - the multi-Region KMS key, with `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`. Its key policy:
     - keeps the account root as administrator, which KMS requires;
     - explicitly denies `kms:Sign` to every principal except the Worker's role, using `ArnNotEquals aws:PrincipalArn`, so an IAM grant elsewhere cannot sign;
     - denies `kms:ScheduleKeyDeletion`, `kms:ReplicateKey`, `kms:UpdatePrimaryRegion` and `kms:CreateGrant` to everyone except a named break-glass role. A replica key has its own key policy, so unrestricted replication would let someone sign with the same key material elsewhere;
-  - a CloudTrail trail to CloudWatch Logs;
-  - the alarms, with an SNS topic that emails `hello@mattrax.app`.
-  The Worker ID and Cloudflare account ID are template parameters. Connecting GitHub to AWS (a CodeConnections connection) and creating the sync are one-time console steps, documented in `infra/README.md`. Whoever can merge to `main` controls the vendor key's trust policy, so `apps/landing/infra/` has a CODEOWNERS entry and `main` requires review.
+  - a CloudTrail trail to S3, which the Worker's cron polls.
+  The Worker ID and Cloudflare account ID are template parameters. The GitHub Actions role (`mattrax-gh-actions`) and repository variable `AWS_ROLE_ARN` are one-time setup, documented in `infra/README.md`. Whoever can merge to `main` controls the vendor key's trust policy, so `apps/landing/infra/` has a CODEOWNERS entry and `main` requires review.
 - **Local development and tests** use an in-memory `Vendor` layer with a generated test key. `federated_credential` bindings only work against the deployed Worker.
 
 ### Vendor certificate renewal
@@ -103,12 +102,12 @@ Apple's MDM Vendor CSR Signing certificate lasts a year and can only be issued i
 The Worker does everything except the one upload to Apple:
 
 1. A daily cron trigger checks the live certificate. When there is no live certificate, or it expires within 30 days, and no CSR is pending, the Worker builds a CSR for the KMS public key, has KMS sign it, and stores it in `vendor_certificates`.
-2. While a CSR is pending, the cron emails the operator (`OPERATOR_EMAIL`, a text binding set to `hello@mattrax.app`) every day. Each email contains a fresh upload link, `/services/vendor#token=<random>`, valid for 3 days. The token is in the URL fragment, so it never reaches server logs or `Referer` headers; the page sends it in the upload request. Only the token's hash is stored, in `vendor_upload_tokens`. The page offers the CSR for download and a form to upload the certificate Apple returns. The upload is how the operator marks renewal as done.
+2. While a CSR is pending, the cron emails the operator (`OPERATOR_EMAIL`, a constant set to `hello@mattrax.app`) every day. Each email contains a fresh upload link, `/services/vendor#token=<random>`, valid for 3 days. The token is in the URL fragment, so it never reaches server logs or `Referer` headers; the page sends it in the upload request. Only the token's hash is stored, in `vendor_upload_tokens`. The page offers the CSR for download and a form to upload the certificate Apple returns. The upload is how the operator marks renewal as done.
 3. The operator downloads the CSR, uploads it in the Apple Developer portal and downloads the `.cer` Apple returns.
 4. The operator uploads the certificate with `POST /services/vendor/certificate`, which requires an unexpired upload token. The Worker accepts the certificate only if:
    - it chains to an Apple WWDR intermediate and the Apple root. `apple.ts` bundles every current WWDR intermediate and picks the one that issued the certificate, and the plist chain uses that same intermediate;
    - it is an MDM vendor certificate, identified by the Apple extension that marks it. We confirm the exact OID against the first real certificate;
-   - its subject carries our Apple Team ID (`APPLE_TEAM_ID`, a text binding). The CSR is public, so another Apple team could submit it in its own portal and get a valid certificate for our key; this check rejects that certificate;
+   - its subject carries our Apple Team ID (`APPLE_TEAM_ID`, a constant in `constants.ts`). The CSR is public, so another Apple team could submit it in its own portal and get a valid certificate for our key; this check rejects that certificate;
    - its public key equals the public key in the pending CSR, so the upload needs no KMS call;
    - it is already valid (`notBefore` is in the past) and expires later than the live certificate.
 5. Once it passes, the Worker makes it live in one `db.batch` (clear the old live row, set the new one), deletes the upload tokens and emails the operator. Push certificates that tenants already hold keep working, because Apple checks the vendor signature only when a push certificate is issued.
@@ -288,7 +287,7 @@ Only the owner can start a re-key, so a stranger who knows the link ID cannot sp
   2. reserves an audit event against the caps (see Idempotency);
   3. validates the params against the template's schema;
   4. adds tenant and server context;
-  5. sends through the Cloudflare Email binding;
+  5. sends through SES v2 using the AWS federated credential binding;
   6. marks the event `done` with the message ID, or deletes it if sending failed.
 
 ### Failure
@@ -541,22 +540,21 @@ Tenant emails are sent from `hello@mattrax.app` with the display name "Mattrax" 
 | --- | --- | --- |
 | `webcrypto_modern_algorithms` | compatibility flag | ML-DSA-65 in WebCrypto |
 | `DB` | D1 | everything in the schema above |
-| `EMAIL`, `EMAIL_FROM` | send email binding, text | all outgoing email, from `hello@mattrax.app` |
 | `PUBLIC_URL` | text | links in email and the `Origin` check |
-| `AWS` | federated credential (`aws`, `us-east-1`) | KMS calls |
+| `AWS` | federated credential (`aws`, `us-east-1`) | KMS, SES and CloudTrail calls |
 | `VENDOR_KEY_ARN` | text | the multi-Region KMS key |
-| `APPLE_TEAM_ID` | text | vendor certificate subject check |
-| `OPERATOR_EMAIL` | text | renewal reminders and alerts |
 | `PLATFORM_KEYS` | json | up to two Cloud platform public keys, by key ID |
 | `STRIPE_PRICE_SELF_HOSTED`, `STRIPE_PRICE_CLOUD_DEVICE` | text | Stripe price IDs |
 | `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` | secret | the two Stripe secrets |
 | `BURST_LIMIT` | rate limit binding | per-IP bursts on the three open endpoints |
-| daily | cron trigger | renewal, cleanup, quota check, subscription re-sync |
+| daily | cron trigger | renewal, vendor key check, cleanup, quota check, subscription re-sync |
+
+Non-secret deployment constants (`EMAIL_FROM`, `OPERATOR_EMAIL`, `APPLE_TEAM_ID`, `AWS_REGION`, `VENDOR_ROLE_NAME`) live in `src/services/constants.ts`.
 
 ## Work order
 
 1. **Vendor signing on KMS.**
-   - Add `apps/landing/infra/` (the CloudFormation template, Git sync file, README and CODEOWNERS entry) and the `federatedCredential` binding.
+   - Add `apps/landing/infra/` (the CloudFormation template, Infra GitHub Actions workflow, README and CODEOWNERS entry) and the `federatedCredential` binding.
    - Swap the `Vendor` layer to KMS.
    - Add `vendor_certificates`, `vendor_upload_tokens`, the renewal cron and the vendor endpoints.
    - Add the expiry check to Worker health.

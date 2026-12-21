@@ -66,7 +66,7 @@ Resources:
     Type: AWS::IAM::RolePolicy
     Properties:
       RoleName: !Ref WorkerRole
-      PolicyName: vendor-key-sign
+      PolicyName: worker-access
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -75,6 +75,15 @@ Resources:
               - kms:Sign
               - kms:GetPublicKey
             Resource: !GetAtt VendorKey.Arn
+          - Effect: Allow
+            Action: cloudtrail:LookupEvents
+            Resource: "*"
+          - Effect: Allow
+            Action: ses:SendEmail
+            Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/mattrax.app"
+            Condition:
+              StringEquals:
+                ses:FromAddress: hello@mattrax.app
 
   BreakGlassRole:
     Type: AWS::IAM::Role
@@ -163,7 +172,7 @@ Resources:
       AliasName: alias/mattrax-services-vendor
       TargetKeyId: !Ref VendorKey
 
-  # --- Audit: CloudTrail to S3 and CloudWatch Logs ---------------------------
+  # --- Audit: CloudTrail to S3; the Worker cron polls it with LookupEvents -----
 
   TrailBucket:
     Type: AWS::S3::Bucket
@@ -225,36 +234,6 @@ Resources:
               Bool:
                 aws:SecureTransport: "false"
 
-  TrailLogGroup:
-    Type: AWS::Logs::LogGroup
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      LogGroupName: /mattrax/services/cloudtrail
-      RetentionInDays: 400
-
-  TrailLogsRole:
-    Type: AWS::IAM::Role
-    Properties:
-      Description: Lets CloudTrail deliver the vendor key trail to CloudWatch Logs.
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: cloudtrail.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: deliver-to-log-group
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                Resource: !Sub "${TrailLogGroup.Arn}"
-
   Trail:
     Type: AWS::CloudTrail::Trail
     DependsOn: TrailBucketPolicy
@@ -266,93 +245,10 @@ Resources:
       IncludeGlobalServiceEvents: true
       EnableLogFileValidation: true
       S3BucketName: !Ref TrailBucket
-      CloudWatchLogsLogGroupArn: !GetAtt TrailLogGroup.Arn
-      CloudWatchLogsRoleArn: !GetAtt TrailLogsRole.Arn
       # KMS calls, including kms:Sign, are read and write management events.
       EventSelectors:
         - ReadWriteType: All
           IncludeManagementEvents: true
-
-  # --- Alarms ------------------------------------------------------------------
-
-  AlarmTopic:
-    Type: AWS::SNS::Topic
-    Properties:
-      DisplayName: Mattrax vendor key alarms
-
-  AlarmEmail:
-    Type: AWS::SNS::Subscription
-    Properties:
-      TopicArn: !Ref AlarmTopic
-      Protocol: email
-      Endpoint: hello@mattrax.app
-
-  UnexpectedSignerFilter:
-    Type: AWS::Logs::MetricFilter
-    Properties:
-      LogGroupName: !Ref TrailLogGroup
-      FilterPattern: !Sub
-        - >-
-          { ($.eventSource = "kms.amazonaws.com") && ($.eventName = "Sign")
-          && ($.resources[0].ARN = "${VendorKey.Arn}")
-          && ($.userIdentity.arn != "arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${RoleName}/*") }
-        - RoleName: !FindInMap [Names, Worker, RoleName]
-      MetricTransformations:
-        - MetricNamespace: Mattrax/Services
-          MetricName: VendorKeyUnexpectedSign
-          MetricValue: "1"
-          DefaultValue: 0
-
-  UnexpectedSignerAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmDescription: >-
-        kms:Sign on the vendor key by a caller other than the Worker's role.
-        Find the call in CloudTrail; if it is unexplained, treat the key as
-        misused and replace it.
-      Namespace: Mattrax/Services
-      MetricName: VendorKeyUnexpectedSign
-      Statistic: Sum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-      AlarmActions:
-        - !Ref AlarmTopic
-
-  KeyChangeFilter:
-    Type: AWS::Logs::MetricFilter
-    Properties:
-      LogGroupName: !Ref TrailLogGroup
-      FilterPattern: !Sub >-
-        { ($.eventSource = "kms.amazonaws.com")
-        && (($.eventName = "PutKeyPolicy") || ($.eventName = "ReplicateKey") || ($.eventName = "CreateGrant")
-        || ($.eventName = "ScheduleKeyDeletion") || ($.eventName = "DisableKey"))
-        && ($.resources[0].ARN = "${VendorKey.Arn}") }
-      MetricTransformations:
-        - MetricNamespace: Mattrax/Services
-          MetricName: VendorKeyChanged
-          MetricValue: "1"
-          DefaultValue: 0
-
-  KeyChangeAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmDescription: >-
-        PutKeyPolicy, ReplicateKey, CreateGrant, ScheduleKeyDeletion or
-        DisableKey on the vendor key. A Git sync update of this stack also
-        calls PutKeyPolicy.
-      Namespace: Mattrax/Services
-      MetricName: VendorKeyChanged
-      Statistic: Sum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-      AlarmActions:
-        - !Ref AlarmTopic
 
 Outputs:
   VendorKeyArn:

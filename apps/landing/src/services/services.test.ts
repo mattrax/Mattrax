@@ -2,7 +2,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { appleTrustStore, base64ToBytes, bytesToBase64, csrPublicKey, decodePem, validateRsaCsr } from "./apple";
-import { BurstLimit, MailError, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { BurstLimit, MailError, Mailer, ServicesConfig, sendEmail, Vendor, VendorTrust } from "./platform";
 import { servicesNextPath } from "./paths";
 import { EMAIL_DAILY_QUOTA } from "./email";
 import { ServicesRoutes } from "./server";
@@ -151,6 +151,28 @@ describe("APNs CSR signing", () => {
     await goLive();
     const exit = await api.run(Effect.exit(signPushCsr(await makeCsr(1024))));
     expect(JSON.stringify(exit)).toContain("invalid_request");
+  });
+});
+
+describe("SES email", () => {
+  it("sends a signed SES v2 request and returns the message ID", async () => {
+    const requests: { url: string; headers: Headers; body: any }[] = [];
+    const aws: AwsCredentialBinding = {
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+        return Response.json({ MessageId: "ses-123" });
+      },
+      handle: () => Promise.reject(new Error("not used")),
+    };
+    const messageId = await sendEmail(aws, { to: "person@example.com", subject: "Hello", text: "Body" });
+    expect(messageId).toBe("ses-123");
+    expect(requests[0].url).toBe("https://email.us-east-1.amazonaws.com/v2/email/outbound-emails");
+    expect(requests[0].headers.get("x-amz-content-sha256")).toMatch(/^[0-9a-f]{64}$/);
+    expect(requests[0].body).toMatchObject({
+      FromEmailAddress: "Mattrax <hello@mattrax.app>",
+      Destination: { ToAddresses: ["person@example.com"] },
+      Content: { Simple: { Subject: { Data: "Hello" }, Body: { Text: { Data: "Body" } } } },
+    });
   });
 });
 
@@ -447,7 +469,9 @@ describe("login attempt limits", () => {
 describe("daily cron", () => {
   it("records the Worker's own emails and alerts the operator near the email quota", async () => {
     await api.cron();
-    expect(api.sql.prepare("SELECT actor, event, recipient, metadata FROM audit_events").all()).toEqual([
+    expect(
+      api.sql.prepare("SELECT actor, event, recipient, metadata FROM audit_events WHERE event = 'email_sent'").all(),
+    ).toEqual([
       { actor: "system", event: "email_sent", recipient: "ops@mattrax.test", metadata: '{"template":"vendor_renewal_reminder"}' },
     ]);
     expect(api.mails.some((mail) => mail.subject.includes("quota"))).toBe(false);
@@ -470,6 +494,29 @@ describe("daily cron", () => {
     const alert = api.mails.find((mail) => mail.subject.includes("quota"))!;
     expect(alert.to).toBe("ops@mattrax.test");
     expect(alert.text).toContain(`${threshold + 2} emails`);
+  });
+
+  it("emails the operator about an unexpected vendor key signer or change", async () => {
+    api.keyAudit.events = [
+      {
+        id: "e_ok",
+        name: "Sign",
+        actorArn: "arn:aws:sts::123456789012:assumed-role/mattrax-services-vendor/worker",
+      },
+    ];
+    await api.cron();
+    expect(api.mails.some((mail) => mail.subject.includes("vendor key alert"))).toBe(false);
+
+    api.keyAudit.events = [
+      { id: "e_sign", name: "Sign", actorArn: "arn:aws:sts::123456789012:assumed-role/someone-else/session" },
+      { id: "e_grant", name: "CreateGrant", actorArn: "arn:aws:iam::123456789012:role/mattrax-gh-actions" },
+    ];
+    api.advance(DAY);
+    await api.cron();
+    const alert = api.mails.find((mail) => mail.subject.includes("vendor key alert"));
+    expect(alert?.to).toBe("ops@mattrax.test");
+    expect(alert?.text).toContain("Sign by arn:aws:sts::123456789012:assumed-role/someone-else/session");
+    expect(alert?.text).toContain("CreateGrant by arn:aws:iam::123456789012:role/mattrax-gh-actions");
   });
 
   it("deletes expired sessions, and login codes once the caps no longer count them", async () => {

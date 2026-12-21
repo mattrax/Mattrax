@@ -9,11 +9,10 @@ long-lived secret.
 `template.yaml` defines:
 
 - the Cloudflare OIDC provider (`https://oidc.cloudflare.com/accounts/<account>/federated`);
-- the `mattrax-services-vendor` IAM role, trusting only `worker:<WorkerId>` from that issuer, allowed only `kms:Sign` and `kms:GetPublicKey` on the key;
+- the `mattrax-services-vendor` IAM role, trusting only `worker:<WorkerId>` from that issuer, allowed to sign with and read the key, send email through SES as `hello@mattrax.app`, and read CloudTrail events for the key;
 - the multi-Region `RSA_2048` `SIGN_VERIFY` KMS key and its alias `alias/mattrax-services-vendor`. CloudFormation never deletes it. Its key policy denies `kms:Sign` to everyone but the role, and denies deletion, replication, primary region changes and grants to everyone but the break-glass role;
 - the `mattrax-services-vendor-breakglass` role, trusted by the account root (so account administrators can assume it) and allowed to manage only this key, for emergencies;
-- a multi-region CloudTrail trail to S3 and the `/mattrax/services/cloudtrail` log group;
-- alarms on `kms:Sign` by anyone but the Worker's role and on `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` for the key, emailing `hello@mattrax.app` through SNS.
+- a multi-region CloudTrail trail to S3. Instead of CloudWatch alarms and SNS, the Worker's daily cron polls CloudTrail with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the key, and emails `hello@mattrax.app` through SES.
 
 `.github/workflows/infra.yml` runs `aws cloudformation deploy` on
 `main` whenever this directory changes, assuming the existing GitHub Actions
@@ -39,11 +38,13 @@ Do these in the AWS account that should hold the key, in `us-east-1`.
    was found with `pnpm --filter @mattrax/landing exec cf workers get
    mattrax`; changing the Worker's name does not change it, but deleting and
    recreating the Worker does, and the workflow's `WorkerId` must be updated.
-3. **Point the Worker at the stack.** Copy the stack outputs into
+3. **Verify the sender in SES** in `us-east-1`: create a domain identity for
+   `mattrax.app` and add its DKIM DNS records, then request production access
+   for SES if the account is in the sandbox. The Worker role's policy allows
+   `ses:SendEmail` from `hello@mattrax.app` on the `mattrax.app` identity.
+4. **Point the Worker at the stack.** Copy the stack outputs into
    `../cloudflare.config.ts`: `WorkerRoleArn` into the `AWS` binding's
    `roleArn`, and `VendorKeyArn` into `VENDOR_KEY_ARN`. Push to `main`.
-4. **Confirm the SNS subscription** from the email AWS sends to
-   `hello@mattrax.app`. Alarms are not delivered until it is confirmed.
 
 The Worker's daily cron then builds the first CSR from the KMS key and emails
 `OPERATOR_EMAIL` an upload link. Upload the CSR in the Apple Developer portal
