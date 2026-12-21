@@ -25,19 +25,20 @@ export default function ObserveTile() {
       ref={player.ref}
       aria-labelledby="bento-observe-title"
     >
-      <p class="bt-kicker">Observability</p>
+      <p class="bt-kicker">Device status</p>
       <h3 id="bento-observe-title" class="bt-title">
-        See what each device should have, has, and why they differ.
+        See where every device stands.
       </h3>
+      <p class="bt-body">What each device should have, what it has and why the two differ.</p>
 
       <div
         class="bt-table-scroll"
         role="region"
-        aria-label="Device state for tablet-04"
+        aria-label="Settings on tablet-04"
         tabindex="0"
       >
         <table class="bt-state-table">
-          <caption class="bt-sr-only">Desired and reported state for tablet-04</caption>
+          <caption class="bt-sr-only">Expected and actual settings on tablet-04</caption>
           <colgroup>
             <col />
             <col />
@@ -47,16 +48,16 @@ export default function ObserveTile() {
           <thead>
             <tr>
               <th scope="col">Setting</th>
-              <th scope="col">Desired</th>
-              <th scope="col">Reported</th>
+              <th scope="col">Expected</th>
+              <th scope="col">Actual</th>
               <th scope="col">Status</th>
             </tr>
           </thead>
           <tbody>
             <tr class="bt-state-row" data-setting="encryptionPolicy">
-              <th scope="row">encryptionPolicy</th>
-              <td class="bt-state-cell">ENABLED</td>
-              <td class="bt-state-cell">ENABLED</td>
+              <th scope="row">Encryption</th>
+              <td class="bt-state-cell">On</td>
+              <td class="bt-state-cell">On</td>
               <td class="bt-state-cell">✓ applied</td>
             </tr>
 
@@ -66,19 +67,19 @@ export default function ObserveTile() {
               data-anim="converging-row"
               data-active={cameraApplied() ? undefined : "true"}
             >
-              <th scope="row">cameraDisabled</th>
-              <td class="bt-state-cell">true</td>
+              <th scope="row">Camera</th>
+              <td class="bt-state-cell">Off</td>
               <td
                 class={["bt-state-cell", { "bt-state-strong": !cameraApplied() }]}
                 data-field="reported"
               >
-                {cameraApplied() ? "true" : "false"}
+                {cameraApplied() ? "Off" : "On"}
               </td>
               <td
                 class={["bt-state-cell", { "bt-state-strong": !cameraApplied() }]}
                 data-field="status"
               >
-                {cameraApplied() ? "✓ applied" : "◐ awaiting ack"}
+                {cameraApplied() ? "✓ applied" : "◐ applying"}
               </td>
             </tr>
 
@@ -88,7 +89,7 @@ export default function ObserveTile() {
               data-anim="queued-row"
               data-active={queuedStep() === 1 ? "true" : undefined}
             >
-              <th scope="row">passwordMinLength</th>
+              <th scope="row">Min. password</th>
               <td class="bt-state-cell">8</td>
               <td
                 class={["bt-state-cell", { "bt-state-strong": queuedStep() < 2 }]}
@@ -101,18 +102,18 @@ export default function ObserveTile() {
                 data-field="status"
               >
                 {queuedStep() === 0
-                  ? "○ queued"
+                  ? "○ waiting"
                   : queuedStep() === 1
-                    ? "◐ awaiting ack"
+                    ? "◐ applying"
                     : "✓ applied"}
               </td>
             </tr>
 
             <tr class="bt-state-row" data-setting="os_version">
-              <th scope="row">os_version</th>
-              <td class="bt-state-cell">≥ 13</td>
+              <th scope="row">Android version</th>
+              <td class="bt-state-cell">13+</td>
               <td class="bt-state-cell">14</td>
-              <td class="bt-state-cell">✓ condition met</td>
+              <td class="bt-state-cell">✓ meets rule</td>
             </tr>
           </tbody>
         </table>

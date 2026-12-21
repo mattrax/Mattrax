@@ -5,7 +5,7 @@ import {
   GITHUB_URL,
   LEGAL_URL,
 } from "~/lib/links";
-import { DiscordIcon, GithubIcon } from "./icons";
+import { BookOpenIcon, DiscordIcon, GithubIcon, ScaleIcon } from "./icons";
 
 const linkClass =
   "footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm text-[15px] leading-none outline-none transition-colors duration-150 ease-out active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white md:text-[13.5px]";
@@ -37,7 +37,8 @@ export default function Footer() {
         </p>
 
         <nav aria-label="Footer" class="flex flex-wrap items-center gap-x-5 md:gap-x-6">
-          <a href={DOCS_URL} target="_self" class={mutedLinkClass}>
+          <a href={DOCS_URL} target="_self" class={`${mutedLinkClass} gap-[7px]`}>
+            <BookOpenIcon class="size-[15px] shrink-0" />
             <span class="footer-link-label">Docs</span>
           </a>
           <a
@@ -58,7 +59,8 @@ export default function Footer() {
             <DiscordIcon class="size-[15px] shrink-0" />
             <span class="footer-link-label">Discord</span>
           </a>
-          <a href={LEGAL_URL} class={mutedLinkClass}>
+          <a href={LEGAL_URL} class={`${mutedLinkClass} gap-[7px]`}>
+            <ScaleIcon class="size-[15px] shrink-0" />
             <span class="footer-link-label">Legal</span>
           </a>
         </nav>

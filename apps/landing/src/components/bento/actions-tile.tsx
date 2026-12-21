@@ -3,10 +3,10 @@ import { CircleCheckIcon, CircleIcon, LoaderCircleIcon } from "../icons";
 import { createTilePlayer } from "./player";
 
 const STEPS = [
-  { key: "queued", label: "queued", time: "10:42:52", doneAt: 350 },
-  { key: "delivered", label: "delivered", time: "10:42:52", doneAt: 950 },
-  { key: "acknowledged", label: "acknowledged", time: "10:42:53", doneAt: 1550 },
-  { key: "completed", label: "completed", time: "10:42:54", doneAt: 2400 },
+  { key: "queued", label: "requested", time: "10:42:52", doneAt: 350 },
+  { key: "delivered", label: "sent to device", time: "10:42:52", doneAt: 950 },
+  { key: "acknowledged", label: "received", time: "10:42:53", doneAt: 1550 },
+  { key: "completed", label: "done", time: "10:42:54", doneAt: 2400 },
 ] as const;
 
 const DURATION = 2400;
@@ -34,15 +34,15 @@ export default function ActionsTile() {
       ref={player.ref}
       aria-labelledby="bento-actions-title"
     >
-      <p class="bt-kicker">Device actions</p>
+      <p class="bt-kicker">Remote actions</p>
       <h3 id="bento-actions-title" class="bt-title">
-        Every command, followed to the end.
+        Lock, restart or wipe, and know it worked.
       </h3>
 
       <div class="bt-actions" data-anim="command-steps">
         <p class="bt-command-line">$ mttx devices lock FIN-LT-0193</p>
 
-        <ol class="bt-steps" data-command-steps aria-label="Lock command lifecycle">
+        <ol class="bt-steps" data-command-steps aria-label="Progress of the lock action">
           <For each={STEPS}>
             {(step, index) => (
               <li

@@ -27,9 +27,9 @@ export default function RolloutTile() {
   const promoted = createMemo(() => player.time() >= PROMOTE_AT);
 
   const status = (name: (typeof DEPLOYMENTS)[number]) => {
-    if (name === "d_127") return "prev";
+    if (name === "d_127") return "previous";
     if (name === "d_128") return promoted() ? "previous" : "live";
-    return promoted() ? "live" : "rolling";
+    return promoted() ? "live" : "rolling out";
   };
 
   return (
@@ -40,18 +40,19 @@ export default function RolloutTile() {
       ref={player.ref}
       aria-labelledby="bento-rollout-title"
     >
-      <p class="bt-kicker">Review &amp; roll back</p>
+      <p class="bt-kicker">Rollouts &amp; undo</p>
       <h3 id="bento-rollout-title" class="bt-title">
-        Approve, roll out, undo.
+        Undo any change in one step.
       </h3>
       <p class="bt-body">
-        Deployments are immutable, so rolling back is rolling out the previous one.
+        Watch each change reach your devices, and go back to an earlier version if something
+        isn't right.
       </p>
 
       <div class="bt-rollout" data-anim="rollout-progress">
         <div class="bt-rollout-head">
           <span class="bt-rollout-name" data-rollout-name>
-            {promoted() ? "d_129 live" : "d_129 rolling out"}
+            {promoted() ? "Update 129 live" : "Update 129 rolling out"}
           </span>
           <span class="bt-rollout-count" data-rollout-count>
             {formatCount(count())} / 1,284
@@ -61,7 +62,7 @@ export default function RolloutTile() {
         <div
           class="bt-rollout-track"
           role="progressbar"
-          aria-label="Deployment rollout progress"
+          aria-label="Rollout progress"
           aria-valuemin={0}
           aria-valuemax={TOTAL_DEVICES}
           aria-valuenow={count()}
@@ -73,7 +74,7 @@ export default function RolloutTile() {
           />
         </div>
 
-        <ol class="bt-deployments" aria-label="Deployment history">
+        <ol class="bt-deployments" aria-label="Update history">
           <For each={DEPLOYMENTS}>
             {(name) => (
               <li
@@ -82,7 +83,7 @@ export default function RolloutTile() {
                 data-status={status(name)}
                 data-current={name === "d_129" ? "true" : undefined}
               >
-                <span class="bt-deploy-name">{name}</span>
+                <span class="bt-deploy-name">Update {name.slice(2)}</span>
                 <span class="bt-deploy-status">{status(name)}</span>
               </li>
             )}

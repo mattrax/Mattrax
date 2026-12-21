@@ -10,9 +10,9 @@ import SurfaceEdges from "~/components/surface-edges";
 import { revealOnScroll } from "~/lib/motion";
 
 const SITE_URL = "https://mattrax.app";
-const TITLE = "Mattrax — Your fleet, observable and in Git.";
+const TITLE = "Mattrax — MDM without surprises";
 const DESCRIPTION =
-  "Open-source device management for Windows, Apple and Android. Configuration lives in Git, every change is reviewed, and every device tells you exactly what state it's in.";
+  "Open-source device management for Windows, Apple and Android. See what a change will do before it goes out, know which devices have it, and undo it in one step.";
 const OG_IMAGE = `${SITE_URL}/og-image.jpg`;
 const OG_IMAGE_ALT = "Mattrax wordmark on a light tile.";
 

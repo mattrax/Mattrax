@@ -74,14 +74,12 @@ export default function Cta() {
       data-surface="dark"
     >
       <div class="shell flex flex-col items-center gap-6 text-center">
-        <p class="reveal font-mono text-[12px] leading-none tracking-[1.5px] text-[#8a8a8a] uppercase">
-          Launching soon
-        </p>
         <h2 id="cta-title" class="cta-headline reveal">
-          Know your fleet.
+          Change with confidence.
         </h2>
         <p class="reveal max-w-[520px] text-[18px] leading-[28px] text-[#a3a3a3]">
-          Set up a tenant, commit your first policy and watch it reach your devices.
+          Bring your devices to Mattrax.
+          <br /> Know where every change stands.
         </p>
         <div class="reveal">
           <PillButton href={GET_STARTED_URL} variant="light" arrow disabled tooltip="Launching soon">

@@ -4,7 +4,6 @@ import { createSequence, onReducedMotionChange } from "~/lib/motion";
 type DiffKind = " " | "-" | "+";
 
 type Scenario = {
-  deployment: string;
   group: string;
   pr: number;
   title: string;
@@ -25,7 +24,6 @@ type Scenario = {
 
 const SCENARIOS: Scenario[] = [
   {
-    deployment: "d_142",
     group: "retail-kiosks",
     pr: 214,
     title: "Lock cameras on retail kiosks",
@@ -41,7 +39,7 @@ const SCENARIOS: Scenario[] = [
     to: "true",
     approver: "sam",
     approvedAt: "10:41",
-    warnings: "1 warning acknowledged",
+    warnings: "1 warning reviewed",
     commit: "a3f9c1e",
     total: 240,
     counts: [0, 61, 133, 158, 181, 203, 219, 233, 240],
@@ -57,7 +55,6 @@ const SCENARIOS: Scenario[] = [
     ],
   },
   {
-    deployment: "d_143",
     group: "finance-laptops",
     pr: 215,
     title: "Require FileVault on finance laptops",
@@ -89,7 +86,6 @@ const SCENARIOS: Scenario[] = [
     ],
   },
   {
-    deployment: "d_144",
     group: "front-desk",
     pr: 216,
     title: "Turn on BitLocker for front desk PCs",
@@ -105,7 +101,7 @@ const SCENARIOS: Scenario[] = [
     to: "true",
     approver: "alex",
     approvedAt: "09:15",
-    warnings: "2 warnings acknowledged",
+    warnings: "2 warnings reviewed",
     commit: "e94b2a8",
     total: 58,
     counts: [0, 6, 15, 24, 31, 39, 46, 53, 58],
@@ -130,14 +126,20 @@ type Phase = "planned" | "approved" | "rolling" | "complete";
 type DiffStage = "pending" | "typed" | "approved";
 type RowState = "applied" | "applying" | "queued";
 
-const STEP_LABELS = ["planned", "approved", "rolling out", "complete"];
+const STEP_LABELS = ["checked", "approved", "rolling out", "done"];
 
 const PHASE_INDEX: Record<Phase, number> = { planned: 0, approved: 1, rolling: 2, complete: 3 };
 const PHASE_LABEL: Record<Phase, string> = {
   planned: "planned",
   approved: "approved",
   rolling: "rolling out",
-  complete: "complete",
+  complete: "done",
+};
+
+const ROW_LABEL: Record<RowState, string> = {
+  applied: "done",
+  applying: "applying",
+  queued: "waiting",
 };
 
 // Resting frame: the first scenario mid-rollout. Server markup, reduced motion
@@ -209,7 +211,7 @@ export default function CommitFlow() {
     const s = scenario();
     if (i === 0) return s.warnings;
     if (i === 1) return `${s.approver} · ${s.approvedAt}`;
-    if (i === 2) return `wave ${wave()} of ${WAVES}`;
+    if (i === 2) return `stage ${wave()} of ${WAVES}`;
     return `${formatCount(s.total)} devices`;
   };
 
@@ -349,7 +351,7 @@ export default function CommitFlow() {
       <div class="cf-fleet" data-phase={phase()}>
         <div class="cf-fleet-head">
           <span class="cf-target" aria-hidden="true">
-            {scenario().deployment} → {scenario().group}
+            {scenario().group}
           </span>
           <button
             type="button"
@@ -367,7 +369,7 @@ export default function CommitFlow() {
             <span class="cf-col-device">device</span>
             <span class="cf-col-os">os</span>
             <span class="cf-col-have">{scenario().key}</span>
-            <span class="cf-col-state">state</span>
+            <span class="cf-col-state">status</span>
           </div>
           <ol class="cf-rows" data-shift={windowStart() % 2}>
             <For each={rows()}>
@@ -382,7 +384,7 @@ export default function CommitFlow() {
                   <span class="cf-col-have cf-have">{haveValue(rowState(index))}</span>
                   <span class="cf-col-state cf-state">
                     <span class="cf-state-dot" />
-                    {rowState(index)}
+                    {ROW_LABEL[rowState(index)]}
                   </span>
                 </li>
               )}

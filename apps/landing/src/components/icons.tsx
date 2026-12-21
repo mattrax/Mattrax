@@ -60,6 +60,23 @@ export const SmartphoneIcon = strokeIcon(() => (
   </>
 ));
 
+export const BookOpenIcon = strokeIcon(() => (
+  <>
+    <path d="M12 7v14" />
+    <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+  </>
+));
+
+export const ScaleIcon = strokeIcon(() => (
+  <>
+    <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+    <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+    <path d="M7 21h10" />
+    <path d="M12 3v18" />
+    <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
+  </>
+));
+
 export const CheckIcon = strokeIcon(() => (
   <>
     <path d="M20 6 9 17l-5-5" />

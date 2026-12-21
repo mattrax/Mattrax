@@ -11,8 +11,8 @@ export default function Bento() {
       <div class="shell bt-inner">
         <div class="bt-head reveal">
           <h2 id="bento-title" class="bt-heading">
-            Everything you need to
-            <br class="bt-title-break" /> trust what's on your devices.
+            Stay in control
+            <br class="bt-title-break" /> of every device.
           </h2>
         </div>
 

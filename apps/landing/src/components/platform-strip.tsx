@@ -18,7 +18,7 @@ export default function PlatformStrip() {
     <div class="border-y border-hairline">
       <div class="shell flex flex-col items-center justify-center gap-2 py-3.5 sm:flex-row sm:gap-x-4 sm:py-[17px] lg:gap-x-9">
         <p class="shrink-0 font-mono text-[13px] leading-none whitespace-nowrap text-muted">
-          One console for
+          Works with
         </p>
         <ul
           aria-label="Supported platforms"

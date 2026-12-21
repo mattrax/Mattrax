@@ -53,11 +53,14 @@ export default function ConfigTile() {
       ref={player.ref}
       aria-labelledby="bento-config-title"
     >
-      <p class="bt-kicker">Configuration as code</p>
+      <p class="bt-kicker">Checks &amp; review</p>
       <h3 id="bento-config-title" class="bt-title">
-        Your fleet is a Git repository.
+        Catch mistakes before they ship.
       </h3>
-      <p class="bt-body">Reviewed in pull requests, validated in CI.</p>
+      <p class="bt-body">
+        Every change is checked for errors and risky settings, then approved by your team before
+        it reaches a device.
+      </p>
 
       <div class="bt-yaml" data-anim="yaml-typing">
         <code>
@@ -82,7 +85,7 @@ export default function ConfigTile() {
 
       <p class="bt-validate" data-anim="validate-badge" data-visible={validated() ? "true" : "false"}>
         <CheckIcon class="bt-icon" />
-        <span>mttx validate passed</span>
+        <span>All checks passed</span>
       </p>
     </article>
   );

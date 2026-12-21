@@ -32,19 +32,18 @@ export default function Hero() {
     >
       <div class="flex w-full max-w-[600px] flex-col items-start gap-[26px] xl:w-[600px] xl:max-w-none xl:shrink-0">
         <h1 id="hero-title" class="hero-title hero-enter" style={enterStyle(0)}>
-          Your fleet,
+          MDM without
           <br />
-          observable
-          <br />
-          and in Git.
+          surprises.
         </h1>
 
         <p
           class="hero-enter max-w-[600px] text-[16px] leading-[25px] text-muted sm:text-[17px] sm:leading-[26px]"
           style={enterStyle(1)}
         >
-          Open-source device management for Windows, Apple and Android. Configuration lives in Git,
-          every change is reviewed, and every device tells you exactly what state it's in.
+          Mattrax is open-source device management for IT teams. See what a change will do before it
+          goes out, know which devices have it, and undo it in one step. Settings live in Git, so
+          every change is reviewed first.
         </p>
 
         <div
@@ -60,7 +59,7 @@ export default function Hero() {
             onClick={scrollToBento}
             class="group inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm text-[15px] leading-none text-muted outline-none transition-colors duration-150 ease-out hover:text-ink active:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
           >
-            See it in action
+            See how it works
             <span
               aria-hidden="true"
               class="inline-block transition-transform duration-150 ease-out motion-safe:group-hover:translate-y-0.5 motion-safe:group-active:translate-y-0.5"
