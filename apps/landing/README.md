@@ -129,10 +129,14 @@ in `migrations/`), the `EMAIL` Email Service binding sending as
 the KMS vendor key (set up in `infra/`, see `infra/README.md`),
 `APPLE_TEAM_ID`, `OPERATOR_EMAIL`, `STRIPE_PRICE_SELF_HOSTED` and the
 `BURST_LIMIT` rate limiter. The only secrets are `STRIPE_API_KEY` (a
-restricted key) and `STRIPE_WEBHOOK_SECRET`; set them with
-`cf secret put`, or in `.dev.vars` for development. Federated credentials only work in the deployed Worker, so
-development signs with a throwaway in-memory key. Apply the migrations locally
-and run the tests:
+restricted runtime key: Customers, Checkout Sessions, Subscriptions and Billing
+Portal write) and `STRIPE_WEBHOOK_SECRET`; set them in `.dev.vars` for
+development. In CI, `scripts/stripe-sync.mjs` uses the `STRIPE_SETUP_API_KEY`
+repository secret (Products, Prices and Webhook Endpoints write) to ensure the
+self-hosted product, $10/month price and production webhook exist, passes the
+price ID into the build and sets both Worker secrets on deploy. Federated
+credentials only work in the deployed Worker, so development signs with a
+throwaway in-memory key. Apply the migrations locally and run the tests:
 
 ```sh
 pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id> --local

@@ -1,0 +1,60 @@
+name: Infra
+
+# Deploys the Mattrax Services vendor CloudFormation stack (apps/landing/infra)
+# through AWS OIDC. The one-time GitHub Actions role is created from
+# apps/landing/infra/github-oidc.yaml; see apps/landing/infra/README.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/landing/infra/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: infra-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Deploy the vendor stack
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # The Worker ID is from `cf workers get mattrax`; it is stable unless
+          # the Worker is deleted and recreated.
+          aws cloudformation deploy \
+            --stack-name mattrax-services-vendor \
+            --template-file apps/landing/infra/template.yaml \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --parameter-overrides \
+              "CloudflareAccountId=$CLOUDFLARE_ACCOUNT_ID" \
+              "WorkerId=f111387a2f03450fa9e03850bef376cf" \
+            --tags project=mattrax-services \
+            --no-fail-on-empty-changeset
+
+      - name: Show stack outputs
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name mattrax-services-vendor \
+            --query 'Stacks[0].Outputs' \
+            --output table

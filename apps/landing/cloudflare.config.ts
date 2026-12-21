@@ -50,8 +50,8 @@ export default defineConfig((ctx) => ({
           ? "in-memory"
           : "arn:aws:kms:us-east-1:AWS_ACCOUNT_ID:key/mrk-REPLACE_WITH_KEY_ID",
       ),
-      // Placeholder: our Apple Developer Team ID. The vendor certificate's subject must carry it.
-      APPLE_TEAM_ID: bindings.text("REPLACE_WITH_APPLE_TEAM_ID"),
+      // The vendor certificate's subject must carry our Team ID.
+      APPLE_TEAM_ID: bindings.text("WHM4XRS262"),
       OPERATOR_EMAIL: bindings.text("hello@mattrax.app"),
       // Stripe billing for tenant links. The two secrets are set with
       // `cf secret put`, or in .dev.vars for development. The API key is a
@@ -59,8 +59,11 @@ export default defineConfig((ctx) => ({
       // billing portal.
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
-      // Placeholder: the $10/month self-hosted tenant price.
-      STRIPE_PRICE_SELF_HOSTED: bindings.text("price_REPLACE_WITH_SELF_HOSTED_PRICE_ID"),
+      // The $10/month self-hosted price. The deploy workflow syncs Stripe and
+      // passes its ID here; local builds fall back to the placeholder.
+      STRIPE_PRICE_SELF_HOSTED: bindings.text(
+        process.env.STRIPE_PRICE_SELF_HOSTED ?? "price_REPLACE_WITH_SELF_HOSTED_PRICE_ID",
+      ),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
     },

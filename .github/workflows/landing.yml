@@ -7,6 +7,7 @@ name: Landing
 on:
   push:
     branches: [main]
+  workflow_dispatch:
   pull_request:
     # `ready_for_review` lets a human trigger checks for a bot-authored draft
     # pull request, and `closed` cleans up the preview deployment.
@@ -48,10 +49,24 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      # Keeps the Stripe product, price and webhook in sync and gives the build
+      # the self-hosted price ID. Pull requests do not touch live Stripe.
+      - name: Sync Stripe price
+        if: github.event_name != 'pull_request'
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
+            echo "::warning::STRIPE_SETUP_API_KEY is not set; building with the placeholder Stripe price."
+            exit 0
+          fi
+          node apps/landing/scripts/stripe-sync.mjs price
 
       # Worker/D1/Email bindings types are generated from cloudflare.config.ts
       # and are gitignored, so create them before typechecking.
@@ -74,6 +89,7 @@ jobs:
       - name: Upload build output
         if: >-
           github.event_name == 'push' ||
+          github.event_name == 'workflow_dispatch' ||
           (github.event.pull_request.head.repo.full_name == github.repository &&
           github.actor != 'dependabot[bot]')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,7 +104,9 @@ jobs:
 
   deploy:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -102,7 +120,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
 
       # Deploying existing Build Output only needs the `cf` binary and the
@@ -113,6 +131,41 @@ jobs:
         with:
           name: worker-build
           path: apps/landing/.cloudflare/output/v1
+
+      # Ensures the price ID matches the build and creates the webhook endpoint
+      # on first deploy, when Stripe returns its signing secret.
+      - name: Ensure Stripe price and webhook
+        id: stripe
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
+            echo "::warning::STRIPE_SETUP_API_KEY is not set; using the placeholder Stripe price."
+            exit 0
+          fi
+          node apps/landing/scripts/stripe-sync.mjs price
+          node apps/landing/scripts/stripe-sync.mjs webhook
+
+      - name: Set Worker Stripe secrets
+        env:
+          STRIPE_API_KEY: ${{ secrets.STRIPE_API_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
+          STRIPE_WEBHOOK_CREATED: ${{ steps.stripe.outputs.webhook_created }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$STRIPE_API_KEY" ]; then
+            echo "::warning::STRIPE_API_KEY is not set; the Worker cannot call Stripe yet."
+          else
+            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_API_KEY \
+              --worker mattrax --text "$STRIPE_API_KEY"
+          fi
+          if [ "$STRIPE_WEBHOOK_CREATED" = "true" ]; then
+            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
+              --worker mattrax --text "$STRIPE_WEBHOOK_SECRET"
+          fi
 
       # Migrations run before the new version takes traffic, so each one must
       # keep working with the version that is live.
@@ -195,7 +248,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
 
       # `cf previews deploy` builds with `isPreview` set, so this job needs the
@@ -290,7 +343,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "26"
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile --ignore-scripts

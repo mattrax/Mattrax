@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Mattrax Services vendor signing. The Apple MDM vendor key lives in KMS, and
   only the mattrax.app Worker can sign with it, through Cloudflare's federated
-  OIDC issuer. Deployed by CloudFormation Git sync from apps/landing/infra.
+  OIDC issuer. Deployed by the Infra GitHub Actions workflow.
 
 Parameters:
   CloudflareAccountId:
@@ -15,19 +15,13 @@ Parameters:
       Permanent ID of the mattrax Worker, from `cf workers get mattrax`. The
       role trusts only the subject worker:<WorkerId>.
     AllowedPattern: "^[0-9A-Za-z_-]+$"
-  BreakGlassRoleArn:
-    Type: String
-    Description: >-
-      The only principal that may schedule the key's deletion, replicate it,
-      move its primary region or create grants on it.
-    AllowedPattern: "^arn:aws:iam::[0-9]{12}:role/.+$"
-
 Mappings:
   Names:
     Worker:
       # Fixed so the key policy can name the role without depending on it,
       # which would make the role and key depend on each other.
       RoleName: mattrax-services-vendor
+      BreakGlassRoleName: mattrax-services-vendor-breakglass
       TrailName: mattrax-services-vendor
 
 Resources:
@@ -82,6 +76,34 @@ Resources:
               - kms:GetPublicKey
             Resource: !GetAtt VendorKey.Arn
 
+  BreakGlassRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !FindInMap [Names, Worker, BreakGlassRoleName]
+      Description: >-
+        Emergency access to the vendor key: schedule deletion, replicate, move
+        primary region or create grants. Assumed by account administrators.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: sts:AssumeRole
+
+  BreakGlassRolePolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref BreakGlassRole
+      PolicyName: vendor-key-admin
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: kms:*
+            Resource: !GetAtt VendorKey.Arn
+
   VendorKey:
     Type: AWS::KMS::Key
     # The vendor certificate is bound to this key. Losing it means asking
@@ -131,7 +153,9 @@ Resources:
             Resource: "*"
             Condition:
               ArnNotEquals:
-                aws:PrincipalArn: !Ref BreakGlassRoleArn
+                aws:PrincipalArn: !Sub
+                  - "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${RoleName}"
+                  - RoleName: !FindInMap [Names, Worker, BreakGlassRoleName]
 
   VendorKeyAlias:
     Type: AWS::KMS::Alias
@@ -337,3 +361,6 @@ Outputs:
   WorkerRoleArn:
     Description: roleArn of the Worker's AWS federated credential binding.
     Value: !GetAtt WorkerRole.Arn
+  BreakGlassRoleArn:
+    Description: Role for emergency access to the vendor key.
+    Value: !GetAtt BreakGlassRole.Arn
