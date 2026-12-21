@@ -111,7 +111,7 @@ docker compose -f apps/docker/docker-compose.yml up -d
 
 Build from a checkout instead with
 `docker compose -f apps/docker/docker-compose.yml -f apps/docker/docker-compose.build.yml up -d --build`.
-See [docs/operations/self-hosting.md](docs/operations/self-hosting.md) for version
+See [docs/self-hosting.md](docs/self-hosting.md) for version
 pinning, TLS, storage, backups and upgrade notes.
 
 Configuration lives in each app's `cloudflare.config.ts` and deployments use the

@@ -123,9 +123,10 @@ jobs:
             "https://mattrax.app/docs/apple-mdm" \
             "https://mattrax.app/docs/llms.txt" \
             "https://mattrax.app/manifest.webmanifest" \
-            "https://mattrax.app/privacy" \
-            "https://mattrax.app/terms" \
-            "https://mattrax.app/security" \
+            "https://mattrax.app/legal" \
+            "https://mattrax.app/legal/privacy" \
+            "https://mattrax.app/legal/terms" \
+            "https://mattrax.app/legal/security" \
             "https://mattrax.app/.well-known/security.txt"; do
             curl --fail --silent --show-error \
               --retry 5 --retry-all-errors --retry-delay 3 \

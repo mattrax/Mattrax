@@ -1,11 +1,11 @@
-/* Hero, live console, navigation and platform strip.
+/* Hero, commit flow illustration, navigation and platform strip.
    Resting rules are the final designed frame. Automatic motion is opt-in
    under prefers-reduced-motion: no-preference; colour and opacity feedback
    stays available for everyone. */
 
 .site-nav {
-  /* Clear the fixed top surface strip (12px without a safe area) plus a 4px gap. */
-  padding-top: max(1rem, calc(env(safe-area-inset-top, 0px) + 0.25rem));
+  /* Clear the iOS Safari top edge strip when it is shown, plus a 4px gap. */
+  padding-top: max(0.5rem, calc(var(--edge-top-height) + 0.25rem));
   padding-bottom: 0.5rem;
 }
 
@@ -19,286 +19,663 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hero-enter {
+  .hero-enter,
+  .hero-live .cf-diff,
+  .hero-live .cf-steps,
+  .hero-live .cf-fleet {
     animation: matt-reveal 640ms var(--ease-swift) both;
     animation-delay: calc(60ms + var(--enter-index, 0) * 75ms);
   }
 
-  /* Keep the console's dark surface painted on load; animate its contents. */
-  .hero-live .live-card > * {
-    animation: matt-reveal 640ms var(--ease-swift) both;
-    animation-delay: calc(60ms + var(--enter-index, 0) * 75ms);
+  .hero-live .cf-steps {
+    animation-delay: calc(135ms + var(--enter-index, 0) * 75ms);
   }
 
-  .live-dot {
-    animation: matt-pulse 2s ease-in-out infinite;
+  .hero-live .cf-fleet {
+    animation-delay: calc(210ms + var(--enter-index, 0) * 75ms);
   }
 }
 
-/* Live console */
-.live-card {
+/* Commit flow
+   Wide: the diff card overlaps the fleet card's top-left corner, with the
+   deployment steps underneath it. Narrower: the cards stack in a staircase
+   and the steps are dropped. */
+.cf-stage {
+  --cf-ease: var(--ease-swift);
+  --cf-mono: var(--font-mono);
+  --cf-col-device: 112px;
+  --cf-col-have: 96px;
+  --cf-col-state: 84px;
+  container-type: inline-size;
   position: relative;
-  isolation: isolate;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  overflow: hidden;
-  border-radius: 1rem;
-  background-color: var(--color-console);
-  outline: 1px solid #1f1f1f;
-  outline-offset: -0.5px;
+  font-family: var(--cf-mono);
 }
 
-.live-card > * {
+.cf-diff {
   position: relative;
   z-index: 2;
+  width: min(100%, 372px);
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: 14px;
+  background-color: #ffffff;
+  box-shadow: 0 18px 40px -6px rgb(0 0 0 / 0.12);
 }
 
-.live-card::before,
-.live-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 160ms ease-out;
-}
-
-.live-card::before {
-  padding: 1px;
-  background: radial-gradient(
-    280px circle at var(--live-x, 50%) var(--live-y, 50%),
-    rgb(255 255 255 / 0.36),
-    transparent 72%
-  );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-
-.live-card::after {
-  background: radial-gradient(
-    320px circle at var(--live-x, 50%) var(--live-y, 50%),
-    rgb(255 255 255 / 0.075),
-    transparent 72%
-  );
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .live-card:hover::before,
-  .live-card:hover::after {
-    opacity: 1;
-  }
-}
-
-.live-head {
-  min-height: 44.5px;
-}
-
-.live-toggle {
-  display: inline-flex;
-  min-width: 44px;
-  min-height: 44px;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.375rem;
-  margin-right: -0.5rem;
-  padding: 0 0.5rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: transparent;
-  color: #fafafa;
-  font: inherit;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: background-color 150ms ease-out;
-}
-
-@media (hover: hover) {
-  .live-toggle:hover {
-    background-color: rgb(255 255 255 / 0.06);
-  }
-}
-
-.live-toggle:active {
-  background-color: rgb(255 255 255 / 0.1);
-}
-
-.live-body {
+.cf-diff-head {
   display: flex;
   flex-direction: column;
-  min-height: calc(10.3em + 6.875rem);
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  font-size: 12.5px;
+  gap: 5px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-hairline);
+  background-color: #f7f7f7;
+}
+
+.cf-pr {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cf-pr-number {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-subtle);
+}
+
+.cf-pr-title {
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1.3;
-  scrollbar-width: thin;
-  scrollbar-color: #2a2a2a transparent;
+  color: var(--color-ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.live-body::-webkit-scrollbar {
-  height: 6px;
-}
-
-.live-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.live-body::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background-color: #2a2a2a;
-}
-
-.live-list {
+.cf-file {
   display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 0.375rem;
-  width: max-content;
-  min-width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--color-muted);
+}
+
+.cf-file-stat {
+  color: var(--color-subtle);
+}
+
+.cf-lines {
+  margin: 0;
+  padding: 8px 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.cf-line {
+  display: flex;
+  gap: 12px;
+  padding: 4px 14px;
+  white-space: pre;
+  color: var(--color-ink);
+  transition: background-color 200ms ease-out;
+}
+
+.cf-line-no {
+  width: 2ch;
+  color: #c4c4c4;
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-line-sign {
+  width: 1ch;
+  color: var(--color-subtle);
+}
+
+.cf-line[data-kind="-"] {
+  background-color: #f2f2f2;
+}
+
+.cf-line[data-kind="-"] .cf-line-code {
+  color: #8a8a8a;
+}
+
+.cf-line[data-kind="+"] {
+  background-color: var(--color-ink);
+}
+
+.cf-line[data-kind="+"] .cf-line-no {
+  color: var(--color-muted);
+}
+
+.cf-line[data-kind="+"] .cf-line-sign,
+.cf-line[data-kind="+"] .cf-line-code {
+  color: #fafafa;
+}
+
+/* Before the change is written, the added line is an empty slot. */
+.cf-lines[data-diff="pending"] .cf-line[data-kind="+"] {
+  background-color: transparent;
+}
+
+.cf-lines[data-diff="pending"] .cf-line[data-kind="+"] > * {
+  visibility: hidden;
+}
+
+.cf-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--color-hairline);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.cf-review-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink);
+}
+
+.cf-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background-color: var(--color-ink);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  transition:
+    background-color 200ms ease-out,
+    color 200ms ease-out;
+}
+
+.cf-review[data-approved="false"] .cf-avatar {
+  background-color: transparent;
+  color: transparent;
+  box-shadow: inset 0 0 0 1px #d4d4d4;
+}
+
+.cf-review[data-approved="false"] .cf-review-label {
+  color: var(--color-subtle);
+}
+
+.cf-commit {
+  color: var(--color-subtle);
+}
+
+/* Deployment steps, under the diff card on wide stages. */
+.cf-steps {
+  display: none;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.live-line {
+.cf-step {
   display: flex;
-  align-items: baseline;
-  gap: 0.875rem;
-  margin-inline: -0.5rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 0.25rem;
-  white-space: nowrap;
-  opacity: var(--line-opacity, 1);
-  transition:
-    opacity 140ms ease-out,
-    background-color 140ms ease-out;
+  gap: 12px;
+  height: 62px;
 }
 
-.live-line > span {
+.cf-step:last-child {
+  height: auto;
+}
+
+.cf-step-dot {
+  position: relative;
+  z-index: 1;
   flex: none;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  margin-top: 2.5px;
+  border: 1px solid #d4d4d4;
+  border-radius: 999px;
+  background-color: #ffffff;
+  transition:
+    background-color 200ms ease-out,
+    border-color 200ms ease-out,
+    border-width 200ms ease-out;
 }
 
-.live-time {
-  color: #5a5a5a;
-  font-variant-numeric: tabular-nums;
+.cf-step[data-state="done"] .cf-step-dot {
+  border-color: var(--color-ink);
+  background-color: var(--color-ink);
 }
 
-.live-device {
-  width: 104px;
+.cf-step[data-state="now"] .cf-step-dot {
+  border: 3px solid var(--color-ink);
+}
+
+.cf-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cf-step-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+.cf-step[data-state="now"] .cf-step-label {
+  font-weight: 700;
+}
+
+.cf-step[data-state="todo"] .cf-step-label {
+  color: var(--color-subtle);
+}
+
+.cf-step-detail {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--color-subtle);
+  white-space: nowrap;
+}
+
+/* The rail runs between the first and last dot centres; the dark part
+   follows the active step. */
+.cf-steps::before,
+.cf-steps::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 5px;
+  width: 1px;
+  height: 186px;
+  background-color: #e5e5e5;
+}
+
+.cf-steps::after {
+  background-color: var(--color-ink);
+  transform: scaleY(var(--rail, 0));
+  transform-origin: top;
+  transition: transform 500ms var(--cf-ease);
+}
+
+/* Fleet card */
+.cf-fleet {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  margin-top: 12px;
+  margin-left: clamp(0px, 100% - 476px, 64px);
+  border-radius: 16px;
+  background-color: var(--color-console);
+  outline: 1px solid #1f1f1f;
+  outline-offset: -0.5px;
   color: #fafafa;
 }
 
-.live-kind {
-  width: 46px;
+.cf-fleet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 44px;
+  padding: 0 20px;
+  border-bottom: 1px solid #1f1f1f;
+}
+
+.cf-target {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1;
   color: #8a8a8a;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.live-message {
+.cf-toggle {
+  display: inline-flex;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-right: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: #fafafa;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 150ms ease-out;
+}
+
+.cf-toggle:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: -2px;
 }
 
 @media (hover: hover) {
-  .live-list[data-clearing="false"] .live-line:hover {
-    opacity: 1;
+  .cf-toggle:hover {
     background-color: rgb(255 255 255 / 0.06);
   }
-
-  .live-list[data-clearing="false"]:has(.live-line:hover) .live-line:not(:hover) {
-    opacity: 0.24;
-  }
 }
 
-.live-list[data-clearing="true"] .live-line {
-  opacity: 0;
-  transition: opacity 280ms ease-in;
+.cf-toggle:active {
+  background-color: rgb(255 255 255 / 0.1);
 }
 
-.live-cursor-line {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  height: 1.2em;
-  margin-inline: -0.5rem;
-  padding-inline: 0.5rem;
-  white-space: nowrap;
-}
-
-.live-cursor-prompt {
-  color: #8a8a8a;
-}
-
-.live-cursor {
-  display: block;
-  width: 0.5rem;
-  height: 1.2em;
+.cf-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
   background-color: #fafafa;
 }
 
-.live-counter-value {
-  display: inline-block;
+.cf-table {
+  padding: 0 12px 12px;
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+.cf-cols,
+.cf-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+
+.cf-cols {
+  padding-top: 14px;
+  padding-bottom: 6px;
+  font-size: 11px;
+  line-height: 14px;
+  color: #4a4a4a;
+}
+
+.cf-col-device {
+  flex: none;
+  width: var(--cf-col-device);
+}
+
+.cf-col-os {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-col-have {
+  flex: none;
+  width: var(--cf-col-have);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-col-state {
+  flex: none;
+  width: var(--cf-col-state);
+}
+
+.cf-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+}
+
+.cf-row {
+  padding-block: 9px;
+  border-radius: 6px;
+  transition:
+    background-color 200ms ease-out,
+    opacity 140ms ease-out;
+}
+
+.cf-row[data-active="true"] {
+  background-color: #171717;
+}
+
+.cf-device {
+  color: #fafafa;
+}
+
+.cf-os {
+  color: #5a5a5a;
+}
+
+.cf-have,
+.cf-state {
+  color: #8a8a8a;
+  transition: color 200ms ease-out;
+}
+
+.cf-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cf-state-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: #8a8a8a;
+  transition: background-color 200ms ease-out;
+}
+
+.cf-row[data-state="applied"] .cf-have,
+.cf-row[data-state="applied"] .cf-state {
+  color: #fafafa;
+}
+
+.cf-row[data-state="applied"] .cf-state-dot {
+  background-color: #fafafa;
+}
+
+.cf-row[data-state="queued"] .cf-device,
+.cf-row[data-state="queued"] .cf-have,
+.cf-row[data-state="queued"] .cf-state {
+  color: #5a5a5a;
+}
+
+.cf-row[data-state="queued"] .cf-os {
+  color: #3f3f3f;
+}
+
+.cf-row[data-state="queued"] .cf-state-dot {
+  border: 1px solid #5a5a5a;
+  background-color: transparent;
+}
+
+@media (hover: hover) {
+  .cf-rows:has(.cf-row:hover) .cf-row:not(:hover) {
+    opacity: 0.32;
+  }
+}
+
+.cf-progress {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 15px 20px;
+  border-top: 1px solid #1f1f1f;
+  font-size: 12.5px;
+  line-height: 1;
+}
+
+.cf-track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background-color: #222222;
+}
+
+.cf-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: #fafafa;
+  transform-origin: left center;
+  transition: transform 600ms var(--cf-ease);
+}
+
+.cf-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes live-line-in {
+.cf-count-value {
+  font-weight: 700;
+  color: #fafafa;
+}
+
+.cf-count-pct {
+  color: #5a5a5a;
+}
+
+/* Between loops: fade the contents, keep the card surfaces painted. */
+.cf-stage
+  :is(.cf-diff-head, .cf-lines, .cf-review, .cf-steps, .cf-target, .cf-table, .cf-progress) {
+  transition: opacity 280ms ease-in;
+}
+
+.cf-stage[data-clearing="true"]
+  :is(.cf-diff-head, .cf-lines, .cf-review, .cf-steps, .cf-target, .cf-table, .cf-progress) {
+  opacity: 0;
+}
+
+@container (max-width: 399px) {
+  .cf-stage {
+    --cf-col-device: 96px;
+    --cf-col-have: 90px;
+    --cf-col-state: 76px;
+  }
+
+  .cf-table {
+    font-size: 12px;
+  }
+}
+
+@container (max-width: 479px) {
+  .cf-col-os {
+    display: none;
+  }
+}
+
+@container (min-width: 652px) {
+  .cf-stage {
+    min-height: 464px;
+  }
+
+  .cf-fleet {
+    width: calc(100% - 196px);
+    margin-top: -71px;
+    margin-left: auto;
+  }
+
+  .cf-fleet-head {
+    justify-content: flex-end;
+  }
+
+  .cf-steps {
+    position: absolute;
+    bottom: 6px;
+    left: 0;
+    display: block;
+    width: 176px;
+  }
+}
+
+@keyframes cf-type {
   from {
-    opacity: 0;
-    transform: translateY(0.5em);
+    clip-path: inset(0 100% 0 0);
   }
   to {
-    opacity: var(--line-opacity, 1);
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes cf-shift-0 {
+  from {
+    transform: translateY(calc(100% + 2px));
+  }
+  to {
     transform: translateY(0);
   }
 }
 
-@keyframes live-counter-tick {
-  0% {
-    opacity: 1;
+@keyframes cf-shift-1 {
+  from {
+    transform: translateY(calc(100% + 2px));
+  }
+  to {
     transform: translateY(0);
   }
-  28% {
-    opacity: 0.1;
-    transform: translateY(-0.35em);
-  }
-  55% {
-    opacity: 0;
-    transform: translateY(0.35em);
-  }
+}
+
+@keyframes cf-ring {
+  0%,
   100% {
-    opacity: 1;
-    transform: translateY(0);
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.35);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .live-line.is-new {
-    animation: live-line-in 380ms var(--ease-swift) backwards;
+  .cf-lines[data-diff="typed"] .cf-line[data-kind="+"] .cf-line-code {
+    animation: cf-type 700ms steps(var(--chars, 20), end) both;
   }
 
-  .live-cursor {
-    animation: matt-blink 1s steps(1, end) infinite;
+  .cf-rows[data-shift="0"] .cf-row {
+    animation: cf-shift-0 520ms var(--cf-ease) both;
   }
 
-  .live-counter.is-ticking .live-counter-value {
-    animation: live-counter-tick 520ms var(--ease-swift) both;
+  .cf-rows[data-shift="1"] .cf-row {
+    animation: cf-shift-1 520ms var(--cf-ease) both;
+  }
+
+  .cf-step[data-state="now"] .cf-step-dot {
+    animation: cf-ring 2s ease-in-out infinite;
+  }
+
+  .cf-fleet[data-phase="rolling"] .cf-live-dot,
+  .cf-row[data-active="true"] .cf-state-dot {
+    animation: matt-pulse 2s ease-in-out infinite;
   }
 }
 
-.live-card[data-paused="true"] .live-cursor {
+.cf-stage[data-paused="true"] :is(.cf-step-dot, .cf-live-dot, .cf-state-dot) {
   animation: none;
-  opacity: 1;
-}
-
-.live-card[data-paused="true"] .live-dot {
-  animation: none;
-  opacity: 1;
 }
 
 /* Platform strip */

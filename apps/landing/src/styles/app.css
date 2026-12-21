@@ -17,6 +17,18 @@
   --ease-swift: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+@supports (-webkit-touch-callout: none) {
+  @media (any-pointer: coarse) {
+    :root {
+      /* Safari 26 on iOS samples fixed elements at viewport edges to colour
+         its translucent bars. Keep the edge strips only for touch WebKit;
+         elsewhere they would paint a visible band over scrolling content. */
+      --edge-top-height: max(12px, env(safe-area-inset-top, 0px));
+      --edge-bottom-height: max(12px, env(safe-area-inset-bottom, 0px));
+    }
+  }
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -24,6 +36,8 @@
     --safe-right: env(safe-area-inset-right);
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
+    --edge-top-height: 0px;
+    --edge-bottom-height: 0px;
     --edge-top-color: var(--color-page);
     --edge-bottom-color: var(--color-page);
   }
@@ -71,6 +85,7 @@
   }
 
   main {
+    flex: 1 0 auto;
     background-color: var(--color-page);
   }
 
@@ -88,19 +103,19 @@
   }
 
   /* The footer owns the bottom safe area (including the home indicator in
-     standalone mode) and fills any extra viewport height so the dark closing
-     section always reaches the bottom of the page. The navigation owns its own
-     top inset. */
+     standalone mode). Main fills any extra viewport height so short pages keep
+     the footer compact at the bottom instead of stretching it. The navigation
+     owns its own top inset. */
   footer {
     display: flex;
-    flex: 1 0 auto;
     flex-direction: column;
     padding-bottom: max(12px, var(--safe-bottom));
   }
 
-  /* Fixed edge strips give Safari 26 an opaque full-width surface to sample
-     for the status bar and address bar. They stay mounted from first paint and
-     only change colour as dark sections reach each edge. */
+  /* Fixed edge strips give iOS Safari 26 an opaque full-width surface to
+     sample for the status bar and address bar. They stay mounted from first
+     paint and only change colour as dark sections reach each edge. Outside
+     touch WebKit the height is 0, so they never overlay scrolling content. */
   .surface-edge {
     position: fixed;
     right: 0;
@@ -112,12 +127,12 @@
 
   .surface-edge-top {
     top: 0;
-    height: max(12px, var(--safe-top));
+    height: var(--edge-top-height);
   }
 
   .surface-edge-bottom {
     bottom: 0;
-    height: max(12px, var(--safe-bottom));
+    height: var(--edge-bottom-height);
     background-color: var(--edge-bottom-color);
   }
 
@@ -391,9 +406,10 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* Never fade a whole page container: its background would flash through
-     white on reload. Animate only content layers over their backgrounds. */
-  header,
+  /* Never fade a whole page container or the header itself: the transparent
+     background would flash through the dark body. Animate only content layers
+     inside the opaque header and main surfaces. */
+  .site-nav > nav,
   .page-enter {
     animation: matt-page-enter 400ms var(--ease-swift) backwards;
   }
