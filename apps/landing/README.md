@@ -60,11 +60,17 @@ token. The SDK and those extensions are bundled from `posthog-js` (the
 `no-external` build) into the hashed `/assets` chunks, so nothing is downloaded
 from PostHog at runtime and Dependabot updates them with the rest of the
 dependencies. Using another PostHog feature, such as session replay, needs its
-extension imported there too.
+extension imported there too. PostHog loads after the page's `load` event once
+the browser is idle, so it never delays the largest contentful paint.
+
 Requests go through the Worker's `/ph_4DkU/*` reverse proxy
-(`src/middleware.ts`), which forwards static/array traffic to
-`us-assets.i.posthog.com` and ingestion traffic to `us.i.posthog.com`. The
-Vite dev server proxies the same path.
+(`src/lib/posthog-proxy.ts`, called from `src/middleware.ts`). Filter lists
+block PostHog's endpoint paths (such as EasyPrivacy's `/i/v0/e/*`) on any
+domain, so the SDK's `rewriteRequestPath` sends each canonical path as one
+base64url segment (`/ph_4DkU/L2kvdjAvZS8` for `/i/v0/e/`) and the proxy
+decodes it (`src/lib/posthog-path.ts`). The proxy forwards static/array
+traffic to `us-assets.i.posthog.com` and everything else to
+`us.i.posthog.com`. The same middleware handles the proxy in `vite dev`.
 
 ## Links
 
@@ -89,7 +95,7 @@ update every "Get Started" button.
   scroll-driven reveal/watermark animations.
 - `src/lib/motion.ts` — reduced-motion, visibility and scripted-sequence helpers.
 - `src/lib/analytics.ts` — PostHog initialization.
-- `src/lib/posthog-proxy.ts`, `src/middleware.ts` — PostHog reverse proxy.
+- `src/lib/posthog-path.ts`, `src/lib/posthog-proxy.ts`, `src/middleware.ts` — PostHog reverse proxy.
 - `public/.well-known/security.txt` — RFC 9116 security contact and policy.
 - `scripts/copy-docs.mjs` — copies `doc_build/` into the Worker's static assets.
 - `docs/` — Rspress content, theme config and public assets for `/docs/`.

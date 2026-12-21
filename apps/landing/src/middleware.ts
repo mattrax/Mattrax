@@ -1,5 +1,5 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
-import { handlePostHog, isPostHogAsset, POSTHOG_PROXY_PREFIX } from "~/lib/posthog-proxy";
+import { handlePostHog, isPostHogProxyPath } from "~/lib/posthog-proxy";
 
 const LEGACY_LEGAL_REDIRECTS: Record<string, string> = {
   "/privacy": "/legal/privacy",
@@ -17,23 +17,7 @@ const middleware: StartMiddleware = async (event, next) => {
     target.search = url.search;
     return Response.redirect(target, 301);
   }
-  if (
-    url.pathname === POSTHOG_PROXY_PREFIX ||
-    url.pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`)
-  ) {
-    const rest = url.pathname.slice(POSTHOG_PROXY_PREFIX.length).replace(/^\//, "");
-    const response = await handlePostHog(request, rest);
-    const headers = new Headers(response.headers);
-    // PostHog's SDK files are versioned and sent as immutable, so browsers
-    // can keep them instead of fetching them through the Worker on every
-    // page view. Ingestion, flags and survey responses must never be cached.
-    if (!isPostHogAsset(rest)) headers.set("Cache-Control", "no-store");
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
+  if (isPostHogProxyPath(url.pathname)) return await handlePostHog(request);
 
   return next();
 };

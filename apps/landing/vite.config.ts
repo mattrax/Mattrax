@@ -39,21 +39,6 @@ export default defineConfig({
         changeOrigin: false,
         ws: true,
       },
-      "/ph_4DkU/static": {
-        target: "https://us-assets.i.posthog.com",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
-      },
-      "/ph_4DkU/array": {
-        target: "https://us-assets.i.posthog.com",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
-      },
-      "/ph_4DkU": {
-        target: "https://us.i.posthog.com",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ph_4DkU/, ""),
-      },
     },
   },
   build: {

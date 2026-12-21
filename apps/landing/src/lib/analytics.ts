@@ -1,18 +1,31 @@
+import { encodePostHogPath, POSTHOG_PROXY_PREFIX } from "./posthog-path";
+
 // Public write-only PostHog project token. Requests are routed through the
-// Worker's /ph_4DkU reverse proxy to avoid ad blockers.
+// Worker's reverse proxy with encoded paths to avoid ad blockers.
 const POSTHOG_PROJECT_TOKEN = "phc_km6c3xJE1jZA0IgkhIwUAM9TQwpE1leC170mCehQG6v";
-const POSTHOG_PROXY_PATH = "/ph_4DkU";
 const POSTHOG_UI_HOST = "https://us.posthog.com";
 
 /**
  * Initializes PostHog web analytics and exception autocapture in the browser.
  *
- * PostHog runs after hydration, so the first pageview and later client-side
+ * PostHog loads once the page has finished loading and the main thread is
+ * idle, so its chunks never compete with the page's own resources or delay
+ * the largest contentful paint. The first pageview and later client-side
  * route changes are captured through its history integration. Call this once
  * from the app root.
  */
 export function initAnalytics(): void {
   if (typeof window === "undefined") return;
+
+  const whenIdle = () => {
+    if ("requestIdleCallback" in window) requestIdleCallback(loadPostHog, { timeout: 3000 });
+    else setTimeout(loadPostHog, 1);
+  };
+  if (document.readyState === "complete") whenIdle();
+  else window.addEventListener("load", whenIdle, { once: true });
+}
+
+function loadPostHog(): void {
 
   // The no-external build never downloads extension scripts from PostHog at
   // runtime. The extensions this site uses are bundled into the same hashed
@@ -27,7 +40,14 @@ export function initAnalytics(): void {
   ])
     .then(([{ default: posthog }]) => {
       posthog.init(POSTHOG_PROJECT_TOKEN, {
-        api_host: POSTHOG_PROXY_PATH,
+        api_host: POSTHOG_PROXY_PREFIX,
+        rewriteRequestPath: (url) => {
+          if (url.origin !== window.location.origin) return url;
+          if (!url.pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`)) return url;
+          const path = url.pathname.slice(POSTHOG_PROXY_PREFIX.length);
+          url.pathname = `${POSTHOG_PROXY_PREFIX}/${encodePostHogPath(path)}`;
+          return url;
+        },
         ui_host: POSTHOG_UI_HOST,
         defaults: "2026-08-30",
         disable_external_dependency_loading: true,
