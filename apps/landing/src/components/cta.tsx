@@ -1,5 +1,5 @@
 import { onCleanup, onSettled } from "solid-js";
-import { GET_STARTED_URL } from "~/lib/links";
+import { BOOK_CALL_URL, GET_STARTED_URL } from "~/lib/links";
 import { PillButton } from "./button";
 
 const SCROLL_DRIVEN_SUPPORT = "(animation-timeline: view()) and (animation-range: entry)";
@@ -81,10 +81,18 @@ export default function Cta() {
           Bring your devices to Mattrax.
           <br /> Know where every change stands.
         </p>
-        <div class="reveal">
+        <div class="reveal flex flex-col items-center gap-4">
           <PillButton href={GET_STARTED_URL} variant="light" arrow disabled tooltip="Launching soon">
             Get Started
           </PillButton>
+          <a
+            href={BOOK_CALL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex min-h-11 touch-manipulation items-center rounded-sm text-[15px] text-[#a3a3a3] underline-offset-4 outline-none transition-colors duration-150 ease-out hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+          >
+            Or book a call with us →
+          </a>
         </div>
       </div>
 
