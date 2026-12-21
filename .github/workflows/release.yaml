@@ -93,7 +93,7 @@ jobs:
       - name: Sync Stripe price
         if: github.event_name != 'pull_request'
         env:
-          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$STRIPE_SETUP_API_KEY" ]; then
@@ -162,7 +162,7 @@ jobs:
       - name: Ensure Stripe price and webhook
         id: stripe
         env:
-          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_SETUP_API_KEY }}
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$STRIPE_SETUP_API_KEY" ]; then
