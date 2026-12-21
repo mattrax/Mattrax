@@ -56,6 +56,7 @@ impl AppleDeviceState {
         matches!(
             (self, next),
             (Self::Enrolling, Self::Enrolled | Self::Unenrolling)
+                | (Self::Enrolled, Self::Unenrolling)
                 | (Self::Enrolled | Self::Unenrolling, Self::Enrolled)
                 | (
                     Self::Enrolling | Self::Enrolled | Self::Unenrolling,
