@@ -1,7 +1,7 @@
 import { GET_STARTED_URL } from "~/lib/links";
 import { prefersReducedMotion } from "~/lib/motion";
 import { PillButton } from "./button";
-import LiveLog from "./live-log";
+import CommitFlow from "./commit-flow";
 import "./hero/hero.css";
 
 const enterStyle = (index: number) => ({ "--enter-index": index });
@@ -75,7 +75,7 @@ export default function Hero() {
         class="hero-live w-full min-w-0 max-w-[720px] xl:max-w-none xl:flex-1"
         style={enterStyle(3)}
       >
-        <LiveLog />
+        <CommitFlow />
       </div>
     </section>
   );
