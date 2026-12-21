@@ -1,5 +1,3 @@
-//! Secret handlers.
-
 use std::sync::Arc;
 
 use mttx_api::{

@@ -63,7 +63,6 @@ pub trait Depot: Send + Sync {
     /// Check that the backend is reachable and usable.
     async fn health(&self) -> Result<(), Error>;
 
-    // Tenants
     async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error>;
     /// Active tenants only unless `include_deleted` is set.
     async fn tenant_list_for(
@@ -87,7 +86,6 @@ pub trait Depot: Send + Sync {
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
 
-    // Auth
     async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
     async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
@@ -110,7 +108,6 @@ pub trait Depot: Send + Sync {
         secret_sha256: &[u8; 32],
     ) -> Result<Option<SessionRecord>, Error>;
 
-    // OAuth
     async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error>;
     async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error>;
     async fn oauth_request_find_by_user_code(
@@ -151,7 +148,6 @@ pub trait Depot: Send + Sync {
     async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error>;
     async fn oauth_client_count(&self) -> Result<u64, Error>;
 
-    // Passkeys
     async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error>;
     async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error>;
     async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error>;
@@ -170,7 +166,6 @@ pub trait Depot: Send + Sync {
     /// Token metadata, regardless of expiry or revocation.
     async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
 
-    // Secrets
     /// List secrets, newest version metadata per name. Deleted secrets are
     /// hidden unless `include_deleted` is set.
     async fn secret_list(
@@ -200,7 +195,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("secret version get"))
     }
 
-    // Deployments
     async fn deployment_create(
         &self,
         tenant: &TenantId,
@@ -245,10 +239,6 @@ pub trait Depot: Send + Sync {
     ) -> Result<Vec<Sha256>, Error>;
     /// Record an uploaded file in the tenant's `files` table.
     async fn file_record(&self, tenant: &TenantId, file: &FileInfo) -> Result<(), Error>;
-
-    // -----------------------------------------------------------------------
-    // Android device management
-    // -----------------------------------------------------------------------
 
     /// Look up the stable policy identity assigned to a configuration source.
     async fn policy_mapping_get(
@@ -345,8 +335,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("tenant find by domain"))
     }
 
-    // Enrollment
-
     async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
         let _ = token;
         Err(unsupported("enrollment token create"))
@@ -401,8 +389,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("enrollment complete"))
     }
 
-    // Devices
-
     async fn device_get(
         &self,
         tenant: &TenantId,
@@ -428,8 +414,6 @@ pub trait Depot: Send + Sync {
         let _ = update;
         Err(unsupported("device sync"))
     }
-
-    // Device actions
 
     async fn device_action_create(
         &self,
@@ -542,8 +526,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device report unenrolled"))
     }
 
-    // Certificates
-
     async fn certificate_lookup(
         &self,
         issuer_id: &str,
@@ -584,8 +566,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("certificate activate"))
     }
 
-    // Wake rows
-
     async fn wake_list_after(
         &self,
         device: &DeviceId,
@@ -599,8 +579,6 @@ pub trait Depot: Send + Sync {
     async fn wake_latest_id(&self) -> Result<i64, Error> {
         Err(unsupported("wake latest id"))
     }
-
-    // PKI and leases
 
     async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
         let _ = key;
@@ -640,10 +618,6 @@ pub trait Depot: Send + Sync {
         let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
         Err(unsupported("android cleanup"))
     }
-
-    // -----------------------------------------------------------------------
-    // Apple device management
-    // -----------------------------------------------------------------------
 
     async fn apple_device_get(
         &self,
@@ -962,7 +936,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple command list"))
     }
 
-    // Services links and outbox
     async fn tenant_service_link_get(
         &self,
         tenant: &TenantId,

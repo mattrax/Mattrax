@@ -195,7 +195,6 @@ pub async fn prepare_apple_compilation(
     Ok(PreparedApple { bundle, assets })
 }
 
-/// Persist compiled Apple declarations and assets for a deployment.
 pub async fn store_apple_compilation(
     state: &ApiState,
     tenant: &TenantId,

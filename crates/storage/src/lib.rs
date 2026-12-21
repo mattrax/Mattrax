@@ -100,7 +100,6 @@ pub trait Storage: Send + Sync {
 /// Metadata for one stored file returned by Storage::list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInfo {
-    /// The file's key.
     pub key: String,
     /// The file's size in bytes.
     pub size: u64,
@@ -165,7 +164,6 @@ pub struct PresignedRequest {
 /// An in-progress multipart upload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultipartUpload {
-    /// Destination key.
     pub key: String,
     /// Backend upload identifier.
     pub upload_id: String,
@@ -345,68 +343,39 @@ fn check_length(field: &'static str, value: &str) -> Result<(), Error> {
 #[derive(Debug)]
 pub enum Error {
     /// A required key was empty.
-    EmptyKey {
-        /// The field that was empty.
-        field: &'static str,
-    },
+    EmptyKey { field: &'static str },
     /// A key or prefix exceeded the shared byte limit.
     KeyTooLong {
-        /// The field that was too long.
         field: &'static str,
-        /// Its length in bytes.
         bytes: usize,
-        /// The maximum allowed length.
         max: usize,
     },
     /// A key was not a safe relative path.
     InvalidKey {
-        /// The field that was invalid.
         field: &'static str,
-        /// Why it was rejected.
         reason: &'static str,
     },
     /// An argument was malformed.
     InvalidArgument {
-        /// The field that was invalid.
         field: &'static str,
-        /// Why it was rejected.
         reason: &'static str,
     },
     /// The uploaded bytes had a different size than expected.
-    SizeMismatch {
-        /// The expected number of bytes.
-        expected: u64,
-        /// The number of bytes actually received.
-        actual: u64,
-    },
+    SizeMismatch { expected: u64, actual: u64 },
     /// The uploaded bytes had a different SHA-256 than expected.
-    HashMismatch {
-        /// The expected lowercase hex digest.
-        expected: String,
-        /// The actual lowercase hex digest.
-        actual: String,
-    },
+    HashMismatch { expected: String, actual: String },
     /// The backend cannot perform this operation.
-    Unsupported {
-        /// What was attempted, e.g. "multipart upload".
-        operation: &'static str,
-    },
+    Unsupported { operation: &'static str },
     /// The requested object or resource does not exist.
-    NotFound {
-        /// The key that was missing.
-        key: String,
-    },
+    NotFound { key: String },
     /// The backend failed to configure or execute an operation.
     Backend {
-        /// What was being attempted, e.g. "check S3 storage".
         operation: &'static str,
-        /// The underlying storage error.
         source: Box<dyn StdError + Send + Sync>,
     },
 }
 
 impl Error {
-    /// Wrap a backend error with the operation that failed.
     pub fn backend(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Self {
         Self::Backend {
             operation,

@@ -461,7 +461,6 @@ pub fn plist_xml(entries: Vec<(&str, plist::Value)>) -> Vec<u8> {
     out
 }
 
-/// A plist string value.
 pub fn pstr(value: &str) -> plist::Value {
     plist::Value::String(value.to_owned())
 }
@@ -657,7 +656,6 @@ impl<'s> AppleDevice<'s> {
         .assert_status(StatusCode::OK);
     }
 
-    /// The device's stored record.
     pub async fn record(&self) -> AppleDeviceRecord {
         self.server
             .depot()

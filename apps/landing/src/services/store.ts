@@ -113,7 +113,6 @@ export class VendorStore extends Context.Service<VendorStore, Effect.Success<typ
 ) {
   static readonly layer = Layer.effect(VendorStore, make);
 }
-// --- Services accounts -------------------------------------------------------
 
 const HOUR = 60 * 60;
 const DAY = 24 * HOUR;
@@ -326,8 +325,6 @@ export class AccountStore extends Context.Service<AccountStore, Effect.Success<t
   static readonly layer = Layer.effect(AccountStore, makeAccounts);
 }
 
-// --- Audit log -----------------------------------------------------------------
-
 export interface EmailAuditEvent {
   readonly id: string;
   readonly actor: string;
@@ -500,10 +497,7 @@ const makeAudit = Effect.gen(function* () {
   /** Failed work leaves nothing behind, so the retry can reserve again. */
   const release = (id: string) =>
     run(() => db.prepare("DELETE FROM audit_events WHERE id = ?1 AND state = 'pending'").bind(id).run()).pipe(Effect.asVoid);
-  /**
-   * Every email sent since `since`: email audit events (including reserved
-   * ones, which are being sent) and Services login codes.
-   */
+  /** When `event` last occurred, or null if never. */
   const latestEventAt = (event: string) =>
     run(() =>
       db

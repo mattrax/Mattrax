@@ -87,7 +87,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
         .expect("blob token")
         .to_owned();
 
-    // Other tenants cannot request upload or download targets for Alice's tenant.
     for (path, body) in [
         (
             uploads_path.clone(),
@@ -124,7 +123,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{}", body_text(&body));
     assert!(body.is_empty());
 
-    // Once stored, the depot knows the file and stops offering an upload.
     let (status, _, body) = post_auth_json(
         &app,
         &uploads_path,
@@ -135,7 +133,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["uploads"].as_array().unwrap().len(), 0);
 
-    // Missing files are rejected, then downloads return a signed GET URL.
     let missing_sha = Sha256::from_bytes(b"not uploaded");
     let (status, _, body) = post_auth_json(
         &app,
@@ -190,7 +187,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     let (status, _, body) = send_raw(&app, "PUT", "/api/v1/blobs/not-a-token", &[], None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
 
-    // Tokens for a tenant that no longer exists fail at the blob route.
     let ghost = TenantId::generate();
     for (op, method) in [(BlobOp::Put, "PUT"), (BlobOp::Get, "GET")] {
         let token = blob_token::sign_blob(
@@ -212,7 +208,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
         assert!(body_text(&response).contains("tenant-not-found"));
     }
 
-    // Oversized batch limits and invalid specs are rejected before signing.
     let too_many = vec![
         json!({
             "sha256": first_sha.as_hex(),
@@ -225,7 +220,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(json(&body)["code"], "invalid-request");
 
-    // A size mismatch is reported separately and the file remains absent.
     let second = b"a different payload".to_vec();
     let second_sha = Sha256::from_bytes(&second);
     let (status, _, body) = post_auth_json(
@@ -264,7 +258,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["uploads"].as_array().unwrap().len(), 1);
 
-    // Multipart endpoints validate their signed upload token and tenant.
     let token = multipart_token(&app, &tenant, &second);
     let wrong_tenant = multipart_token(&app, &TenantId::generate(), &second);
     let parts_url = tenant_path(&tenant_text, &format!("/files/uploads/{token}/parts"));
@@ -331,7 +324,6 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(json(&body)["code"], "invalid-upload-token");
 
-    // Signed URLs expire against the injected clock.
     app.clock.advance_seconds(16 * 60);
     let (status, _, body) = send_raw(&app, "GET", &download_path, &[], None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));

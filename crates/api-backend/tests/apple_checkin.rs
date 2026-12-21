@@ -78,8 +78,6 @@ fn configuration_ids(items: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-// --- Request signing --------------------------------------------------------
-
 #[tokio::test]
 async fn unsigned_requests_are_rejected() {
     let server = TestServer::new().await;
@@ -179,8 +177,6 @@ async fn a_device_is_identified_by_its_certificate_not_the_udid_it_claims() {
     assert_eq!(victim_after.push_magic, victim_before.push_magic);
     assert_eq!(attacker.record().await.state, AppleDeviceState::Unenrolled);
 }
-
-// --- Enrollment lifecycle ---------------------------------------------------
 
 #[tokio::test]
 async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
@@ -414,8 +410,6 @@ async fn user_authenticate_gets_an_empty_digest_challenge() {
     assert!(done.body.is_empty());
 }
 
-// --- Declarative management -------------------------------------------------
-
 #[tokio::test]
 async fn declarations_follow_the_facts_the_device_reports() {
     let server = TestServer::new().await;
@@ -542,7 +536,6 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
         .await
         .assert_error(StatusCode::NOT_FOUND, "not-found");
 
-    // A device in another tenant cannot fetch this tenant's asset.
     let other = server.apple_tenant().await;
     let stranger = server
         .apple_enrolled_device(other.id(), "UDID-2", "macOS", false)
@@ -557,8 +550,6 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
         .await
         .assert_error(StatusCode::NOT_FOUND, "not-found");
 }
-
-// --- APNs -------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_push_token_apple_rejects_is_cleared() {

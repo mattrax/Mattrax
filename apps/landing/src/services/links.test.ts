@@ -24,8 +24,6 @@ beforeEach(() => {
   api = harness();
 });
 
-// --- Keys and signed requests -------------------------------------------------------
-
 interface Key {
   readonly privateKey: CryptoKey;
   readonly raw: Uint8Array<ArrayBuffer>;
@@ -100,8 +98,6 @@ async function createLink(key?: Key, options: SignOptions = {}) {
   return { response, key: linkKey, linkId: response.body?.link_id as string, userCode: response.body?.user_code as string };
 }
 
-// --- Accounts -----------------------------------------------------------------------
-
 async function signIn(email: string) {
   const start = await api.request("POST", `${V1}/auth/email/start`, { email });
   const code = /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
@@ -157,8 +153,6 @@ async function webhook(type: string, id: string, options: { timestamp?: number; 
     headers: { "stripe-signature": `t=${timestamp},v1=${hex}` },
   });
 }
-
-// --- Request signing ------------------------------------------------------------------
 
 describe("request signing", () => {
   it("matches the cross-language test vectors", async () => {
@@ -225,8 +219,6 @@ describe("request signing", () => {
     }
   });
 });
-
-// --- Linking --------------------------------------------------------------------------
 
 describe("linking a self-hosted tenant", () => {
   it("creates a pending link, approves it with the user code and activates it through Checkout", async () => {
@@ -390,8 +382,6 @@ describe("linking a self-hosted tenant", () => {
   });
 });
 
-// --- Stripe ---------------------------------------------------------------------------
-
 describe("Stripe webhook", () => {
   it("rejects events without a valid recent signature", async () => {
     const link = await createLink();
@@ -499,8 +489,6 @@ describe("billing", () => {
     expect((await email(link)).status).toBe(200);
   });
 });
-
-// --- Tenant writes ----------------------------------------------------------------------
 
 async function goLive() {
   await api.cron();
@@ -644,8 +632,6 @@ describe("tenant email", () => {
   });
 });
 
-// --- Re-keying and revocation -----------------------------------------------------------
-
 describe("re-keying", () => {
   const rekeyCode = (link: { linkId: string; cookie: string }) =>
     api.request("POST", `${V1}/account/tenants/${link.linkId}/rekey-code`, undefined, { cookie: link.cookie });
@@ -684,7 +670,6 @@ describe("re-keying", () => {
     expect(notice.text).toContain(`https://mattrax.test/services/account/tenants/${link.linkId}`);
     expect(auditCount("link_rekeyed", link.linkId)).toBe(1);
 
-    // The code worked once.
     expect((await rekey(link.linkId, await newKey(), issued.body.code)).body.code).toBe("code_invalid");
     // After a second re-key the first key is forgotten entirely.
     const third = await newKey();
@@ -727,8 +712,6 @@ describe("revocation", () => {
     expect((await asTenant(link)).body.code).toBe("link_revoked");
   });
 });
-
-// --- Account pages ------------------------------------------------------------------------
 
 describe("account tenants", () => {
   it("lists tenants and shows billing from Stripe", async () => {

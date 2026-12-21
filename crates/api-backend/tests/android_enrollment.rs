@@ -42,10 +42,6 @@ async fn start_email_enrollment(
     (start, response)
 }
 
-// ---------------------------------------------------------------------------
-// Discovery
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn discovery_finds_the_tenant_by_domain_case_insensitively() {
     let server = TestServer::new().await;
@@ -111,10 +107,6 @@ async fn discovery_and_enrollment_are_not_served_on_the_renewal_listener() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "not-found");
 }
-
-// ---------------------------------------------------------------------------
-// Token enrollment
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn token_enrollment_issues_a_certificate_for_the_enrolling_key() {
@@ -201,7 +193,6 @@ async fn a_token_enrolls_only_one_device_even_with_sessions_started_in_parallel(
         .await
         .assert_error(StatusCode::GONE, "enrollment-token-expired");
 
-    // Starting yet another session with the used token fails up front.
     server
         .start_enrollment(&EnrollmentStart::token(&token, ManagementMode::DeviceOwner))
         .await
@@ -347,7 +338,6 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
         .complete_enrollment(&session.session_id, &wrong_verifier)
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-grant");
-    // A code is bound to its session.
     server
         .complete_enrollment(
             &session.session_id,
@@ -363,7 +353,6 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "session-not-found");
 
-    // None of the failures used up the session.
     server
         .finish_enrollment(&start, &session.session_id, &code)
         .await;
@@ -399,10 +388,6 @@ async fn an_expired_session_cannot_be_completed() {
         .await
         .assert_error(StatusCode::GONE, "session-expired");
 }
-
-// ---------------------------------------------------------------------------
-// Email enrollment and browser approval
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn email_enrollment_completes_after_an_account_of_the_tenant_approves() {
@@ -631,7 +616,6 @@ async fn email_enrollment_needs_a_tenant_for_the_email_domain() {
         ))
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
-    // The domain part matches case-insensitively.
     started(
         &server,
         &EnrollmentStart::email(
@@ -641,10 +625,6 @@ async fn email_enrollment_needs_a_tenant_for_the_email_domain() {
     )
     .await;
 }
-
-// ---------------------------------------------------------------------------
-// Admin enrollment API
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn admin_enrollment_returns_a_token_that_enrolls_a_device() {

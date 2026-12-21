@@ -671,10 +671,6 @@ impl Inner {
         }
     }
 
-    // -------------------------------------------------------------------
-    // Sync and reconciliation
-    // -------------------------------------------------------------------
-
     async fn sync_now(&self) -> Result<(), EngineError> {
         let _sync_guard = self.sync_lock.lock().await;
         struct Progress<'a>(&'a AtomicBool);
@@ -750,7 +746,6 @@ impl Inner {
                 }
             };
 
-        // Acknowledgements.
         self.update_state(|state| {
             state
                 .pending_command_acks
@@ -1149,10 +1144,6 @@ impl Inner {
             _ => Err("unsupported_management_setting".to_owned()),
         }
     }
-
-    // -------------------------------------------------------------------
-    // Enrollment
-    // -------------------------------------------------------------------
 
     async fn handle_enroll_uri(&self, raw: &str) -> Result<(), EngineError> {
         let link = parse_enroll_uri(raw)
@@ -1811,10 +1802,6 @@ impl Inner {
         Ok((alias, generated))
     }
 
-    // -------------------------------------------------------------------
-    // Unenroll
-    // -------------------------------------------------------------------
-
     async fn acknowledge_command(
         &self,
         command: &Command,
@@ -2143,10 +2130,6 @@ impl Inner {
         state_result.unwrap_or_default()
     }
 
-    // -------------------------------------------------------------------
-    // Certificate renewal
-    // -------------------------------------------------------------------
-
     async fn maybe_renew_certificate(&self) -> Result<(), EngineError> {
         let state = self.state_clone()?;
         let Some(enrollment) = state.enrollment.clone() else {
@@ -2295,10 +2278,6 @@ impl Inner {
         })
     }
 
-    // -------------------------------------------------------------------
-    // Capability-gated optional adapters
-    // -------------------------------------------------------------------
-
     async fn call_google_adapter(&self, request: GoogleAdapterRequest) -> GoogleAdapterResult {
         let Ok(info) = self.platform.device_info().await else {
             return GoogleAdapterResult::failure(
@@ -2376,10 +2355,6 @@ impl Inner {
         Ok(self.platform.start_provisioning(&request).await?)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Evaluation
-// ---------------------------------------------------------------------------
 
 struct EvaluationOutcome {
     statuses: BTreeMap<String, DeclarationStatus>,

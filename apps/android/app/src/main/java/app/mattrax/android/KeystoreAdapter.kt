@@ -84,7 +84,6 @@ object KeystoreAdapter {
         deleteAliasInternal(alias)
         prefs(context).edit().remove(KEY_PUBLIC_PREFIX + alias).remove(KEY_BACKING_PREFIX + alias).apply()
     }
-    /** Returns the backing of the current device key if one exists, else null. */
     fun currentBackingOrNull(): String? = try {
         val keyStore = loadKeyStore()
         val aliases = keyStore.aliases().toList()

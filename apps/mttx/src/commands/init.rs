@@ -86,7 +86,6 @@ async fn init(directory: &Path) -> Result<(), Error> {
         (answer.trim().trim_end_matches('/').to_owned(), false)
     };
 
-    // Check the server is healthy before asking anything else.
     let mut probe = Client::new(&server)?;
     let health = probe.health().await.map_err(|error| {
         crate::error::msg(format!("server '{}' is not usable: {error}", server))

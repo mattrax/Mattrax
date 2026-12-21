@@ -94,7 +94,6 @@ async fn enrollment_links_report_the_configured_settings() {
     );
     assert!(details.code_required);
     assert_eq!(details.max_devices, Some(5));
-    // The new link works.
     server
         .get(format!("/enroll/apple/{}", created.token))
         .send()
@@ -255,7 +254,6 @@ async fn enrollment_code_gates_the_profile() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-enrollment-code");
 
-    // The page carries the code through to the profile link.
     let page = server
         .get(format!("{}?code={encoded}", apple.enroll_page_path()))
         .send()
@@ -299,7 +297,6 @@ async fn profile_is_refused_once_the_device_limit_is_reached() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "device-limit-reached");
 
-    // A device that checked out no longer counts.
     device
         .checkin("CheckOut", Vec::new())
         .await
@@ -518,7 +515,6 @@ async fn renewal_requires_a_live_certificate_from_this_tenant() {
         stranger.read_reply(&scep(&server, &apple, stranger.pki_message(&ca, &csr, "17")).await);
     assert_eq!(refused.status.as_deref(), Some("2"));
 
-    // After CheckOut the old identity is revoked and cannot renew.
     device
         .checkin("CheckOut", Vec::new())
         .await

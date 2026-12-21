@@ -116,7 +116,6 @@ pub enum Declaration {
 }
 
 impl Declaration {
-    /// Construct a configuration declaration and compute its token.
     pub fn configuration(id: DeclarationId, settings: BTreeMap<String, SettingValue>) -> Self {
         let token = hash_declaration_content(&serde_json::json!({
             "kind": "configuration",
@@ -130,7 +129,6 @@ impl Declaration {
         }
     }
 
-    /// Construct an activation declaration and compute its token.
     pub fn activation(
         id: DeclarationId,
         conditions: Option<Conditions>,
@@ -150,7 +148,6 @@ impl Declaration {
         }
     }
 
-    /// Construct a management declaration and compute its token.
     pub fn management(
         id: DeclarationId,
         conditions: Option<Conditions>,
@@ -774,7 +771,6 @@ mod tests {
             .map(|d| ((d.id().clone(), d.token().clone()), d.clone()))
             .collect();
 
-        // Same manifest token: nothing is sent.
         assert_eq!(
             diff_manifest(Some(&first.manifest), &first.manifest, &available),
             ManifestSync::Unchanged {
@@ -782,7 +778,6 @@ mod tests {
             }
         );
 
-        // Changed configuration declaration only: activation declaration is unchanged.
         match diff_manifest(Some(&first.manifest), &second.manifest, &available) {
             ManifestSync::Changed { declarations, .. } => {
                 assert_eq!(declarations.len(), 1);
@@ -791,7 +786,6 @@ mod tests {
             other => panic!("expected change, got {other:?}"),
         }
 
-        // Unknown previous manifest: send everything.
         match diff_manifest(None, &second.manifest, &available) {
             ManifestSync::Changed { declarations, .. } => {
                 assert_eq!(declarations.len(), second.declarations.len());
@@ -848,7 +842,6 @@ mod tests {
             Some(&SettingValue::UInt(12))
         );
 
-        // On Android 10 the conditional policy is inactive.
         let old = DeviceFacts {
             os_version: Some("10".into()),
             ..DeviceFacts::default()

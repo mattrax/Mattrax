@@ -394,16 +394,12 @@ fn apns_validation_error_cases() {
         parse_apns_certificate_pem(APPLE_ROOT_CA).expect("pem"),
         root.to_der()
     );
-    // Key does not match the embedded CA certificate.
     assert!(validate_apns_certificate(root.to_der(), key, NOW).is_err());
-    // Validity time checks.
     assert!(validate_apns_certificate(root.to_der(), key, 0).is_err());
     assert!(validate_apns_certificate(root.to_der(), key, 2_100_000_000).is_err());
-    // A locally generated certificate does not chain to Apple's root.
     let local = Certificate::self_signed_ca(key, "Local", NB, NA).expect("local");
     let err = validate_apns_certificate(local.to_der(), key, NOW).expect_err("must fail");
     assert!(err.to_string().contains("chain") || err.to_string().contains("APNs"));
-    // Embedded intermediate is not a valid leaf.
     let aia = Certificate::from_pem(APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY)
         .expect("aia");
     assert!(validate_apns_certificate(aia.to_der(), key, NOW).is_err());

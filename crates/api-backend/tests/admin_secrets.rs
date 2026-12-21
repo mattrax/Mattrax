@@ -72,7 +72,6 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     assert_eq!(list["items"][0]["deleted_at"], Value::Null);
     assert!(!body.contains("first-secret") && !body.contains("second-secret"));
 
-    // Both immutable versions decrypt to their own plaintext in the depot.
     let name = SecretName::parse("db-password").unwrap();
     for (version, expected) in [(1, "first-secret"), (2, "second-secret")] {
         let envelope = app
@@ -93,7 +92,6 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         );
     }
 
-    // Validation errors do not create versions.
     let too_large = "x".repeat(64 * 1024 + 1);
     for (label, value) in [
         ("too large", too_large),
@@ -113,7 +111,6 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"].as_array().unwrap().len(), 1);
 
-    // Another tenant owner cannot read or write Alice's secrets.
     for (method, path, body) in [
         ("GET", secrets_path.clone(), None),
         (
@@ -128,7 +125,6 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         assert_eq!(json(&response)["code"], "tenant-not-found");
     }
 
-    // Deleting unreferenced versions removes them permanently.
     let (status, _, body) = delete_auth(&app, &secret_path, &alice).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(body.is_empty());
@@ -152,7 +148,6 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         "unreferenced deleted versions are purged: {history}"
     );
 
-    // Version numbers are never reused after all version rows are purged.
     let (status, _, body) = put_auth_json(
         &app,
         &secret_path,

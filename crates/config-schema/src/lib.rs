@@ -12,7 +12,6 @@ use specta::Type;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedConfig {
-    /// The tenant's organisation settings.
     pub tenant: TenantConfig,
     /// People who can administer the tenant.
     #[serde(default)]
@@ -219,7 +218,6 @@ pub struct ConfigSecretRef {
 }
 
 impl ConfigSecretRef {
-    /// Convert to the domain reference type.
     pub fn to_domain(&self) -> DomainSecretRef {
         DomainSecretRef {
             name: self.name.clone(),
@@ -266,12 +264,10 @@ pub struct ApplePolicyContent {
     /// The policy bytes, encoded as base64 in JSON.
     #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
-    /// SHA-256 of the bytes.
     pub sha256: Sha256,
 }
 
 impl ApplePolicyContent {
-    /// Build content metadata from bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         let sha256 = Sha256::from_bytes(&bytes);
         Self { bytes, sha256 }
@@ -309,27 +305,22 @@ pub struct TenantConfig {
     /// The Mattrax server URL. Omitted for Mattrax Cloud.
     #[serde(default)]
     pub server: Option<String>,
-    /// Display name for the tenant.
     pub name: String,
     /// Image used for branding.
     #[serde(default)]
     pub icon: Option<Asset>,
-    /// Domain associated with the tenant.
     #[serde(default)]
     pub domain: Option<Text>,
     /// Who users are told to contact.
     #[serde(default)]
     pub support: Option<Support>,
-    /// Continuous integration settings.
     #[serde(default)]
     pub ci: Option<Ci>,
     /// Identity providers that can sign in the tenant's users.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
-    /// Android device management settings.
     #[serde(default)]
     pub android: Option<AndroidConfig>,
-    /// Apple device management settings.
     #[serde(default)]
     pub apple: Option<AppleConfig>,
 }
@@ -338,7 +329,6 @@ pub struct TenantConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SsoConfig {
-    /// The identity providers.
     #[serde(default)]
     pub providers: Vec<SsoProvider>,
 }
@@ -461,7 +451,6 @@ pub struct GithubRule {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigAccount {
-    /// Display name for the account.
     #[serde(default)]
     pub name: Option<Text>,
     /// Email address used to sign in.
@@ -476,16 +465,13 @@ pub enum Text {
     Plain(String),
     /// A reference to a secret version stored on the server.
     Secret {
-        /// The secret's name.
         #[serde(rename = "$secret")]
         name: SecretName,
-        /// The secret's version.
         version: u32,
     },
 }
 
 impl Text {
-    /// The inline string, if this value is not a secret reference.
     pub fn as_plain(&self) -> Option<&str> {
         match self {
             Self::Plain(value) => Some(value),
@@ -493,7 +479,6 @@ impl Text {
         }
     }
 
-    /// The referenced secret's name, if this value is a secret reference.
     pub fn secret_name(&self) -> Option<&SecretName> {
         match self {
             Self::Plain(_) => None,
@@ -501,7 +486,6 @@ impl Text {
         }
     }
 
-    /// The referenced secret version, if this value is a secret reference.
     pub fn secret_ref(&self) -> Option<DomainSecretRef> {
         match self {
             Self::Plain(_) => None,
@@ -526,7 +510,6 @@ pub struct Asset {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct AssetFile {
-    /// Content hash of the asset.
     pub sha256: Sha256,
     /// Size of the asset in bytes.
     pub size: u64,
@@ -542,7 +525,6 @@ pub struct AndroidPolicy {
     /// Source key: the policy's explicit `id` or its path relative to the
     /// configuration root.
     pub source: String,
-    /// The validated policy document.
     pub document: android_dm_policy::PolicyDocument,
 }
 

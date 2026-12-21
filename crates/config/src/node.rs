@@ -14,7 +14,6 @@ use crate::diagnostic::{Diagnostic, Position, Span};
 /// A node in the span-carrying configuration tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
-    /// The node's value.
     pub kind: NodeKind,
     /// Where the node was written.
     pub span: Span,
@@ -23,30 +22,22 @@ pub struct Node {
 /// A mapping entry, remembering the span of the key as well as the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapEntry {
-    /// The key text.
     pub key: String,
     /// Where the key was written.
     pub key_span: Span,
-    /// The value.
     pub value: Node,
 }
 
 /// The value of a configuration node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
-    /// YAML null / JSON null.
     Null,
-    /// A boolean.
     Bool(bool),
-    /// A signed integer.
     Int(i64),
     /// An unsigned integer generated while resolving assets.
     Uint(u64),
-    /// A floating-point number.
     Float(f64),
-    /// A string.
     String(String),
-    /// A sequence.
     Seq(Vec<Node>),
     /// A mapping with insertion order preserved.
     Map(Vec<MapEntry>),
@@ -54,18 +45,15 @@ pub enum NodeKind {
     Tagged {
         /// Tag text including the leading `!`, e.g. `!Secret`.
         tag: String,
-        /// The tagged value.
         value: Box<Node>,
     },
 }
 
 impl Node {
-    /// Construct a node.
     pub fn new(kind: NodeKind, span: Span) -> Self {
         Self { kind, span }
     }
 
-    /// The string value, if this node is a plain string.
     pub fn as_string(&self) -> Option<&str> {
         match &self.kind {
             NodeKind::String(value) => Some(value),
@@ -122,7 +110,6 @@ impl Node {
     }
 }
 
-/// Line and column lookup for one source file.
 pub(crate) struct LineIndex {
     line_starts: Vec<usize>,
 }

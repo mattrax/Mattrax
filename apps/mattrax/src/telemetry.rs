@@ -118,7 +118,6 @@ impl Drop for Telemetry {
     }
 }
 
-/// Builds the OTLP exporter only when the environment asks for one.
 fn otlp_provider() -> Result<Option<SdkTracerProvider>, Error> {
     if !otlp_enabled() {
         return Ok(None);
@@ -141,7 +140,6 @@ fn otlp_provider() -> Result<Option<SdkTracerProvider>, Error> {
     Ok(Some(provider))
 }
 
-/// Whether the environment opts into OTLP export.
 fn otlp_enabled() -> bool {
     if env_value("OTEL_SDK_DISABLED").is_some_and(|value| is_true(&value)) {
         return false;

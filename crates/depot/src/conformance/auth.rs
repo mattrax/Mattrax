@@ -366,7 +366,6 @@ async fn oauth_user_codes_are_unique(depot: &dyn Depot) {
             .is_err(),
         "two device requests must not share a user code"
     );
-    // Authorization-code requests have no user code and never collide.
     ok(depot
         .oauth_request_create(authorization_request(&request_id(), now))
         .await);
@@ -387,7 +386,6 @@ async fn oauth_poll_time_is_recorded(depot: &dyn Depot) {
         some(ok(depot.oauth_request_get(&id).await), "polled request").last_polled_at,
         Some(polled)
     );
-    // Touching an unknown request is a no-op, not an error.
     ok(depot.oauth_request_touch_poll("missing", polled).await);
 }
 

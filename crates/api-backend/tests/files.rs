@@ -105,7 +105,6 @@ async fn upload_with_different_content_is_rejected_and_not_recorded() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
 
-    // The same URL still accepts the right content afterwards.
     server
         .put(&url)
         .body(b"expected".to_vec())
@@ -129,9 +128,7 @@ async fn files_are_stored_per_tenant() {
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
-    // Globex has to upload the bytes itself.
     assert!(server.upload_url(&globex, &file).await.is_some());
-    // And cannot ask for upload or download URLs in Acme.
     server
         .post(format!("/api/v1/tenants/{}/files/downloads", acme.id))
         .bearer(&globex.token)

@@ -1,5 +1,3 @@
-//! Account handlers.
-
 use std::sync::Arc;
 
 use mttx_api::AccountCaller;

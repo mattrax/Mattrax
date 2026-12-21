@@ -505,7 +505,6 @@ async fn oauth_code_exchange_checks_binding_expiry_and_replay() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
-    // A fresh code expires after its short lifetime.
     let expiring = obtain_code(&app, &cookie, &csrf, &client_id, redirect_uri, verifier).await;
     app.clock.advance_seconds(61);
     let (status, error) = exchange_code(&app, &expiring, redirect_uri, &client_id, verifier).await;
@@ -538,7 +537,6 @@ async fn oauth_token_revocation_is_client_scoped_and_logs_out() {
     assert_eq!(header(&headers, "cache-control"), Some("no-store"));
     assert!(body.is_empty());
 
-    // Another client cannot revoke the token.
     let (status, _, body) = form(
         &app,
         "/oauth/revoke",
@@ -554,7 +552,6 @@ async fn oauth_token_revocation_is_client_scoped_and_logs_out() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // The owning client revokes the session for both token types.
     let (status, headers, body) = form(
         &app,
         "/oauth/revoke",

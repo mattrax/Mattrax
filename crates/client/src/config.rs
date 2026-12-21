@@ -25,7 +25,6 @@ impl Metadata {
         self.server.clone().unwrap_or_else(|| CLOUD_URL.to_owned())
     }
 
-    /// The tenant id, if configured.
     pub fn tenant_id(&self) -> Result<TenantId, String> {
         self.tenant_id.clone().ok_or_else(|| {
             format!(

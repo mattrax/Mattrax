@@ -266,7 +266,7 @@ async fn upload_multipart(
     Ok(())
 }
 
-/// Download a URL to a file, skipping when the existing file matches \`sha256\`.
+/// Download a URL to a file, skipping when the existing file matches `sha256`.
 pub async fn download_file(
     http: &reqwest::Client,
     url: &str,

@@ -31,7 +31,6 @@ use x509_parser::prelude::FromDer;
 use crate::crypto::{SecretCrypto, random_bytes};
 use crate::lease::LeaseGuard;
 
-/// A PKI operation failed.
 #[derive(Debug)]
 pub struct PkiError(String);
 
@@ -70,7 +69,6 @@ fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
         .map_err(|error| PkiError::new(format!("invalid PEM: {error}")))
 }
 
-/// The DER of the first certificate in a PEM chain.
 pub fn chain_leaf_der(chain_pem: &str) -> PkiResult<Vec<u8>> {
     let first = chain_pem
         .split_inclusive("-----END CERTIFICATE-----")
@@ -83,7 +81,6 @@ fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }
 
-/// Extract the DER bytes of the first certificate in a PEM chain.
 pub fn certificate_chain_leaf_der(pem: &str) -> PkiResult<Vec<u8>> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
@@ -203,7 +200,6 @@ fn issuer_state_key(tenant: &TenantId) -> String {
     format!("pki:issuer:{tenant}")
 }
 
-/// The PKI signing and issuance service.
 #[derive(Clone)]
 pub struct Pki {
     storage: Arc<dyn Storage>,

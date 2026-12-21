@@ -204,7 +204,6 @@ async fn deciding_a_request_needs_a_session_and_csrf_token() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
 
-    // The request is still pending after the rejected attempts.
     browser
         .decide(&request_id, "approve")
         .await
@@ -469,7 +468,6 @@ async fn refresh_rotates_both_tokens_and_keeps_scopes() {
         StatusCode::OK
     );
 
-    // The rotated token works again.
     IssuedTokens::from_response(
         server
             .refresh("mttx-cli", refreshed.refresh_token.as_deref().unwrap())
@@ -493,7 +491,6 @@ async fn reusing_a_rotated_refresh_token_revokes_the_whole_session() {
         .json_value();
     assert_eq!(oauth_error(&reuse), "invalid_grant");
 
-    // Whoever holds the newer tokens is signed out too.
     let newer = server
         .refresh("mttx-cli", refreshed.refresh_token.as_deref().unwrap())
         .await
@@ -539,7 +536,6 @@ async fn refresh_rejects_another_client_and_the_wrong_token_kind() {
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
 
-    // None of the rejected attempts used up the token.
     IssuedTokens::from_response(server.refresh("mttx-cli", &refresh_token).await);
 }
 

@@ -86,7 +86,6 @@ fn verify_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_slice(&payload).map_err(|_| TokenError::Invalid)
 }
 
-/// Sign a blob URL token.
 pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }
@@ -107,7 +106,6 @@ pub fn verify_blob(
     Ok(payload)
 }
 
-/// Sign a multipart upload token.
 pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> Result<String, String> {
     sign_json(crypto, payload)
 }

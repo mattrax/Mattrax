@@ -98,7 +98,6 @@ pub fn rate_limited_exhausted<L: ruse::ResponseSet>(detail: &str, retry: &str) -
     )
 }
 
-/// Build a raw problem error response.
 pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
@@ -114,7 +113,6 @@ pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &s
     Errors::raw(response)
 }
 
-/// Build a problem error response.
 pub fn problem<L: ruse::ResponseSet>(
     status: StatusCode,
     code: &str,
@@ -185,7 +183,6 @@ pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
     )
 }
 
-/// Build a raw JSON response with any status.
 pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     http::Response::builder()
@@ -195,7 +192,6 @@ pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Respo
         .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
-/// Extract a bearer token from Authorization headers.
 pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
     let rest = value.trim();
@@ -409,7 +405,6 @@ impl ApiState {
             .map_err(|error| format!("stored config is invalid JSON: {error}"))
     }
 
-    /// Load the active deployment's configuration and version.
     pub async fn active_config_and_version(
         &self,
         tenant: &TenantId,

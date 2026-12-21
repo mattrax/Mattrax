@@ -1,5 +1,3 @@
-//! Deployment handlers.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -340,7 +338,6 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 }
             }
 
-            // Check files.
             let unresolved = ensure_files_present(&state, &tenant, &collected.files).await?;
             if !unresolved.is_empty() {
                 let issues = unresolved

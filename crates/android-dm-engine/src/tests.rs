@@ -112,10 +112,6 @@ fn compile_single(
     compile_declarations(&[("mdm/policies/hello.yaml", policy(settings, conditions))])
 }
 
-// ---------------------------------------------------------------------------
-// Local rustls server
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 struct RecordedRequest {
     #[allow(dead_code)]
@@ -531,7 +527,6 @@ fn route(
         let Ok(csr) = rcgen::CertificateSigningRequestParams::from_der(&csr_der) else {
             return json_response(400, &serde_json::json!({"error": "invalid csr"}));
         };
-        // Verify the client's key pin matches the CSR public key.
         let csr_spki_pin = spki_pin(&csr.public_key.subject_public_key_info());
         if csr_spki_pin != request.csr_public_key_sha256 {
             return json_response(400, &serde_json::json!({"error": "csr pin mismatch"}));
@@ -722,10 +717,6 @@ fn route(
     json_response(404, &serde_json::json!({"error": "not found"}))
 }
 
-// ---------------------------------------------------------------------------
-// Test helpers
-// ---------------------------------------------------------------------------
-
 fn enroll_with_token(
     server: &TestServer,
     platform: Arc<FakePlatform>,
@@ -791,10 +782,6 @@ fn observe_received_ack_before_action(
     observed
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn csr_signed_via_platform_callback_verifies() {
     use x509_parser::certification_request::X509CertificationRequest;
@@ -817,7 +804,6 @@ fn csr_signed_via_platform_callback_verifies() {
         parsed.certification_request_info.subject_pki.raw,
         generated.public_key_spki.as_slice()
     );
-    // rcgen parses and verifies the same CSR.
     let csr_der = rustls::pki_types::CertificateSigningRequestDer::from(csr_der);
     rcgen::CertificateSigningRequestParams::from_der(&csr_der).expect("rcgen verifies CSR");
 }
@@ -870,7 +856,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
         snapshot.last_error
     );
 
-    // Both active configs merge to the most restrictive value.
     let applied = platform.applied_settings();
     assert_eq!(applied.get("cameraDisabled"), Some(&Value::Bool(true)));
     assert_eq!(
@@ -883,7 +868,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
         Some(Value::Bool(true))
     );
 
-    // First sync reported the manifest token; status was computed locally.
     let first_sync = server
         .sync_requests()
         .into_iter()
@@ -893,7 +877,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     assert!(first_sync.statuses.is_none());
     assert_eq!(platform.applied_settings().len(), 3);
 
-    // The declaration statuses include applied configurations and active activations.
     let snapshot = engine.snapshot();
     let config_id = "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV:configuration";
     let active_config = snapshot
@@ -912,7 +895,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
         == "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW:configuration"
         && entry.state == "active"));
 
-    // A second sync is unchanged and reports status only when the token changes.
     let before = server.sync_requests().len();
     let _ = engine.submit_intent(Intent::SyncNow);
     let after = server.sync_requests();
@@ -920,10 +902,8 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     let second = after.last().unwrap();
     assert_eq!(second.manifest_token.as_ref(), Some(&manifest.token));
     assert!(second.status_token.is_some());
-    // The first sync created a new status report; the second sync reports it.
     assert!(second.statuses.is_some());
 
-    // A third sync reports statuses only if the server has asked in a response.
     server.set_request_status(true);
     let _ = engine.submit_intent(Intent::SyncNow);
     let third = server.sync_requests().pop().unwrap();
@@ -932,8 +912,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     let fourth = server.sync_requests().pop().unwrap();
     assert!(fourth.statuses.is_some());
 
-    // Manifest unchanged after server token matches: no new declarations are applied.
-    // Scheduling intents are forwarded to Android.
     assert!(platform.scheduled().iter().any(|work| matches!(
         work,
         crate::platform::ScheduledWork::PeriodicSync {
@@ -972,7 +950,6 @@ fn offline_fact_change_reconciles_activation_without_server() {
     );
     let sync_count = server.requests().len();
 
-    // Device downgrades to Android 13 while offline.
     let mut info = futures_executor::block_on(platform.device_info()).expect("device info");
     info.os_version = "13".to_owned();
     info.sdk_int = 33;
@@ -992,9 +969,7 @@ fn offline_fact_change_reconciles_activation_without_server() {
             .iter()
             .any(|(_, setting)| setting == "cameraDisabled")
     );
-    // Offline evaluation did not contact the server.
     assert_eq!(server.requests().len(), sync_count);
-    // Re-enabling network does not stop local evaluation either.
     platform.set_network_online(true);
     info.os_version = "14".to_owned();
     info.sdk_int = 34;
@@ -1022,7 +997,6 @@ fn removing_policy_releases_unmanaged_settings() {
     );
     assert_eq!(platform.applied_settings().len(), 1);
 
-    // New manifest without the setting.
     let (empty_manifest, empty_decls) = compile_single(serde_json::json!({}), None);
     server.set_manifest(empty_manifest, empty_decls);
     let snapshot = engine.submit_intent(Intent::SyncNow);
@@ -1075,7 +1049,6 @@ fn unsupported_declaration_leaves_previous_state_intact() {
         Some(&Value::Bool(true))
     );
 
-    // Replace the configuration declaration with one containing an unknown setting.
     let config_id = DeclarationId::new("pol_01ARZ3NDEKTSV4RRFFQ69G5FAV:configuration").unwrap();
     let activation_id = DeclarationId::new("pol_01ARZ3NDEKTSV4RRFFQ69G5FAV:activation").unwrap();
     let new_config = Declaration::configuration(
@@ -1104,7 +1077,6 @@ fn unsupported_declaration_leaves_previous_state_intact() {
         "sync error: {:?}",
         snapshot.last_error
     );
-    // Previous applied setting is intact and no unknown setting was sent to DPM.
     assert_eq!(
         platform.applied_settings().get("cameraDisabled"),
         Some(&Value::Bool(true))
@@ -1522,11 +1494,9 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
         ManagementMode::DeviceOwner,
     );
 
-    // Allowed when no policy sets it.
     let snapshot = engine.snapshot();
     assert!(snapshot.user_unenroll_allowed);
 
-    // Restrict user unenroll through a policy setting.
     let (manifest, declarations) = compile_single(
         serde_json::json!({
             "cameraDisabled": true,
@@ -1547,7 +1517,6 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
     assert_eq!(platform.key_count(), 1);
     assert_eq!(server.state().unenroll_request_count, 0);
 
-    // Removing the setting restores the default, then unenroll notifies the server.
     let (manifest, declarations) =
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
@@ -1708,7 +1677,6 @@ fn capability_failures_are_explicit() {
     assert_eq!(status.error.as_deref(), Some("play_services_missing"));
     assert!(platform.applied_settings().is_empty());
 
-    // Google adapter is gated without Play Services.
     let result = engine.google_adapter(GoogleAdapterRequest::new("bind_enterprise"));
     assert!(!result.ok);
     assert_eq!(result.code.as_deref(), Some("play_services_missing"));
@@ -1719,7 +1687,6 @@ fn capability_failures_are_explicit() {
             .any(|op| op.starts_with("google_adapter:"))
     );
 
-    // Managed Google Play software fails explicitly without Play Services.
     let result = engine.install_package(PackageInstallRequest {
         package: "com.example.app".into(),
         provider: PackageProvider::ManagedGooglePlay,
@@ -1753,7 +1720,6 @@ fn capability_failures_are_explicit() {
         Some("managed_google_play_unavailable")
     );
 
-    // Self-hosted APK works without Play Services.
     platform.remove_capability("play_services");
     platform.remove_capability("play_store");
     let result = engine.install_package(PackageInstallRequest {
@@ -1831,7 +1797,6 @@ fn email_discovery_and_browser_callback_enroll() {
             pending.code.clone(),
         )
     };
-    // A mismatched state is discarded and shown as a failed enrollment.
     let bad_callback =
         format!("mattrax://enroll/callback?v=1&session={session_id}&state=wrong&code={code}");
     let failed = engine.submit_intent(Intent::EnrollCallback { uri: bad_callback });
@@ -1843,7 +1808,6 @@ fn email_discovery_and_browser_callback_enroll() {
         failed.last_error
     );
 
-    // Restart the email flow and complete with the real callback.
     let snapshot = engine.submit_intent(Intent::EnrollEmail {
         email: "alice@example.com".into(),
         mode: Some(ManagementMode::WorkProfile),

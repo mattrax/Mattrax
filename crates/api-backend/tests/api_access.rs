@@ -93,7 +93,6 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
     let owner = insert_access_token(&app, "owner@example.com", ALL_API_SCOPES).await;
     let tenant = create_tenant_with_token(&app, &owner, "Acme").await;
 
-    // Missing and malformed credentials get an OAuth discovery challenge.
     for (label, headers) in [
         ("missing", vec![]),
         ("wrong scheme", vec![("authorization", "Basic abc")]),
@@ -135,7 +134,6 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(json(&body)["code"], "unauthorized", "{body}");
 
-    // A valid token sees its session scopes and client identity.
     let (status, _, body) = get_auth(&app, "/api/v1/me", &owner).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let me = json(&body);
@@ -159,7 +157,6 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
         Some("Bearer")
     );
 
-    // Tokens expire with the injected clock.
     let expiring = insert_access_token(&app, "owner@example.com", ALL_API_SCOPES).await;
     let (status, _, body) = get_auth(&app, "/api/v1/me", &expiring).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -168,7 +165,6 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("invalid or expired token"), "{body}");
 
-    // A tampered secret in an otherwise valid token also fails.
     let mut tampered = owner.clone();
     let replacement = if tampered.ends_with('a') { 'b' } else { 'a' };
     tampered.pop();
@@ -292,7 +288,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(json(&body)["code"], "tenant-limit-reached", "{body}");
 
-    // A deleted tenant frees up the owner's quota.
     let deleted_id = tenants[0].clone();
     let (status, _, body) =
         delete_auth(&app, &format!("/api/v1/tenants/{deleted_id}"), &alice).await;
@@ -301,7 +296,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
     assert_eq!(deleted["deleted_at"], fixed_time().to_string());
     assert_eq!(deleted["restore_by"], fixed_time().add_days(30).to_string());
 
-    // Lists hide deleted tenants by default and show them on request.
     let (status, _, body) = get_auth(&app, "/api/v1/tenants", &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let active = json(&body);
@@ -325,7 +319,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
             .any(|tenant| tenant["id"] == deleted_id && tenant["deleted_at"].is_string())
     );
 
-    // Deleted tenants are inaccessible and another account cannot restore them.
     for path in [
         format!("/api/v1/tenants/{deleted_id}"),
         format!("/api/v1/tenants/{deleted_id}/restore"),
@@ -339,7 +332,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
     }
 
-    // The owner restores it once, after which restore conflicts.
     let restore_path = format!("/api/v1/tenants/{deleted_id}/restore");
     let (status, _, body) = send_auth_json(&app, "POST", &restore_path, &alice, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -348,7 +340,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "not-deleted", "{body}");
 
-    // The quota is enforced again on creation and missing/invalid ids are clear.
     let (status, _, body) = post_auth_json(
         &app,
         "/api/v1/tenants",
@@ -374,7 +365,6 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json(&body)["code"], "invalid-tenant", "{body}");
 
-    // After the 30-day window an expired tenant cannot be restored.
     let expiring_id = tenants[1].clone();
     let (status, _, body) =
         delete_auth(&app, &format!("/api/v1/tenants/{expiring_id}"), &alice).await;

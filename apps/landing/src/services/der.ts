@@ -59,7 +59,6 @@ export function parseExact(input: Uint8Array<ArrayBuffer>): Tlv {
   return tlv;
 }
 
-/** Parse the children of a constructed element. */
 export function children(tlv: Tlv): Tlv[] {
   if (!tlv.constructed) throw new DerError("expected a constructed element");
   const out: Tlv[] = [];
@@ -129,7 +128,6 @@ export function unsignedInteger(tlv: Tlv): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Encode a DER element from its tag byte and content. */
 export function encode(tag: number, content: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   const length = content.length;
   let header: number[];
@@ -152,7 +150,6 @@ export const TAG_IA5_STRING = 22;
 export const TAG_UTC_TIME = 23;
 export const TAG_GENERALIZED_TIME = 24;
 
-/** Encode a dotted OBJECT IDENTIFIER. */
 export function encodeOid(dotted: string): Uint8Array<ArrayBuffer> {
   const arcs = dotted.split(".").map(Number);
   if (arcs.length < 2 || arcs.some((arc) => !Number.isSafeInteger(arc) || arc < 0)) {

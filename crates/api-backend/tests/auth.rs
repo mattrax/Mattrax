@@ -230,7 +230,6 @@ async fn tenant_sso_tokens_only_reach_the_tenant_whose_provider_signed_them_in()
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
-    // An email-code session reaches both.
     server
         .get(format!("/api/v1/tenants/{globex}"))
         .bearer(&acme.token)
@@ -238,7 +237,6 @@ async fn tenant_sso_tokens_only_reach_the_tenant_whose_provider_signed_them_in()
         .await
         .assert_status(StatusCode::OK);
 
-    // Removing the provider from the configuration cuts its sessions off.
     server.deploy(&acme, &config_json(&acme)).await;
     server
         .get(format!("/api/v1/tenants/{}", acme.id))

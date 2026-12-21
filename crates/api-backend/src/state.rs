@@ -39,13 +39,9 @@ pub struct ApiState {
 /// Public configuration for the Android management listeners.
 #[derive(Clone, Debug)]
 pub struct MdmConfig {
-    /// Listen address for the normal management listener.
     pub listen: String,
-    /// Listen address for the renewal-only listener.
     pub renewal_listen: String,
-    /// HTTPS origin of the management listener.
     pub server_url: String,
-    /// HTTPS origin of the renewal listener.
     pub renewal_url: String,
     /// How long enrollment tokens and sessions live.
     pub enrollment_ttl_minutes: i64,
@@ -86,7 +82,6 @@ impl MdmConfig {
 }
 
 impl ApiState {
-    /// Build the state from the process environment.
     pub fn from_env(
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
@@ -219,7 +214,6 @@ impl ApiState {
         )
     }
 
-    /// Build state with an explicit clock and service URLs.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_clock(
         storage: Arc<dyn Storage>,

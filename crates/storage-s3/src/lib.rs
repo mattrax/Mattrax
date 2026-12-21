@@ -1478,28 +1478,15 @@ enum S3Error {
         source: url::ParseError,
     },
     /// The bucket URL uses a scheme other than s3, http or https.
-    Scheme {
-        /// The URL as configured.
-        url: String,
-    },
+    Scheme { url: String },
     /// An s3:// URL has no bucket name.
-    MissingBucket {
-        /// The URL as configured.
-        url: String,
-    },
+    MissingBucket { url: String },
     /// An s3:// URL includes a path.
-    BucketPath {
-        /// The URL as configured.
-        url: String,
-    },
+    BucketPath { url: String },
     /// An http(s):// URL doesn't name exactly one bucket.
-    BucketUrl {
-        /// The URL as configured.
-        url: String,
-    },
+    BucketUrl { url: String },
     /// The AWS_ENDPOINT_URL* override isn't a URL.
     EndpointUrl {
-        /// The variable's value.
         value: String,
         source: url::ParseError,
     },
@@ -1511,26 +1498,18 @@ enum S3Error {
     Client(reqwest::Error),
     /// The request couldn't be sent.
     Request {
-        /// The bucket URL as configured.
         bucket: String,
-        /// The signed request URL.
         url: String,
         source: reqwest::Error,
     },
     /// S3 answered with a failure status.
     Response {
-        /// The bucket URL as configured.
         bucket: String,
-        /// The status S3 returned.
         status: StatusCode,
-        /// The x-amz-bucket-region header, when present.
         region: Option<String>,
     },
     /// S3 returned a response that could not be understood.
-    ResponseFormat {
-        /// What was wrong with it.
-        message: String,
-    },
+    ResponseFormat { message: String },
 }
 
 impl fmt::Display for S3Error {

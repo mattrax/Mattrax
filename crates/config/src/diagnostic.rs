@@ -18,7 +18,6 @@ pub struct Position {
 }
 
 impl Position {
-    /// Construct a position.
     pub fn new(offset: usize, line: usize, column: usize) -> Self {
         Self {
             offset,
@@ -40,7 +39,6 @@ pub struct Span {
 }
 
 impl Span {
-    /// Construct a span.
     pub fn new(file: impl Into<PathBuf>, start: Position, end: Position) -> Self {
         Self {
             file: file.into(),
@@ -70,7 +68,6 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
-    /// Construct a source file.
     pub fn new(path: impl Into<PathBuf>, source: impl Into<String>) -> Self {
         Self {
             path: path.into(),
@@ -78,12 +75,10 @@ impl SourceFile {
         }
     }
 
-    /// The path displayed in diagnostics.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// The file's text.
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -99,7 +94,6 @@ pub struct SecondarySpan {
 }
 
 impl SecondarySpan {
-    /// Construct a labelled secondary span.
     pub fn new(span: Span, label: impl Into<String>) -> Self {
         Self {
             span,
@@ -133,7 +127,6 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// Construct an error diagnostic with only a primary span.
     pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
         Self {
             severity: Severity::Error,
@@ -145,7 +138,6 @@ impl Diagnostic {
         }
     }
 
-    /// Construct a warning diagnostic with only a primary span.
     pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
         Self {
             severity: Severity::Warning,
@@ -157,13 +149,11 @@ impl Diagnostic {
         }
     }
 
-    /// Add a secondary span.
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
         self.secondary.push(SecondarySpan::new(span, label));
         self
     }
 
-    /// Add a help line.
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
         self
@@ -178,12 +168,10 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
-    /// Create an empty diagnostic collection.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Create a diagnostic collection from its parts.
     pub fn from_parts(diagnostics: Vec<Diagnostic>, sources: Vec<SourceFile>) -> Self {
         Self {
             diagnostics,
@@ -191,12 +179,10 @@ impl Diagnostics {
         }
     }
 
-    /// Add a diagnostic.
     pub fn push(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);
     }
 
-    /// Append all diagnostics and source files from another collection.
     pub fn extend(&mut self, other: Diagnostics) {
         self.diagnostics.extend(other.diagnostics);
         for source in other.sources {
@@ -210,27 +196,22 @@ impl Diagnostics {
         }
     }
 
-    /// The diagnostics, in the order they were discovered.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
 
-    /// Iterate over the diagnostics.
     pub fn iter(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics.iter()
     }
 
-    /// The number of diagnostics.
     pub fn len(&self) -> usize {
         self.diagnostics.len()
     }
 
-    /// Whether there are no diagnostics.
     pub fn is_empty(&self) -> bool {
         self.diagnostics.is_empty()
     }
 
-    /// The source files used for rendering.
     pub fn sources(&self) -> &[SourceFile] {
         &self.sources
     }

@@ -61,8 +61,6 @@ export function sqliteD1(db: DatabaseSync): D1Database {
   return asD1Database({ prepare: (sql: string) => statement(sql, []), batch });
 }
 
-// --- Test keys and certificates ------------------------------------------------
-
 export const DAY = 24 * 60 * 60;
 export const WEBHOOK_SECRET = "whsec_test";
 export const TEST_CONFIG = {
@@ -198,8 +196,6 @@ export async function makeCsr(bits = 2048) {
   const info = vendorCsrInfo(await spkiOf(key.publicKey));
   return assembleCsr(info, new Uint8Array(await crypto.subtle.sign(rsa.name, key.privateKey, info)));
 }
-
-// --- Harness -------------------------------------------------------------------
 
 export interface RequestOptions {
   raw?: string;

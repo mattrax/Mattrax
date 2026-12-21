@@ -125,7 +125,6 @@ impl FakeHttp {
         self.inner.lock().expect("fake http lock").fallback = response;
     }
 
-    /// Every request received so far.
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.inner.lock().expect("fake http lock").requests.clone()
     }

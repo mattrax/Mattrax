@@ -169,7 +169,6 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     assert_eq!(acme_secrets.len(), 1);
     assert_eq!(acme_secrets[0].latest_version, 2);
 
-    // Globex cannot reference Acme's secret.
     server
         .post(format!("/api/v1/tenants/{}/deployments", globex.id))
         .bearer(&globex.token)
@@ -185,7 +184,6 @@ async fn deleted_secret_is_hidden_unless_requested() {
     let tenant = server.tenant().await;
     server.put_secret(&tenant, "db", "one").await;
     server.put_secret(&tenant, "db", "two").await;
-    // Only versions a deployment references outlive the deletion.
     server
         .create_deployment(
             &tenant,
@@ -309,7 +307,6 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
         Some("acme.example")
     );
 
-    // The kept version still counts, so the secret's next version is 2.
     assert_eq!(
         server
             .put_secret(&tenant, "domain", "new.example")
@@ -382,7 +379,6 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     let tenant = server.tenant().await;
     server.put_secret(&tenant, "domain", "one.example").await;
     server.put_secret(&tenant, "domain", "two.example").await;
-    // No deployment references either version, so deleting removes both.
     delete_secret(&server, &tenant, "domain")
         .await
         .assert_status(StatusCode::NO_CONTENT);

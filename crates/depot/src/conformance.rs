@@ -248,8 +248,6 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
         TenantRestore::NotDeleted
     );
 
-    // Purge: claim with a time past the 30-day window, verify restore is refused
-    // while a purge is claimed, then finish and check idempotence.
     let purged = match ok(depot.tenant_delete(&id, &owner).await) {
         TenantDelete::Deleted(tenant) => tenant,
         TenantDelete::NotFound => panic!("tenant should have been deleted again"),
@@ -313,7 +311,6 @@ async fn test_tenant_email_limit(depot: &dyn Depot) {
         TenantCreate::EmailLimitReached { max: 5 }
     );
 
-    // A deleted tenant does not count against the active tenant limit.
     assert!(matches!(
         ok(depot.tenant_delete(&created_ids[0], &owner).await),
         TenantDelete::Deleted(_)
@@ -364,7 +361,6 @@ async fn test_login(depot: &dyn Depot) {
         LoginVerify::Gone
     );
 
-    // Five wrong codes consume the login.
     let attempts_id = LoginId::generate();
     ok(depot
         .login_create(NewLogin {
@@ -388,7 +384,6 @@ async fn test_login(depot: &dyn Depot) {
         LoginVerify::Gone
     );
 
-    // Expired and unknown logins are both Gone.
     let expired_id = LoginId::generate();
     ok(depot
         .login_create(NewLogin {
@@ -494,7 +489,6 @@ async fn test_sessions(depot: &dyn Depot) {
         }
     );
 
-    // Reusing the old refresh token revokes the whole session.
     let reuse_proof = RefreshProof {
         refresh_id: refresh_id.clone(),
         secret_sha256: refresh_secret,
@@ -539,7 +533,6 @@ async fn test_sessions(depot: &dyn Depot) {
         SessionRefresh::Invalid
     );
 
-    // Revocation matches only the correct secret and is idempotent.
     let revoke_session = SessionId::generate();
     let revoke_refresh = TokenId::generate();
     let revoke_access = TokenId::generate();
@@ -588,7 +581,6 @@ async fn test_sessions(depot: &dyn Depot) {
         None
     );
 
-    // Bad secret and expired refresh tokens are Invalid.
     let bad_secret_id = TokenId::generate();
     let bad_secret_session = SessionId::generate();
     ok(depot
@@ -731,7 +723,6 @@ async fn test_deployments(depot: &dyn Depot) {
     let actor_owner = account(&owner);
     let actor_other = account(&other);
 
-    // Missing secrets roll back without allocating a version.
     let missing_secret = secret("missing-secret");
     let missing_ref = SecretRef {
         name: missing_secret,
@@ -755,7 +746,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::MissingSecrets(vec![missing_ref])
     );
 
-    // Missing files roll back and are returned sorted.
     let missing_a = sha("missing-a");
     let missing_b = sha("missing-b");
     assert_eq!(
@@ -776,7 +766,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
-    // First valid deployment is version 1: no gaps from the failed creates.
     let dep1 = match ok(depot
         .deployment_create(
             &tenant_id,
@@ -842,7 +831,6 @@ async fn test_deployments(depot: &dyn Depot) {
     );
     assert!(ok(depot.deployment_secrets(&tenant_id, version(99)).await).is_empty());
 
-    // Creating a new version leaves the deployment snapshot on version 1.
     let info3 = ok(depot.secret_create(&tenant_id, &secret1, &envelope3).await);
     assert_eq!(info3.name, secret1);
     assert_eq!(info3.version, 2);
@@ -866,7 +854,6 @@ async fn test_deployments(depot: &dyn Depot) {
         name: secret1.clone(),
         version: 2,
     };
-    // A new deployment cannot reference a superseded version.
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -937,7 +924,6 @@ async fn test_deployments(depot: &dyn Depot) {
         other => panic!("unexpected create outcome: {other:?}"),
     }
 
-    // Listing is newest first and cursor pagination works.
     let page1 = ok(depot
         .deployment_list(
             &tenant_id,
@@ -977,7 +963,6 @@ async fn test_deployments(depot: &dyn Depot) {
     );
     assert_eq!(page2.next_cursor, None);
 
-    // Approving version 1 makes it active and switches accounts.
     let approved1 = match ok(depot
         .deployment_approve(&tenant_id, version(1), false, &actor_owner)
         .await)
@@ -997,8 +982,6 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(tenant.active_deployment, Some(version(1)));
     assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
 
-    // Version 2 has a stored warning and was based on active=None, so
-    // approving without force reports both warnings and changes nothing.
     match ok(depot
         .deployment_approve(&tenant_id, version(2), false, &actor_owner)
         .await)
@@ -1025,7 +1008,6 @@ async fn test_deployments(depot: &dyn Depot) {
         Some(version(1))
     );
 
-    // Force approves despite the stale base, switching accounts to owner only.
     let approved2 = match ok(depot
         .deployment_approve(&tenant_id, version(2), true, &actor_owner)
         .await)
@@ -1062,8 +1044,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::NotFound
     );
 
-    // Promoting a pending deployment is refused; promoting an approved one
-    // rolls back active_version and tenant_accounts.
     assert_eq!(
         ok(depot.deployment_promote(&tenant_id, version(3)).await),
         DeploymentPromote::NotApproved
@@ -1114,8 +1094,6 @@ async fn test_deployments(depot: &dyn Depot) {
         Some(false)
     );
 
-    // Deleting a secret soft-deletes it, hides it from the live list and
-    // rejects new deployments, while versions referenced by deployments stay.
     let info2_v2 = ok(depot.secret_create(&tenant_id, &secret2, &envelope3).await);
     assert_eq!(info2_v2.version, 2);
     assert!(ok(depot.secret_delete(&tenant_id, &secret2).await));
@@ -1157,7 +1135,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::MissingSecrets(vec![ref2])
     );
 
-    // A warning on an otherwise current deployment still requires force.
     let dep4 = match ok(depot
         .deployment_create(
             &tenant_id,
@@ -1194,7 +1171,6 @@ async fn test_deployments(depot: &dyn Depot) {
         other => panic!("unexpected force approve outcome: {other:?}"),
     }
 
-    // A missing tenant returns TenantNotFound.
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -1274,7 +1250,6 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].latest_version, 4);
 
-    // Version numbers are still per secret and per tenant.
     let other = ok(depot
         .secret_create(&tenant_id, &secret("other"), &envelope("x"))
         .await);
@@ -1673,8 +1648,6 @@ async fn test_android_enrollment(depot: &dyn Depot) {
         EnrollmentCompleteOutcome::SessionConsumed
     );
 
-    // A second session started with the same token cannot enroll another
-    // device once the token is consumed.
     let second_id = EnrollmentSessionId::generate();
     let second_csr = format!("csr-{}", EnrollmentSessionId::generate());
     ok(depot
@@ -2697,7 +2670,6 @@ async fn test_device_actions(depot: &dyn Depot) {
     );
     assert_eq!(unconfirmed.state, DeviceState::UnenrollUnconfirmed);
 
-    // Apple actions are linked to apple_commands by the shared action id.
     let apple_now = Timestamp::now();
     let apple = ok(depot
         .apple_device_authenticate(AppleAuthenticateInput {
@@ -3533,7 +3505,6 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
     assert_eq!(wakes_b3[0].reason, WakeReason::DesiredStateChanged);
     let after_promote_a = wakes_a3[0].id;
 
-    // Promoting the already-active deployment does not wake again.
     match ok(depot.deployment_promote(&tenant, dep1.version).await) {
         DeploymentPromote::Promoted(_) => {}
         other => panic!("unexpected second promote outcome: {other:?}"),
@@ -3626,7 +3597,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(first.unenrolled_at, None);
     assert_eq!(first.created_at, now);
 
-    // Authenticate binds an existing issued certificate to the device.
     let bound_cert = some(
         ok(depot.apple_certificate_get(&tenant, &cert.id).await),
         "bound certificate",
@@ -3724,7 +3694,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
         None
     );
 
-    // Second device for listing, search, filter and count.
     let second = ok(depot
         .apple_device_authenticate(AppleAuthenticateInput {
             tenant_id: tenant.clone(),
@@ -3828,7 +3797,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(enrolled_list.items.len(), 1);
     assert_eq!(enrolled_list.items[0].id, "apple-dev-1");
 
-    // Bootstrap token, facts, manifest, touch and push clearing.
     let now3 = now.add_minutes(3);
     assert!(ok(depot
         .apple_device_set_bootstrap_token(&tenant, "apple-dev-1", Some(vec![7, 8]), now3)
@@ -3922,7 +3890,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(cleared.unlock_token, Some(vec![9, 9, 9]));
     assert!(!ok(depot.apple_device_clear_push(&tenant, "missing").await));
 
-    // State transitions and checkout.
     let now7 = now.add_minutes(7);
     let unenrolling = match ok(depot
         .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolling, now7)
@@ -3973,7 +3940,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
         None
     );
 
-    // Re-authentication resets enrollment state but preserves id and created_at.
     let now9 = now.add_minutes(9);
     let reauthenticated = ok(depot
         .apple_device_authenticate(AppleAuthenticateInput {
@@ -4022,7 +3988,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     );
     assert_eq!(checked_out1.state, AppleDeviceState::Unenrolled);
 
-    // User channels.
     let channel_time = now.add_minutes(20);
     let channel = ok(depot
         .apple_user_channel_upsert(NewAppleUserChannel {
@@ -4596,7 +4561,6 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
         None
     );
 
-    // A certificate imported with its own key has no signing-service fields.
     let now2 = now.add_minutes(1);
     let without_link = ok(depot
         .apple_apns_request_create(NewAppleApnsRequest {
@@ -4680,7 +4644,6 @@ async fn test_tenant_services(depot: &dyn Depot) {
             &owner,
         )
         .await);
-    // tenant_create adds the owner to tenant_accounts.
     assert_eq!(ok(depot.tenant_accounts_list(&tenant).await), vec![owner]);
 
     let link = TenantServiceLink {
@@ -4749,7 +4712,6 @@ async fn test_tenant_services(depot: &dyn Depot) {
         .service_outbox_claim_due(now, now.add_minutes(2), 10)
         .await);
     assert!(claimed.iter().any(|item| item.id == id));
-    // The lease prevents a second replica claiming it during the window.
     let claimed_again = ok(depot
         .service_outbox_claim_due(now, now.add_minutes(2), 10)
         .await);
@@ -4785,7 +4747,6 @@ async fn test_tenant_services(depot: &dyn Depot) {
     assert_eq!(stored.state, ServiceOutboxState::Failed);
     assert_eq!(stored.last_error.as_deref(), Some("expired"));
 
-    // pending rows can be failed in bulk, and old rows pruned.
     let pending_id = format!("so_{}", TenantId::generate());
     ok(depot
         .service_outbox_insert(NewServiceOutboxRow {

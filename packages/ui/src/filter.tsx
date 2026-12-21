@@ -658,7 +658,6 @@ function MultiTextValueEditor(props: {
     props.onChange(splitFilterValues(text));
   };
 
-  /** Commit turns a loose draft into the predicate the chip displays. */
   const commit = () => {
     const values = splitFilterValues(draft());
     const next = numeric() ? normaliseNumericFilterValues(values) : values;
@@ -1093,12 +1092,9 @@ function AddFilter(props: {
 }
 
 /**
- * A richer condition editor that belongs to the same filter affordance.
- *
- * Pages whose filters are expressions rather than one field/value pair (the
- * device table's all/any/none query) previously needed a second top-level
- * "Advanced" button. Rendering the editor inside the filter panel keeps one
- * trigger, while the active count still tells the reader conditions are on.
+ * A richer condition editor for pages whose filters are expressions rather
+ * than one field/value pair. Rendering it inside the filter panel keeps one
+ * trigger; the active count still shows when conditions are on.
  */
 export type FilterAdvanced = {
   label?: string;
@@ -1121,7 +1117,6 @@ export type FilterBarProps = {
   label?: string;
   /** Word shown between conditions. */
   conjunction?: string;
-  /** Hide the clear-all button. */
   hideClear?: boolean;
   /**
    * Render the trigger, applied chips and children as one horizontally

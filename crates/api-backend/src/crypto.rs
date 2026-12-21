@@ -136,7 +136,6 @@ impl SecretCrypto {
         }
     }
 
-    /// Key identifier derived from the key.
     pub fn kid(&self) -> &str {
         &self.kid
     }

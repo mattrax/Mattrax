@@ -208,8 +208,6 @@ describe("KMS vendor key", () => {
   });
 });
 
-// --- Services accounts ---------------------------------------------------------
-
 const AUTH = "/services/api/v1/auth";
 const latestCode = () => /sign-in code is (\d{8})/.exec(api.mails.at(-1)!.text)![1];
 
@@ -227,7 +225,6 @@ async function requestCode(email: string, options: RequestOptions = {}) {
 const verify = (login_id: string, code: string, options: RequestOptions = {}) =>
   api.request("POST", `${AUTH}/email/verify`, { login_id, code }, options);
 
-/** A code that differs from the real one. */
 const wrong = (code: string) => String((Number(code) + 1) % 100_000_000).padStart(8, "0");
 
 async function signIn(email: string) {
@@ -255,7 +252,6 @@ describe("Services account login", () => {
     expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).body).toEqual(response.body);
     expect((await api.request("GET", "/services/api/v1/account", undefined, { cookie })).body).toEqual({ ...response.body, has_billing: false });
 
-    // A code works once, and a later login reaches the same account.
     expect((await verify(loginId, latestCode())).body.code).toBe("code_invalid");
     expect((await signIn("person@example.com")).account.id).toBe(response.body.id);
   });
@@ -312,7 +308,6 @@ describe("Services account login", () => {
         Array.from({ length: 4 }, (): [number, string] => [403, "forbidden"]),
       );
     }
-    // The rejected logout left the session alone.
     expect((await api.request("GET", `${AUTH}/session`, undefined, { cookie })).status).toBe(200);
   });
 
@@ -460,7 +455,6 @@ describe("login attempt limits", () => {
     }
     const loginId = await requestCode("person@example.com", { ip: "203.0.113.7" });
     expect((await verify(loginId, latestCode(), { ip: "203.0.113.7" })).status).toBe(429);
-    // Another recipient is not affected.
     expect((await signIn("other@example.com")).account.email).toBe("other@example.com");
   });
 });

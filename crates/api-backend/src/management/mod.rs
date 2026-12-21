@@ -188,7 +188,6 @@ pub(super) fn decode_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(body).map_err(|error| bad_request("invalid-request", error.to_string()))
 }
 
-/// Handle one HTTP request on a management listener.
 pub async fn handle_request(
     state: &ApiState,
     kind: ListenerKind,

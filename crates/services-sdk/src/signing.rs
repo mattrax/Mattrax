@@ -244,7 +244,7 @@ impl fmt::Display for ErrorCode {
     }
 }
 
-/// ApiError is the wire error shape; `tag` is optional because proxies may strip it.
+/// The wire error shape; `message` is optional because proxies may omit it.
 #[derive(serde::Deserialize)]
 struct ApiErrorBody {
     code: String,
@@ -386,7 +386,6 @@ impl SignedClient {
         &self.key
     }
 
-    /// POST `/tenant-links`.
     pub async fn create_link(
         &self,
         request_id: Option<&str>,
@@ -401,7 +400,6 @@ impl SignedClient {
         .await
     }
 
-    /// POST `/tenant-links/:id/rekey`.
     pub async fn rekey_link(
         &self,
         link_id: &str,
@@ -417,7 +415,6 @@ impl SignedClient {
         .await
     }
 
-    /// GET `/tenants/me`.
     pub async fn get_tenant(
         &self,
         request_id: Option<&str>,
@@ -431,7 +428,6 @@ impl SignedClient {
         .await
     }
 
-    /// DELETE `/tenants/me`.
     pub async fn unlink_tenant(
         &self,
         request_id: Option<&str>,
@@ -445,7 +441,6 @@ impl SignedClient {
         .await
     }
 
-    /// POST `/tenants/me/apns/sign`.
     pub async fn sign_apns_csr(
         &self,
         request_id: &str,
@@ -460,7 +455,6 @@ impl SignedClient {
         .await
     }
 
-    /// POST `/tenants/me/email`.
     pub async fn send_email(
         &self,
         request_id: Option<&str>,

@@ -336,7 +336,6 @@ pub struct CleanupCounts {
     pub manifests: u64,
 }
 
-/// Helper for building declaration references.
 pub fn declaration_ref(declaration: &Declaration) -> DeclarationRef {
     DeclarationRef {
         id: declaration.id().clone(),
@@ -344,7 +343,6 @@ pub fn declaration_ref(declaration: &Declaration) -> DeclarationRef {
     }
 }
 
-/// Helper for declaration id parsing in depot implementations.
 pub fn parse_declaration_id(value: &str) -> Result<DeclarationId, String> {
     DeclarationId::new(value)
 }

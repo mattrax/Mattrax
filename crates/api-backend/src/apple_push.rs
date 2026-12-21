@@ -261,7 +261,6 @@ pub async fn push_sync(
     }
 }
 
-/// Send a push to one user channel.
 pub async fn push_user_channel(
     state: &ApiState,
     tenant: &TenantId,

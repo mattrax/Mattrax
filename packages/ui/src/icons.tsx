@@ -20,7 +20,6 @@ function Icon(props: SvgProps & { children: JSX.Element }) {
   );
 }
 
-/** A small, consistent icon set for the design system. */
 export function X(props: SvgProps) {
   return (
     <Icon {...props}>

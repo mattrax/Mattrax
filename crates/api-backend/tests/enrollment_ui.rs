@@ -108,7 +108,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let context_path = format!("/enroll/{session}/context");
     let decide_path = format!("/enroll/{session}");
 
-    // The approval screen requires a signed-in browser session.
     let (status, _, body) = get(&app, &context_path).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(json(&body)["code"], "not-signed-in");
@@ -128,7 +127,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(context["signed_in"]["email"], "owner@acme.example");
     assert_eq!(context["assigned_user_email"], "alice@acme.example");
 
-    // Unknown and malformed session ids fail distinctly.
     let (status, _, body) =
         get_headers(&app, "/enroll/ens_missing/context", &[("cookie", &cookie)]).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -142,7 +140,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json(&body)["code"], "invalid-session");
 
-    // Token-flow enrollment sessions cannot be approved in the browser.
     let token = "mtenr_browser_test_token";
     app.state
         .depot
@@ -180,7 +177,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json(&body)["code"], "token-enrollment");
 
-    // Decisions require a valid CSRF cookie/header pair and a browser session.
     let (status, _, body) = post_json(
         &app,
         &decide_path,
@@ -201,7 +197,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(json(&body)["code"], "not-signed-in");
 
-    // Denying returns the callback URI and leaves the session approvable.
     let (status, _, body) = post_json(
         &app,
         &decide_path,
@@ -233,7 +228,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     );
     assert!(!denied_query.contains_key("code"));
 
-    // Approving mints the browser authorization code and records the approver.
     let (status, _, body) = post_json(
         &app,
         &decide_path,
@@ -269,7 +263,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
         Some(enrollment::enrollment_code_hash(&code).to_vec())
     );
 
-    // A second decision is rejected as already handled.
     let (status, _, body) = post_json(
         &app,
         &decide_path,
@@ -280,7 +273,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "session-handled");
 
-    // The device completes with the code and PKCE verifier, consuming the session.
     let complete = EnrollmentCompleteRequest {
         code: code.clone(),
         pkce_verifier: verifier.to_owned(),
@@ -306,7 +298,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(device.approved_by, Some(owner.clone()));
     assert_eq!(device.mode, ManagementMode::WorkProfile);
 
-    // Consumed sessions are gone for both reading and deciding.
     let (status, _, body) = get_headers(&app, &context_path, &[("cookie", &cookie)]).await;
     assert_eq!(status, StatusCode::GONE, "{body}");
     assert_eq!(json(&body)["code"], "session-consumed");
@@ -319,7 +310,6 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
-    // Expired sessions are likewise gone.
     let (expiring_session, _) =
         start_email_enrollment(&app, "bob@acme.example", "other-pkce-verifier").await;
     app.clock.advance_seconds(16 * 60);

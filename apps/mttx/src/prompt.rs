@@ -19,7 +19,6 @@ pub fn ask(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_owned())
 }
 
-/// Ask a yes/no question, defaulting to `default`.
 pub fn confirm(prompt: &str, default: bool) -> Result<bool, String> {
     let suffix = if default { "[Y/n]" } else { "[y/N]" };
     let answer = ask(&format!("{prompt} {suffix} "))?;
@@ -51,7 +50,6 @@ pub fn git_config(key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// Read all of stdin as a string.
 pub fn read_stdin() -> Result<String, String> {
     let mut input = String::new();
     io::stdin()

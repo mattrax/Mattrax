@@ -82,7 +82,7 @@ impl Client {
         self.explicit_token.as_deref()
     }
 
-    /// Get the stored credentials map (reloads from disk).
+    /// The stored credentials as last loaded or refreshed.
     pub fn credentials(&self) -> &Credentials {
         &self.credentials
     }
@@ -336,8 +336,6 @@ impl Client {
         Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
-    // ----- OAuth ----------------------------------------------------------
-
     async fn oauth_post(
         &self,
         path: &str,
@@ -449,8 +447,6 @@ impl Client {
         self.send_json::<MeInfo, ()>(Method::GET, "/me", None).await
     }
 
-    // ----- Tenants --------------------------------------------------------
-
     pub async fn list_tenants(&mut self, include_deleted: bool) -> Result<TenantList, Error> {
         let query = ListTenantsQuery {
             include_deleted: include_deleted.then_some(true),
@@ -491,8 +487,6 @@ impl Client {
         self.send_json::<Tenant, ()>(Method::POST, &format!("/tenants/{id}/restore"), None)
             .await
     }
-
-    // ----- Secrets --------------------------------------------------------
 
     pub async fn list_secrets(
         &mut self,
@@ -536,8 +530,6 @@ impl Client {
         )
         .await
     }
-
-    // ----- Deployments ----------------------------------------------------
 
     pub async fn create_deployment(
         &mut self,
@@ -631,8 +623,6 @@ impl Client {
         .await
     }
 
-    // ----- Files ----------------------------------------------------------
-
     pub async fn create_file_uploads(
         &mut self,
         tenant: &TenantId,
@@ -699,8 +689,6 @@ impl Client {
         )
         .await
     }
-
-    // ----- Devices --------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
     pub async fn list_devices(
@@ -837,8 +825,6 @@ impl Client {
         )
         .await
     }
-
-    // ----- Apple APNs -----------------------------------------------------
 
     pub async fn start_apple_apns_request(
         &mut self,

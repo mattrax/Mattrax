@@ -5,10 +5,6 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-// ---------------------------------------------------------------------------
-// Check-in requests
-// ---------------------------------------------------------------------------
-
 /// A check-in request sent by an Apple device.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "MessageType")]
@@ -180,10 +176,6 @@ pub struct CheckinRequestSetBootstrapToken {
     pub awaiting_configuration: Option<bool>,
 }
 
-// ---------------------------------------------------------------------------
-// Command results and commands
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CommandResults {
     #[serde(rename = "UDID", default)]
@@ -270,10 +262,6 @@ pub const EMPTY_DIGEST_CHALLENGE: &str = r#"<?xml version="1.0" encoding="UTF-8"
 </dict>
 </plist>"#;
 
-// ---------------------------------------------------------------------------
-// Declarative management
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManifestDeclaration {
     #[serde(rename = "Identifier")]
@@ -355,10 +343,6 @@ pub struct StatusReason {
     #[serde(default, rename = "Details")]
     pub details: Option<plist::Value>,
 }
-
-// ---------------------------------------------------------------------------
-// Enrollment profile
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile<T> {

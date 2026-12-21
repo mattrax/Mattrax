@@ -16,7 +16,6 @@ use lexopt::Arg;
 /// to add context, or just let `main` report it.
 pub type Error = Box<dyn StdError + Send + Sync + 'static>;
 
-/// Build an opaque runtime error from a plain message.
 pub fn msg(message: impl Into<String>) -> Error {
     Box::new(Reported(message.into()))
 }

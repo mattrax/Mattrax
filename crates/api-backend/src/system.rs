@@ -9,7 +9,6 @@ use ruse_openapi::OpenAPI;
 use crate::auth::PublicLayer;
 use crate::state::ApiState;
 
-/// The System tag and everything mounted under it.
 pub fn system(state: Arc<ApiState>) -> Group<System> {
     Group::<System>::new()
         .annotate(OpenAPI::Description("Server health and status."))

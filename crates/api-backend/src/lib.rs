@@ -48,7 +48,6 @@ pub mod worker;
 pub use crypto::SecretCrypto;
 pub use state::ApiState;
 
-/// Build the API router containing every resource group.
 pub fn router(state: Arc<ApiState>) -> Router {
     Api::<mttx_api::V1>::new()
         .group(handlers_account::me(Arc::clone(&state)))

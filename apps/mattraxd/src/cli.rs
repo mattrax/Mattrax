@@ -1,7 +1,4 @@
 //! Root argument parsing and dispatch to a top-level command.
-//!
-//! There are no global flags yet; once there are, this is the place to consume
-//! them before handing the remaining arguments to a command.
 
 use std::ffi::OsStr;
 

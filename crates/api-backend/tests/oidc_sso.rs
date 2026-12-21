@@ -293,7 +293,6 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     let fake = spawn_fake_oidc().await;
     let (app, tenant, key) = oidc_setup(&fake).await;
 
-    // Discovery is scoped to allowed domains and lists the tenant provider.
     let (status, _, body) = get(&app, "/auth/sso/providers?email=owner%40acme.example").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let providers = json(&body);
@@ -312,7 +311,6 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["providers"].as_array().unwrap().is_empty());
 
-    // Starting login redirects to discovery and carries state, nonce and PKCE.
     let started = start_oidc(&app, &key, "next=%2Fdashboard").await;
     fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-1"), ("state", &started.state)]);
@@ -339,7 +337,6 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["account"]["email"], "owner@acme.example");
 
-    // The token exchange carried the client secret, redirect and PKCE verifier.
     let token_form = fake
         .state
         .lock()
@@ -398,7 +395,6 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["account"], Value::Null);
 
-    // Unsafe external next targets fall back to the root path.
     let started = start_oidc(&app, &key, "next=%2F%2Fevil.example").await;
     fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-3"), ("state", &started.state)]);
@@ -439,7 +435,6 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("missing authorization code"), "{body}");
 
-    // Nonce mismatches are rejected after a successful token exchange.
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some("different-nonce"), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
@@ -447,7 +442,6 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("nonce did not match"), "{body}");
 
-    // An unverified email is rejected.
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some(&started.nonce), "owner@acme.example", false);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
@@ -455,7 +449,6 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("email is not verified"), "{body}");
 
-    // Disallowed email domains are rejected after token verification.
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some(&started.nonce), "outsider@evil.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
@@ -463,7 +456,6 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("domain is not allowed"), "{body}");
 
-    // Token endpoint failures are surfaced as a generic page.
     let started = start_oidc(&app, &key, "").await;
     fake.state.lock().unwrap().token_status = 500;
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
@@ -472,14 +464,12 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     assert!(body.contains("OIDC token exchange failed"), "{body}");
     fake.state.lock().unwrap().token_status = 200;
 
-    // Discovery failures prevent starting login.
     fake.state.lock().unwrap().discovery_status = 503;
     let (status, _, body) = get(&app, &format!("/auth/sso/{key}/start")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("OIDC discovery returned an error"), "{body}");
     fake.state.lock().unwrap().discovery_status = 200;
 
-    // State expires against the injected clock.
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     app.clock.advance_seconds(601);
@@ -524,7 +514,6 @@ async fn sso_bound_access_tokens_are_revoked_when_the_provider_is_removed() {
         &secret,
     );
 
-    // While the provider is configured the SSO-bound token can read the tenant.
     let (status, _, body) = get_headers(
         &app,
         &format!("/api/v1/tenants/{tenant}"),
@@ -533,7 +522,6 @@ async fn sso_bound_access_tokens_are_revoked_when_the_provider_is_removed() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Deploy a new configuration that no longer includes the provider.
     let mut config = resolved_config(&tenant, "Acme");
     config.accounts = vec![ConfigAccount {
         name: None,
@@ -550,7 +538,6 @@ async fn sso_bound_access_tokens_are_revoked_when_the_provider_is_removed() {
     )
     .await;
 
-    // The existing token is now treated as if the tenant is inaccessible.
     let (status, _, body) = get_headers(
         &app,
         &format!("/api/v1/tenants/{tenant}"),

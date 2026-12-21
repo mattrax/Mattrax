@@ -229,7 +229,6 @@ async fn account_can_own_at_most_five_active_tenants() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "tenant-limit-reached");
 
-    // Deleted tenants do not count towards the limit.
     server
         .delete(tenant_path(&first))
         .bearer(&first.token)
@@ -470,7 +469,6 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    // Other tenants are untouched.
     assert!(!stored_keys(&server, &kept).await.is_empty());
     let secrets = server
         .get(format!("{}/secrets", tenant_path(&kept)))

@@ -106,10 +106,6 @@ fn forge_certificate(genuine: &[u8]) -> Vec<u8> {
     forged
 }
 
-// ---------------------------------------------------------------------------
-// Authentication
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn sync_requires_a_client_certificate_issued_by_this_server() {
     let server = TestServer::new().await;
@@ -188,10 +184,6 @@ async fn devices_of_one_tenant_sync_only_their_own_tenants_policies() {
     assert!(declarations.is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// Manifest sync
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn first_sync_sends_the_manifest_with_every_declaration() {
     let server = TestServer::new().await;
@@ -249,7 +241,6 @@ async fn a_device_reporting_the_current_manifest_and_statuses_gets_nothing_new()
     let quiet: SyncResponse = server.sync(&device, &request).await.json();
     assert!(!quiet.request_status);
 
-    // A status token the server does not have asks for a full report.
     request.status_token = Some(Sha256::from_bytes(b"unknown statuses"));
     let mismatch: SyncResponse = server.sync(&device, &request).await.json();
     assert!(mismatch.request_status);
@@ -365,10 +356,6 @@ async fn sync_rejects_a_malformed_body() {
         .assert_error(StatusCode::BAD_REQUEST, "invalid-request");
 }
 
-// ---------------------------------------------------------------------------
-// Certificate renewal
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn renewal_and_confirmation_rotate_the_device_certificate() {
     let server = TestServer::new().await;
@@ -405,7 +392,6 @@ async fn renewal_and_confirmation_rotate_the_device_certificate() {
             .assert_status(StatusCode::OK)
             .json();
     assert_eq!(confirmed.certificate_id, pending.certificate_id);
-    // Confirming again is idempotent.
     confirm(&server, &pending_cert, &pending.certificate_id)
         .await
         .assert_status(StatusCode::OK);
@@ -559,10 +545,6 @@ async fn each_listener_serves_only_its_own_routes() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "not-found");
 }
-
-// ---------------------------------------------------------------------------
-// Unenrollment
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_device_unenrolled_by_its_user_can_no_longer_sync_or_renew() {

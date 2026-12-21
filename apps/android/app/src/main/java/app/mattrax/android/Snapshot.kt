@@ -22,7 +22,6 @@ data class Snapshot(
     val discovery: DiscoveryUi? = null, val enrollmentInProgress: EnrollmentUi? = null,
 )
 
-/** Parses the Rust snapshot JSON into view data without keeping any state of its own. */
 object SnapshotParser {
     fun parse(json: String): Snapshot {
         val root = parseJsonObject(json) ?: return Snapshot(lastError = "invalid_snapshot")

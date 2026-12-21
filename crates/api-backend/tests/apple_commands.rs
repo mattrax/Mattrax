@@ -626,7 +626,6 @@ async fn iphone_actions_follow_reported_supervision() {
     assert!(actions.contains(&DeviceActionKind::Restart));
     assert!(actions.contains(&DeviceActionKind::EnableLostMode));
 
-    // A later report that supervision was removed takes the actions away.
     queue_action(
         &server,
         &apple,

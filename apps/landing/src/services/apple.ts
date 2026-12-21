@@ -248,7 +248,6 @@ interface PemBlock {
   readonly der: Uint8Array<ArrayBuffer>;
 }
 
-/** Decode every PEM block in `pem`. */
 export function decodePem(pem: string): PemBlock[] {
   const blocks: PemBlock[] = [];
   const pattern = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/g;
@@ -262,8 +261,6 @@ export function encodePem(label: string, der: Uint8Array<ArrayBuffer>): string {
   const lines = bytesToBase64(der).match(/.{1,64}/g) ?? [];
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----`;
 }
-
-// --- Vendor CSR -------------------------------------------------------------
 
 const SHA256_WITH_RSA_OID = "1.2.840.113549.1.1.11";
 const ORGANIZATION_OID = "2.5.4.10";
@@ -293,8 +290,6 @@ export function assembleCsr(info: Uint8Array<ArrayBuffer>, signature: Uint8Array
   return encodeSequence(info, encodeSequence(encodeOid(SHA256_WITH_RSA_OID), encodeNull()), encodeBitString(signature));
 }
 
-// --- Vendor certificate ------------------------------------------------------
-
 export interface TrustStore {
   readonly intermediates: readonly Certificate[];
   readonly roots: readonly Certificate[];
@@ -302,7 +297,6 @@ export interface TrustStore {
 
 const certificateFromPem = (pem: string) => parseCertificate(decodePem(pem)[0].der);
 
-/** The bundled Apple WWDR intermediates and roots. */
 export const appleTrustStore = (): TrustStore => ({
   intermediates: APPLE_WWDR_PEMS.map(certificateFromPem),
   roots: APPLE_ROOT_PEMS.map(certificateFromPem),

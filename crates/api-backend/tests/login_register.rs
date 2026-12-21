@@ -18,7 +18,6 @@ async fn email_login_session_and_logout_flow() {
     let csrf_pair = set_cookie_pair(&headers, "mttx_csrf").expect("csrf cookie");
     let csrf = cookie_value(&csrf_pair);
 
-    // CSRF is required for state-changing requests.
     let (status, _, body) = post_json(
         &app,
         "/auth/email/start",
@@ -83,7 +82,6 @@ async fn email_login_session_and_logout_flow() {
     assert_eq!(session.email, Email::parse("alice@example.com").unwrap());
     assert_eq!(session.expires_at, fixed_time().add_days(30));
 
-    // The code is single-use.
     let (status, _, body) = post_json(
         &app,
         "/auth/email/verify",
@@ -105,7 +103,6 @@ async fn email_login_session_and_logout_flow() {
     let me = json(&body);
     assert_eq!(me["account"]["email"], "alice@example.com");
 
-    // Logout requires CSRF and revokes the session.
     let (status, _, body) = send(
         &app,
         "DELETE",
@@ -171,7 +168,6 @@ async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
-    // Five wrong attempts exhaust the login.
     let before = app.mailer.len();
     let (status, _, body) = post_json(
         &app,
@@ -203,7 +199,6 @@ async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
-    // Email start is rate limited per address and recovers after the window.
     for attempt in 0..5 {
         let (status, _, body) = post_json(
             &app,
@@ -250,7 +245,6 @@ async fn email_login_disabled_and_passkey_boundaries() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("email-login-disabled"), "{body}");
 
-    // Passkey login for an account without passkeys is rejected.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/options",
@@ -261,7 +255,6 @@ async fn email_login_disabled_and_passkey_boundaries() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("no-passkeys"), "{body}");
 
-    // Registration requires a browser session.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/options",
@@ -272,7 +265,6 @@ async fn email_login_disabled_and_passkey_boundaries() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("not-signed-in"), "{body}");
 
-    // Verify needs a known, unexpired challenge.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/verify",
@@ -407,7 +399,6 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     let (cookie, csrf) = sign_in_email(&app, "alice@example.com").await;
     let headers = session_csrf_headers(&cookie, &csrf);
 
-    // Missing email is rejected for sign-in discovery.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/options",
@@ -418,7 +409,6 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("email-required"), "{body}");
 
-    // A signed-in account can start passkey registration.
     let (status, response_headers, body) = post_json(
         &app,
         "/auth/passkey/options",
@@ -439,7 +429,6 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     assert_eq!(options["publicKey"]["user"]["name"], "alice@example.com");
     assert!(options["publicKey"]["challenge"].is_string());
 
-    // A malformed verification response consumes the challenge and fails.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/verify",
@@ -462,7 +451,6 @@ async fn passkey_options_issue_challenges_and_verify_consumes_them() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("invalid-challenge"), "{body}");
 
-    // Verification also requires a CSRF token pair before consuming a challenge.
     let (status, _, body) = post_json(
         &app,
         "/auth/passkey/verify",

@@ -786,12 +786,10 @@ static REGISTRY: &[SettingSpec] = &[
     ),
 ];
 
-/// The complete setting registry.
 pub fn registry() -> &'static [SettingSpec] {
     REGISTRY
 }
 
-/// Look up a registry setting by canonical key.
 pub fn get(key: &str) -> Option<&'static SettingSpec> {
     REGISTRY.iter().find(|spec| spec.key == key)
 }

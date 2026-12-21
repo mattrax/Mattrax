@@ -445,10 +445,6 @@ pub trait Platform: Send + Sync + 'static {
     ) -> Result<PackageInstallResult, PlatformError>;
 }
 
-// ---------------------------------------------------------------------------
-// In-memory test implementation
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug)]
 struct FakeKey {
     signing_key: p256::ecdsa::SigningKey,
@@ -542,7 +538,6 @@ impl FakePlatform {
         }
     }
 
-    /// Set the granted management role.
     pub fn set_role(&self, role: ManagementRole) {
         if let Ok(mut state) = self.state() {
             state.role = role;
@@ -550,7 +545,6 @@ impl FakePlatform {
         }
     }
 
-    /// Replace the device info.
     pub fn set_device_info(&self, info: DeviceInfo) {
         if let Ok(mut state) = self.state() {
             state.device_info = info;
@@ -558,7 +552,6 @@ impl FakePlatform {
         }
     }
 
-    /// Replace the reported capabilities.
     pub fn set_capabilities<I, S>(&self, capabilities: I)
     where
         I: IntoIterator<Item = S>,
@@ -569,14 +562,12 @@ impl FakePlatform {
         }
     }
 
-    /// Remove one capability.
     pub fn remove_capability(&self, capability: &str) {
         if let Ok(mut state) = self.state() {
             state.device_info.capabilities.remove(capability);
         }
     }
 
-    /// Add one capability.
     pub fn add_capability(&self, capability: &str) {
         if let Ok(mut state) = self.state() {
             state.device_info.capabilities.insert(capability.to_owned());
@@ -623,7 +614,6 @@ impl FakePlatform {
         }
     }
 
-    /// Make the next device action fail with `code`.
     pub fn fail_device_action(&self, action: &str, code: impl Into<String>) {
         if let Ok(mut state) = self.state() {
             state
@@ -658,7 +648,6 @@ impl FakePlatform {
         }
     }
 
-    /// Settings currently applied through DPM.
     pub fn applied_settings(&self) -> BTreeMap<String, Value> {
         let Ok(state) = self.state() else {
             return BTreeMap::new();

@@ -382,7 +382,6 @@ async fn saml_discovery_account_sign_in_and_replay_rejection() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["account"]["email"], "owner@acme.example");
 
-    // Replaying the same assertion is rejected.
     let (status, _, body) = post_saml_response(&setup.app, &setup.provider_key, &form).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("replay"), "{body}");
@@ -462,7 +461,6 @@ async fn saml_user_principal_and_enrollment_redirect() {
     assert_eq!(session.principal, SessionPrincipal::User);
     assert_eq!(session.idp.as_deref(), Some(setup.provider_key.as_str()));
 
-    // User sessions cannot sign into the account-only admin UI.
     let (status, _, body) = get_headers(
         &setup.app,
         "/auth/session",

@@ -593,7 +593,6 @@ policies:
     assert_eq!(apple[2].kind, apple_dm_policy::ApplePolicyKind::Declaration);
     assert_eq!(apple[3].kind, apple_dm_policy::ApplePolicyKind::Certificate);
 
-    // The unsigned non-raw profile produces a non-blocking warning.
     assert_eq!(resolved.warnings.len(), 1);
     assert_eq!(resolved.warnings[0].code, "unverified-profile");
 

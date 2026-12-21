@@ -62,7 +62,6 @@ pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentLi
     })
 }
 
-/// The tenant's active deployment version, if any.
 pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
@@ -70,7 +69,6 @@ pub async fn active_deployment(
     Ok(client.list_deployments(tenant, Some(1), None).await?.active)
 }
 
-/// The newest pending deployment version, if any.
 pub async fn latest_pending(
     client: &mut Client,
     tenant: &TenantId,

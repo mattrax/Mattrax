@@ -186,7 +186,6 @@ async fn sign_in_emails_are_rate_limited_per_address_in_any_case() {
         .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
     assert!(limited.header("retry-after").is_some());
 
-    // Another address is unaffected.
     browser.start_email_login(email("bob").as_str()).await;
 }
 
@@ -240,7 +239,6 @@ async fn signing_out_revokes_the_session() {
     assert!(cleared.starts_with("mttx_session=;"), "{cleared}");
     assert!(cleared.contains("max-age=0"), "{cleared}");
 
-    // The old cookie no longer signs anything in.
     let session = browser
         .get("/auth/session")
         .send()
@@ -400,7 +398,6 @@ async fn passkey_challenges_are_single_use() {
         .json_value();
     let challenge_id = options["challenge_id"].as_str().unwrap();
 
-    // A bogus response uses up the challenge.
     browser
         .post("/auth/passkey/verify")
         .json(json!({ "challenge_id": challenge_id, "id": "x" }))

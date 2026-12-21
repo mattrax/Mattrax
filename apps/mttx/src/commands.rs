@@ -6,8 +6,7 @@
 //! command is a new file plus one entry in `COMMANDS`.
 //!
 //! Leaf actions take the parser plus their own [`Action`] (for `--help`), which
-//! keeps every command's arguments local to its file. There is no derive macro
-//! or builder to learn: handling an option is just a `match` arm.
+//! keeps every command's arguments local to its file.
 
 use lexopt::prelude::*;
 

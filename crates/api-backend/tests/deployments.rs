@@ -128,7 +128,6 @@ async fn configuration_for_another_tenant_is_rejected() {
         .json_value();
     assert_eq!(problem["issues"][0]["code"], "tenant-mismatch");
 
-    // A configuration that does not name its tenant yet is accepted.
     let mut unlinked = config_json(&acme);
     unlinked["tenant"].as_object_mut().unwrap().remove("id");
     try_create(&server, &acme, &unlinked)
@@ -245,7 +244,6 @@ async fn approving_makes_the_deployment_active() {
         })
     );
     assert_eq!(active_deployment(&server, &tenant).await, Some(1));
-    // The next deployment is based on the active one.
     let next = server
         .create_deployment(&tenant, &config_json(&tenant))
         .await;
@@ -292,7 +290,6 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
     assert!(forced.active);
     assert_eq!(forced.warnings[0].code, "stale-base");
     assert_eq!(active_deployment(&server, &tenant).await, Some(2));
-    // The acknowledged warning stays on the deployment.
     assert_eq!(
         get_detail(&server, &tenant, 2).await.deployment.warnings,
         forced.warnings
@@ -351,7 +348,6 @@ async fn promoting_an_earlier_deployment_rolls_back_to_it() {
         .collect();
     assert_eq!(active_flags, [(2, false), (1, true)]);
 
-    // Promoting the active deployment again is harmless.
     try_promote(&server, &tenant, 1)
         .await
         .assert_status(StatusCode::OK);
@@ -373,7 +369,6 @@ async fn accounts_in_the_active_deployment_control_access() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    // Emails in configuration match regardless of case.
     server
         .deploy(
             &tenant,
@@ -400,7 +395,6 @@ async fn accounts_in_the_active_deployment_control_access() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    // Rolling back restores the accounts of the earlier deployment.
     try_promote(&server, &tenant, 1)
         .await
         .assert_status(StatusCode::OK);
@@ -546,7 +540,6 @@ async fn deployments_are_isolated_between_tenants() {
     let globex = server.tenant_named("Globex").await;
     server.create_deployment(&acme, &config_json(&acme)).await;
 
-    // Globex's token cannot reach Acme's deployment through either tenant.
     for path in [
         format!("/api/v1/tenants/{}/deployments/1", acme.id),
         format!("/api/v1/tenants/{}/deployments/1/config", acme.id),
@@ -567,7 +560,6 @@ async fn deployments_are_isolated_between_tenants() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    // Versions are numbered per tenant.
     let first_globex = server
         .create_deployment(&globex, &config_json(&globex))
         .await;

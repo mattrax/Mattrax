@@ -76,19 +76,16 @@ macro_rules! id_type {
         }
 
         impl $name {
-            /// Generate a fresh identifier.
             pub fn generate() -> Self {
                 let id = ulid::Ulid::generate().to_string();
                 Self(format!("{}{}", $prefix, id))
             }
 
-            /// Parse an identifier, checking its prefix and ULID.
             pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
                 let value = value.as_ref();
                 parse_prefixed_ulid(value, $prefix, stringify!($name)).map(|value| Self(value))
             }
 
-            /// The identifier as a string slice.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -163,7 +160,6 @@ impl DeploymentVersion {
         Ok(Self(value))
     }
 
-    /// The raw version number.
     pub fn get(self) -> u32 {
         self.0
     }
@@ -202,7 +198,6 @@ impl<'de> Deserialize<'de> for DeploymentVersion {
 /// A reference to one immutable version of a secret: `name@version`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SecretRef {
-    /// The secret's name.
     pub name: SecretName,
     /// The secret's version, starting at 1.
     pub version: u32,
@@ -277,7 +272,6 @@ impl Type for SecretName {
 }
 
 impl SecretName {
-    /// Parse and validate a secret name.
     pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
         let value = value.as_ref();
         let valid_chars = value
@@ -295,7 +289,6 @@ impl SecretName {
         Ok(Self(value.to_owned()))
     }
 
-    /// The name as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -339,7 +332,6 @@ impl Type for Sha256 {
 }
 
 impl Sha256 {
-    /// Parse a 64-character lowercase hex digest.
     pub fn from_hex(value: impl AsRef<str>) -> Result<Self, ParseError> {
         let value = value.as_ref();
         if value.len() != 64
@@ -354,7 +346,6 @@ impl Sha256 {
         Ok(Self(value.to_owned()))
     }
 
-    /// Hash bytes with SHA-256.
     pub fn from_bytes(bytes: &[u8]) -> Self {
         // Small, dependency-free SHA-256 implementation.
         let digest = sha256(bytes);
@@ -366,7 +357,6 @@ impl Sha256 {
         Self(hex)
     }
 
-    /// The digest as lowercase hex.
     pub fn as_hex(&self) -> &str {
         &self.0
     }
@@ -496,7 +486,6 @@ impl Type for Timestamp {
 }
 
 impl Timestamp {
-    /// The current time in UTC.
     pub fn now() -> Self {
         Self(OffsetDateTime::now_utc())
     }
@@ -511,7 +500,6 @@ impl Timestamp {
             .map_err(|error| ParseError::new(format!("invalid timestamp: {error}")))
     }
 
-    /// Seconds since the Unix epoch.
     pub fn unix_timestamp(self) -> i64 {
         self.0.unix_timestamp()
     }
@@ -521,7 +509,6 @@ impl Timestamp {
         self.0.checked_add(duration).map(Self)
     }
 
-    /// Add a duration, saturating at the representable timestamp bounds.
     fn saturating_add(self, duration: Duration) -> Self {
         match self.0.checked_add(duration) {
             Some(value) => Self(value),
@@ -604,7 +591,6 @@ impl Type for Email {
 }
 
 impl Email {
-    /// Parse a basic email address.
     pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
         let value = value.as_ref().trim();
         let Some((local, domain)) = value.split_once('@') else {
@@ -622,7 +608,6 @@ impl Email {
         Ok(Self(value.to_ascii_lowercase()))
     }
 
-    /// The address as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -663,7 +648,6 @@ pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> Timestamp;
 }
 
-/// The real system clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
@@ -673,7 +657,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// The current time as a timestamp.
 pub fn now() -> Timestamp {
     Timestamp::now()
 }
@@ -681,11 +664,8 @@ pub fn now() -> Timestamp {
 /// An organisation managed by Mattrax.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Tenant {
-    /// The tenant's identifier.
     pub id: TenantId,
-    /// Display name for the tenant.
     pub name: String,
-    /// When the tenant was created.
     pub created_at: Timestamp,
     /// Version of the deployment rolled out to devices.
     pub active_deployment: Option<DeploymentVersion>,
@@ -721,10 +701,7 @@ pub enum DeploymentStatus {
 #[serde(tag = "kind")]
 pub enum Actor {
     /// An account.
-    Account {
-        /// The account's email address.
-        email: Email,
-    },
+    Account { email: Email },
     /// A GitHub Actions workflow.
     Github {
         /// Repository in `owner/name` form.
@@ -787,13 +764,9 @@ pub struct Deployment {
     pub base: Option<DeploymentVersion>,
     /// Note describing the change.
     pub message: Option<String>,
-    /// When the deployment was created.
     pub created_at: Timestamp,
-    /// Who created the deployment.
     pub created_by: Actor,
-    /// When the deployment was approved.
     pub approved_at: Option<Timestamp>,
-    /// Who approved the deployment.
     pub approved_by: Option<Actor>,
     /// Risky changes and problems recorded for this deployment. Approving a
     /// deployment that has warnings requires acknowledging them.
@@ -815,11 +788,9 @@ pub struct DeploymentDetail {
 /// A stored secret. Values are never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretInfo {
-    /// The secret's name.
     pub name: SecretName,
     /// The highest version of the secret.
     pub latest_version: u32,
-    /// When the secret was first created.
     pub created_at: Timestamp,
     /// When the secret's latest version was created.
     pub updated_at: Timestamp,
@@ -830,16 +801,12 @@ pub struct SecretInfo {
 /// A newly created immutable secret version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionInfo {
-    /// The secret's name.
     pub name: SecretName,
-    /// The new version number.
     pub version: u32,
-    /// When this version was created.
     pub created_at: Timestamp,
 }
 
 impl SecretVersionInfo {
-    /// The reference to this version.
     pub fn reference(&self) -> SecretRef {
         SecretRef {
             name: self.name.clone(),
@@ -851,7 +818,6 @@ impl SecretVersionInfo {
 /// A stored file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FileInfo {
-    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
     /// Size of the file in bytes.
     pub size: u64,
@@ -860,14 +826,12 @@ pub struct FileInfo {
 /// A person who administers tenants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Account {
-    /// The account's email address.
     pub email: Email,
 }
 
 /// An API token. The token itself is never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TokenInfo {
-    /// The token's identifier.
     pub id: TokenId,
     /// When the token expires.
     pub expires_at: Timestamp,
@@ -887,7 +851,6 @@ pub struct Envelope {
 /// A presigned URL for downloading one file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DownloadTarget {
-    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
     /// URL to `GET` the file from.
     pub url: String,
@@ -898,7 +861,6 @@ pub struct DownloadTarget {
 /// A presigned URL for uploading a file in one request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SingleUpload {
-    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
     /// URL to `PUT` the file to.
     pub url: String,
@@ -911,15 +873,12 @@ pub struct SingleUpload {
 /// A multipart upload for a large file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct MultipartUpload {
-    /// SHA-256 hash of the file's contents.
     pub sha256: Sha256,
     /// Size of the file in bytes.
     pub size: u64,
-    /// The multipart upload's identifier.
     pub upload_id: String,
     /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
-    /// Number of parts to upload.
     pub part_count: u32,
     /// When the upload expires.
     pub expires_at: Timestamp,

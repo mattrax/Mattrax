@@ -50,7 +50,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     let tenant_text = create_tenant_with_token(&app, &alice, "Deploy Tenant").await;
     let tenant = TenantId::parse(&tenant_text).unwrap();
 
-    // Tenant identity and display name are validated before storage writes.
     let mut wrong_tenant = base_config(&tenant_text, "Acme");
     wrong_tenant["tenant"]["id"] = json!(TenantId::generate().to_string());
     let (status, body) =
@@ -83,7 +82,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
         issue["code"] == "invalid-account" && issue["pointer"] == "/accounts/0/email"
     }));
 
-    // Create two versions of a secret and require references to the latest live one.
     for value in ["one", "two"] {
         let (status, _, body) = put_auth_json(
             &app,
@@ -123,7 +121,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
                 .contains("missing-secret")
     }));
 
-    // A referenced file missing from storage blocks deployment creation...
     let file_bytes = b"icon-bytes".to_vec();
     let file_sha = Sha256::from_bytes(&file_bytes);
     let mut valid = with_secret(2, "Acme");
@@ -147,7 +144,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
                 .contains(file_sha.as_hex())
     }));
 
-    // Storing the bytes directly still gets discovered and recorded on create.
     app.state
         .storage
         .put(&file_key(&tenant, &file_sha), &file_bytes)
@@ -175,7 +171,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(created["approved_at"], Value::Null);
     assert_eq!(created["approved_by"], Value::Null);
 
-    // Detail and resolved configuration round-trip the secret, file and config.
     let (status, _, body) =
         get_auth(&app, &tenant_path(&tenant_text, "/deployments/1"), &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -210,7 +205,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
         assert_eq!(json(&body)["code"], "deployment-not-found");
     }
 
-    // Accounts only gain access once a deployment naming them is active.
     let tenant_route = tenant_path(&tenant_text, "");
     let (status, _, body) = get_auth(&app, &tenant_route, &bob).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -241,7 +235,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["items"][0]["version"], 1);
 
-    // Approving or promoting invalid states returns explicit conflicts.
     let (status, _, body) = post_auth_json(
         &app,
         &tenant_path(&tenant_text, "/deployments/1/approve"),
@@ -269,7 +262,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    // Deleting a secret keeps the version referenced by a deployment.
     let (status, _, body) = delete_auth(
         &app,
         &tenant_path(&tenant_text, "/secrets/sso-secret"),
@@ -369,7 +361,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["active"], true);
 
-    // Promoting an earlier approved deployment rolls back.
     for (version, expected_active) in [(1, 1), (2, 2), (3, 3)] {
         let (status, _, body) = post_auth_json(
             &app,
@@ -385,7 +376,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
         assert_eq!(json(&body)["active_deployment"], expected_active);
     }
 
-    // A pending deployment cannot be promoted until it is approved.
     let (status, v4) = create_deployment(
         &app,
         &alice,
@@ -405,7 +395,6 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "not-approved");
 
-    // Listing is newest-first and paginates with version cursors.
     let (status, _, body) = get_auth(
         &app,
         &tenant_path(&tenant_text, "/deployments?limit=2"),
@@ -473,7 +462,6 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
-    // Removing an account from the active configuration revokes access.
     let mut second = base_config(&tenant_text, "Without Bob");
     second["accounts"] = json!([{ "email": "alice@example.com" }]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, second, None).await;
@@ -492,7 +480,6 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
 
-    // Replacing the owner in the config also revokes the old owner's access.
     let mut third = base_config(&tenant_text, "Charlie owns it");
     third["accounts"] = json!([{ "email": "charlie@example.com" }]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, third, None).await;

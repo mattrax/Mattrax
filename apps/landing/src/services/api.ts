@@ -14,8 +14,6 @@ import { API_PREFIX } from "./paths";
 
 export { API_PREFIX };
 
-// --- Errors ------------------------------------------------------------------------
-
 const errorFields = {
   code: Schema.String.annotate({
     description: "Stable, machine-readable error code, such as `rate_limited`. Branch on this, not on `message`.",
@@ -75,8 +73,6 @@ export type ApiError =
   | TooManyRequests
   | ServiceUnavailable;
 
-// --- Shared documentation ----------------------------------------------------------
-
 /** An endpoint's name in the docs, and Markdown paragraphs that explain it. */
 const docs = (summary: string, ...paragraphs: Array<string>) =>
   OpenApi.annotations({ summary, description: paragraphs.join("\n\n") });
@@ -115,8 +111,6 @@ const idempotencyErrors = [
   "409 `request_in_progress`: the first request with this ID is still running. Retry after `retry-after`.",
 ];
 
-// --- Shared fields -----------------------------------------------------------------
-
 const unixSeconds = (description: string) => Schema.Int.annotate({ description: `${description} Unix seconds.` });
 const nullableUnixSeconds = (description: string) =>
   Schema.NullOr(Schema.Int).annotate({ description: `${description} Unix seconds.` });
@@ -146,8 +140,6 @@ const newLocalTenantId = Schema.String.check(Schema.isMaxLength(128)).annotate({
 });
 const linkIdParam = { params: { id: linkId } };
 
-// --- System ------------------------------------------------------------------------
-
 export class SystemGroup extends HttpApiGroup.make("system")
   .add(
     HttpApiEndpoint.get("health", "/health", {
@@ -166,8 +158,6 @@ export class SystemGroup extends HttpApiGroup.make("system")
   )
   .prefix("/v1")
   .annotateMerge(OpenApi.annotations({ title: "System", description: "Health checks for monitoring Mattrax Services." })) {}
-
-// --- Sign-in -----------------------------------------------------------------------
 
 const AccountResponse = Schema.Struct({
   id: accountId,
@@ -250,8 +240,6 @@ export class AuthGroup extends HttpApiGroup.make("auth")
         "Sign in to a Services account with a code sent by email. The session is an HttpOnly cookie, so these endpoints are for mattrax.app's own pages.",
     }),
   ) {}
-
-// --- Account -----------------------------------------------------------------------
 
 const AccountDetails = Schema.Struct({
   id: accountId,
@@ -416,8 +404,6 @@ export class AccountGroup extends HttpApiGroup.make("account")
     }),
   ) {}
 
-// --- Tenant links ------------------------------------------------------------------
-
 const userCode = (description: string) =>
   Schema.optional(Schema.String.check(Schema.isMaxLength(32)).annotate({ description }));
 
@@ -572,8 +558,6 @@ export class LinksGroup extends HttpApiGroup.make("links")
     }),
   ) {}
 
-// --- Linked tenant -----------------------------------------------------------------
-
 export class TenantGroup extends HttpApiGroup.make("tenant")
   .add(
     HttpApiEndpoint.get("getTenant", "/tenants/me", {
@@ -680,8 +664,6 @@ export class TenantGroup extends HttpApiGroup.make("tenant")
       description: "Called by a Mattrax server about its own tenant link, signed with the link's key.",
     }),
   ) {}
-
-// --- API ---------------------------------------------------------------------------
 
 const apiDescription = `Hosted services for self-hosted and cloud Mattrax servers: tenant linking, billing, Apple push certificate signing and email.
 

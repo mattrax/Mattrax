@@ -111,10 +111,6 @@ async fn available_actions(
         .clone()
 }
 
-// ---------------------------------------------------------------------------
-// Listing
-// ---------------------------------------------------------------------------
-
 async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str) -> String {
     server
         .depot()
@@ -272,7 +268,6 @@ async fn devices_are_invisible_to_other_tenants() {
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
-    // Another device of the same tenant cannot reach the action either.
     let sibling = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
@@ -319,10 +314,6 @@ async fn reading_devices_and_managing_actions_need_their_scopes() {
             .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
     }
 }
-
-// ---------------------------------------------------------------------------
-// Actions
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn available_actions_depend_on_the_management_mode() {
@@ -382,7 +373,6 @@ async fn an_action_type_can_be_pending_only_once() {
     request_action(&server, &tenant, &device, json!({ "type": "lock" }))
         .await
         .assert_error(StatusCode::CONFLICT, "action-pending");
-    // Other types are independent.
     queued(&server, &tenant, &device, json!({ "type": "sync" })).await;
 
     cancel(&server, &tenant, &device, &lock)
@@ -418,7 +408,6 @@ async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements
     assert!(action["delivered_at"].is_string());
     assert!(action["completed_at"].is_null());
 
-    // Unacknowledged commands are delivered again.
     let again = sync_with_acks(
         &server,
         &device,
@@ -578,10 +567,6 @@ async fn an_unenrolled_device_accepts_no_actions() {
             .contains("unenrolled")
     );
 }
-
-// ---------------------------------------------------------------------------
-// Removal
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_device_can_be_removed_only_after_it_unenrolls() {

@@ -10,10 +10,6 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_PROFILE_BYTES: usize = 1024 * 1024;
 
-// ---------------------------------------------------------------------------
-// Conditions
-// ---------------------------------------------------------------------------
-
 /// An Apple operating system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -262,10 +258,6 @@ impl DeviceFacts {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Policy kinds and content validation
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplePolicyKind {
@@ -486,10 +478,6 @@ pub fn validate_declaration(bytes: &[u8]) -> Result<DeclarationSource, String> {
         payload,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Declaration compilation
-// ---------------------------------------------------------------------------
 
 #[cfg(feature = "validation")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -25,12 +25,10 @@ pub struct SecretRefSite {
 }
 
 impl SecretRefSite {
-    /// The referenced secret's name.
     pub fn name(&self) -> &SecretName {
         &self.reference.name
     }
 
-    /// The referenced secret's version.
     pub fn version(&self) -> u32 {
         self.reference.version
     }

@@ -16,7 +16,6 @@ use common::*;
 async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
     let app = setup(Registration::Disabled, None, false, fixed_time()).await;
 
-    // Enrollment and SCEP links only accept known, unexpired tokens.
     for path in [
         "/enroll/apple/not-a-real-token",
         "/enroll/apple/not-a-real-token/profile",

@@ -907,7 +907,6 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
     })
 }
 
-/// Build the discovery document for a tenant matching the requested domain.
 pub async fn discovery_document_for(
     state: &ApiState,
     domain: &str,

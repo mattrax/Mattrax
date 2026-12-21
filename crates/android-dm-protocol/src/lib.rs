@@ -54,10 +54,6 @@ pub mod pem_b64 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Discovery
-// ---------------------------------------------------------------------------
-
 /// The public tenant discovery document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryDocument {
@@ -76,10 +72,6 @@ pub struct DiscoveryDocument {
     /// Absolute URL for starting an enrollment session.
     pub enrollment_session_url: String,
 }
-
-// ---------------------------------------------------------------------------
-// Custom URI parsing
-// ---------------------------------------------------------------------------
 
 /// A parsed `mattrax://enroll` link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -434,10 +426,6 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
     })
 }
 
-// ---------------------------------------------------------------------------
-// Enrollment exchange
-// ---------------------------------------------------------------------------
-
 /// Identifiers used by enrollment sessions, devices and commands.
 macro_rules! wire_id {
     ($name:ident) => {
@@ -479,7 +467,6 @@ wire_id!(CertificateId);
 macro_rules! prefixed_id {
     ($name:ident, $prefix:literal) => {
         impl $name {
-            /// Generate a fresh prefixed ULID identifier.
             pub fn generate() -> Self {
                 Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
@@ -555,10 +542,6 @@ pub struct EnrollmentSessionStatus {
     pub expires_at: Timestamp,
     pub completed: bool,
 }
-
-// ---------------------------------------------------------------------------
-// Manifest check-in
-// ---------------------------------------------------------------------------
 
 /// The result of a manifest check-in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -656,10 +639,6 @@ impl SyncResponse {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Certificates
-// ---------------------------------------------------------------------------
-
 /// Submit a new CSR for renewal. Sent with mTLS using the current certificate,
 /// valid or expired within grace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,10 +674,6 @@ pub struct ConfirmCertificateResponse {
     pub activated_at: Timestamp,
 }
 
-// ---------------------------------------------------------------------------
-// Unenroll
-// ---------------------------------------------------------------------------
-
 /// Device-initiated user unenroll notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserUnenrollRequest {
@@ -718,10 +693,6 @@ pub struct UnenrollReportRequest {
 pub struct UnenrollResponse {
     pub state: String,
 }
-
-// ---------------------------------------------------------------------------
-// Wake channel (SSE)
-// ---------------------------------------------------------------------------
 
 /// Why a device was woken.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,10 +722,6 @@ impl WakeEvent {
 
 /// A heartbeat comment frame keeping the SSE connection alive.
 pub const SSE_HEARTBEAT: &str = ": heartbeat\n\n";
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -829,7 +796,6 @@ mod tests {
             parse_enroll_uri("mattrax://enroll?v=1&email=a%40b.com&email=c%40d.com"),
             Err(EnrollUriError::DuplicateParameter(_))
         ));
-        // Paths, query strings and credentials in server are rejected.
         let ca = valid_ca();
         for server in [
             "https%3A%2F%2Fmdm.example%2Fpath",
@@ -843,7 +809,6 @@ mod tests {
                 Err(EnrollUriError::InvalidParameter(_, _))
             ));
         }
-        // Token flow requires mode, server and ca.
         assert!(matches!(
             parse_enroll_uri("mattrax://enroll?v=1&token=t&mode=device_owner"),
             Err(EnrollUriError::MissingParameter("server"))

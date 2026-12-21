@@ -21,7 +21,6 @@ pub struct Browser<'a> {
 }
 
 impl<'a> Browser<'a> {
-    /// The `Cookie` header this browser sends.
     pub fn cookie_header(&self) -> String {
         let mut header = format!("mttx_csrf={}", self.csrf);
         if let Some(session) = &self.session {
@@ -30,7 +29,6 @@ impl<'a> Browser<'a> {
         header
     }
 
-    /// A GET with this browser's cookies.
     pub fn get(&self, path: impl Into<String>) -> TestRequest<'a> {
         self.server.get(path).header("cookie", self.cookie_header())
     }
@@ -78,7 +76,6 @@ impl<'a> Browser<'a> {
         response
     }
 
-    /// Sign in with an emailed code.
     pub async fn sign_in(&mut self, email: &str) {
         let login_id = self.start_email_login(email).await;
         let code = self.server.wait_for_code(email).await;
@@ -290,7 +287,6 @@ impl TestServer {
         .await
     }
 
-    /// Register a client with dynamic client registration.
     pub async fn register_client(&self, redirect_uri: &str) -> OAuthClient {
         let body = self
             .post("/oauth/register")
@@ -329,7 +325,6 @@ impl TestServer {
         self.post("/oauth/token").form(fields).send().await
     }
 
-    /// Exchange an authorization code for tokens.
     pub async fn exchange_code(&self, client: &OAuthClient, code: &AuthorizedCode) -> TestResponse {
         self.token_request(&[
             ("grant_type", "authorization_code"),
@@ -341,7 +336,6 @@ impl TestServer {
         .await
     }
 
-    /// Exchange a refresh token.
     pub async fn refresh(&self, client_id: &str, refresh_token: &str) -> TestResponse {
         self.token_request(&[
             ("grant_type", "refresh_token"),

@@ -6,8 +6,7 @@
 //! a new file plus one entry in `COMMANDS`.
 //!
 //! Commands take the parser plus their own [`Command`] (for `--help`), which
-//! keeps every command's arguments local to its file. There is no derive macro
-//! or builder to learn: handling an option is just a `match` arm.
+//! keeps every command's arguments local to its file.
 
 use crate::error::Error;
 

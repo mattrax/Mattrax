@@ -160,7 +160,6 @@ async fn oidc_start_redirects_with_pkce_nonce_and_signed_state() {
     .unwrap();
     assert_eq!(payload["next"], "/", "a backslash path is not a safe next");
 
-    // The state is bound to this provider.
     let other = format!("{}~other", acme.id);
     let page = server
         .get(format!("/auth/sso/{other}/callback?code=x&state={state}"))

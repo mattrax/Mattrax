@@ -18,7 +18,6 @@ pub async fn run(state: Arc<ApiState>) {
     }
 }
 
-/// Claim and purge due tenants once.
 pub async fn purge_once(state: &ApiState) {
     purge_due(state, state.now()).await;
 }

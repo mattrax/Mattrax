@@ -12,7 +12,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open or create the database at `path`.
     pub fn open(path: &Path) -> Result<Self, EngineError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -48,7 +47,6 @@ impl Store {
         Ok(Self { conn })
     }
 
-    /// Load the persisted engine state JSON.
     pub fn load_state(&self) -> Result<Option<String>, EngineError> {
         self.conn
             .query_row("SELECT json FROM engine_state WHERE id = 1", [], |row| {
@@ -106,7 +104,6 @@ impl Store {
         Ok(())
     }
 
-    /// Load cached declarations as JSON strings.
     pub fn load_declarations(&self) -> Result<Vec<String>, EngineError> {
         let mut statement =
             self.conn

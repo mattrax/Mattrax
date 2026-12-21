@@ -6,7 +6,7 @@ use crate::client::{Client, normalise_server};
 use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
 
-/// A stored credential for one server.
+/// The result of signing out from one server.
 #[derive(Debug)]
 pub struct SignOut {
     /// The normalised server URL.

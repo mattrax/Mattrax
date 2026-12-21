@@ -298,8 +298,6 @@ const emailRekeyNotice = (link: TenantLink, newOrigin: string) =>
     }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the re-key notice failed", error.cause)));
   });
 
-// --- The account's tenants ------------------------------------------------------
-
 const ownedLink = (id: string) =>
   Effect.gen(function* () {
     const session = yield* requireAccount;

@@ -42,7 +42,6 @@ pub fn file_ref(file: &FileInfo) -> Value {
 }
 
 impl TestServer {
-    /// Create a new version of the secret `name` and return it.
     pub async fn put_secret(
         &self,
         tenant: &TestTenant,

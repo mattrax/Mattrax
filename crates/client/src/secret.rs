@@ -7,7 +7,6 @@ use crate::client::Client;
 use crate::deployment;
 use crate::error::Error;
 
-/// Whether a resolved configuration references a secret.
 pub fn references_secret(config: &ResolvedConfig, name: &SecretName) -> bool {
     fn walk(value: &serde_json::Value, name: &SecretName) -> bool {
         match value {
@@ -33,7 +32,6 @@ pub struct ActiveSecretUsage {
     pub referenced: bool,
 }
 
-/// Describe the active deployment and whether it references a secret.
 pub async fn active_usage(
     client: &mut Client,
     tenant: &TenantId,

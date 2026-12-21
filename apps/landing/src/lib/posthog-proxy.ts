@@ -4,11 +4,9 @@ import { decodePostHogPath, POSTHOG_PROXY_PREFIX } from "./posthog-path";
 const isPostHogAsset = (path: string) =>
   path.startsWith("/static/") || path.startsWith("/array/");
 
-/** Returns whether a request path belongs to the PostHog reverse proxy. */
 export const isPostHogProxyPath = (pathname: string) =>
   pathname === POSTHOG_PROXY_PREFIX || pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`);
 
-/** Forwards a request under the proxy prefix to PostHog. */
 export async function handlePostHog(request: Request): Promise<Response> {
   const requestUrl = new URL(request.url);
   const rest = requestUrl.pathname.slice(POSTHOG_PROXY_PREFIX.length).replace(/^\//, "");
