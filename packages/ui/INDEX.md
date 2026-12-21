@@ -5,6 +5,7 @@ One line per component in the shared UI package. Keep this list in sync when com
 - Badge: status and categorization label. `packages/ui/src/badge`
 - Button: action trigger. `packages/ui/src/button`
 - Card: grouped content surface. `packages/ui/src/card`
+- CodeInput: one-time code field with a box per character. `packages/ui/src/code-input`
 - Cn: class name merging helper. `packages/ui/src/lib/cn`
 - Controls: checkbox and switch inputs. `packages/ui/src/controls`
 - Dialog: modal surface and parts. `packages/ui/src/dialog`

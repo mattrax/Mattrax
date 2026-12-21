@@ -20,6 +20,8 @@ export {
   CardTitle,
 } from "./card";
 
+export { default as CodeInput, type CodeInputProps } from "./code-input";
+
 export { Checkbox, CheckboxField, Switch } from "./controls";
 
 export {
@@ -37,17 +39,23 @@ export { Alert, Breadcrumb, EmptyState, type AlertTone } from "./feedback";
 
 export {
   ArrowRight,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   CircleCheck,
+  Copy,
+  CreditCard,
   Eye,
   EyeOff,
   Filter,
   Info,
+  KeyRound,
+  Mail,
   Plus,
   Search,
+  Server,
   TriangleAlert,
   X,
 } from "./icons";

@@ -1,7 +1,26 @@
-import { Alert, Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, LoadingState, TriangleAlert } from "@mattrax/ui";
-import { Meta, Title } from "@solidjs/meta";
+import {
+  ArrowUpRight,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  LoadingState,
+} from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
-import SurfaceEdges from "~/components/surface-edges";
+import {
+  BillingBadge,
+  CommandBlock,
+  DetailList,
+  DetailRow,
+  ErrorAlert,
+  LinkStatusBadge,
+  Section,
+  ServicesHead,
+  ServicesShell,
+} from "~/components/services";
 import { errorMessage, formatDate, redirectToLogin, ServicesError, servicesFetch } from "~/services/client";
 import { ACCOUNT_PAGE_PATH, ACCOUNT_PORTAL_PATH, ACCOUNT_TENANTS_PATH } from "~/services/paths";
 
@@ -44,8 +63,13 @@ function billingSummary(tenant: TenantDetails): string {
   }
 }
 
-const badgeFor = (status: string) =>
-  status === "active" || status === "trialing" ? "success" : status === "past_due" ? "warning" : "destructive";
+const hostOf = (origin: string) => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+};
 
 /** One self-hosted tenant: status, billing, re-keying and revocation. Rendered on demand, never prerendered. */
 export default function ServicesTenantPage() {
@@ -54,6 +78,7 @@ export default function ServicesTenantPage() {
   const [busy, setBusy] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [rekey, setRekey] = createSignal<{ code: string; expires_at: number } | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = createSignal(false);
   const linkId = () => window.location.pathname.split("/").pop() ?? "";
   const path = () => `${ACCOUNT_TENANTS_PATH}/${encodeURIComponent(linkId())}`;
 
@@ -69,6 +94,7 @@ export default function ServicesTenantPage() {
   onSettled(() => void load());
 
   const run = (name: string, action: () => Promise<void>) => {
+    if (busy()) return;
     setBusy(name);
     setError(null);
     void action()
@@ -88,152 +114,172 @@ export default function ServicesTenantPage() {
     run("rekey", async () => {
       setRekey(await servicesFetch<{ code: string; expires_at: number }>(`${path()}/rekey-code`, { method: "POST" }));
     });
-  const revoke = () => {
-    if (!window.confirm("Revoke this tenant's link? Its server loses Services at once, and the subscription ends at the end of the period.")) return;
+  const revoke = () =>
     run("revoke", async () => {
       await servicesFetch(`${path()}/revoke`, { method: "POST" });
+      setConfirmRevoke(false);
+      setRekey(null);
       await load();
     });
-  };
 
   return (
     <>
-      <Title>Tenant — Mattrax Services</Title>
-      <Meta name="robots" content="noindex, nofollow" />
-      <Meta name="referrer" content="no-referrer" />
-
-      <SurfaceEdges />
-      <div class="shell page-enter flex justify-center py-14 sm:py-20">
-        <div class="w-full max-w-md space-y-4 text-foreground">
-          <div class="mb-8 text-center">
-            <h1 class="text-2xl font-semibold">Mattrax Services</h1>
-            <p class="mt-1 text-sm">
-              <a class="text-brand underline-offset-4 hover:underline" href={ACCOUNT_PAGE_PATH}>
-                All tenants
-              </a>
-            </p>
-          </div>
-
-          <Show when={!missing()} fallback={<p class="text-center text-sm text-muted-foreground">This tenant does not exist.</p>}>
-            <Show when={tenant()} fallback={<Show when={!error()}>{<LoadingState label="Loading the tenant" />}</Show>}>
-              {(current) => (
+      <ServicesHead title={tenant()?.tenant_name ?? "Tenant"} />
+      <Show
+        when={!missing()}
+        fallback={
+          <ServicesShell
+            breadcrumbs={[{ label: "Tenants", href: ACCOUNT_PAGE_PATH }, { label: "Not found" }]}
+            title="Tenant not found"
+            description="It does not exist or belongs to another account."
+          >
+            <Button as="a" href={ACCOUNT_PAGE_PATH} variant="outline" size="sm">
+              Back to tenants
+            </Button>
+          </ServicesShell>
+        }
+      >
+        <Show
+          when={tenant()}
+          fallback={
+            <ServicesShell breadcrumbs={[{ label: "Tenants", href: ACCOUNT_PAGE_PATH }]} title="Tenant">
+              <Show when={error()} fallback={<LoadingState label="Loading the tenant" />}>
+                <ErrorAlert title="Could not load the tenant" message={error()} />
+              </Show>
+            </ServicesShell>
+          }
+        >
+          {(current) => (
+            <ServicesShell
+              breadcrumbs={[{ label: "Tenants", href: ACCOUNT_PAGE_PATH }, { label: current().tenant_name }]}
+              title={
                 <>
-                  <Card>
-                    <CardHeader>
-                      <CardTitle class="flex items-center gap-2">
-                        {current().tenant_name}
-                        <Badge variant={current().status === "active" ? "success" : current().status === "revoked" ? "destructive" : "outline"}>
-                          {current().status}
-                        </Badge>
-                      </CardTitle>
-                      <CardDescription class="break-all">{current().server_origin}</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                      <dl class="space-y-2 text-sm">
-                        <div>
-                          <dt class="text-xs text-muted-foreground">Link ID</dt>
-                          <dd class="font-mono text-xs break-all">{current().link_id}</dd>
-                        </div>
-                        <div>
-                          <dt class="text-xs text-muted-foreground">Key fingerprint</dt>
-                          <dd class="font-mono text-xs break-all">{current().fingerprint}</dd>
-                        </div>
-                        <Show when={current().server_version}>
-                          {(version) => (
-                            <div>
-                              <dt class="text-xs text-muted-foreground">Server version</dt>
-                              <dd>{version()}</dd>
-                            </div>
-                          )}
-                        </Show>
-                      </dl>
-                    </CardContent>
-                  </Card>
-
-                  <Show when={current().status === "active"}>
-                    <Card>
-                      <CardHeader>
-                        <CardTitle class="flex items-center gap-2">
-                          Billing
-                          <Show when={current().subscription}>
-                            {(subscription) => <Badge variant={badgeFor(subscription().status)}>{subscription().status.replace("_", " ")}</Badge>}
-                          </Show>
-                        </CardTitle>
-                        <CardDescription>{billingSummary(current())}</CardDescription>
-                      </CardHeader>
-                      <CardContent class="space-y-2">
-                        <Show when={current().can_resubscribe}>
-                          <Button type="button" class="w-full" pending={busy() === "checkout"} disabled={busy() !== null} onClick={resubscribe}>
-                            Subscribe again
-                          </Button>
-                        </Show>
-                        <Button type="button" variant="outline" class="w-full" pending={busy() === "portal"} disabled={busy() !== null} onClick={openPortal}>
-                          Manage billing
-                        </Button>
-                      </CardContent>
-                    </Card>
-
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>Move to another server</CardTitle>
-                        <CardDescription>
-                          A one-time code lets another server, or this one after losing its key, take over this link. It keeps its billing and
-                          history. The code works for an hour.
-                        </CardDescription>
-                      </CardHeader>
-                      <CardContent class="space-y-3">
-                        <Show
-                          when={rekey()}
-                          fallback={
-                            <Button type="button" variant="outline" class="w-full" pending={busy() === "rekey"} disabled={busy() !== null} onClick={createRekeyCode}>
-                              Create a re-key code
-                            </Button>
-                          }
-                        >
-                          {(issued) => (
-                            <div class="space-y-2 text-sm">
-                              <p class="text-muted-foreground">Run this on the server that should hold the link. The code is shown once.</p>
-                              <pre class="overflow-x-auto rounded-md border border-border bg-surface p-3 font-mono text-xs">
-                                mttx services link --rekey {current().link_id} --code {issued().code}
-                              </pre>
-                              <p class="text-xs text-muted-foreground">
-                                Expires at {new Date(issued().expires_at * 1000).toLocaleTimeString()}.
-                              </p>
-                            </div>
-                          )}
-                        </Show>
-                      </CardContent>
-                    </Card>
-
-                    <Card>
-                      <CardHeader>
-                        <CardTitle>Revoke</CardTitle>
-                        <CardDescription>
-                          Stops Services for this tenant at once and ends its subscription at the end of the period. A revoked link cannot be
-                          restored; the tenant links again to get a new one.
-                        </CardDescription>
-                      </CardHeader>
-                      <CardContent>
-                        <Button type="button" variant="destructive" class="w-full" pending={busy() === "revoke"} disabled={busy() !== null} onClick={revoke}>
-                          Revoke link
-                        </Button>
-                      </CardContent>
-                    </Card>
-                  </Show>
+                  <span class="min-w-0 break-words">{current().tenant_name}</span>
+                  <LinkStatusBadge status={current().status} />
                 </>
-              )}
-            </Show>
-          </Show>
+              }
+              description={
+                <a
+                  href={current().server_origin}
+                  target="_blank"
+                  rel="noreferrer"
+                  class="inline-flex items-center gap-1 hover:text-foreground"
+                >
+                  {hostOf(current().server_origin)}
+                  <ArrowUpRight class="size-3.5" />
+                </a>
+              }
+            >
+              <ErrorAlert title="Something went wrong" message={error()} />
 
-          <Show when={error()}>
-            {(message) => (
-              <Alert tone="destructive" icon={<TriangleAlert />} title="Something went wrong">
-                {message()}
-              </Alert>
-            )}
-          </Show>
-        </div>
-      </div>
+              <Show when={current().status === "revoked"}>
+                <Section
+                  title="This link is revoked"
+                  description="The server no longer gets push certificates or email from Mattrax Services. A revoked link cannot be restored; run mttx services link on the server to create a new one."
+                >
+                  <CommandBlock command="mttx services link" />
+                </Section>
+              </Show>
+
+              <Section title="Server" description="The Mattrax server this link belongs to. Its key signs every request it makes.">
+                <DetailList>
+                  <DetailRow label="Address" copy={current().server_origin}>
+                    {current().server_origin}
+                  </DetailRow>
+                  <DetailRow label="Key fingerprint" mono copy={current().fingerprint}>
+                    {current().fingerprint}
+                  </DetailRow>
+                  <DetailRow label="Link ID" mono copy={current().link_id}>
+                    {current().link_id}
+                  </DetailRow>
+                  <Show when={current().server_version}>
+                    {(version) => <DetailRow label="Server version">{version()}</DetailRow>}
+                  </Show>
+                </DetailList>
+              </Section>
+
+              <Show when={current().status === "active"}>
+                <Section
+                  title="Billing"
+                  badge={<BillingBadge status={current().subscription?.status ?? "none"} />}
+                  description={billingSummary(current())}
+                  footerNote="Payment methods, invoices and cancellation are handled by Stripe."
+                  footer={
+                    <>
+                      <Show when={current().can_resubscribe}>
+                        <Button type="button" size="sm" pending={busy() === "checkout"} disabled={busy() !== null} onClick={resubscribe}>
+                          Subscribe again
+                        </Button>
+                      </Show>
+                      <Button type="button" variant="outline" size="sm" pending={busy() === "portal"} disabled={busy() !== null} onClick={openPortal}>
+                        Manage billing
+                        <ArrowUpRight class="size-3.5" />
+                      </Button>
+                    </>
+                  }
+                />
+
+                <Section
+                  title="Move to another server"
+                  description="A one-time code lets another server, or this one after losing its key, take over this link. Billing and history stay with the link."
+                  footerNote={rekey() ? undefined : "The code works for an hour and is shown once."}
+                  footer={
+                    rekey() ? undefined : (
+                      <Button type="button" variant="outline" size="sm" pending={busy() === "rekey"} disabled={busy() !== null} onClick={createRekeyCode}>
+                        Create a re-key code
+                      </Button>
+                    )
+                  }
+                >
+                  <Show when={rekey()}>
+                    {(issued) => (
+                      <div class="page-enter space-y-2">
+                        <p class="text-sm text-muted-foreground">
+                          Run this on the server that should hold the link. It expires at{" "}
+                          {new Date(issued().expires_at * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.
+                        </p>
+                        <CommandBlock command={`mttx services link --rekey ${current().link_id} --code ${issued().code}`} />
+                      </div>
+                    )}
+                  </Show>
+                </Section>
+
+                <Section
+                  danger
+                  title="Revoke link"
+                  description="Stops Services for this tenant at once and ends its subscription at the end of the period. The server can no longer sign in its administrators by email or renew its Apple push certificate."
+                  footerNote="This cannot be undone."
+                  footer={
+                    <Button type="button" variant="destructive" size="sm" disabled={busy() !== null} onClick={() => setConfirmRevoke(true)}>
+                      Revoke link
+                    </Button>
+                  }
+                />
+              </Show>
+
+              <Dialog open={confirmRevoke()} onOpenChange={(open: boolean) => setConfirmRevoke(open)}>
+                <DialogContent class="max-w-md">
+                  <DialogHeader>
+                    <DialogTitle>Revoke {current().tenant_name}?</DialogTitle>
+                    <DialogDescription>
+                      {hostOf(current().server_origin)} loses Mattrax Services immediately. To use them again, the server
+                      links again and gets a new link.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <DialogFooter>
+                    <Button type="button" variant="outline" disabled={busy() === "revoke"} onClick={() => setConfirmRevoke(false)}>
+                      Cancel
+                    </Button>
+                    <Button type="button" variant="destructive" pending={busy() === "revoke"} onClick={revoke}>
+                      Revoke link
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </ServicesShell>
+          )}
+        </Show>
+      </Show>
     </>
   );
 }

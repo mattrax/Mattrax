@@ -12,9 +12,8 @@ import {
   Label,
   TriangleAlert,
 } from "@mattrax/ui";
-import { Meta, Title } from "@solidjs/meta";
 import { createSignal, onSettled, Show } from "solid-js";
-import SurfaceEdges from "~/components/surface-edges";
+import { AuthShell, ServicesHead } from "~/components/services";
 import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
 
 function toBase64(bytes: Uint8Array): string {
@@ -65,20 +64,13 @@ export default function ServicesVendorPage() {
 
   return (
     <>
-      <Title>Renew the MDM vendor certificate — Mattrax</Title>
-      <Meta name="robots" content="noindex, nofollow" />
-      <Meta name="referrer" content="no-referrer" />
-
-      <SurfaceEdges />
-      <div class="shell page-enter flex justify-center py-14 sm:py-20">
-        <div class="w-full max-w-md space-y-4 text-foreground">
-          <div class="mb-8 text-center">
-            <h1 class="text-2xl font-semibold">MDM vendor certificate</h1>
-            <p class="mt-1 text-sm text-subtle-foreground">
-              Renew the Apple MDM vendor certificate that Mattrax Services signs push certificate requests with.
-            </p>
-          </div>
-
+      <ServicesHead title="Renew the MDM vendor certificate" />
+      <AuthShell
+        wide
+        title="MDM vendor certificate"
+        description="Renew the Apple MDM vendor certificate that Mattrax Services signs push certificate requests with."
+      >
+        <div class="space-y-4">
           <Show when={expiresAt()}>
             {(notAfter) => (
               <Alert tone="success" icon={<CircleCheck />} title="The new certificate is live">
@@ -141,7 +133,7 @@ export default function ServicesVendorPage() {
             </Card>
           </Show>
         </div>
-      </div>
+      </AuthShell>
     </>
   );
 }
