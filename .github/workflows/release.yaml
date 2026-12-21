@@ -63,6 +63,7 @@ jobs:
 
   # Landing Worker deploy and PR previews.
   landing-build:
+    name: Landing build
     # Closed pull requests only need cleanup; tag releases skip landing.
     if: >-
       github.event.action != 'closed' &&
@@ -72,21 +73,25 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Rspress `lastUpdated` reads per-file Git history.
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       # Keeps the Stripe product, price and webhook in sync and gives the build
       # the self-hosted price ID. Pull requests do not touch live Stripe.
@@ -104,10 +109,12 @@ jobs:
 
       # Build the landing page and Rspress docs, then copy docs into the
       # Worker's static assets under /docs/.
-      - run: pnpm --filter @mattrax/landing build
+      - name: Build landing page
+        run: pnpm --filter @mattrax/landing build
 
       # Validate the exact Build Output that landing-deploy publishes.
-      - run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
+      - name: Validate build output
+        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
 
       # Production deploys are built from this output.
       # Forked and Dependabot pull requests never deploy, so skip their upload.
@@ -128,6 +135,7 @@ jobs:
           retention-days: 7
 
   landing-deploy:
+    name: Landing deploy
     needs: landing-build
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
@@ -137,22 +145,27 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
       # Deploying existing Build Output only needs the `cf` binary and the
       # configuration, so skip the install scripts.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install deploy dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: worker-build
           path: apps/landing/.cloudflare/output/v1
@@ -243,6 +256,7 @@ jobs:
             --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
 
   preview-deploy:
+    name: Preview deploy
     needs: landing-build
     # Secrets are unavailable to forked pull requests, and Dependabot runs get a
     # read-only token, so those never deploy a preview.
@@ -258,23 +272,27 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Rspress `lastUpdated` reads per-file Git history.
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
       # `cf previews deploy` builds with `isPreview` set, so this job needs the
       # full toolchain even though the build job already validated the site.
-      - run: pnpm install --frozen-lockfile
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Publish preview
         id: preview
@@ -291,6 +309,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
   preview-comment:
+    name: Preview comment
     needs: preview-deploy
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -344,6 +363,7 @@ jobs:
             }
 
   preview-cleanup:
+    name: Preview cleanup
     if: >-
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -353,21 +373,25 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull request ref is deleted when an unmerged pull request
           # closes, so read the configuration from the base branch instead.
           ref: ${{ github.event.pull_request.base.ref }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Delete preview
         env:

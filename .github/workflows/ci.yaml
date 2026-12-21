@@ -31,27 +31,33 @@ jobs:
 
   # Runs in parallel with the other checks; never blocks deploys or previews.
   lint:
+    name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
-      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # Worker bindings types are generated from cloudflare.config.ts
       # and are gitignored, so create them before type-aware linting.
-      - run: pnpm --filter @mattrax/landing exec cf workers types
+      - name: Generate Worker types
+        run: pnpm --filter @mattrax/landing exec cf workers types
 
       - parallel:
           - name: Lint
@@ -66,37 +72,46 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Rspress `lastUpdated` reads per-file Git history.
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
-      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # Worker bindings types are generated from cloudflare.config.ts
       # and are gitignored, so create them before typechecking.
-      - run: pnpm --filter @mattrax/landing exec cf workers types
+      - name: Generate Worker types
+        run: pnpm --filter @mattrax/landing exec cf workers types
 
-      - run: pnpm --filter @mattrax/landing typecheck
+      - name: Typecheck
+        run: pnpm --filter @mattrax/landing typecheck
 
       # Includes the check that crates/services-sdk/openapi.json is current.
-      - run: pnpm --filter @mattrax/landing test
+      - name: Test
+        run: pnpm --filter @mattrax/landing test
 
       # Build the landing page and Rspress docs, then copy docs into the
       # Worker's static assets under /docs/.
-      - run: pnpm --filter @mattrax/landing build
+      - name: Build landing page
+        run: pnpm --filter @mattrax/landing build
 
       # Validate the exact Build Output that release.yaml deploys.
-      - run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
+      - name: Validate build output
+        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
 
   check:
     name: Check
@@ -121,16 +136,19 @@ jobs:
           docker: false
           apt: false
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.21.0
           run_install: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: pnpm
@@ -138,7 +156,7 @@ jobs:
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
 
-      # Worker/D1/Email bindings types are generated from cloudflare.config.ts
+      # Worker bindings types are generated from cloudflare.config.ts
       # and are gitignored, so create them before typechecking.
       - name: Generate Worker types
         run: pnpm --filter @mattrax/landing exec cf workers types
