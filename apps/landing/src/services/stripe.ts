@@ -198,6 +198,7 @@ function makeFetchClient(apiKey: string): StripeShape {
           metadata: { link_id: params.linkId },
           trial_period_days: params.trialDays ?? undefined,
         },
+        allow_promotion_codes: true,
         expires_at: params.expiresAt,
         success_url: params.successUrl,
         cancel_url: params.cancelUrl,
