@@ -12,7 +12,7 @@ long-lived secret.
 - the `mattrax-services-vendor` IAM role, trusting only `worker:<WorkerId>` from that issuer, allowed to sign with and read the key, send email through SES as `hello@mattrax.app`, and read CloudTrail events for the key;
 - the multi-Region `RSA_2048` `SIGN_VERIFY` KMS key and its alias `alias/mattrax-services-vendor`. CloudFormation never deletes it. Its key policy denies `kms:Sign` to everyone but the role, and denies deletion, replication, primary region changes and grants to everyone but the break-glass role;
 - the `mattrax-services-vendor-breakglass` role, trusted by the account root (so account administrators can assume it) and allowed to manage only this key, for emergencies;
-- a multi-region CloudTrail trail to S3. Instead of CloudWatch alarms and SNS, the Worker's daily cron polls CloudTrail with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the key, and emails `hello@mattrax.app` through SES.
+- no CloudTrail trail or S3 bucket. The Worker's daily cron polls CloudTrail's built-in 90-day event history with `LookupEvents` for any `kms:Sign` by a caller other than the Worker's role and any `PutKeyPolicy`, `ReplicateKey`, `CreateGrant`, `ScheduleKeyDeletion` or `DisableKey` on the key, records suspicious events in the D1 audit log, and emails `hello@mattrax.app` through SES.
 
 `.github/workflows/infra.yml` runs `aws cloudformation deploy` on
 `main` whenever this directory changes, assuming the existing GitHub Actions

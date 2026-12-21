@@ -2,7 +2,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Mattrax Services vendor signing. The Apple MDM vendor key lives in KMS, and
   only the mattrax.app Worker can sign with it, through Cloudflare's federated
-  OIDC issuer. Deployed by the Infra GitHub Actions workflow.
+  OIDC issuer. The Worker's daily cron reads CloudTrail event history with
+  LookupEvents to alert on unexpected key use or changes. Deployed by the
+  Infra GitHub Actions workflow.
 
 Parameters:
   CloudflareAccountId:
@@ -22,7 +24,6 @@ Mappings:
       # which would make the role and key depend on each other.
       RoleName: mattrax-services-vendor
       BreakGlassRoleName: mattrax-services-vendor-breakglass
-      TrailName: mattrax-services-vendor
 
 Resources:
   CloudflareOidcProvider:
@@ -171,84 +172,6 @@ Resources:
     Properties:
       AliasName: alias/mattrax-services-vendor
       TargetKeyId: !Ref VendorKey
-
-  # --- Audit: CloudTrail to S3; the Worker cron polls it with LookupEvents -----
-
-  TrailBucket:
-    Type: AWS::S3::Bucket
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      OwnershipControls:
-        Rules:
-          - ObjectOwnership: BucketOwnerEnforced
-      VersioningConfiguration:
-        Status: Enabled
-
-  TrailBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref TrailBucket
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: CloudTrailAclCheck
-            Effect: Allow
-            Principal:
-              Service: cloudtrail.amazonaws.com
-            Action: s3:GetBucketAcl
-            Resource: !GetAtt TrailBucket.Arn
-            Condition:
-              StringEquals:
-                aws:SourceArn: !Sub
-                  - "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}"
-                  - TrailName: !FindInMap [Names, Worker, TrailName]
-          - Sid: CloudTrailWrite
-            Effect: Allow
-            Principal:
-              Service: cloudtrail.amazonaws.com
-            Action: s3:PutObject
-            Resource: !Sub "${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
-            Condition:
-              StringEquals:
-                aws:SourceArn: !Sub
-                  - "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${TrailName}"
-                  - TrailName: !FindInMap [Names, Worker, TrailName]
-          - Sid: DenyInsecureTransport
-            Effect: Deny
-            Principal: "*"
-            Action: s3:*
-            Resource:
-              - !GetAtt TrailBucket.Arn
-              - !Sub "${TrailBucket.Arn}/*"
-            Condition:
-              Bool:
-                aws:SecureTransport: "false"
-
-  Trail:
-    Type: AWS::CloudTrail::Trail
-    DependsOn: TrailBucketPolicy
-    Properties:
-      TrailName: !FindInMap [Names, Worker, TrailName]
-      IsLogging: true
-      # Replica keys in other regions log there, so record every region.
-      IsMultiRegionTrail: true
-      IncludeGlobalServiceEvents: true
-      EnableLogFileValidation: true
-      S3BucketName: !Ref TrailBucket
-      # KMS calls, including kms:Sign, are read and write management events.
-      EventSelectors:
-        - ReadWriteType: All
-          IncludeManagementEvents: true
 
 Outputs:
   VendorKeyArn:

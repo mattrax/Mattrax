@@ -70,7 +70,12 @@ export const checkVendorKeyActivity = Effect.fn("alerts.checkVendorKey")(functio
       id: `ae_${randomToken(16)}`,
       actor: "system",
       event: "vendor_key_checked",
-      metadata: { since, events: events.length, suspicious: suspicious.length },
+      metadata: {
+        since,
+        events: events.length,
+        suspicious: suspicious.length,
+        suspicious_events: suspicious.map((event) => `${event.name} ${event.actorArn} ${event.id}`).join("; "),
+      },
     },
     now,
   );
