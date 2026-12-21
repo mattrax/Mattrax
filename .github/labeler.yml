@@ -61,7 +61,7 @@ tech-debt:
           - .github/**
           - apps/*/scripts/**
           - packages/*/scripts/**
-          - tools/**
+          - packages/tools/**
           - pnpm-lock.yaml
           - pnpm-workspace.yaml
           - tsconfig.json

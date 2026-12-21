@@ -357,6 +357,12 @@ snapshots:
 			},
 		},
 
+		"packages/tools": {
+			"devDependencies": {
+				"vite-plus": "catalog:",
+			},
+		},
+
 		"packages/ui": {
 			"name": "@mattrax/ui",
 			"dependencies": {

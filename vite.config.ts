@@ -19,6 +19,7 @@ export default defineConfig({
     // Typechecking runs as its own workspace command; type-aware lint rules
     // still receive type information from the compiler.
     options: { ...cloudflare.options, typeCheck: false },
+    jsPlugins: [...(cloudflare.jsPlugins ?? []), "./packages/tools/oxlint/landing/index.ts"],
     ignorePatterns: [
       ...cloudflare.ignorePatterns,
       "**/dist/**",
@@ -66,6 +67,10 @@ export default defineConfig({
         // any remaining service requirements, which tests provide themselves.
         files: ["apps/landing/src/services/test-support.ts"],
         rules: { "typescript/no-explicit-any": "off" },
+      },
+      {
+        files: ["apps/landing/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+        rules: { "landing/no-component-css-import": "error" },
       },
     ],
   },

@@ -1,0 +1,14 @@
+{
+  "name": "@mattrax/tools",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Repository tooling and shared Oxlint rules",
+  "type": "module",
+  "exports": {
+    "./oxlint/landing": "./oxlint/landing/index.ts",
+    "./package.json": "./package.json"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}
