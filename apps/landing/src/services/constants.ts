@@ -1,7 +1,7 @@
 /** Deployment-wide constants that are not secrets and do not vary by environment. */
 
 /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
-export const APPLE_TEAM_ID = "WHM4XRS262";
+export const APPLE_TEAM_ID = "68994Z5PT3";
 
 /** Mattrax Services' sender address, with the display name "Mattrax". */
 export const EMAIL_FROM = "hello@mattrax.app";
