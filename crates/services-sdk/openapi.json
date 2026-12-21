@@ -1,22 +1,22 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Mattrax services",
+    "title": "Mattrax Services API",
     "version": "1",
-    "description": "Hosted services used by self-hosted and cloud Mattrax servers."
+    "description": "Hosted services for self-hosted and cloud Mattrax servers: tenant linking, billing, Apple push certificate signing and email.\n\n## Authentication\n\nEach endpoint's description names the scheme it uses.\n\n- **Session cookie.** mattrax.app's own pages sign in with *Start email sign-in* and *Verify email sign-in code*, which set an HttpOnly cookie. POST requests must also carry an `Origin` header equal to the Services origin.\n- **Signed requests.** A Mattrax server signs each request with its tenant link's ML-DSA-65 key.\n- **None.** A few endpoints are public.\n\n## Signed requests\n\nA signed request carries these headers:\n\n- `X-Mattrax-Key-Id`: `tl_...` for the link's current key, or `sha256:<hex>` for the fingerprint of the key in the body when creating or re-keying a link.\n- `X-Mattrax-Request-Id`: a unique ID for the request, reused only to retry it.\n- `X-Mattrax-Timestamp`: Unix seconds, within 5 minutes of Services' clock.\n- `X-Mattrax-Server-Version` (optional): the server's Mattrax version.\n- `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`: the signature.\n\nThe signature covers these lines joined by `\\n`: `MATTRAX-SERVICES-SIG-V1`, the uppercase method, the raw path and query, the timestamp, the request ID, the lowercase hex SHA-256 of the body, and the key ID.\n\nResponses to *Linked tenant* endpoints carry a `Mattrax-Billing-Status` header with the tenant's subscription status.\n\n## Errors\n\nEvery error has the same body: a stable `code` to branch on and a `message` that can be shown to people. Any endpoint can answer 400 `invalid_request` for a malformed request and 413 `too_large` for an oversized body. Rate-limited responses (429) carry `retry-after` in seconds."
   },
   "paths": {
     "/services/api/v1/health": {
       "get": {
         "tags": [
-          "system"
+          "System"
         ],
         "operationId": "health",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "HealthResponse",
+            "description": "Mattrax Services is healthy.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26,7 +26,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -36,20 +36,21 @@
             }
           }
         },
-        "description": "Fails with 503 when there is no live Apple MDM vendor certificate or it expires within 7 days. Reads only the database."
+        "description": "Reports whether Mattrax Services can sign Apple push certificate requests. Reads only the database.\n\n**Authentication:** none.\n\n**Errors**\n\n- 503 `services_unavailable`: there is no live Apple MDM vendor certificate, or it expires within 7 days.",
+        "summary": "Check health"
       }
     },
     "/services/api/v1/auth/email/start": {
       "post": {
         "tags": [
-          "auth"
+          "Sign-in"
         ],
         "operationId": "startEmailLogin",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "StartEmailLoginResponse",
+            "description": "A sign-in code was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -59,7 +60,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -69,7 +70,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -79,7 +80,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -89,7 +90,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -99,7 +100,8 @@
             }
           }
         },
-        "description": "Emails an 8-digit sign-in code that expires in 10 minutes. The response is the same whether or not the email has an account; the account is created on first verification. Limited per recipient, network and in total, with `retry-after` on 429. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "description": "Emails an 8-digit sign-in code that expires in 10 minutes. The response is the same whether or not the email has a Services account; the account is created when the code is first verified.\n\n**Authentication:** none, but the request must carry an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: the email address is not valid.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 429 `rate_limited`: too many codes for this recipient or network, or in total.\n- 503 `services_unavailable`: the email could not be sent.",
+        "summary": "Start email sign-in",
         "requestBody": {
           "content": {
             "application/json": {
@@ -115,14 +117,14 @@
     "/services/api/v1/auth/email/verify": {
       "post": {
         "tags": [
-          "auth"
+          "Sign-in"
         ],
         "operationId": "verifyEmailLogin",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "AccountResponse",
+            "description": "The signed-in Services account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -132,7 +134,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -142,7 +144,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -152,7 +154,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -162,7 +164,8 @@
             }
           }
         },
-        "description": "Checks the code and sets the session cookie. A code dies after 5 wrong attempts; wrong attempts are also limited per day, with `retry-after` on 429. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "description": "Checks the emailed code and, if it is right, starts a session by setting an HttpOnly session cookie. A code stops working after 5 wrong attempts.\n\n**Authentication:** none, but the request must carry an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: the code is not 8 digits.\n- 403 `code_invalid`: the code is wrong or has expired.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 429 `rate_limited`: too many wrong attempts today.",
+        "summary": "Verify email sign-in code",
         "requestBody": {
           "content": {
             "application/json": {
@@ -178,14 +181,14 @@
     "/services/api/v1/auth/session": {
       "get": {
         "tags": [
-          "auth"
+          "Sign-in"
         ],
         "operationId": "getSession",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "AccountResponse",
+            "description": "The signed-in Services account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -195,7 +198,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -205,13 +208,14 @@
             }
           }
         },
-        "description": "The signed-in account, or 401 `unauthenticated`."
+        "description": "Returns the account the session cookie belongs to.\n\n**Authentication:** Services account session cookie.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.",
+        "summary": "Get current session"
       }
     },
     "/services/api/v1/auth/logout": {
       "post": {
         "tags": [
-          "auth"
+          "Sign-in"
         ],
         "operationId": "logout",
         "parameters": [],
@@ -221,7 +225,7 @@
             "description": "<No Content>"
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -231,20 +235,21 @@
             }
           }
         },
-        "description": "Ends the session, if there is one, and clears the cookie. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+        "description": "Ends the session, if there is one, and clears the session cookie.\n\n**Authentication:** none, but the request must carry an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 403 `forbidden`: the `Origin` header is missing or wrong.",
+        "summary": "Sign out"
       }
     },
     "/services/api/v1/account": {
       "get": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "getAccount",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "AccountDetails",
+            "description": "The signed-in Services account.",
             "content": {
               "application/json": {
                 "schema": {
@@ -254,7 +259,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -264,20 +269,21 @@
             }
           }
         },
-        "description": "The signed-in Services account."
+        "description": "Returns the signed-in Services account.\n\n**Authentication:** Services account session cookie.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.",
+        "summary": "Get account"
       }
     },
     "/services/api/v1/account/tenants": {
       "get": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "listTenants",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "TenantList",
+            "description": "The account's self-hosted tenants.",
             "content": {
               "application/json": {
                 "schema": {
@@ -287,7 +293,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -297,13 +303,14 @@
             }
           }
         },
-        "description": "The account's self-hosted tenants, newest first."
+        "description": "Lists the self-hosted tenants linked to the account, newest first.\n\n**Authentication:** Services account session cookie.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.",
+        "summary": "List tenants"
       }
     },
     "/services/api/v1/account/tenants/{id}": {
       "get": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "getAccountTenant",
         "parameters": [
@@ -311,7 +318,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -319,7 +327,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "TenantDetails",
+            "description": "A self-hosted tenant linked to the account, with its billing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -329,7 +337,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -339,7 +347,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -349,20 +357,21 @@
             }
           }
         },
-        "description": "One of the account's tenants, with its subscription read from Stripe."
+        "description": "Returns one of the account's tenants, with its subscription read from Stripe.\n\n**Authentication:** Services account session cookie.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.\n- 404 `link_not_found`: the account has no tenant with this ID.",
+        "summary": "Get tenant"
       }
     },
     "/services/api/v1/account/portal": {
       "post": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "createPortalSession",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "PortalResponse",
+            "description": "A billing portal session.",
             "content": {
               "application/json": {
                 "schema": {
@@ -372,7 +381,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -382,7 +391,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -392,7 +401,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -402,7 +411,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -412,13 +421,14 @@
             }
           }
         },
-        "description": "A Stripe Customer Portal URL for the account's subscriptions and invoices. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+        "description": "Creates a Stripe Customer Portal session where the person manages the account's subscriptions, payment methods and invoices.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: the account has no Stripe customer yet.\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 503 `services_unavailable`: Stripe is unavailable.",
+        "summary": "Open billing portal"
       }
     },
     "/services/api/v1/account/tenants/{id}/checkout": {
       "post": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "createTenantCheckout",
         "parameters": [
@@ -426,7 +436,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -434,7 +445,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "CheckoutResponse",
+            "description": "Where to send the person next.",
             "content": {
               "application/json": {
                 "schema": {
@@ -444,7 +455,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -454,7 +465,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -464,7 +475,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -474,7 +485,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -484,7 +495,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -494,13 +505,14 @@
             }
           }
         },
-        "description": "A Stripe Checkout URL that starts a new subscription, with no free period, for an active tenant that has no live subscription. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+        "description": "Creates a Stripe Checkout session that starts a new subscription, with no free period, for an active tenant that has no live subscription.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: the tenant already has a live subscription.\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 403 `forbidden`: the account has no billing profile.\n- 403 `link_revoked`, `link_not_active`: the tenant is not active.\n- 404 `link_not_found`: the account has no tenant with this ID.\n- 503 `services_unavailable`: Stripe is unavailable.",
+        "summary": "Start tenant checkout"
       }
     },
     "/services/api/v1/account/tenants/{id}/rekey-code": {
       "post": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "createRekeyCode",
         "parameters": [
@@ -508,7 +520,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -516,7 +529,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "RekeyCodeResponse",
+            "description": "A new re-key code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -526,7 +539,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -536,7 +549,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -546,7 +559,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -556,13 +569,14 @@
             }
           }
         },
-        "description": "A one-time code, valid for an hour, that lets a server take over an active tenant's link. A new code replaces the old one. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+        "description": "Creates a one-time code, valid for an hour, that lets a server take over an active tenant's link with *Re-key tenant link*. A new code replaces any earlier one.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 403 `link_revoked`, `link_not_active`: the tenant is not active.\n- 404 `link_not_found`: the account has no tenant with this ID.",
+        "summary": "Create re-key code"
       }
     },
     "/services/api/v1/account/tenants/{id}/revoke": {
       "post": {
         "tags": [
-          "account"
+          "Account"
         ],
         "operationId": "revokeTenant",
         "parameters": [
@@ -570,7 +584,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -581,7 +596,7 @@
             "description": "<No Content>"
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -591,7 +606,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -601,7 +616,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -611,20 +626,21 @@
             }
           }
         },
-        "description": "Revokes the tenant's link. Its subscription cancels at the end of the period. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`."
+        "description": "Revokes the tenant's link, so its server can no longer use Mattrax Services. The subscription is cancelled at the end of the current period. A revoked link cannot be restored; link the tenant again instead.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 403 `link_not_active`: the link is still pending.\n- 404 `link_not_found`: the account has no tenant with this ID.",
+        "summary": "Revoke tenant"
       }
     },
     "/services/api/v1/tenant-links": {
       "post": {
         "tags": [
-          "links"
+          "Tenant links"
         ],
         "operationId": "createLink",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "CreateLinkResponse",
+            "description": "The pending link and how to approve it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -634,7 +650,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -644,7 +660,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -654,7 +670,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -664,7 +680,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "The request clashes with existing state or an earlier request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -674,7 +690,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -684,7 +700,8 @@
             }
           }
         },
-        "description": "Creates a pending self-hosted link that expires in an hour. A repeated call with the same public key returns the same link with a new user code, or only `link_id` once it is approved or active. A key used by another link fails with 409 `public_key_in_use`. Limited per network and in total, with `retry-after` on 429. Signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body, and the other signing headers.",
+        "description": "Starts linking a self-hosted tenant to Mattrax Services. The link stays pending until an admin approves it at `authorize_url` and completes checkout, and expires after an hour.\n\nCalling again with the same public key returns the same link with a new user code, or only `link_id` once it is approved or active.\n\n**Authentication:** signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body. See *Signed requests*.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 409 `public_key_in_use`: the key belongs to another link.\n- 429 `rate_limited`: too many links from this network, or in total.",
+        "summary": "Create tenant link",
         "requestBody": {
           "content": {
             "application/json": {
@@ -700,7 +717,7 @@
     "/services/api/v1/tenant-links/{id}/summary": {
       "get": {
         "tags": [
-          "links"
+          "Tenant links"
         ],
         "operationId": "getLinkSummary",
         "parameters": [
@@ -708,7 +725,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -716,7 +734,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "LinkSummary",
+            "description": "A pending link, as the approval page shows it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -726,7 +744,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -736,13 +754,14 @@
             }
           }
         },
-        "description": "For the authorize page. Answers only for pending links; others are 404 `link_not_found`."
+        "description": "Returns what the approval page shows about a pending link, so the admin can check it matches what `mttx` printed.\n\n**Authentication:** none.\n\n**Errors**\n\n- 404 `link_not_found`: the link does not exist, was denied or has expired.",
+        "summary": "Get pending link"
       }
     },
     "/services/api/v1/tenant-links/{id}/approve": {
       "post": {
         "tags": [
-          "links"
+          "Tenant links"
         ],
         "operationId": "approveLink",
         "parameters": [
@@ -750,7 +769,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -758,7 +778,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "CheckoutResponse",
+            "description": "Where to send the person next.",
             "content": {
               "application/json": {
                 "schema": {
@@ -768,7 +788,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -778,7 +798,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -788,7 +808,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -798,7 +818,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -808,7 +828,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -818,7 +838,8 @@
             }
           }
         },
-        "description": "Approves a pending link for the signed-in account and returns the Stripe Checkout URL that activates it. The approving account gets the same Checkout URL back without the code; other accounts get 403 `forbidden`. A wrong code is 403 `code_invalid`, and the fifth expires the link. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "description": "Approves a pending link for the signed-in account and returns the Stripe Checkout URL that activates it. The approving account can call this again without the code to get the URL back.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: `user_code` is missing.\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 403 `forbidden`: another account already approved the link, or this account has no billing profile.\n- 403 `code_invalid`: the user code is wrong. The fifth wrong code expires the link.\n- 403 `link_revoked`: the link was revoked.\n- 404 `link_not_found`: the link does not exist, was denied or has expired.\n- 503 `services_unavailable`: Stripe is unavailable.",
+        "summary": "Approve tenant link",
         "requestBody": {
           "content": {
             "application/json": {
@@ -834,7 +855,7 @@
     "/services/api/v1/tenant-links/{id}/deny": {
       "post": {
         "tags": [
-          "links"
+          "Tenant links"
         ],
         "operationId": "denyLink",
         "parameters": [
@@ -842,7 +863,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -853,7 +875,7 @@
             "description": "<No Content>"
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -863,7 +885,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -873,7 +895,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -883,7 +905,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -893,7 +915,8 @@
             }
           }
         },
-        "description": "Expires a pending link at once. Needs the user code, unless the signed-in account approved the link. A browser endpoint: POSTs must carry an `Origin` header equal to the Services origin, or they fail with 403 `forbidden`.",
+        "description": "Expires a pending link at once, so it can never be approved.\n\n**Authentication:** Services account session cookie, and an `Origin` header equal to the Services origin.\n\n**Errors**\n\n- 400 `invalid_request`: `user_code` is missing.\n- 401 `unauthenticated`: there is no valid session.\n- 403 `forbidden`: the `Origin` header is missing or wrong.\n- 403 `forbidden`: another account approved the link.\n- 403 `code_invalid`: the user code is wrong.\n- 404 `link_not_found`: the link does not exist, was denied or has expired.",
+        "summary": "Deny tenant link",
         "requestBody": {
           "content": {
             "application/json": {
@@ -909,7 +932,7 @@
     "/services/api/v1/tenant-links/{id}/rekey": {
       "post": {
         "tags": [
-          "links"
+          "Tenant links"
         ],
         "operationId": "rekeyLink",
         "parameters": [
@@ -917,7 +940,8 @@
             "name": "id",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
             },
             "required": true
           }
@@ -925,7 +949,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "RekeyLinkResponse",
+            "description": "The link now belongs to the new key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -935,7 +959,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -945,7 +969,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -955,7 +979,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -965,7 +989,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -975,7 +999,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "The request clashes with existing state or an earlier request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -985,7 +1009,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -995,7 +1019,8 @@
             }
           }
         },
-        "description": "Swaps an active self-hosted link's key for the one in the body. The code works once; a retry after a successful swap succeeds again. A wrong, expired or used code is 403 `code_invalid`. The previous key then gets 403 `link_key_replaced`. Signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body, and the other signing headers.",
+        "description": "Moves an active self-hosted link to a new key, such as when the tenant moves to a new server. Requests signed by the previous key then fail with 403 `link_key_replaced`.\n\nThe code works once, but a retry after a successful swap succeeds again.\n\n**Authentication:** signed by the new key, with `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key` in the body. See *Signed requests*.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `code_invalid`: the code is wrong, expired or already used.\n- 403 `link_revoked`, `link_not_active`: the link is not active.\n- 404 `link_not_found`: the link does not exist.\n- 409 `public_key_in_use`: the key belongs to another link.\n- 429 `rate_limited`: too many attempts from this network.",
+        "summary": "Re-key tenant link",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1011,14 +1036,14 @@
     "/services/api/v1/tenants/me": {
       "get": {
         "tags": [
-          "tenant"
+          "Linked tenant"
         ],
         "operationId": "getTenant",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "TenantResponse",
+            "description": "The tenant link that signed the request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1028,7 +1053,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1038,7 +1063,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1048,7 +1073,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1058,7 +1083,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1068,11 +1093,12 @@
             }
           }
         },
-        "description": "The link's state. Never refused for billing, so a server can always learn its billing status from the header. While the link is pending this is the only call it may make, and it answers 403 `link_not_active`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`."
+        "description": "Returns the state of the link that signed the request. It is never refused for billing, so a server can always read its billing status from the `Mattrax-Billing-Status` header.\n\nWhile the link is pending this is the only endpoint the server may call, and it answers 403 `link_not_active`.\n\n**Authentication:** signed by the tenant link's current key, with `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `link_key_replaced`: signed by the link's previous key, after a re-key.\n- 403 `link_revoked`: the link was revoked.\n- 403 `link_not_active`: the link is still pending.\n- 404 `link_not_found`: the link does not exist.",
+        "summary": "Get linked tenant"
       },
       "delete": {
         "tags": [
-          "tenant"
+          "Linked tenant"
         ],
         "operationId": "unlinkTenant",
         "parameters": [],
@@ -1082,7 +1108,7 @@
             "description": "<No Content>"
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1092,7 +1118,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1102,7 +1128,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1112,7 +1138,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1122,20 +1148,21 @@
             }
           }
         },
-        "description": "Revokes the link. Its subscription cancels at the end of the period. A revoked link answers `link_revoked` and cannot be re-keyed; link again to get a new one. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`."
+        "description": "Revokes the link that signed the request. The subscription is cancelled at the end of the current period. A revoked link answers 403 `link_revoked` and cannot be re-keyed; link the tenant again to get a new one.\n\n**Authentication:** signed by the tenant link's current key, with `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response carries the `Mattrax-Billing-Status` header.\n\n**Errors**\n\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `link_key_replaced`: signed by the link's previous key, after a re-key.\n- 403 `link_revoked`: the link was revoked.\n- 403 `link_not_active`: the link is still pending.\n- 404 `link_not_found`: the link does not exist.",
+        "summary": "Unlink tenant"
       }
     },
     "/services/api/v1/tenants/me/apns/sign": {
       "post": {
         "tags": [
-          "tenant"
+          "Linked tenant"
         ],
         "operationId": "signApnsCsr",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "SignApnsCsrResponse",
+            "description": "The vendor-signed request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1145,7 +1172,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1155,7 +1182,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1165,7 +1192,7 @@
             }
           },
           "402": {
-            "description": "PaymentRequired",
+            "description": "The tenant has no active Mattrax Services subscription.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1175,7 +1202,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1185,7 +1212,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1195,7 +1222,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "The request clashes with existing state or an earlier request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1205,7 +1232,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1215,7 +1242,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1225,7 +1252,8 @@
             }
           }
         },
-        "description": "Vendor-signs an APNs certificate request. Limited to 10 a day per tenant. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body returns the first result without counting against caps; a different body fails with 409 `request_id_reused`, and a retry while the first is still running with 409 `request_in_progress` and `retry-after`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`.",
+        "description": "Signs the tenant's APNs certificate signing request with Mattrax's Apple MDM vendor certificate, so the tenant can get a push certificate from Apple.\n\n**Authentication:** signed by the tenant link's current key, with `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response carries the `Mattrax-Billing-Status` header.\n\n**Idempotency:** keyed by `X-Mattrax-Request-Id`. A retry with the same body returns the first result and does not count against limits.\n\n**Errors**\n\n- 400 `invalid_request`: the CSR is not a valid RSA-2048 or stronger PKCS#10 request.\n- 402 `billing_required`: the tenant has no active subscription.\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `link_key_replaced`: signed by the link's previous key, after a re-key.\n- 403 `link_revoked`: the link was revoked.\n- 403 `link_not_active`: the link is still pending.\n- 404 `link_not_found`: the link does not exist.\n- 409 `request_id_reused`: the request ID was used before with a different body.\n- 409 `request_in_progress`: the first request with this ID is still running. Retry after `retry-after`.\n- 429 `rate_limited`: more than 10 requests today for this tenant.\n- 503 `services_unavailable`: there is no live vendor certificate.",
+        "summary": "Sign APNs certificate request",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1241,14 +1269,14 @@
     "/services/api/v1/tenants/me/email": {
       "post": {
         "tags": [
-          "tenant"
+          "Linked tenant"
         ],
         "operationId": "sendEmail",
         "parameters": [],
         "security": [],
         "responses": {
           "200": {
-            "description": "SendEmailResponse",
+            "description": "The email was accepted for delivery.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1258,7 +1286,7 @@
             }
           },
           "400": {
-            "description": "BadRequest",
+            "description": "The request is malformed or a field is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1268,7 +1296,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The caller is not signed in, or the request signature is missing or invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1278,7 +1306,7 @@
             }
           },
           "402": {
-            "description": "PaymentRequired",
+            "description": "The tenant has no active Mattrax Services subscription.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1288,7 +1316,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "The caller may not do this, or a code is wrong, expired or used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1298,7 +1326,7 @@
             }
           },
           "404": {
-            "description": "NotFound",
+            "description": "The resource does not exist or the caller cannot see it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1308,7 +1336,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "The request clashes with existing state or an earlier request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1318,7 +1346,7 @@
             }
           },
           "429": {
-            "description": "TooManyRequests",
+            "description": "A rate limit was hit. Retry after the number of seconds in the `retry-after` header.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1328,7 +1356,7 @@
             }
           },
           "503": {
-            "description": "ServiceUnavailable",
+            "description": "Mattrax Services or one of its providers is unavailable. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1338,7 +1366,8 @@
             }
           }
         },
-        "description": "Sends one templated email from Mattrax. Templates: `login_code` with `{ code }`, never refused for billing; `apns_certificate_expiring` with `{ expires_at }` (Unix seconds). Unknown templates or params that do not match are 400 `invalid_template_params`. Caps per tenant, recipient and template return 429 with `retry-after`; when the shared daily email quota runs out the answer is 503 with `retry-after` at the next UTC midnight. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body returns the first result without counting against caps; a different body fails with 409 `request_id_reused`, and a retry while the first is still running with 409 `request_in_progress` and `retry-after`. Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by the link's previous key), `link_revoked` or `link_not_active`, or 404 `link_not_found`.",
+        "description": "Sends one templated email from Mattrax on the tenant's behalf. `login_code` is never refused for billing, so people can always sign in.\n\n**Authentication:** signed by the tenant link's current key, with `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response carries the `Mattrax-Billing-Status` header.\n\n**Idempotency:** keyed by `X-Mattrax-Request-Id`. A retry with the same body returns the first result and does not count against limits.\n\n**Errors**\n\n- 400 `invalid_template_params`: the template is unknown or the params do not match it.\n- 402 `billing_required`: the tenant has no active subscription.\n- 401 `signature_invalid`: the signature headers are missing or invalid, or the timestamp is more than 5 minutes off.\n- 403 `link_key_replaced`: signed by the link's previous key, after a re-key.\n- 403 `link_revoked`: the link was revoked.\n- 403 `link_not_active`: the link is still pending.\n- 404 `link_not_found`: the link does not exist.\n- 409 `request_id_reused`: the request ID was used before with a different body.\n- 409 `request_in_progress`: the first request with this ID is still running. Retry after `retry-after`.\n- 429 `rate_limited`: too many emails for this tenant, recipient or template.\n- 503 `services_unavailable`: the shared daily email quota is used up. `retry-after` points at the next UTC midnight.",
+        "summary": "Send email",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1358,35 +1387,42 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Services account ID, `acc_...`."
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "The account's verified email address, in lowercase."
           },
           "has_billing": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the account has a Stripe customer, so *Open billing portal* works."
           }
         },
         "required": [
           "id",
           "email",
           "has_billing"
-        ]
+        ],
+        "description": "The signed-in Services account."
       },
       "AccountResponse": {
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Services account ID, `acc_...`."
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "The account's verified email address, in lowercase."
           }
         },
         "required": [
           "id",
           "email"
-        ]
+        ],
+        "description": "The signed-in Services account."
       },
       "ApiError": {
         "type": "object",
@@ -1412,38 +1448,47 @@
         "properties": {
           "user_code": {
             "type": "string",
+            "description": "The user code `mttx` printed. Required until the link is approved.",
             "nullable": true
           }
-        }
+        },
+        "description": "Proof that the admin started the link."
       },
       "CheckoutResponse": {
         "type": "object",
         "properties": {
           "checkout_url": {
-            "type": "string"
+            "type": "string",
+            "description": "Stripe Checkout URL to send the person to, or the tenant's page on mattrax.app once there is nothing to pay for."
           }
         },
         "required": [
           "checkout_url"
-        ]
+        ],
+        "description": "Where to send the person next."
       },
       "CreateLinkRequest": {
         "type": "object",
         "properties": {
           "public_key": {
-            "type": "string"
+            "type": "string",
+            "description": "Base64 of the server's new raw 1952-byte ML-DSA-65 public key."
           },
           "local_tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's ID on its own Mattrax server. 1-128 printable ASCII characters."
           },
           "tenant_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's display name. 1-64 printable characters. Shown to the person approving, and in emails."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "The server's origin, such as `https://mdm.example.com`, with no path."
           },
           "server_version": {
-            "type": "string"
+            "type": "string",
+            "description": "The server's Mattrax version."
           }
         },
         "required": [
@@ -1452,23 +1497,28 @@
           "tenant_name",
           "server_origin",
           "server_version"
-        ]
+        ],
+        "description": "The server and tenant asking to be linked."
       },
       "CreateLinkResponse": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           },
           "authorize_url": {
+            "description": "Page where an admin approves the link. `null` once the link is approved or active.",
             "type": "string",
             "nullable": true
           },
           "user_code": {
+            "description": "8-character code the admin types on the approval page. `null` once the link is approved or active.",
             "type": "string",
             "nullable": true
           },
           "expires_at": {
+            "description": "When the pending link expires, or `null` once it is active. Unix seconds.",
             "type": "integer",
             "nullable": true
           }
@@ -1478,48 +1528,59 @@
           "authorize_url",
           "user_code",
           "expires_at"
-        ]
+        ],
+        "description": "The pending link and how to approve it."
       },
       "DenyLinkRequest": {
         "type": "object",
         "properties": {
           "user_code": {
             "type": "string",
+            "description": "The user code `mttx` printed. Not needed if the signed-in account approved the link.",
             "nullable": true
           }
-        }
+        },
+        "description": "Proof that the admin started the link."
       },
       "HealthResponse": {
         "type": "object",
         "properties": {
           "ok": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Always `true`. An unhealthy service answers 503 instead."
           }
         },
         "required": [
           "ok"
-        ]
+        ],
+        "description": "Mattrax Services is healthy."
       },
       "LinkSummary": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           },
           "tenant_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's display name."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`."
           },
           "fingerprint": {
-            "type": "string"
+            "type": "string",
+            "description": "`sha256:` and the lowercase hex SHA-256 of the link's public key, as `mttx` shows it."
           },
           "expires_at": {
-            "type": "integer"
+            "type": "integer",
+            "description": "When the pending link expires. Unix seconds."
           },
           "approved": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether an account has already approved the link. Only that account can continue."
           }
         },
         "required": [
@@ -1529,48 +1590,58 @@
           "fingerprint",
           "expires_at",
           "approved"
-        ]
+        ],
+        "description": "A pending link, as the approval page shows it."
       },
       "PortalResponse": {
         "type": "object",
         "properties": {
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Stripe Customer Portal URL to send the person to."
           }
         },
         "required": [
           "url"
-        ]
+        ],
+        "description": "A billing portal session."
       },
       "RekeyCodeResponse": {
         "type": "object",
         "properties": {
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "One-time code for `mttx services link --rekey <link id> --code <code>`. Shown only once."
           },
           "expires_at": {
-            "type": "integer"
+            "type": "integer",
+            "description": "When the code expires. Unix seconds."
           }
         },
         "required": [
           "code",
           "expires_at"
-        ]
+        ],
+        "description": "A new re-key code."
       },
       "RekeyLinkRequest": {
         "type": "object",
         "properties": {
           "public_key": {
-            "type": "string"
+            "type": "string",
+            "description": "Base64 of the server's new raw 1952-byte ML-DSA-65 public key."
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "The one-time code from *Create re-key code*."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "The server's origin, such as `https://mdm.example.com`, with no path."
           },
           "local_tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's ID on its own Mattrax server. 1-128 printable ASCII characters."
           }
         },
         "required": [
@@ -1578,108 +1649,129 @@
           "code",
           "server_origin",
           "local_tenant_id"
-        ]
+        ],
+        "description": "The new key and server taking over the link."
       },
       "RekeyLinkResponse": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           }
         },
         "required": [
           "link_id"
-        ]
+        ],
+        "description": "The link now belongs to the new key."
       },
       "SendEmailRequest": {
         "type": "object",
         "properties": {
           "template_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The email template: `login_code` or `apns_certificate_expiring`."
           },
           "to": {
-            "type": "string"
+            "type": "string",
+            "description": "The one recipient's email address."
           },
           "params": {
-            "type": "object"
+            "type": "object",
+            "description": "The template's parameters: `{ code }` for `login_code`, and `{ expires_at }` in Unix seconds for `apns_certificate_expiring`."
           }
         },
         "required": [
           "template_id",
           "to",
           "params"
-        ]
+        ],
+        "description": "A templated email to send."
       },
       "SendEmailResponse": {
         "type": "object",
         "properties": {
           "message_id": {
-            "type": "string"
+            "type": "string",
+            "description": "ID of the sent message."
           }
         },
         "required": [
           "message_id"
-        ]
+        ],
+        "description": "The email was accepted for delivery."
       },
       "SignApnsCsrRequest": {
         "type": "object",
         "properties": {
           "csr_der": {
-            "type": "string"
+            "type": "string",
+            "description": "Base64 of the tenant's APNs certificate signing request, in DER."
           }
         },
         "required": [
           "csr_der"
-        ]
+        ],
+        "description": "An APNs certificate signing request."
       },
       "SignApnsCsrResponse": {
         "type": "object",
         "properties": {
           "plist": {
-            "type": "string"
+            "type": "string",
+            "description": "Base64 of the signed request to upload to Apple's Push Certificates Portal."
           }
         },
         "required": [
           "plist"
-        ]
+        ],
+        "description": "The vendor-signed request."
       },
       "StartEmailLoginRequest": {
         "type": "object",
         "properties": {
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "Email address to send the sign-in code to."
           }
         },
         "required": [
           "email"
-        ]
+        ],
+        "description": "Who to send a sign-in code to."
       },
       "StartEmailLoginResponse": {
         "type": "object",
         "properties": {
           "login_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Identifies this sign-in attempt. Send it to *Verify email sign-in code* with the emailed code."
           },
           "expires_at": {
-            "type": "integer"
+            "type": "integer",
+            "description": "When the code expires. Unix seconds."
           }
         },
         "required": [
           "login_id",
           "expires_at"
-        ]
+        ],
+        "description": "A sign-in code was sent."
       },
       "TenantDetails": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           },
           "tenant_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's display name."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`."
           },
           "status": {
             "type": "string",
@@ -1687,25 +1779,32 @@
               "pending",
               "active",
               "revoked"
-            ]
+            ],
+            "description": "`pending` until an account approves the link and completes checkout, then `active` until it is revoked."
           },
           "billing_status": {
-            "type": "string"
+            "type": "string",
+            "description": "Stripe subscription status, such as `trialing`, `active` or `past_due`, or `none` without one."
           },
           "created_at": {
-            "type": "integer"
+            "type": "integer",
+            "description": "When the link was created. Unix seconds."
           },
           "local_tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's ID on its own Mattrax server."
           },
           "server_version": {
+            "description": "Mattrax version the server last reported, or `null` if it has not reported one.",
             "type": "string",
             "nullable": true
           },
           "fingerprint": {
-            "type": "string"
+            "type": "string",
+            "description": "`sha256:` and the lowercase hex SHA-256 of the link's public key, as `mttx` shows it."
           },
           "subscription": {
+            "description": "The tenant's subscription, or `null` if it has never had one.",
             "allOf": [
               {
                 "$ref": "#/components/schemas/TenantSubscription"
@@ -1714,9 +1813,11 @@
             "nullable": true
           },
           "can_resubscribe": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the tenant has no live subscription, so *Start tenant checkout* can start a new one."
           },
           "rekey_code_expires_at": {
+            "description": "When the unused re-key code expires, or `null` if there is none. Unix seconds.",
             "type": "integer",
             "nullable": true
           }
@@ -1734,7 +1835,8 @@
           "subscription",
           "can_resubscribe",
           "rekey_code_expires_at"
-        ]
+        ],
+        "description": "A self-hosted tenant linked to the account, with its billing."
       },
       "TenantList": {
         "type": "object",
@@ -1743,25 +1845,29 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/TenantSummary"
-            }
+            },
+            "description": "The account's tenants, newest first."
           }
         },
         "required": [
           "tenants"
-        ]
+        ],
+        "description": "The account's self-hosted tenants."
       },
       "TenantResponse": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           },
           "kind": {
             "type": "string",
             "enum": [
               "self_hosted",
               "hosted"
-            ]
+            ],
+            "description": "`self_hosted` for a tenant on its own server, `hosted` for a Mattrax Cloud tenant."
           },
           "status": {
             "type": "string",
@@ -1769,16 +1875,20 @@
               "pending",
               "active",
               "revoked"
-            ]
+            ],
+            "description": "`pending` until an account approves the link and completes checkout, then `active` until it is revoked."
           },
           "tenant_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's display name."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`."
           },
           "local_tenant_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's ID on its own Mattrax server."
           }
         },
         "required": [
@@ -1788,24 +1898,29 @@
           "tenant_name",
           "server_origin",
           "local_tenant_id"
-        ]
+        ],
+        "description": "The tenant link that signed the request."
       },
       "TenantSubscription": {
         "type": "object",
         "properties": {
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "Stripe subscription status, such as `trialing`, `active` or `canceled`."
           },
           "free_until": {
+            "description": "End of the free period, or `null` once it is over. Unix seconds.",
             "type": "integer",
             "nullable": true
           },
           "current_period_end": {
+            "description": "End of the current billing period. Unix seconds.",
             "type": "integer",
             "nullable": true
           },
           "cancel_at_period_end": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the subscription ends at `current_period_end` instead of renewing."
           }
         },
         "required": [
@@ -1813,19 +1928,23 @@
           "free_until",
           "current_period_end",
           "cancel_at_period_end"
-        ]
+        ],
+        "description": "A tenant's subscription, read from Stripe."
       },
       "TenantSummary": {
         "type": "object",
         "properties": {
           "link_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Tenant link ID, `tl_...`. Identifies the tenant in Services."
           },
           "tenant_name": {
-            "type": "string"
+            "type": "string",
+            "description": "The tenant's display name."
           },
           "server_origin": {
-            "type": "string"
+            "type": "string",
+            "description": "Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`."
           },
           "status": {
             "type": "string",
@@ -1833,13 +1952,16 @@
               "pending",
               "active",
               "revoked"
-            ]
+            ],
+            "description": "`pending` until an account approves the link and completes checkout, then `active` until it is revoked."
           },
           "billing_status": {
-            "type": "string"
+            "type": "string",
+            "description": "Stripe subscription status, such as `trialing`, `active` or `past_due`, or `none` without one."
           },
           "created_at": {
-            "type": "integer"
+            "type": "integer",
+            "description": "When the link was created. Unix seconds."
           }
         },
         "required": [
@@ -1849,22 +1971,26 @@
           "status",
           "billing_status",
           "created_at"
-        ]
+        ],
+        "description": "A self-hosted tenant linked to the account."
       },
       "VerifyEmailLoginRequest": {
         "type": "object",
         "properties": {
           "login_id": {
-            "type": "string"
+            "type": "string",
+            "description": "`login_id` from *Start email sign-in*."
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "The 8-digit code from the email."
           }
         },
         "required": [
           "login_id",
           "code"
-        ]
+        ],
+        "description": "A sign-in attempt and its code."
       }
     },
     "securitySchemes": {}
@@ -1872,19 +1998,24 @@
   "security": [],
   "tags": [
     {
-      "name": "system"
+      "name": "System",
+      "description": "Health checks for monitoring Mattrax Services."
     },
     {
-      "name": "auth"
+      "name": "Sign-in",
+      "description": "Sign in to a Services account with a code sent by email. The session is an HttpOnly cookie, so these endpoints are for mattrax.app's own pages."
     },
     {
-      "name": "account"
+      "name": "Account",
+      "description": "The signed-in Services account, its self-hosted tenants and their billing. Used by mattrax.app's own pages."
     },
     {
-      "name": "links"
+      "name": "Tenant links",
+      "description": "Link a self-hosted tenant to Mattrax Services. `mttx services link` creates a pending link, an admin approves it on mattrax.app and completes checkout, and the link becomes active."
     },
     {
-      "name": "tenant"
+      "name": "Linked tenant",
+      "description": "Called by a Mattrax server about its own tenant link, signed with the link's key."
     }
   ]
 }

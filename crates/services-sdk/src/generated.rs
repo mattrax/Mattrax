@@ -13,18 +13,24 @@ pub mod prelude {
 /// Types used as operation parameters and responses.
 #[allow(clippy::all)]
 pub mod types {
-    ///`AccountDetails`
+    ///The signed-in Services account.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct AccountDetails {
+        ///The account's verified email address, in lowercase.
         pub email: ::std::string::String,
+        ///Whether the account has a Stripe customer, so *Open billing portal*
+        /// works.
         pub has_billing: bool,
+        ///Services account ID, `acc_...`.
         pub id: ::std::string::String,
     }
 
-    ///`AccountResponse`
+    ///The signed-in Services account.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct AccountResponse {
+        ///The account's verified email address, in lowercase.
         pub email: ::std::string::String,
+        ///Services account ID, `acc_...`.
         pub id: ::std::string::String,
     }
 
@@ -41,153 +47,222 @@ pub mod types {
         pub tag: ::std::option::Option<::std::string::String>,
     }
 
-    ///`ApproveLinkRequest`
+    ///Proof that the admin started the link.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
     pub struct ApproveLinkRequest {
+        ///The user code `mttx` printed. Required until the link is approved.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub user_code: ::std::option::Option<::std::string::String>,
     }
 
-    ///`CheckoutResponse`
+    ///Where to send the person next.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct CheckoutResponse {
+        ///Stripe Checkout URL to send the person to, or the tenant's page on
+        /// mattrax.app once there is nothing to pay for.
         pub checkout_url: ::std::string::String,
     }
 
-    ///`CreateLinkRequest`
+    ///The server and tenant asking to be linked.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct CreateLinkRequest {
+        ///The tenant's ID on its own Mattrax server. 1-128 printable ASCII
+        /// characters.
         pub local_tenant_id: ::std::string::String,
+        ///Base64 of the server's new raw 1952-byte ML-DSA-65 public key.
         pub public_key: ::std::string::String,
+        ///The server's origin, such as `https://mdm.example.com`, with no path.
         pub server_origin: ::std::string::String,
+        ///The server's Mattrax version.
         pub server_version: ::std::string::String,
+        ///The tenant's display name. 1-64 printable characters. Shown to the
+        /// person approving, and in emails.
         pub tenant_name: ::std::string::String,
     }
 
-    ///`CreateLinkResponse`
+    ///The pending link and how to approve it.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct CreateLinkResponse {
+        ///Page where an admin approves the link. `null` once the link is
+        /// approved or active.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub authorize_url: ::std::option::Option<::std::string::String>,
+        ///When the pending link expires, or `null` once it is active. Unix
+        /// seconds.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub expires_at: ::std::option::Option<i64>,
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
+        ///8-character code the admin types on the approval page. `null` once
+        /// the link is approved or active.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub user_code: ::std::option::Option<::std::string::String>,
     }
 
-    ///`DenyLinkRequest`
+    ///Proof that the admin started the link.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default)]
     pub struct DenyLinkRequest {
+        ///The user code `mttx` printed. Not needed if the signed-in account
+        /// approved the link.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub user_code: ::std::option::Option<::std::string::String>,
     }
 
-    ///`HealthResponse`
+    ///Mattrax Services is healthy.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct HealthResponse {
+        ///Always `true`. An unhealthy service answers 503 instead.
         pub ok: bool,
     }
 
-    ///`LinkSummary`
+    ///A pending link, as the approval page shows it.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct LinkSummary {
+        ///Whether an account has already approved the link. Only that account
+        /// can continue.
         pub approved: bool,
+        ///When the pending link expires. Unix seconds.
         pub expires_at: i64,
+        ///`sha256:` and the lowercase hex SHA-256 of the link's public key, as
+        /// `mttx` shows it.
         pub fingerprint: ::std::string::String,
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
+        ///Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`.
         pub server_origin: ::std::string::String,
+        ///The tenant's display name.
         pub tenant_name: ::std::string::String,
     }
 
-    ///`PortalResponse`
+    ///A billing portal session.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct PortalResponse {
+        ///Stripe Customer Portal URL to send the person to.
         pub url: ::std::string::String,
     }
 
-    ///`RekeyCodeResponse`
+    ///A new re-key code.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct RekeyCodeResponse {
+        ///One-time code for `mttx services link --rekey <link id> --code
+        /// <code>`. Shown only once.
         pub code: ::std::string::String,
+        ///When the code expires. Unix seconds.
         pub expires_at: i64,
     }
 
-    ///`RekeyLinkRequest`
+    ///The new key and server taking over the link.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct RekeyLinkRequest {
+        ///The one-time code from *Create re-key code*.
         pub code: ::std::string::String,
+        ///The tenant's ID on its own Mattrax server. 1-128 printable ASCII
+        /// characters.
         pub local_tenant_id: ::std::string::String,
+        ///Base64 of the server's new raw 1952-byte ML-DSA-65 public key.
         pub public_key: ::std::string::String,
+        ///The server's origin, such as `https://mdm.example.com`, with no path.
         pub server_origin: ::std::string::String,
     }
 
-    ///`RekeyLinkResponse`
+    ///The link now belongs to the new key.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct RekeyLinkResponse {
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
     }
 
-    ///`SendEmailRequest`
+    ///A templated email to send.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct SendEmailRequest {
+        ///The template's parameters: `{ code }` for `login_code`, and `{
+        /// expires_at }` in Unix seconds for `apns_certificate_expiring`.
         pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        ///The email template: `login_code` or `apns_certificate_expiring`.
         pub template_id: ::std::string::String,
+        ///The one recipient's email address.
         pub to: ::std::string::String,
     }
 
-    ///`SendEmailResponse`
+    ///The email was accepted for delivery.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct SendEmailResponse {
+        ///ID of the sent message.
         pub message_id: ::std::string::String,
     }
 
-    ///`SignApnsCsrRequest`
+    ///An APNs certificate signing request.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct SignApnsCsrRequest {
+        ///Base64 of the tenant's APNs certificate signing request, in DER.
         pub csr_der: ::std::string::String,
     }
 
-    ///`SignApnsCsrResponse`
+    ///The vendor-signed request.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct SignApnsCsrResponse {
+        ///Base64 of the signed request to upload to Apple's Push Certificates
+        /// Portal.
         pub plist: ::std::string::String,
     }
 
-    ///`StartEmailLoginRequest`
+    ///Who to send a sign-in code to.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct StartEmailLoginRequest {
+        ///Email address to send the sign-in code to.
         pub email: ::std::string::String,
     }
 
-    ///`StartEmailLoginResponse`
+    ///A sign-in code was sent.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct StartEmailLoginResponse {
+        ///When the code expires. Unix seconds.
         pub expires_at: i64,
+        ///Identifies this sign-in attempt. Send it to *Verify email sign-in
+        /// code* with the emailed code.
         pub login_id: ::std::string::String,
     }
 
-    ///`TenantDetails`
+    ///A self-hosted tenant linked to the account, with its billing.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct TenantDetails {
+        ///Stripe subscription status, such as `trialing`, `active` or
+        /// `past_due`, or `none` without one.
         pub billing_status: ::std::string::String,
+        ///Whether the tenant has no live subscription, so *Start tenant
+        /// checkout* can start a new one.
         pub can_resubscribe: bool,
+        ///When the link was created. Unix seconds.
         pub created_at: i64,
+        ///`sha256:` and the lowercase hex SHA-256 of the link's public key, as
+        /// `mttx` shows it.
         pub fingerprint: ::std::string::String,
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
+        ///The tenant's ID on its own Mattrax server.
         pub local_tenant_id: ::std::string::String,
+        ///When the unused re-key code expires, or `null` if there is none.
+        /// Unix seconds.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub rekey_code_expires_at: ::std::option::Option<i64>,
+        ///Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`.
         pub server_origin: ::std::string::String,
+        ///Mattrax version the server last reported, or `null` if it has not
+        /// reported one.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub server_version: ::std::option::Option<::std::string::String>,
+        ///`pending` until an account approves the link and completes checkout,
+        /// then `active` until it is revoked.
         pub status: TenantDetailsStatus,
+        ///The tenant's subscription, or `null` if it has never had one.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub subscription: ::std::option::Option<TenantSubscription>,
+        ///The tenant's display name.
         pub tenant_name: ::std::string::String,
     }
 
-    ///`TenantDetailsStatus`
+    ///`pending` until an account approves the link and completes checkout,
+    /// then `active` until it is revoked.
     #[derive(
         :: serde :: Deserialize,
         :: serde :: Serialize,
@@ -247,24 +322,34 @@ pub mod types {
         }
     }
 
-    ///`TenantList`
+    ///The account's self-hosted tenants.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct TenantList {
+        ///The account's tenants, newest first.
         pub tenants: ::std::vec::Vec<TenantSummary>,
     }
 
-    ///`TenantResponse`
+    ///The tenant link that signed the request.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct TenantResponse {
+        ///`self_hosted` for a tenant on its own server, `hosted` for a Mattrax
+        /// Cloud tenant.
         pub kind: TenantResponseKind,
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
+        ///The tenant's ID on its own Mattrax server.
         pub local_tenant_id: ::std::string::String,
+        ///Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`.
         pub server_origin: ::std::string::String,
+        ///`pending` until an account approves the link and completes checkout,
+        /// then `active` until it is revoked.
         pub status: TenantResponseStatus,
+        ///The tenant's display name.
         pub tenant_name: ::std::string::String,
     }
 
-    ///`TenantResponseKind`
+    ///`self_hosted` for a tenant on its own server, `hosted` for a Mattrax
+    /// Cloud tenant.
     #[derive(
         :: serde :: Deserialize,
         :: serde :: Serialize,
@@ -320,7 +405,8 @@ pub mod types {
         }
     }
 
-    ///`TenantResponseStatus`
+    ///`pending` until an account approves the link and completes checkout,
+    /// then `active` until it is revoked.
     #[derive(
         :: serde :: Deserialize,
         :: serde :: Serialize,
@@ -380,29 +466,44 @@ pub mod types {
         }
     }
 
-    ///`TenantSubscription`
+    ///A tenant's subscription, read from Stripe.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct TenantSubscription {
+        ///Whether the subscription ends at `current_period_end` instead of
+        /// renewing.
         pub cancel_at_period_end: bool,
+        ///End of the current billing period. Unix seconds.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub current_period_end: ::std::option::Option<i64>,
+        ///End of the free period, or `null` once it is over. Unix seconds.
         #[serde(deserialize_with = "::std::option::Option::deserialize")]
         pub free_until: ::std::option::Option<i64>,
+        ///Stripe subscription status, such as `trialing`, `active` or
+        /// `canceled`.
         pub status: ::std::string::String,
     }
 
-    ///`TenantSummary`
+    ///A self-hosted tenant linked to the account.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct TenantSummary {
+        ///Stripe subscription status, such as `trialing`, `active` or
+        /// `past_due`, or `none` without one.
         pub billing_status: ::std::string::String,
+        ///When the link was created. Unix seconds.
         pub created_at: i64,
+        ///Tenant link ID, `tl_...`. Identifies the tenant in Services.
         pub link_id: ::std::string::String,
+        ///Origin of the Mattrax server that holds the link, such as `https://mdm.example.com`.
         pub server_origin: ::std::string::String,
+        ///`pending` until an account approves the link and completes checkout,
+        /// then `active` until it is revoked.
         pub status: TenantSummaryStatus,
+        ///The tenant's display name.
         pub tenant_name: ::std::string::String,
     }
 
-    ///`TenantSummaryStatus`
+    ///`pending` until an account approves the link and completes checkout,
+    /// then `active` until it is revoked.
     #[derive(
         :: serde :: Deserialize,
         :: serde :: Serialize,
@@ -462,10 +563,12 @@ pub mod types {
         }
     }
 
-    ///`VerifyEmailLoginRequest`
+    ///A sign-in attempt and its code.
     #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug)]
     pub struct VerifyEmailLoginRequest {
+        ///The 8-digit code from the email.
         pub code: ::std::string::String,
+        ///`login_id` from *Start email sign-in*.
         pub login_id: ::std::string::String,
     }
 
@@ -501,9 +604,49 @@ pub mod types {
 }
 
 #[derive(Clone, Debug)]
-///Client for Mattrax services
+///Client for Mattrax Services API
 ///
-///Hosted services used by self-hosted and cloud Mattrax servers.
+///Hosted services for self-hosted and cloud Mattrax servers: tenant linking,
+/// billing, Apple push certificate signing and email.
+///
+///## Authentication
+///
+///Each endpoint's description names the scheme it uses.
+///
+/// - **Session cookie.** mattrax.app's own pages sign in with *Start email
+///   sign-in* and *Verify email sign-in code*, which set an HttpOnly cookie.
+///   POST requests must also carry an `Origin` header equal to the Services
+///   origin.
+/// - **Signed requests.** A Mattrax server signs each request with its tenant
+///   link's ML-DSA-65 key.
+/// - **None.** A few endpoints are public.
+///
+///## Signed requests
+///
+///A signed request carries these headers:
+///
+/// - `X-Mattrax-Key-Id`: `tl_...` for the link's current key, or `sha256:<hex>`
+///   for the fingerprint of the key in the body when creating or re-keying a
+///   link.
+/// - `X-Mattrax-Request-Id`: a unique ID for the request, reused only to retry
+///   it.
+/// - `X-Mattrax-Timestamp`: Unix seconds, within 5 minutes of Services' clock.
+/// - `X-Mattrax-Server-Version` (optional): the server's Mattrax version.
+/// - `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`: the signature.
+///
+///The signature covers these lines joined by `\n`: `MATTRAX-SERVICES-SIG-V1`,
+/// the uppercase method, the raw path and query, the timestamp, the request ID,
+/// the lowercase hex SHA-256 of the body, and the key ID.
+///
+///Responses to *Linked tenant* endpoints carry a `Mattrax-Billing-Status`
+/// header with the tenant's subscription status.
+///
+///## Errors
+///
+///Every error has the same body: a stable `code` to branch on and a `message`
+/// that can be shown to people. Any endpoint can answer 400 `invalid_request`
+/// for a malformed request and 413 `too_large` for an oversized body.
+/// Rate-limited responses (429) carry `retry-after` in seconds.
 ///
 ///Version: 1
 pub struct Client {
@@ -568,8 +711,17 @@ impl ClientInfo<()> for Client {
 impl ClientHooks<()> for &Client {}
 #[allow(clippy::all)]
 impl Client {
-    ///Fails with 503 when there is no live Apple MDM vendor certificate or it
-    /// expires within 7 days. Reads only the database.
+    ///Check health
+    ///
+    ///Reports whether Mattrax Services can sign Apple push certificate
+    /// requests. Reads only the database.
+    ///
+    ///**Authentication:** none.
+    ///
+    ///**Errors**
+    ///
+    /// - 503 `services_unavailable`: there is no live Apple MDM vendor
+    ///   certificate, or it expires within 7 days.
     ///
     ///Sends a `GET` request to `/services/api/v1/health`
     pub async fn health<'a>(
@@ -607,12 +759,22 @@ impl Client {
         }
     }
 
+    ///Start email sign-in
+    ///
     ///Emails an 8-digit sign-in code that expires in 10 minutes. The response
-    /// is the same whether or not the email has an account; the account is
-    /// created on first verification. Limited per recipient, network and in
-    /// total, with `retry-after` on 429. A browser endpoint: POSTs must carry
-    /// an `Origin` header equal to the Services origin, or they fail with 403
-    /// `forbidden`.
+    /// is the same whether or not the email has a Services account; the account
+    /// is created when the code is first verified.
+    ///
+    ///**Authentication:** none, but the request must carry an `Origin` header
+    /// equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: the email address is not valid.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 429 `rate_limited`: too many codes for this recipient or network, or
+    ///   in total.
+    /// - 503 `services_unavailable`: the email could not be sent.
     ///
     ///Sends a `POST` request to `/services/api/v1/auth/email/start`
     pub async fn start_email_login<'a>(
@@ -661,10 +823,20 @@ impl Client {
         }
     }
 
-    ///Checks the code and sets the session cookie. A code dies after 5 wrong
-    /// attempts; wrong attempts are also limited per day, with `retry-after` on
-    /// 429. A browser endpoint: POSTs must carry an `Origin` header equal to
-    /// the Services origin, or they fail with 403 `forbidden`.
+    ///Verify email sign-in code
+    ///
+    ///Checks the emailed code and, if it is right, starts a session by setting
+    /// an HttpOnly session cookie. A code stops working after 5 wrong attempts.
+    ///
+    ///**Authentication:** none, but the request must carry an `Origin` header
+    /// equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: the code is not 8 digits.
+    /// - 403 `code_invalid`: the code is wrong or has expired.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 429 `rate_limited`: too many wrong attempts today.
     ///
     ///Sends a `POST` request to `/services/api/v1/auth/email/verify`
     pub async fn verify_email_login<'a>(
@@ -710,7 +882,15 @@ impl Client {
         }
     }
 
-    ///The signed-in account, or 401 `unauthenticated`.
+    ///Get current session
+    ///
+    ///Returns the account the session cookie belongs to.
+    ///
+    ///**Authentication:** Services account session cookie.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
     ///
     ///Sends a `GET` request to `/services/api/v1/auth/session`
     pub async fn get_session<'a>(
@@ -748,9 +928,16 @@ impl Client {
         }
     }
 
-    ///Ends the session, if there is one, and clears the cookie. A browser
-    /// endpoint: POSTs must carry an `Origin` header equal to the Services
-    /// origin, or they fail with 403 `forbidden`.
+    ///Sign out
+    ///
+    ///Ends the session, if there is one, and clears the session cookie.
+    ///
+    ///**Authentication:** none, but the request must carry an `Origin` header
+    /// equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
     ///
     ///Sends a `POST` request to `/services/api/v1/auth/logout`
     pub async fn logout<'a>(&'a self) -> Result<ResponseValue<()>, Error<types::ApiError>> {
@@ -786,7 +973,15 @@ impl Client {
         }
     }
 
-    ///The signed-in Services account.
+    ///Get account
+    ///
+    ///Returns the signed-in Services account.
+    ///
+    ///**Authentication:** Services account session cookie.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
     ///
     ///Sends a `GET` request to `/services/api/v1/account`
     pub async fn get_account<'a>(
@@ -824,7 +1019,15 @@ impl Client {
         }
     }
 
-    ///The account's self-hosted tenants, newest first.
+    ///List tenants
+    ///
+    ///Lists the self-hosted tenants linked to the account, newest first.
+    ///
+    ///**Authentication:** Services account session cookie.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
     ///
     ///Sends a `GET` request to `/services/api/v1/account/tenants`
     pub async fn list_tenants<'a>(
@@ -862,7 +1065,17 @@ impl Client {
         }
     }
 
-    ///One of the account's tenants, with its subscription read from Stripe.
+    ///Get tenant
+    ///
+    ///Returns one of the account's tenants, with its subscription read from
+    /// Stripe.
+    ///
+    ///**Authentication:** Services account session cookie.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 404 `link_not_found`: the account has no tenant with this ID.
     ///
     ///Sends a `GET` request to `/services/api/v1/account/tenants/{id}`
     pub async fn get_account_tenant<'a>(
@@ -908,9 +1121,20 @@ impl Client {
         }
     }
 
-    ///A Stripe Customer Portal URL for the account's subscriptions and
-    /// invoices. A browser endpoint: POSTs must carry an `Origin` header equal
-    /// to the Services origin, or they fail with 403 `forbidden`.
+    ///Open billing portal
+    ///
+    ///Creates a Stripe Customer Portal session where the person manages the
+    /// account's subscriptions, payment methods and invoices.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: the account has no Stripe customer yet.
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 503 `services_unavailable`: Stripe is unavailable.
     ///
     ///Sends a `POST` request to `/services/api/v1/account/portal`
     pub async fn create_portal_session<'a>(
@@ -957,10 +1181,23 @@ impl Client {
         }
     }
 
-    ///A Stripe Checkout URL that starts a new subscription, with no free
-    /// period, for an active tenant that has no live subscription. A browser
-    /// endpoint: POSTs must carry an `Origin` header equal to the Services
-    /// origin, or they fail with 403 `forbidden`.
+    ///Start tenant checkout
+    ///
+    ///Creates a Stripe Checkout session that starts a new subscription, with
+    /// no free period, for an active tenant that has no live subscription.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: the tenant already has a live subscription.
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 403 `forbidden`: the account has no billing profile.
+    /// - 403 `link_revoked`, `link_not_active`: the tenant is not active.
+    /// - 404 `link_not_found`: the account has no tenant with this ID.
+    /// - 503 `services_unavailable`: Stripe is unavailable.
     ///
     ///Sends a `POST` request to
     /// `/services/api/v1/account/tenants/{id}/checkout`
@@ -1016,10 +1253,21 @@ impl Client {
         }
     }
 
-    ///A one-time code, valid for an hour, that lets a server take over an
-    /// active tenant's link. A new code replaces the old one. A browser
-    /// endpoint: POSTs must carry an `Origin` header equal to the Services
-    /// origin, or they fail with 403 `forbidden`.
+    ///Create re-key code
+    ///
+    ///Creates a one-time code, valid for an hour, that lets a server take over
+    /// an active tenant's link with *Re-key tenant link*. A new code replaces
+    /// any earlier one.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 403 `link_revoked`, `link_not_active`: the tenant is not active.
+    /// - 404 `link_not_found`: the account has no tenant with this ID.
     ///
     ///Sends a `POST` request to
     /// `/services/api/v1/account/tenants/{id}/rekey-code`
@@ -1069,9 +1317,22 @@ impl Client {
         }
     }
 
-    ///Revokes the tenant's link. Its subscription cancels at the end of the
-    /// period. A browser endpoint: POSTs must carry an `Origin` header equal to
-    /// the Services origin, or they fail with 403 `forbidden`.
+    ///Revoke tenant
+    ///
+    ///Revokes the tenant's link, so its server can no longer use Mattrax
+    /// Services. The subscription is cancelled at the end of the current
+    /// period. A revoked link cannot be restored; link the tenant again
+    /// instead.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 403 `link_not_active`: the link is still pending.
+    /// - 404 `link_not_found`: the account has no tenant with this ID.
     ///
     ///Sends a `POST` request to `/services/api/v1/account/tenants/{id}/revoke`
     pub async fn revoke_tenant<'a>(
@@ -1120,13 +1381,25 @@ impl Client {
         }
     }
 
-    ///Creates a pending self-hosted link that expires in an hour. A repeated
-    /// call with the same public key returns the same link with a new user
-    /// code, or only `link_id` once it is approved or active. A key used by
-    /// another link fails with 409 `public_key_in_use`. Limited per network and
-    /// in total, with `retry-after` on 429. Signed by the new key, with
-    /// `X-Mattrax-Key-Id: sha256:<hex>` naming the fingerprint of `public_key`
-    /// in the body, and the other signing headers.
+    ///Create tenant link
+    ///
+    ///Starts linking a self-hosted tenant to Mattrax Services. The link stays
+    /// pending until an admin approves it at `authorize_url` and completes
+    /// checkout, and expires after an hour.
+    ///
+    ///Calling again with the same public key returns the same link with a new
+    /// user code, or only `link_id` once it is approved or active.
+    ///
+    ///**Authentication:** signed by the new key, with `X-Mattrax-Key-Id:
+    /// sha256:<hex>` naming the fingerprint of `public_key` in the body. See
+    /// *Signed requests*.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 409 `public_key_in_use`: the key belongs to another link.
+    /// - 429 `rate_limited`: too many links from this network, or in total.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenant-links`
     pub async fn create_link<'a>(
@@ -1178,8 +1451,17 @@ impl Client {
         }
     }
 
-    ///For the authorize page. Answers only for pending links; others are 404
-    /// `link_not_found`.
+    ///Get pending link
+    ///
+    ///Returns what the approval page shows about a pending link, so the admin
+    /// can check it matches what `mttx` printed.
+    ///
+    ///**Authentication:** none.
+    ///
+    ///**Errors**
+    ///
+    /// - 404 `link_not_found`: the link does not exist, was denied or has
+    ///   expired.
     ///
     ///Sends a `GET` request to `/services/api/v1/tenant-links/{id}/summary`
     pub async fn get_link_summary<'a>(
@@ -1222,12 +1504,28 @@ impl Client {
         }
     }
 
+    ///Approve tenant link
+    ///
     ///Approves a pending link for the signed-in account and returns the Stripe
-    /// Checkout URL that activates it. The approving account gets the same
-    /// Checkout URL back without the code; other accounts get 403 `forbidden`.
-    /// A wrong code is 403 `code_invalid`, and the fifth expires the link. A
-    /// browser endpoint: POSTs must carry an `Origin` header equal to the
-    /// Services origin, or they fail with 403 `forbidden`.
+    /// Checkout URL that activates it. The approving account can call this
+    /// again without the code to get the URL back.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: `user_code` is missing.
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 403 `forbidden`: another account already approved the link, or this
+    ///   account has no billing profile.
+    /// - 403 `code_invalid`: the user code is wrong. The fifth wrong code
+    ///   expires the link.
+    /// - 403 `link_revoked`: the link was revoked.
+    /// - 404 `link_not_found`: the link does not exist, was denied or has
+    ///   expired.
+    /// - 503 `services_unavailable`: Stripe is unavailable.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/approve`
     pub async fn approve_link<'a>(
@@ -1284,10 +1582,22 @@ impl Client {
         }
     }
 
-    ///Expires a pending link at once. Needs the user code, unless the
-    /// signed-in account approved the link. A browser endpoint: POSTs must
-    /// carry an `Origin` header equal to the Services origin, or they fail with
-    /// 403 `forbidden`.
+    ///Deny tenant link
+    ///
+    ///Expires a pending link at once, so it can never be approved.
+    ///
+    ///**Authentication:** Services account session cookie, and an `Origin`
+    /// header equal to the Services origin.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: `user_code` is missing.
+    /// - 401 `unauthenticated`: there is no valid session.
+    /// - 403 `forbidden`: the `Origin` header is missing or wrong.
+    /// - 403 `forbidden`: another account approved the link.
+    /// - 403 `code_invalid`: the user code is wrong.
+    /// - 404 `link_not_found`: the link does not exist, was denied or has
+    ///   expired.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/deny`
     pub async fn deny_link<'a>(
@@ -1341,12 +1651,27 @@ impl Client {
         }
     }
 
-    ///Swaps an active self-hosted link's key for the one in the body. The code
-    /// works once; a retry after a successful swap succeeds again. A wrong,
-    /// expired or used code is 403 `code_invalid`. The previous key then gets
-    /// 403 `link_key_replaced`. Signed by the new key, with `X-Mattrax-Key-Id:
-    /// sha256:<hex>` naming the fingerprint of `public_key` in the body, and
-    /// the other signing headers.
+    ///Re-key tenant link
+    ///
+    ///Moves an active self-hosted link to a new key, such as when the tenant
+    /// moves to a new server. Requests signed by the previous key then fail
+    /// with 403 `link_key_replaced`.
+    ///
+    ///The code works once, but a retry after a successful swap succeeds again.
+    ///
+    ///**Authentication:** signed by the new key, with `X-Mattrax-Key-Id:
+    /// sha256:<hex>` naming the fingerprint of `public_key` in the body. See
+    /// *Signed requests*.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `code_invalid`: the code is wrong, expired or already used.
+    /// - 403 `link_revoked`, `link_not_active`: the link is not active.
+    /// - 404 `link_not_found`: the link does not exist.
+    /// - 409 `public_key_in_use`: the key belongs to another link.
+    /// - 429 `rate_limited`: too many attempts from this network.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenant-links/{id}/rekey`
     pub async fn rekey_link<'a>(
@@ -1406,16 +1731,28 @@ impl Client {
         }
     }
 
-    ///The link's state. Never refused for billing, so a server can always
-    /// learn its billing status from the header. While the link is pending this
-    /// is the only call it may make, and it answers 403 `link_not_active`.
-    /// Signed by the tenant link's key: `X-Mattrax-Key-Id: tl_...`,
-    /// `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
-    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
-    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
-    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
-    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
-    /// `link_not_found`.
+    ///Get linked tenant
+    ///
+    ///Returns the state of the link that signed the request. It is never
+    /// refused for billing, so a server can always read its billing status from
+    /// the `Mattrax-Billing-Status` header.
+    ///
+    ///While the link is pending this is the only endpoint the server may call,
+    /// and it answers 403 `link_not_active`.
+    ///
+    ///**Authentication:** signed by the tenant link's current key, with
+    /// `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response
+    /// carries the `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `link_key_replaced`: signed by the link's previous key, after a
+    ///   re-key.
+    /// - 403 `link_revoked`: the link was revoked.
+    /// - 403 `link_not_active`: the link is still pending.
+    /// - 404 `link_not_found`: the link does not exist.
     ///
     ///Sends a `GET` request to `/services/api/v1/tenants/me`
     pub async fn get_tenant<'a>(
@@ -1462,15 +1799,26 @@ impl Client {
         }
     }
 
-    ///Revokes the link. Its subscription cancels at the end of the period. A
-    /// revoked link answers `link_revoked` and cannot be re-keyed; link again
-    /// to get a new one. Signed by the tenant link's key: `X-Mattrax-Key-Id:
-    /// tl_...`, `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
-    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
-    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
-    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
-    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
-    /// `link_not_found`.
+    ///Unlink tenant
+    ///
+    ///Revokes the link that signed the request. The subscription is cancelled
+    /// at the end of the current period. A revoked link answers 403
+    /// `link_revoked` and cannot be re-keyed; link the tenant again to get a
+    /// new one.
+    ///
+    ///**Authentication:** signed by the tenant link's current key, with
+    /// `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response
+    /// carries the `Mattrax-Billing-Status` header.
+    ///
+    ///**Errors**
+    ///
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `link_key_replaced`: signed by the link's previous key, after a
+    ///   re-key.
+    /// - 403 `link_revoked`: the link was revoked.
+    /// - 403 `link_not_active`: the link is still pending.
+    /// - 404 `link_not_found`: the link does not exist.
     ///
     ///Sends a `DELETE` request to `/services/api/v1/tenants/me`
     pub async fn unlink_tenant<'a>(&'a self) -> Result<ResponseValue<()>, Error<types::ApiError>> {
@@ -1515,17 +1863,37 @@ impl Client {
         }
     }
 
-    ///Vendor-signs an APNs certificate request. Limited to 10 a day per
-    /// tenant. Idempotent by `X-Mattrax-Request-Id`: a retry with the same body
-    /// returns the first result without counting against caps; a different body
-    /// fails with 409 `request_id_reused`, and a retry while the first is still
-    /// running with 409 `request_in_progress` and `retry-after`. Signed by the
-    /// tenant link's key: `X-Mattrax-Key-Id: tl_...`, `X-Mattrax-Request-Id`,
-    /// `X-Mattrax-Timestamp`, optional `X-Mattrax-Server-Version` and
-    /// `Authorization: Mattrax-Signature ml-dsa-65=<base64url>`. Every response
-    /// carries `Mattrax-Billing-Status`. Fails with 401 `signature_invalid`,
-    /// 403 `link_key_replaced` (signed by the link's previous key),
-    /// `link_revoked` or `link_not_active`, or 404 `link_not_found`.
+    ///Sign APNs certificate request
+    ///
+    ///Signs the tenant's APNs certificate signing request with Mattrax's Apple
+    /// MDM vendor certificate, so the tenant can get a push certificate from
+    /// Apple.
+    ///
+    ///**Authentication:** signed by the tenant link's current key, with
+    /// `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response
+    /// carries the `Mattrax-Billing-Status` header.
+    ///
+    ///**Idempotency:** keyed by `X-Mattrax-Request-Id`. A retry with the same
+    /// body returns the first result and does not count against limits.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_request`: the CSR is not a valid RSA-2048 or stronger
+    ///   PKCS#10 request.
+    /// - 402 `billing_required`: the tenant has no active subscription.
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `link_key_replaced`: signed by the link's previous key, after a
+    ///   re-key.
+    /// - 403 `link_revoked`: the link was revoked.
+    /// - 403 `link_not_active`: the link is still pending.
+    /// - 404 `link_not_found`: the link does not exist.
+    /// - 409 `request_id_reused`: the request ID was used before with a
+    ///   different body.
+    /// - 409 `request_in_progress`: the first request with this ID is still
+    ///   running. Retry after `retry-after`.
+    /// - 429 `rate_limited`: more than 10 requests today for this tenant.
+    /// - 503 `services_unavailable`: there is no live vendor certificate.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenants/me/apns/sign`
     pub async fn sign_apns_csr<'a>(
@@ -1586,23 +1954,38 @@ impl Client {
         }
     }
 
-    ///Sends one templated email from Mattrax. Templates: `login_code` with `{
-    /// code }`, never refused for billing; `apns_certificate_expiring` with `{
-    /// expires_at }` (Unix seconds). Unknown templates or params that do not
-    /// match are 400 `invalid_template_params`. Caps per tenant, recipient and
-    /// template return 429 with `retry-after`; when the shared daily email
-    /// quota runs out the answer is 503 with `retry-after` at the next UTC
-    /// midnight. Idempotent by `X-Mattrax-Request-Id`: a retry with the same
-    /// body returns the first result without counting against caps; a different
-    /// body fails with 409 `request_id_reused`, and a retry while the first is
-    /// still running with 409 `request_in_progress` and `retry-after`. Signed
-    /// by the tenant link's key: `X-Mattrax-Key-Id: tl_...`,
-    /// `X-Mattrax-Request-Id`, `X-Mattrax-Timestamp`, optional
-    /// `X-Mattrax-Server-Version` and `Authorization: Mattrax-Signature
-    /// ml-dsa-65=<base64url>`. Every response carries `Mattrax-Billing-Status`.
-    /// Fails with 401 `signature_invalid`, 403 `link_key_replaced` (signed by
-    /// the link's previous key), `link_revoked` or `link_not_active`, or 404
-    /// `link_not_found`.
+    ///Send email
+    ///
+    ///Sends one templated email from Mattrax on the tenant's behalf.
+    /// `login_code` is never refused for billing, so people can always sign in.
+    ///
+    ///**Authentication:** signed by the tenant link's current key, with
+    /// `X-Mattrax-Key-Id: tl_...`. See *Signed requests*. Every response
+    /// carries the `Mattrax-Billing-Status` header.
+    ///
+    ///**Idempotency:** keyed by `X-Mattrax-Request-Id`. A retry with the same
+    /// body returns the first result and does not count against limits.
+    ///
+    ///**Errors**
+    ///
+    /// - 400 `invalid_template_params`: the template is unknown or the params
+    ///   do not match it.
+    /// - 402 `billing_required`: the tenant has no active subscription.
+    /// - 401 `signature_invalid`: the signature headers are missing or invalid,
+    ///   or the timestamp is more than 5 minutes off.
+    /// - 403 `link_key_replaced`: signed by the link's previous key, after a
+    ///   re-key.
+    /// - 403 `link_revoked`: the link was revoked.
+    /// - 403 `link_not_active`: the link is still pending.
+    /// - 404 `link_not_found`: the link does not exist.
+    /// - 409 `request_id_reused`: the request ID was used before with a
+    ///   different body.
+    /// - 409 `request_in_progress`: the first request with this ID is still
+    ///   running. Retry after `retry-after`.
+    /// - 429 `rate_limited`: too many emails for this tenant, recipient or
+    ///   template.
+    /// - 503 `services_unavailable`: the shared daily email quota is used up.
+    ///   `retry-after` points at the next UTC midnight.
     ///
     ///Sends a `POST` request to `/services/api/v1/tenants/me/email`
     pub async fn send_email<'a>(
