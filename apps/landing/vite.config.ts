@@ -10,7 +10,12 @@ export default defineConfig({
     cloudflare({ viteEnvironment: { name: "ssr" } }),
     solid({ start: { middleware: "./src/middleware.ts" }, ssr: true }),
     tailwindcss(),
-    prerender({ mode: "static" }),
+    prerender({
+      mode: "static",
+      // Cloudflare serves 404.html for any path without an asset. The
+      // catch-all route renders the same page so hydration matches.
+      pages: ["/", { path: "/404", filename: "404.html" }],
+    }),
   ],
   resolve: {
     alias: {

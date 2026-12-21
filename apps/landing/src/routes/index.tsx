@@ -2,9 +2,7 @@ import { onSettled } from "solid-js";
 import { Meta, Title } from "@solidjs/meta";
 import Bento from "~/components/bento/bento";
 import Cta from "~/components/cta";
-import Footer from "~/components/footer";
 import Hero from "~/components/hero";
-import Nav from "~/components/nav";
 import PlatformStrip from "~/components/platform-strip";
 import SurfaceEdges from "~/components/surface-edges";
 import { revealOnScroll } from "~/lib/motion";
@@ -40,17 +38,12 @@ export default function HomePage() {
       <Meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
 
       <SurfaceEdges />
-      <a href="#main" class="skip-link">
-        Skip to content
-      </a>
-      <Nav />
-      <main id="main" tabindex="-1">
+      <div>
         <Hero />
         <PlatformStrip />
         <Bento />
         <Cta />
-      </main>
-      <Footer />
+      </div>
     </>
   );
 }

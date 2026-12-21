@@ -1,7 +1,9 @@
 import { createRouter, defineRoutes } from "@solidjs/router";
 import { onSettled } from "solid-js";
+import SiteLayout from "~/components/site-layout";
 import { initAnalytics } from "~/lib/analytics";
 import HomePage from "~/routes/index";
+import NotFoundPage from "~/routes/not-found";
 import LegalPageIndex from "~/routes/legal";
 import PrivacyPage from "~/routes/legal/privacy";
 import SecurityPage from "~/routes/legal/security";
@@ -16,6 +18,7 @@ const routes = defineRoutes([
   { path: "/legal/privacy", component: PrivacyPage },
   { path: "/legal/terms", component: TermsPage },
   { path: "/legal/security", component: SecurityPage },
+  { path: "*404", component: NotFoundPage },
 ]);
 
 const Router = createRouter({ routes });
@@ -23,5 +26,5 @@ const Router = createRouter({ routes });
 export default function App() {
   onSettled(() => initAnalytics());
 
-  return <Router>{(props) => props.children}</Router>;
+  return <Router>{(props) => <SiteLayout>{props.children}</SiteLayout>}</Router>;
 }

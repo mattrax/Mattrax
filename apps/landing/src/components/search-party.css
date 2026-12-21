@@ -1,0 +1,72 @@
+/* Each flashlight (beam and torch) swings around the hand holding it. The
+   beam and the torch are separate elements so the beam can sit behind the
+   404 while the torch sits in front of the device; they share an animation
+   so they stay aligned. */
+.search-torch {
+  transform-box: view-box;
+}
+
+.search-torch[data-device="tablet"] {
+  transform-origin: 104px 300px;
+}
+
+.search-torch[data-device="laptop"] {
+  transform-origin: 618px 286px;
+}
+
+.search-torch[data-device="phone"] {
+  transform-origin: 880px 290px;
+}
+
+.search-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .search-torch {
+    animation: search-sweep 4.8s ease-in-out infinite alternate;
+  }
+
+  .search-torch[data-device="laptop"] {
+    animation-duration: 3.6s;
+    animation-delay: -1.4s;
+  }
+
+  .search-torch[data-device="phone"] {
+    animation-duration: 4.2s;
+    animation-delay: -2.6s;
+  }
+
+  .search-eyes {
+    animation: search-blink 5.2s infinite;
+  }
+
+  .search-eyes[data-device="laptop"] {
+    animation-delay: 1.7s;
+  }
+
+  .search-eyes[data-device="phone"] {
+    animation-delay: 3.1s;
+  }
+}
+
+@keyframes search-sweep {
+  from {
+    transform: rotate(-6deg);
+  }
+  to {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes search-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}

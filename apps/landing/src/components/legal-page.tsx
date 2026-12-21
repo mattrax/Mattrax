@@ -1,7 +1,5 @@
 import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
-import Footer from "./footer";
-import Nav from "./nav";
 import SurfaceEdges from "./surface-edges";
 
 export interface LegalPageProps {
@@ -25,49 +23,42 @@ export function LegalPage(props: LegalPageProps) {
       <Meta property="og:description" content={props.description} />
 
       <SurfaceEdges />
-      <a href="#main" class="skip-link">
-        Skip to content
-      </a>
-      <Nav />
-      <main id="main" tabindex="-1" class="flex-1">
-        <div class="shell page-enter py-14 sm:py-20 lg:py-24">
-          <div class="mx-auto w-full max-w-[760px]">
-            <a
-              href={props.backHref ?? "/"}
-              class="group mb-6 inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase outline-none transition-colors duration-150 ease-out hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:mb-8"
+      <div class="shell page-enter py-14 sm:py-20 lg:py-24">
+        <div class="mx-auto w-full max-w-[760px]">
+          <a
+            href={props.backHref ?? "/"}
+            class="group mb-6 inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-sm font-mono text-[12px] leading-none tracking-[1.5px] text-muted uppercase outline-none transition-colors duration-150 ease-out hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink sm:mb-8"
+          >
+            <span
+              aria-hidden="true"
+              class="inline-block transition-transform duration-150 ease-out motion-safe:group-hover:-translate-x-0.5"
             >
-              <span
-                aria-hidden="true"
-                class="inline-block transition-transform duration-150 ease-out motion-safe:group-hover:-translate-x-0.5"
-              >
-                ←
-              </span>
-              {props.backLabel ?? "Back to home"}
-            </a>
-            <header class="border-b border-hairline pb-8 sm:pb-10">
-              <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-subtle uppercase">
-                {props.eyebrow ?? "Legal"}
+              ←
+            </span>
+            {props.backLabel ?? "Back to home"}
+          </a>
+          <header class="border-b border-hairline pb-8 sm:pb-10">
+            <p class="font-mono text-[12px] leading-none tracking-[1.5px] text-subtle uppercase">
+              {props.eyebrow ?? "Legal"}
+            </p>
+            <h1 class="mt-5 text-[32px] leading-[1.05] font-bold tracking-[-0.045em] text-ink sm:text-[42px] lg:text-[48px]">
+              {props.title}
+            </h1>
+            {props.intro && (
+              <p class="mt-4 max-w-[600px] text-[15px] leading-[1.7] text-muted sm:text-[16px]">
+                {props.intro}
               </p>
-              <h1 class="mt-5 text-[32px] leading-[1.05] font-bold tracking-[-0.045em] text-ink sm:text-[42px] lg:text-[48px]">
-                {props.title}
-              </h1>
-              {props.intro && (
-                <p class="mt-4 max-w-[600px] text-[15px] leading-[1.7] text-muted sm:text-[16px]">
-                  {props.intro}
-                </p>
-              )}
-              {props.lastUpdated && (
-                <p class="mt-4 text-[14px] leading-none text-muted">
-                  Last updated {props.lastUpdated}
-                </p>
-              )}
-            </header>
+            )}
+            {props.lastUpdated && (
+              <p class="mt-4 text-[14px] leading-none text-muted">
+                Last updated {props.lastUpdated}
+              </p>
+            )}
+          </header>
 
-            <div class="flex flex-col divide-y divide-hairline">{props.children}</div>
-          </div>
+          <div class="flex flex-col divide-y divide-hairline">{props.children}</div>
         </div>
-      </main>
-      <Footer />
+      </div>
     </>
   );
 }

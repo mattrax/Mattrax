@@ -57,6 +57,10 @@
      keeps its own opaque surface so the canvas only shows in the overscroll
      area. */
   html {
+    /* Always reserve the classic scrollbar so short pages (404, legal) lay
+       out at the same width as long ones and the nav does not shift between
+       them. Overlay scrollbars (macOS default, touch) are unaffected. */
+    overflow-y: scroll;
     min-height: 100%;
     background-color: var(--color-ink);
     -webkit-text-size-adjust: 100%;
