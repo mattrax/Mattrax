@@ -125,6 +125,7 @@ pub async fn run(depot: &dyn Depot) {
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
     test_tenant_services(depot).await;
+    test_tenant_active_device_count(depot).await;
     auth::run(depot).await;
     concurrency::run(depot).await;
 }
@@ -4775,6 +4776,104 @@ async fn test_tenant_services(depot: &dyn Depot) {
 
     assert!(ok(depot.tenant_service_link_delete(&tenant).await));
     assert_eq!(ok(depot.tenant_service_link_get(&tenant).await), None);
+}
+
+async fn test_tenant_active_device_count(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Active Devices").await;
+    let start = apple_timestamp("2026-07-01T00:00:00Z");
+    let end = apple_timestamp("2026-08-01T00:00:00Z");
+
+    let (android_in, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_in.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_in.facts.clone(),
+            command_acks: Vec::new(),
+            last_error: None,
+            now: start,
+        })
+        .await);
+    let (android_at_end, _) =
+        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    ok(depot
+        .device_sync(DeviceSyncUpdate {
+            tenant_id: tenant.clone(),
+            device_id: android_at_end.id.clone(),
+            manifest_token: None,
+            status_token: None,
+            statuses: None,
+            facts: android_at_end.facts.clone(),
+            command_acks: Vec::new(),
+            last_error: None,
+            now: end,
+        })
+        .await);
+
+    let mut apple_ids = Vec::new();
+    for (t, index) in [
+        (start.add_seconds(1), 0),
+        (start.add_seconds(-1), 1),
+        (end, 2),
+    ] {
+        let cert = ok(depot
+            .apple_certificate_create(NewAppleIssuedCertificate {
+                id: format!("active-cert-{}-{index}", TenantId::generate()),
+                tenant_id: tenant.clone(),
+                device_id: None,
+                serial: format!("active-serial-{}", TenantId::generate()),
+                issuer_id: "apple-issuer".to_owned(),
+                certificate_chain_pem:
+                    "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----".to_owned(),
+                issued_at: start,
+                expires_at: start.add_days(365),
+            })
+            .await);
+        let apple = ok(depot
+            .apple_device_authenticate(AppleAuthenticateInput {
+                tenant_id: tenant.clone(),
+                new_device_id: format!("active-apple-{}", TenantId::generate()),
+                udid: format!("ACTIVE-UDID-{}", TenantId::generate()),
+                certificate_id: cert.id,
+                enrollment_id: None,
+                device_name: None,
+                model: None,
+                model_identifier: None,
+                product_name: None,
+                os_version: None,
+                build_version: None,
+                serial_number: None,
+                now: t,
+            })
+            .await);
+        apple_ids.push(apple.id);
+    }
+
+    assert_eq!(
+        ok(depot.tenant_active_device_count(&tenant, start, end).await),
+        2
+    );
+    assert_eq!(
+        ok(depot
+            .tenant_active_device_count(&tenant, start.add_seconds(-60), start)
+            .await),
+        1
+    );
+    assert_eq!(
+        ok(depot
+            .tenant_active_device_count(&tenant, end, end.add_days(1))
+            .await),
+        2
+    );
+    assert_eq!(
+        ok(depot
+            .tenant_active_device_count(&TenantId::generate(), start, end)
+            .await),
+        0
+    );
 }
 
 async fn test_apple_purge(depot: &dyn Depot) {

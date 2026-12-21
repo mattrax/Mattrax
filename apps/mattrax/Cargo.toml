@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+default = []
+cloud = ["mttx-api-backend/cloud"]
+
 [lints]
 workspace = true
 

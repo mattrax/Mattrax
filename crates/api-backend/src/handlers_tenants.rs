@@ -51,6 +51,8 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let caller: &AdminOrScopeCaller<TenantsWrite> = req.provided.get();
+            #[cfg(feature = "cloud")]
+            let headers = req.raw().headers.clone();
             let CreateTenantRequest { name, owner_email } = req.payload;
             let name = name.trim().to_owned();
             if name.is_empty() || name.chars().count() > 200 {
@@ -123,6 +125,19 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 
             match result {
                 TenantCreate::Created { tenant } => {
+                    #[cfg(feature = "cloud")]
+                    {
+                        let server_origin =
+                            state.base_url(&headers).trim_end_matches('/').to_owned();
+                        if let Err(error) =
+                            crate::cloud::provision_tenant(&state, &tenant, server_origin).await
+                        {
+                            eprintln!(
+                                "cloud: could not provision hosted link for tenant {}: {error}",
+                                tenant.id
+                            );
+                        }
+                    }
                     let owner_grant = if issue_grant {
                         Some(
                             crate::oauth::issue_cli_grant(&state, &owner)

@@ -18,3 +18,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "net", "rt"] }

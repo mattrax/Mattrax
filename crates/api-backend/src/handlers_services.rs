@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    GET_TENANT_SERVICES, GET_TENANT_SERVICES_OUTBOX, RETRY_TENANT_SERVICES,
-    START_TENANT_SERVICES_LINK, ServiceOutboxItem, ServiceOutboxPath, ServiceOutboxState, Services,
-    StartTenantLinkRequest, StartTenantLinkResponse, TenantLinkError, TenantLinkInfo,
-    TenantLinkStatus, TenantPath, TenantServices, TenantWarning, TenantsRead, TenantsWrite,
-    UNLINK_TENANT_SERVICES,
+    CloudRedirectResponse, GET_TENANT_SERVICES, GET_TENANT_SERVICES_OUTBOX, RETRY_TENANT_SERVICES,
+    START_TENANT_CLOUD_CHECKOUT, START_TENANT_CLOUD_PORTAL, START_TENANT_SERVICES_LINK,
+    ServiceOutboxItem, ServiceOutboxPath, ServiceOutboxState, Services, StartTenantLinkRequest,
+    StartTenantLinkResponse, TenantLinkError, TenantLinkInfo, TenantLinkStatus, TenantPath,
+    TenantServices, TenantWarning, TenantsRead, TenantsWrite, UNLINK_TENANT_SERVICES,
 };
 use mttx_depot::{
     ServiceOutboxRow, ServiceOutboxState as DepotOutboxState, TenantServiceLink,
@@ -38,11 +38,13 @@ pub fn services(state: Arc<ApiState>) -> Group<Services> {
         .with(start_link(Arc::clone(&state)))
         .with(get_outbox(Arc::clone(&state)))
         .with(retry(Arc::clone(&state)))
-        .with(unlink(state))
+        .with(unlink(Arc::clone(&state)))
+        .with(cloud_checkout(state.clone()))
+        .with(cloud_portal(state))
 }
 
 #[derive(Debug)]
-struct HandlerError {
+pub(crate) struct HandlerError {
     status: StatusCode,
     code: String,
     detail: String,
@@ -50,7 +52,7 @@ struct HandlerError {
 }
 
 impl HandlerError {
-    fn new(status: StatusCode, code: &str, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &str, detail: impl Into<String>) -> Self {
         Self {
             status,
             code: code.to_owned(),
@@ -59,7 +61,7 @@ impl HandlerError {
         }
     }
 
-    fn from_signed(error: SignedError) -> Self {
+    pub(crate) fn from_signed(error: SignedError) -> Self {
         match error {
             SignedError::Api {
                 status,
@@ -82,7 +84,7 @@ impl HandlerError {
         }
     }
 
-    fn from_depot(error: mttx_depot::Error) -> Self {
+    pub(crate) fn from_depot(error: mttx_depot::Error) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal-error",
@@ -280,6 +282,15 @@ async fn tenant_services_state(
                 not_after: None,
                 days_remaining: None,
             });
+        }
+        #[cfg(feature = "cloud")]
+        if let Some(warning) = crate::cloud::device_limit_warning(state, tenant, link)
+            .await
+            .map_err(|error| {
+                HandlerError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error)
+            })?
+        {
+            warnings.push(warning);
         }
     }
     let records = state
@@ -775,7 +786,7 @@ fn retry(state: Arc<ApiState>) -> Handled<Services> {
                     "the tenant has no active Mattrax Services link",
                 ));
             };
-            services::refresh_active_link(&state, link)
+            let _ = services::refresh_active_link(&state, link)
                 .await
                 .map_err(internal)?;
             let now = state.now();
@@ -886,6 +897,62 @@ fn unlink(state: Arc<ApiState>) -> Handled<Services> {
             Ok::<_, Errors<()>>(Responses::new(response))
         }
     })
+}
+
+fn cloud_checkout(state: Arc<ApiState>) -> Handled<Services> {
+    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    START_TENANT_CLOUD_CHECKOUT.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            let url = cloud_redirect(&state, &tenant, CloudEndpoint::Checkout)
+                .await
+                .map_err(handler_error)?;
+            Ok::<_, Errors<()>>(Responses::new(CloudRedirectResponse { url }))
+        }
+    })
+}
+
+fn cloud_portal(state: Arc<ApiState>) -> Handled<Services> {
+    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    START_TENANT_CLOUD_PORTAL.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            let url = cloud_redirect(&state, &tenant, CloudEndpoint::Portal)
+                .await
+                .map_err(handler_error)?;
+            Ok::<_, Errors<()>>(Responses::new(CloudRedirectResponse { url }))
+        }
+    })
+}
+
+enum CloudEndpoint {
+    Checkout,
+    Portal,
+}
+
+async fn cloud_redirect(
+    state: &ApiState,
+    tenant: &TenantId,
+    endpoint: CloudEndpoint,
+) -> Result<String, HandlerError> {
+    #[cfg(feature = "cloud")]
+    {
+        match endpoint {
+            CloudEndpoint::Checkout => crate::cloud::checkout_url(state, tenant).await,
+            CloudEndpoint::Portal => crate::cloud::portal_url(state, tenant).await,
+        }
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        let _ = (state, tenant, endpoint);
+        Err(HandlerError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "cloud-not-enabled",
+            "Mattrax Cloud is not enabled on this server",
+        ))
+    }
 }
 
 /// The warning for an APNs certificate that expires at `not_after`, if any.

@@ -77,12 +77,25 @@ impl SigningKey {
         Ok(Self { pair })
     }
 
+    /// Load a key stored as base64 PKCS#8 DER, as used by server config.
+    pub fn from_pkcs8_base64(encoded: &str) -> Result<Self, SigningError> {
+        let der = STANDARD
+            .decode(encoded.trim())
+            .map_err(|_| SigningError("invalid base64 ML-DSA-65 PKCS#8 private key".to_owned()))?;
+        Self::from_pkcs8_der(&der)
+    }
+
     /// Export the key as PKCS#8 DER (the seed encoding).
     pub fn to_pkcs8_der(&self) -> Result<Vec<u8>, SigningError> {
         self.pair
             .to_pkcs8v1()
             .map(|document| document.as_ref().to_vec())
             .map_err(|_| SigningError("could not export ML-DSA-65 private key".to_owned()))
+    }
+
+    /// Export the key as base64 PKCS#8 DER, for server config.
+    pub fn to_pkcs8_base64(&self) -> Result<String, SigningError> {
+        self.to_pkcs8_der().map(|der| STANDARD.encode(der))
     }
 
     /// The raw 1952-byte public key.
@@ -357,6 +370,16 @@ impl SignedClient {
         Self::with_key_id(base_url, key, key_id, server_version)
     }
 
+    /// Sign Cloud platform calls (`X-Mattrax-Key-Id: platform:<n>`).
+    pub fn for_platform(
+        base_url: &str,
+        key: SigningKey,
+        key_id: impl Into<String>,
+        server_version: Option<String>,
+    ) -> Self {
+        Self::with_key_id(base_url, key, key_id.into(), server_version)
+    }
+
     fn with_key_id(
         base_url: &str,
         key: SigningKey,
@@ -463,6 +486,78 @@ impl SignedClient {
         self.call(
             Method::POST,
             "/services/api/v1/tenants/me/email",
+            request_id,
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn create_hosted_link(
+        &self,
+        request_id: Option<&str>,
+        body: &types::CreateHostedLinkRequest,
+    ) -> Result<ApiResponse<types::CreateHostedLinkResponse>, SignedError> {
+        self.call(
+            Method::POST,
+            "/services/api/v1/internal/cloud/tenants",
+            request_id,
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn create_hosted_checkout(
+        &self,
+        link_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<ApiResponse<types::CheckoutResponse>, SignedError> {
+        self.call(
+            Method::POST,
+            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/checkout"),
+            request_id,
+            None::<&()>,
+        )
+        .await
+    }
+
+    pub async fn create_hosted_portal(
+        &self,
+        link_id: &str,
+        request_id: Option<&str>,
+    ) -> Result<ApiResponse<types::PortalResponse>, SignedError> {
+        self.call(
+            Method::POST,
+            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/portal"),
+            request_id,
+            None::<&()>,
+        )
+        .await
+    }
+
+    pub async fn rekey_hosted_link(
+        &self,
+        link_id: &str,
+        request_id: Option<&str>,
+        body: &types::RekeyHostedLinkRequest,
+    ) -> Result<ApiResponse<types::RekeyLinkResponse>, SignedError> {
+        self.call(
+            Method::POST,
+            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/rekey"),
+            request_id,
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn report_hosted_usage(
+        &self,
+        link_id: &str,
+        request_id: Option<&str>,
+        body: &types::ReportHostedUsageRequest,
+    ) -> Result<ApiResponse<types::ReportHostedUsageResponse>, SignedError> {
+        self.call(
+            Method::PUT,
+            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/usage"),
             request_id,
             Some(body),
         )

@@ -415,6 +415,18 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device sync"))
     }
 
+    /// Distinct devices in `devices` and `apple_devices` that checked in during
+    /// `[start, end)`. Unenrolled devices still count if they checked in then.
+    async fn tenant_active_device_count(
+        &self,
+        tenant: &TenantId,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<u32, Error> {
+        let _ = (tenant, start, end);
+        Err(unsupported("count active tenant devices"))
+    }
+
     async fn device_action_create(
         &self,
         action: NewDeviceAction,

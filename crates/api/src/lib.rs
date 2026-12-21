@@ -1745,6 +1745,8 @@ impl TenantWarning {
     pub const SERVICES_UNLINK_FAILED: &'static str = "services_unlink_failed";
     /// Another Mattrax Services call failed and needs attention.
     pub const SERVICES_LINK_ERROR: &'static str = "services_link_error";
+    /// A Mattrax Cloud tenant has more active devices than the free tier covers.
+    pub const CLOUD_DEVICE_LIMIT: &'static str = "cloud_device_limit";
 }
 
 /// A tenant's Mattrax Services status and warnings.
@@ -1884,6 +1886,37 @@ pub const UNLINK_TENANT_SERVICES: Endpoint<
         "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The Services status after unlinking.")));
+
+/// A redirect URL for a hosted Mattrax Cloud tenant's Stripe flow.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct CloudRedirectResponse {
+    /// Stripe Checkout or Customer Portal URL to send the admin to.
+    pub url: String,
+}
+
+pub const START_TENANT_CLOUD_CHECKOUT: Endpoint<
+    Input<TenantPath>,
+    response::Ok<CloudRedirectResponse>,
+    (),
+    With<Services, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::post("startTenantCloudCheckout", "/tenants/:tenant/services/cloud/checkout")
+    .annotate(OpenAPI::Summary("Start a Mattrax Cloud billing Checkout"))
+    .annotate(OpenAPI::Description(
+        "Returns a Stripe Checkout URL for adding billing to a hosted Mattrax Cloud tenant. Requires the server's cloud feature.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The Stripe Checkout URL.")));
+
+pub const START_TENANT_CLOUD_PORTAL: Endpoint<
+    Input<TenantPath>,
+    response::Ok<CloudRedirectResponse>,
+    (),
+    With<Services, (TenantScope<TenantsWrite>,)>,
+> = Endpoint::post("startTenantCloudPortal", "/tenants/:tenant/services/cloud/portal")
+    .annotate(OpenAPI::Summary("Open the Mattrax Cloud billing portal"))
+    .annotate(OpenAPI::Description(
+        "Returns a Stripe Customer Portal URL for managing a hosted Mattrax Cloud tenant's billing. Requires the server's cloud feature.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The Stripe Customer Portal URL.")));
 public_group!(Apple, "Apple", V1);
 
 /// Request to start an Apple APNs CSR signing request.

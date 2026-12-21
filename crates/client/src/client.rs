@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use mttx_api::{
-    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest,
+    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest, CloudRedirectResponse,
     CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
     CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
     CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
@@ -920,6 +920,30 @@ impl Client {
         self.send_json::<TenantServices, ()>(
             Method::DELETE,
             &format!("/tenants/{tenant}/services"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_tenant_cloud_checkout(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<CloudRedirectResponse, Error> {
+        self.send_json::<CloudRedirectResponse, ()>(
+            Method::POST,
+            &format!("/tenants/{tenant}/services/cloud/checkout"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn start_tenant_cloud_portal(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<CloudRedirectResponse, Error> {
+        self.send_json::<CloudRedirectResponse, ()>(
+            Method::POST,
+            &format!("/tenants/{tenant}/services/cloud/portal"),
             None,
         )
         .await

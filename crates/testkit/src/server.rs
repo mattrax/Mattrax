@@ -9,7 +9,10 @@ use mttx_api_backend::state::ApiState;
 use mttx_api_backend::{apple_device, auth_ui, enrollment, oauth, sso};
 use mttx_depot::{Depot, NewSession, NewTenant};
 use mttx_depot_sqlite::SqliteDepot;
-use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId};
+use mttx_domain::{
+    Clock, Email, SessionId, SessionKind, SessionPrincipal, SystemClock, TenantId, Timestamp,
+    TokenId,
+};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 
@@ -68,6 +71,8 @@ pub struct TestServerBuilder {
     services_url: String,
     apns_url: String,
     crypto_key: [u8; 32],
+    clock: Option<Arc<dyn Clock>>,
+    cloud_platform_key: Option<(String, String)>,
 }
 
 impl TestServerBuilder {
@@ -100,6 +105,22 @@ impl TestServerBuilder {
         self
     }
 
+    /// Use a controllable clock.
+    pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// Configure the Cloud platform private key (base64 PKCS#8) and key ID.
+    pub fn cloud_platform_key(
+        mut self,
+        key_base64: impl Into<String>,
+        key_id: impl Into<String>,
+    ) -> Self {
+        self.cloud_platform_key = Some((key_base64.into(), key_id.into()));
+        self
+    }
+
     pub async fn build(self) -> TestServer {
         let dir = TestDir::new("server");
         let storage: Arc<dyn Storage> = Arc::new(
@@ -114,7 +135,8 @@ impl TestServerBuilder {
         let mail = MailBox::default();
         let mailer: Option<Arc<dyn Mailer>> =
             self.mail.then(|| Arc::new(mail.clone()) as Arc<dyn Mailer>);
-        let state = ApiState::new_with_urls(
+        let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
+        let mut state = ApiState::new_with_clock(
             storage,
             depot,
             SecretCrypto::new(self.crypto_key),
@@ -124,7 +146,12 @@ impl TestServerBuilder {
             self.registration,
             self.services_url,
             self.apns_url,
+            clock,
         );
+        if let Some((key, key_id)) = self.cloud_platform_key {
+            ApiState::configure_cloud(&mut state, &key, &key_id)
+                .expect("configure cloud platform key");
+        }
         let router = app_router(&state);
         TestServer {
             state,
@@ -181,6 +208,8 @@ impl TestServer {
             services_url: "http://services.invalid".to_owned(),
             apns_url: "http://apns.invalid".to_owned(),
             crypto_key: [7u8; 32],
+            clock: None,
+            cloud_platform_key: None,
         }
     }
 

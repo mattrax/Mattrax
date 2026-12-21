@@ -13,6 +13,8 @@ address from arguments or the environment:
 | Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
 | Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
 | Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
+| Cloud platform key (with `cloud` feature) | — | `MATTRAX_CLOUD_PLATFORM_KEY` | Required with `cloud` |
+| Cloud platform key ID | — | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | `platform:1` |
 
 The data directory holds the development secret key (`secret.key`) and the
 default local database and storage when their URLs are not overridden.

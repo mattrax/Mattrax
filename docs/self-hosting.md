@@ -104,3 +104,38 @@ link or certificate expiry never restarts the container.
 To re-key a link (for example after moving a tenant to a new server), open the
 tenant's page on mattrax.app, create a one-time re-key code, and run
 `mttx services link --rekey tl_... --code <code>` on the new server.
+
+## Mattrax Cloud (hosted image)
+
+Hosted Mattrax Cloud is built with the optional Cargo feature `cloud`
+(`cargo build -p mattrax --features cloud`). It is off by default and core
+handlers work unchanged without it. When enabled, the server provisions a hosted
+tenant link when a tenant is created and exposes the Cloud billing endpoints
+(`POST /api/v1/tenants/{tenant}/services/cloud/checkout` and `/portal`).
+Usage is reported hourly to Services, and hosted tenants over 5 active devices
+on the free tier get a `cloud_device_limit` warning and admin email.
+
+Configure the platform key with these environment variables:
+
+| Setting | Environment variable | Required |
+| --- | --- | --- |
+| Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY` | Yes with `cloud` |
+| Platform key ID | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
+| Server origin | `MATTRAX_PUBLIC_URL` | Yes with `cloud` |
+
+`MATTRAX_CLOUD_PLATFORM_KEY` is the base64 PKCS#8 DER private key of a pure
+ML-DSA-65 key pair. `MATTRAX_PUBLIC_URL` is sent as `server_origin` when a
+hosted link is created. If either the key or public URL is missing or invalid,
+the server fails at startup with a clear configuration error.
+
+The Worker's `PLATFORM_KEYS` JSON object must contain the matching platform
+public key, keyed by the same ID (for example
+`{"platform:1":"<base64 raw 1952-byte public key>"}`). Generate a key pair with
+`services_sdk::SigningKey::generate()`, export `to_pkcs8_base64()` for
+`MATTRAX_CLOUD_PLATFORM_KEY` and `public_key_base64()` for
+`PLATFORM_KEYS`. Keep the private key secret.
+
+If Services cannot be reached while creating a Cloud tenant, tenant creation
+still succeeds and the generated link key is kept encrypted in a pending local
+link row. The server retries provisioning in the background with backoff and
+shows a `services_link_error` warning until the hosted link is created.

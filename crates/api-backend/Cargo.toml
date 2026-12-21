@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+default = []
+cloud = []
+
 [lints]
 workspace = true
 

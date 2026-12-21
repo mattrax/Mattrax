@@ -34,6 +34,8 @@ pub struct ApiState {
     pub services_url: String,
     pub apns_url: String,
     pub mdm: MdmConfig,
+    #[cfg(feature = "cloud")]
+    pub cloud: Option<Arc<crate::cloud::Cloud>>,
 }
 
 /// Public configuration for the Android management listeners.
@@ -144,6 +146,15 @@ impl ApiState {
             .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
             .trim_end_matches('/')
             .to_owned();
+        #[cfg(feature = "cloud")]
+        let cloud = {
+            if public_url.is_none() {
+                return Err(
+                    "MATTRAX_PUBLIC_URL is required when built with the cloud feature".to_owned(),
+                );
+            }
+            Some(Arc::new(crate::cloud::Cloud::from_env()?))
+        };
         Ok(Arc::new(Self {
             storage,
             depot,
@@ -161,7 +172,33 @@ impl ApiState {
             services_url,
             apns_url,
             mdm: MdmConfig::from_env(),
+            #[cfg(feature = "cloud")]
+            cloud,
         }))
+    }
+
+    /// Enable the Cloud platform key on a fresh state (for tests and embedding).
+    #[cfg(feature = "cloud")]
+    pub fn configure_cloud(
+        state: &mut Arc<Self>,
+        key_base64: &str,
+        key_id: &str,
+    ) -> Result<(), String> {
+        let cloud = crate::cloud::Cloud::from_pkcs8_base64(key_base64, key_id)?;
+        let inner =
+            Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
+        inner.cloud = Some(Arc::new(cloud));
+        Ok(())
+    }
+
+    /// No-op when the cloud feature is off.
+    #[cfg(not(feature = "cloud"))]
+    pub fn configure_cloud(
+        _state: &mut Arc<Self>,
+        _key_base64: &str,
+        _key_id: &str,
+    ) -> Result<(), String> {
+        Ok(())
     }
 
     /// Build state for tests or embedding with explicit settings.
@@ -257,6 +294,8 @@ impl ApiState {
             services_url: services_url.trim_end_matches('/').to_owned(),
             apns_url: apns_url.trim_end_matches('/').to_owned(),
             mdm: MdmConfig::default_for_tests(),
+            #[cfg(feature = "cloud")]
+            cloud: None,
         })
     }
 

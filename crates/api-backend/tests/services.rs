@@ -914,6 +914,24 @@ async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
     );
 }
 
+#[cfg(not(feature = "cloud"))]
+#[tokio::test]
+async fn cloud_billing_endpoints_are_not_enabled_without_the_feature() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    for path in ["checkout", "portal"] {
+        server
+            .post(format!(
+                "/api/v1/tenants/{}/services/cloud/{path}",
+                tenant.id
+            ))
+            .bearer(&tenant.token)
+            .send()
+            .await
+            .assert_error(StatusCode::NOT_IMPLEMENTED, "cloud-not-enabled");
+    }
+}
+
 #[tokio::test]
 async fn outbox_rows_expire_and_are_pruned_by_age() {
     let fake = FakeHttp::start().await;

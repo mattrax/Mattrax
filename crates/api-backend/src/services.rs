@@ -216,7 +216,7 @@ pub(crate) fn record_link_error(
     link.last_error_at = Some(now);
 }
 
-fn error_details(error: &SignedError) -> (String, String, Option<String>) {
+pub(crate) fn error_details(error: &SignedError) -> (String, String, Option<String>) {
     match error {
         SignedError::Api { code, message, .. } => (
             code.as_str().to_owned(),
@@ -229,7 +229,7 @@ fn error_details(error: &SignedError) -> (String, String, Option<String>) {
     }
 }
 
-fn rate_limit_delay(error: &SignedError, fallback: i64) -> i64 {
+pub(crate) fn rate_limit_delay(error: &SignedError, fallback: i64) -> i64 {
     error
         .retry_after()
         .and_then(|value| value.parse::<u64>().ok())
@@ -422,7 +422,9 @@ pub async fn poll_pending_links(state: &ApiState) -> Result<(), String> {
         .await
         .map_err(|error| error.to_string())?;
     for link in links {
-        if link.status != TenantServiceLinkStatus::Pending {
+        if link.status != TenantServiceLinkStatus::Pending || !link.link_id.starts_with("tl_") {
+            // Only Worker-assigned links can be polled; Cloud provisioning rows
+            // have a local placeholder until POST /internal/cloud/tenants succeeds.
             continue;
         }
         match poll_pending_link(state, link).await {
@@ -437,10 +439,13 @@ pub async fn poll_pending_links(state: &ApiState) -> Result<(), String> {
 }
 
 /// Make a signed `GET /tenants/me` for an active link and apply the result.
+///
+/// Returns the updated link and Worker response on success, or `None` when the
+/// call failed (its error or status change is still recorded on the link).
 pub(crate) async fn refresh_active_link(
     state: &ApiState,
     mut link: TenantServiceLink,
-) -> Result<(), String> {
+) -> Result<Option<(TenantServiceLink, types::TenantResponse)>, String> {
     let now = state.now();
     let key = decrypt_link_key(state, &link)?;
     let client = signer_for_link(state, &link, key);
@@ -454,6 +459,8 @@ pub(crate) async fn refresh_active_link(
                 .tenant_service_link_save(&link)
                 .await
                 .map_err(|error| error.to_string())?;
+            let tenant = response.value;
+            return Ok(Some((link, tenant)));
         }
         Err(error) => {
             let (code, message, billing) = error_details(&error);
@@ -492,7 +499,7 @@ pub(crate) async fn refresh_active_link(
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn fail_row(row: &mut ServiceOutboxRow, now: Timestamp, error: String) {
@@ -1064,4 +1071,6 @@ pub async fn tick(state: &ApiState) {
     if let Err(error) = check_apns_expiry_notices(state).await {
         eprintln!("services expiry notices: {error}");
     }
+    #[cfg(feature = "cloud")]
+    crate::cloud::tick(state).await;
 }

@@ -3272,6 +3272,38 @@ impl Depot for $depot {
         }))
     }
 
+        async fn tenant_active_device_count(
+            &self,
+            tenant: &TenantId,
+            start: Timestamp,
+            end: Timestamp,
+        ) -> Result<u32, Error> {
+            const OP: &str = "count active tenant devices";
+            let start_text = encode_ts(start);
+            let end_text = encode_ts(end);
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM (
+                    SELECT id FROM devices
+                    WHERE tenant_id = ? AND last_check_in_at IS NOT NULL
+                      AND last_check_in_at >= ? AND last_check_in_at < ?
+                    UNION
+                    SELECT id FROM apple_devices
+                    WHERE tenant_id = ? AND last_check_in_at IS NOT NULL
+                      AND last_check_in_at >= ? AND last_check_in_at < ?
+                 ) AS active_devices",
+            )
+            .bind(tenant.as_str())
+            .bind(&start_text)
+            .bind(&end_text)
+            .bind(tenant.as_str())
+            .bind(&start_text)
+            .bind(&end_text)
+            .fetch_one(&self.pool)
+            .await
+            .db(OP)?;
+            decode_u32(count, OP)
+        }
+
         async fn device_action_create(
         &self,
         action: NewDeviceAction,
