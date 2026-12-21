@@ -1822,6 +1822,82 @@ pub const GET_SSO_CALLBACK: Endpoint<
 .responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
 
 // ---------------------------------------------------------------------------
+// Tenant Services status DTOs and endpoint
+// ---------------------------------------------------------------------------
+
+public_group!(Services, "Services", V1);
+
+/// Where a tenant's link to Mattrax Services is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantLinkStatus {
+    /// Waiting for an account to approve the link and start billing.
+    Pending,
+    /// The link can call Services.
+    Active,
+    /// The link was revoked. Unlink and link again to use Services.
+    Revoked,
+    /// Another server re-keyed the link and now holds it.
+    Replaced,
+}
+
+/// A tenant's link to Mattrax Services.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantLinkInfo {
+    /// The link's identifier, starting with `tl_`.
+    pub id: String,
+    /// Where the link is in its lifecycle.
+    pub status: TenantLinkStatus,
+}
+
+/// A problem with a tenant that an administrator should fix.
+///
+/// Fields other than `code` and `message` are set only by the warnings they
+/// describe, so clients can show any warning by its message alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TenantWarning {
+    /// Machine-readable warning code, for example `apns_certificate_expiring`. New codes can be
+    /// added at any time, so clients must accept codes they do not recognise.
+    pub code: String,
+    /// Human-readable description of the problem and how to fix it.
+    pub message: String,
+    /// When the certificate the warning is about expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<Timestamp>,
+    /// Whole days until the certificate expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_remaining: Option<i64>,
+}
+
+impl TenantWarning {
+    /// The tenant's APNs push certificate expires within 30 days.
+    pub const APNS_CERTIFICATE_EXPIRING: &'static str = "apns_certificate_expiring";
+    /// The tenant's APNs push certificate has expired.
+    pub const APNS_CERTIFICATE_EXPIRED: &'static str = "apns_certificate_expired";
+}
+
+/// A tenant's Mattrax Services status and warnings.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantServices {
+    /// The tenant's link to Mattrax Services. `null` when the tenant is not linked.
+    pub link: Option<TenantLinkInfo>,
+    /// Problems with the tenant that an administrator should fix.
+    pub warnings: Vec<TenantWarning>,
+}
+
+/// `GET /tenants/{tenant}/services`.
+pub const GET_TENANT_SERVICES: Endpoint<
+    Input<TenantPath>,
+    response::Ok<TenantServices>,
+    (),
+    With<Services, (TenantScope<TenantsRead>,)>,
+> = Endpoint::get("getTenantServices", "/tenants/:tenant/services")
+    .annotate(OpenAPI::Summary("Get a tenant's Services status"))
+    .annotate(OpenAPI::Description(
+        "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
+    ))
+    .responses(Response::new().annotate(OpenAPI::Description("The tenant's Services status.")));
+// ---------------------------------------------------------------------------
 // Apple device management admin DTOs and endpoints
 // ---------------------------------------------------------------------------
 

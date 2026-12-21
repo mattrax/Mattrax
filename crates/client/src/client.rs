@@ -11,7 +11,7 @@ use mttx_api::{
     DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
     ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
     Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
-    TenantList, UploadedPartInput,
+    TenantList, TenantServices, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -871,6 +871,18 @@ impl Client {
         self.send_json::<AppleApnsStatus, ()>(
             Method::GET,
             &format!("/tenants/{tenant}/apple/apns"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn get_tenant_services(
+        &mut self,
+        tenant: &TenantId,
+    ) -> Result<TenantServices, Error> {
+        self.send_json::<TenantServices, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/services"),
             None,
         )
         .await
