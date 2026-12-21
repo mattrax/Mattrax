@@ -1,3 +1,10 @@
+---
+# Search title; the page heading below is what readers see.
+title: "Self-hosted MDM with Docker, SQLite or MySQL"
+titleSuffix: "Mattrax Docs"
+description: "Self-host Mattrax, the open-source MDM, from a single Docker image. Runs on SQLite and local storage, or MySQL and S3 for larger fleets."
+---
+
 # Self-hosting
 
 Mattrax ships as a single container image published to

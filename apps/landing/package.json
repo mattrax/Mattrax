@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "pnpm --dir ../.. doc:build && vp build && node scripts/copy-docs.mjs",
+    "build": "pnpm --dir ../.. doc:build && vp build && node scripts/copy-docs.mjs && node scripts/build-seo.mjs",
     "preview": "vp preview",
     "typecheck": "tsc --noEmit",
     "deploy": "cf deploy"
@@ -23,10 +23,14 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "catalog:",
+    "@fontsource/geist": "catalog:",
+    "@fontsource/jetbrains-mono": "catalog:",
+    "@resvg/resvg-js": "catalog:",
     "@solidjs/vite-plugin": "catalog:",
     "@types/node": "catalog:",
     "cf": "catalog:",
     "prerender-crawler": "catalog:",
+    "satori": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:"

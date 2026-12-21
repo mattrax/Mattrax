@@ -1,42 +1,63 @@
 import { onSettled } from "solid-js";
-import { Meta, Title } from "@solidjs/meta";
 import Bento from "~/components/bento/bento";
 import Cta from "~/components/cta";
 import Hero from "~/components/hero";
 import PlatformStrip from "~/components/platform-strip";
+import Seo from "~/components/seo";
 import SurfaceEdges from "~/components/surface-edges";
+import { DISCORD_URL, GITHUB_URL, SITE_URL, X_URL } from "~/lib/links";
 import { revealOnScroll } from "~/lib/motion";
 
-const SITE_URL = "https://mattrax.app";
-const TITLE = "Mattrax — MDM without surprises";
+/** Leads with the category terms people search for; the tagline is for link previews. */
+const TITLE = "Mattrax: Open-source MDM for Windows, Apple & Android";
 const DESCRIPTION =
-  "Open-source device management for Windows, Apple and Android. See what a change will do before it goes out, know which devices have it, and undo it in one step.";
-const OG_IMAGE = `${SITE_URL}/og-image.jpg`;
-const OG_IMAGE_ALT = "Mattrax wordmark on a light tile.";
+  "Open-source, self-hostable MDM for Windows, Apple and Android. Settings live in Git, so you see what a change will do before it ships and undo it in one step.";
+const SOCIAL_TITLE = "Mattrax — MDM without surprises";
+const SOCIAL_DESCRIPTION =
+  "Open-source device management for IT teams. See what a change will do before it goes out, know which devices have it, and undo it in one step.";
+const IMAGE_ALT =
+  "Mattrax: MDM without surprises. A reviewed policy change rolling out to 133 of 240 devices, with one-step undo.";
+
+const STRUCTURED_DATA = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: "Mattrax",
+      url: `${SITE_URL}/`,
+      logo: `${SITE_URL}/icon-512.png`,
+      sameAs: [GITHUB_URL, DISCORD_URL, X_URL],
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      name: "Mattrax",
+      url: `${SITE_URL}/`,
+      description: DESCRIPTION,
+      inLanguage: "en",
+      publisher: { "@id": `${SITE_URL}/#organization` },
+    },
+  ],
+};
 
 export default function HomePage() {
   onSettled(() => revealOnScroll());
 
   return (
     <>
-      <Title>{TITLE}</Title>
-      <Meta name="description" content={DESCRIPTION} />
-      <Meta property="og:type" content="website" />
-      <Meta property="og:site_name" content="Mattrax" />
-      <Meta property="og:url" content={`${SITE_URL}/`} />
-      <Meta property="og:title" content={TITLE} />
-      <Meta property="og:description" content={DESCRIPTION} />
-      <Meta property="og:image" content={OG_IMAGE} />
-      <Meta property="og:image:type" content="image/jpeg" />
-      <Meta property="og:image:width" content="1200" />
-      <Meta property="og:image:height" content="630" />
-      <Meta property="og:image:alt" content={OG_IMAGE_ALT} />
-      <Meta name="twitter:card" content="summary_large_image" />
-      <Meta name="twitter:title" content={TITLE} />
-      <Meta name="twitter:description" content={DESCRIPTION} />
-      <Meta name="twitter:image" content={OG_IMAGE} />
-      <Meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
-
+      <Seo
+        title={TITLE}
+        description={DESCRIPTION}
+        path="/"
+        socialTitle={SOCIAL_TITLE}
+        socialDescription={SOCIAL_DESCRIPTION}
+        imageAlt={IMAGE_ALT}
+      />
+      <script
+        type="application/ld+json"
+        innerHTML={JSON.stringify(STRUCTURED_DATA).replaceAll("<", "\\u003c")}
+      />
       <SurfaceEdges />
       <div>
         <Hero />

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "@rspress/core";
+import { defineConfig, type RouteMeta } from "@rspress/core";
 import { pluginLlms } from "@rspress/plugin-llms";
 
 /**
@@ -21,15 +21,35 @@ const docsRoot = fileURLToPath(new URL("..", import.meta.url));
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
+const base = "/docs/";
+
+/** The public URL of a docs route, matching the URLs in `sitemap.xml`. */
+const pageUrl = (route: RouteMeta) => `${origin}${base.replace(/\/$/, "")}${route.routePath}`;
+
+/**
+ * Every docs page links its own OpenGraph image under `/og/docs/`, using the
+ * same scheme as the landing pages. `apps/landing/scripts/build-seo.mjs`
+ * renders each one from the page's title and description after the build.
+ */
+const ogImageUrl = (route: RouteMeta) => {
+  const slug = route.routePath.replace(/^\/+|\/+$/g, "");
+  return `${origin}/og/docs${slug ? `/${slug}` : ""}.png`;
+};
+
+/** Per-route head tags. The 404 page is not a real URL, so it gets none. */
+const perRoute =
+  (tag: (route: RouteMeta) => [string, Record<string, string>]) => (route: RouteMeta) =>
+    route.pageName === "404" ? undefined : tag(route);
+
 export default defineConfig({
   root: docsRoot,
   outDir: path.join(repoRoot, "doc_build"),
   themeDir: fileURLToPath(new URL("./theme", import.meta.url)),
-  base: "/docs/",
+  base,
   siteOrigin: origin,
   title: "Mattrax",
   description:
-    "Documentation for Mattrax device management — Apple, Android and platform implementation notes.",
+    "Documentation for Mattrax, the open-source MDM for Windows, Apple and Android: platform guides, configuration as code and self-hosting.",
   lang: "en",
   logo: {
     light: "/mattrax.png",
@@ -43,6 +63,20 @@ export default defineConfig({
   // separate external "Mattrax" nav item.
   logoHref: "/",
   icon: "/favicon.ico",
+  // Rspress already emits the title, description and og:title/description.
+  // These add what link previews and search engines need on top.
+  head: [
+    ["meta", { property: "og:site_name", content: "Mattrax" }],
+    ["meta", { property: "og:locale", content: "en_US" }],
+    ["meta", { name: "twitter:card", content: "summary_large_image" }],
+    ["meta", { name: "twitter:site", content: "@mattraxapp" }],
+    perRoute((route) => ["link", { rel: "canonical", href: pageUrl(route) }]),
+    perRoute((route) => ["meta", { property: "og:url", content: pageUrl(route) }]),
+    perRoute((route) => ["meta", { property: "og:image", content: ogImageUrl(route) }]),
+    perRoute(() => ["meta", { property: "og:image:type", content: "image/png" }]),
+    perRoute(() => ["meta", { property: "og:image:width", content: "1200" }]),
+    perRoute(() => ["meta", { property: "og:image:height", content: "630" }]),
+  ],
   globalStyles: fileURLToPath(new URL("../styles/global.css", import.meta.url)),
   llms: false,
   plugins: [pluginLlms()],
@@ -74,7 +108,7 @@ export default defineConfig({
     },
     footer: {
       message:
-        '<p>Mattrax — device management infrastructure. <a href="https://mattrax.app">mattrax.app</a> · <a href="/docs/llms.txt">llms.txt</a></p>',
+        '<p>Mattrax — open-source MDM for Windows, Apple and Android. <a href="https://mattrax.app">mattrax.app</a> · <a href="/docs/llms.txt">llms.txt</a></p>',
     },
     nav: [],
     socialLinks: [

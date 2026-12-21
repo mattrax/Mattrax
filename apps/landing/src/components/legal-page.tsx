@@ -1,8 +1,10 @@
-import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
+import Seo from "./seo";
 import SurfaceEdges from "./surface-edges";
 
 export interface LegalPageProps {
+  /** Site-relative path of the page, such as `/legal/privacy`. */
+  path: string;
   metaTitle: string;
   title: string;
   eyebrow?: string;
@@ -17,10 +19,7 @@ export interface LegalPageProps {
 export function LegalPage(props: LegalPageProps) {
   return (
     <>
-      <Title>{props.metaTitle}</Title>
-      <Meta name="description" content={props.description} />
-      <Meta property="og:title" content={props.metaTitle} />
-      <Meta property="og:description" content={props.description} />
+      <Seo title={props.metaTitle} description={props.description} path={props.path} />
 
       <SurfaceEdges />
       <div class="shell page-enter py-14 sm:py-20 lg:py-24">

@@ -5,6 +5,7 @@ const LAST_UPDATED = "12th May 2026";
 export default function TermsPage() {
   return (
     <LegalPage
+      path="/legal/terms"
       metaTitle="Terms of Service — Mattrax"
       title="Terms of Service"
       description="The terms governing access to and use of the Mattrax service."

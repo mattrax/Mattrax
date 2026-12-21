@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Mattrax",
   "short_name": "Mattrax",
-  "description": "Open-source device management for Windows, Apple and Android.",
+  "description": "Open-source MDM for Windows, Apple and Android. See what a change will do before it goes out and undo it in one step.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

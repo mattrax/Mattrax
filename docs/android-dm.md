@@ -1,3 +1,10 @@
+---
+# Search title; the page heading below is what readers see.
+title: "Open-source Android device management"
+titleSuffix: "Mattrax Docs"
+description: "How Mattrax manages Android devices: an open-source device policy controller, a Rust policy engine and a dedicated mTLS management channel."
+---
+
 # Android device management
 
 Mattrax manages Android devices with a device policy controller (DPC) in

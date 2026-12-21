@@ -1,3 +1,10 @@
+---
+# Search title; the page heading below is what readers see.
+title: "Android DM JNI bridge contract"
+titleSuffix: "Mattrax Docs"
+description: "The contract between the Mattrax Android engine, its JNI bindings and the device policy controller app. Change all three together."
+---
+
 # Android DM JNI and platform bridge contract
 
 This file is the contract between `crates/android-dm-engine`, `crates/android-dm-jni`

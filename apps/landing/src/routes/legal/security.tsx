@@ -5,6 +5,7 @@ const LAST_UPDATED = "20th December 2026";
 export default function SecurityPage() {
   return (
     <LegalPage
+      path="/legal/security"
       metaTitle="Security Policy — Mattrax"
       title="Security Policy"
       eyebrow="Trust"

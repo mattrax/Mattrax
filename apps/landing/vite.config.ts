@@ -12,6 +12,14 @@ export default defineConfig({
     tailwindcss(),
     prerender({
       mode: "static",
+      // Write /legal/privacy as legal/privacy.html. Cloudflare serves that at
+      // the slash-less URL the site links to; legal/privacy/index.html would
+      // make every link and canonical URL a 307 to the trailing-slash form.
+      autoSubfolderIndex: false,
+      // /docs/* is the Rspress site, copied in after the build. Rendering the
+      // nav's /docs link here would write the 404 page to docs.html, which
+      // Cloudflare would then serve at /docs.
+      filter: (path) => path !== "/docs" && !path.startsWith("/docs/"),
       // Cloudflare serves 404.html for any path without an asset. The
       // catch-all route renders the same page so hydration matches.
       pages: ["/", { path: "/404", filename: "404.html" }],

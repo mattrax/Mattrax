@@ -1,3 +1,10 @@
+---
+# Search title; the page heading below is what readers see.
+title: "Apple MDM and DDM for iPhone, iPad and Mac"
+titleSuffix: "Mattrax Docs"
+description: "Manage iPhone, iPad and Mac with Mattrax: Apple MDM, Declarative Device Management (DDM), SCEP identity certificates and APNs, configured as code in Git."
+---
+
 # Apple MDM
 
 Mattrax manages Apple devices through Apple's native MDM protocol, including

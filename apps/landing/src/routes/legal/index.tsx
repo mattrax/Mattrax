@@ -5,6 +5,7 @@ const DESCRIPTION = "The legal documents for the Mattrax website and hosted serv
 export default function LegalPageIndex() {
   return (
     <LegalPage
+      path="/legal"
       metaTitle="Legal — Mattrax"
       title="Legal"
       eyebrow="Policies"

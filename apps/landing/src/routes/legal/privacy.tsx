@@ -5,6 +5,7 @@ const LAST_UPDATED = "12th May 2026";
 export default function PrivacyPage() {
   return (
     <LegalPage
+      path="/legal/privacy"
       metaTitle="Privacy Policy — Mattrax"
       title="Privacy Policy"
       description="How Mattrax collects, uses and protects information when you use our service."

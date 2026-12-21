@@ -1,8 +1,12 @@
-/** Every external destination used by the landing page. */
+/** The site's origin and every destination linked from the landing page. */
+export const SITE_URL = "https://mattrax.app";
+
 export const GET_STARTED_URL = "https://github.com/mattrax/mattrax";
 
 export const GITHUB_URL = "https://github.com/mattrax/mattrax";
 export const DISCORD_URL = "https://discord.gg/WPBHmDSfAn";
+export const X_URL = "https://x.com/mattraxapp";
+export const X_HANDLE = "@mattraxapp";
 export const DOCS_URL = "/docs/";
 export const SELF_HOSTING_URL = "/docs/self-hosting";
 export const LEGAL_URL = "/legal";
