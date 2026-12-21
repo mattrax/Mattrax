@@ -133,34 +133,12 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
-                    let has_apple_policy = parsed
-                        .policies
-                        .iter()
-                        .any(|entry| matches!(entry, mttx_config_schema::PolicyEntry::Apple(_)));
-                    let has_apple_enrollment = parsed
-                        .tenant
-                        .apple
-                        .as_ref()
-                        .and_then(|apple| apple.enrollment.as_ref())
-                        .is_some();
-                    if (has_apple_policy || has_apple_enrollment)
-                        && parsed
-                            .tenant
-                            .apple
-                            .as_ref()
-                            .and_then(|apple| apple.apns.as_ref())
-                            .is_none()
-                    {
-                        resolver.diagnostics.push(
-                            Diagnostic::new(
-                                "missing-apns",
-                                "Apple policies and enrollment require tenant.apple.apns",
-                                resolved_node.span.clone(),
-                            )
-                            .with_help(
-                                "run `mttx apple apns setup` to create and import an APNs certificate",
-                            ),
-                        );
+                    for issue in parsed.validate() {
+                        let span = pointer_span(&resolved_node, &issue.pointer)
+                            .unwrap_or_else(|| resolved_node.span.clone());
+                        resolver
+                            .diagnostics
+                            .push(Diagnostic::new(issue.code, issue.message, span));
                     }
                     config = Some(parsed);
                 }
@@ -261,6 +239,30 @@ fn find_error_span(
     Some(last_span)
 }
 
+/// The span of the node a JSON pointer refers to, or of its closest ancestor.
+fn pointer_span(root: &Node, pointer: &str) -> Option<Span> {
+    let mut current = root;
+    for segment in pointer.split('/').skip(1) {
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        let next = match &current.kind {
+            NodeKind::Map(entries) => entries
+                .iter()
+                .find(|entry| entry.key == segment)
+                .map(|entry| &entry.value),
+            NodeKind::Seq(items) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match next {
+            Some(node) => current = node,
+            None => break,
+        }
+    }
+    Some(current.span.clone())
+}
+
 fn backticked_field(message: &str) -> Option<&str> {
     if !message.contains("unknown field") && !message.contains("missing field") {
         return None;
@@ -311,22 +313,29 @@ impl Resolver {
             entries[index].value = Node::new(NodeKind::Null, policies_span);
             return;
         };
-        let base = self
+        let root_dir = self
             .root_path
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
         let mut expanded = Vec::new();
         for item in items {
-            if let Some(node) = self.expand_policy_item(item, &base) {
+            if let Some(node) = self.expand_policy_item(item, &root_dir) {
                 expanded.push(node);
             }
         }
         entries[index].value = Node::new(NodeKind::Seq(expanded), policies_span);
     }
 
-    fn expand_policy_item(&mut self, item: Node, base: &Path) -> Option<Node> {
+    fn expand_policy_item(&mut self, item: Node, root_dir: &Path) -> Option<Node> {
         let entry_span = item.span.clone();
+        // Like `extends` and `!File`, policy paths resolve from the file that
+        // lists them, which may be an extended file in another directory.
+        let base = entry_span
+            .file
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
         let mut raw_path: Option<(String, Span)> = None;
         let mut explicit_kind: Option<apple_dm_policy::ApplePolicyKind> = None;
         let mut send_raw = false;
@@ -421,7 +430,7 @@ impl Resolver {
         } else {
             base.join(&raw)
         };
-        let source = raw.trim_start_matches("./").replace('\\', "/");
+        let source = policy_source(&joined, root_dir, &raw);
 
         let kind = match explicit_kind {
             Some(kind) => Some(kind),
@@ -578,12 +587,9 @@ impl Resolver {
             "sha256": sha256.as_hex(),
         });
         let mut value = serde_json::Map::new();
-        value.insert("source".to_owned(), serde_json::Value::String(source));
-        value.insert(
-            "kind".to_owned(),
-            serde_json::Value::String(kind.as_str().to_owned()),
-        );
-        value.insert("raw".to_owned(), serde_json::Value::Bool(send_raw));
+        value.insert("source".to_owned(), Value::String(source));
+        value.insert("kind".to_owned(), Value::String(kind.as_str().to_owned()));
+        value.insert("raw".to_owned(), Value::Bool(send_raw));
         if let Some(conditions) = conditions {
             value.insert(
                 "conditions".to_owned(),
@@ -591,7 +597,7 @@ impl Resolver {
             );
         }
         value.insert("content".to_owned(), content);
-        Some(json_to_node(&serde_json::Value::Object(value), &entry_span))
+        Some(json_to_node(&Value::Object(value), &entry_span))
     }
 
     fn parse_policy_conditions(&mut self, node: Node) -> Option<apple_dm_policy::PolicyConditions> {
@@ -1284,11 +1290,11 @@ impl Resolver {
     }
 }
 
-fn json_to_node(value: &serde_json::Value, span: &Span) -> Node {
+fn json_to_node(value: &Value, span: &Span) -> Node {
     let kind = match value {
-        serde_json::Value::Null => NodeKind::Null,
-        serde_json::Value::Bool(value) => NodeKind::Bool(*value),
-        serde_json::Value::Number(number) => {
+        Value::Null => NodeKind::Null,
+        Value::Bool(value) => NodeKind::Bool(*value),
+        Value::Number(number) => {
             if let Some(value) = number.as_i64() {
                 NodeKind::Int(value)
             } else if let Some(value) = number.as_u64() {
@@ -1297,11 +1303,11 @@ fn json_to_node(value: &serde_json::Value, span: &Span) -> Node {
                 NodeKind::Float(number.as_f64().unwrap_or_default())
             }
         }
-        serde_json::Value::String(value) => NodeKind::String(value.clone()),
-        serde_json::Value::Array(items) => {
+        Value::String(value) => NodeKind::String(value.clone()),
+        Value::Array(items) => {
             NodeKind::Seq(items.iter().map(|item| json_to_node(item, span)).collect())
         }
-        serde_json::Value::Object(map) => NodeKind::Map(
+        Value::Object(map) => NodeKind::Map(
             map.iter()
                 .map(|(key, value)| MapEntry {
                     key: key.clone(),
@@ -1348,6 +1354,44 @@ fn extract_extends(root: &mut Node, diagnostics: &mut Vec<Diagnostic>) -> Vec<(S
             Vec::new()
         }
     }
+}
+
+/// The policy's path relative to the configuration root, used as its stable identity.
+fn policy_source(joined: &Path, root_dir: &Path, raw: &str) -> String {
+    let normalized = normalize_lexically(joined);
+    let relative = if root_dir.as_os_str().is_empty() {
+        Some(normalized.as_path())
+    } else {
+        normalized.strip_prefix(normalize_lexically(root_dir)).ok()
+    };
+    match relative {
+        Some(relative) => relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => raw.trim_start_matches("./").replace('\\', "/"),
+    }
+}
+
+/// Remove `.` components and fold `..` into the preceding component.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.push("..");
+                } else {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn policy_code(code: &str) -> &'static str {

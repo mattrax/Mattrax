@@ -5,14 +5,16 @@ contains the auth UI; the dashboard remains separate.
 
 ## Development
 
-Build the frontend once so `mattrax serve` has something to serve in debug
-builds, then run the API server and the Vite dev server in two terminals:
+Run the API server and the Vite dev server in two terminals:
 
 ```sh
-pnpm --filter @mattrax/web build
 cargo run -p mattrax -- serve
 pnpm dev
 ```
+
+Debug builds rebuild `apps/mattrax/web` automatically when its sources change
+(set `MATTRAX_SKIP_WEB_BUILD=1` to skip this or build without `pnpm`), so
+`mattrax serve` always has something current to serve.
 
 The Vite dev server listens on <http://localhost:9050> and proxies API, OAuth
 and protocol routes to `mattrax serve` (`http://127.0.0.1:9005` by default;

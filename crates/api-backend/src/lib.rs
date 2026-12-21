@@ -4,6 +4,12 @@ use std::sync::Arc;
 
 use ruse::{Api, Router};
 
+/// Installs the ring rustls crypto provider for reqwest and SMTP TLS clients.
+#[allow(deprecated)]
+pub fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub mod android_admin;
 pub mod android_deploy;
 pub mod apple_admin;
@@ -16,6 +22,7 @@ pub mod auth_ui;
 pub mod blob_token;
 pub mod crypto;
 pub mod deployment_secrets;
+pub mod device_actions;
 pub mod enrollment;
 mod expiring;
 pub mod handlers_account;
@@ -48,14 +55,41 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(handlers_files::files(Arc::clone(&state)))
         .group(handlers_deployments::deployments(Arc::clone(&state)))
         .group(android_admin::devices(Arc::clone(&state)))
-        .group(android_admin::enrollment(Arc::clone(&state)))
+        .group(enrollment::admin_enrollment(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()
 }
 
+pub fn validate_access_control(router: &Router) -> Result<(), String> {
+    for endpoint in router.endpoints() {
+        let middleware: Vec<&str> = endpoint.middleware().collect();
+        let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
+        if !is_public && endpoint.scopes().next().is_none() {
+            return Err(format!(
+                "endpoint {:?} {} has no declared scope and is not Public",
+                endpoint.method(),
+                endpoint.path()
+            ));
+        }
+        let is_tenant_scoped = middleware
+            .iter()
+            .any(|name| name.contains("::TenantScope<"));
+        if is_tenant_scoped && !endpoint.path_params().any(|name| name == "tenant") {
+            return Err(format!(
+                "tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
+                endpoint.method(),
+                endpoint.path()
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use mttx_api::access::{ALL_SCOPES, OfflineAccess, Scope};
     use std::collections::BTreeSet;
@@ -65,7 +99,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "mattrax-access-test-{}-{}",
             std::process::id(),
-            mttx_domain::Timestamp::now().unix_timestamp()
+            ulid::Ulid::generate()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -103,29 +137,4 @@ mod tests {
             .collect();
         assert_eq!(declared, expected);
     }
-}
-
-pub fn validate_access_control(router: &Router) -> Result<(), String> {
-    for endpoint in router.endpoints() {
-        let middleware: Vec<&str> = endpoint.middleware().collect();
-        let is_public = middleware.iter().any(|name| name.ends_with("::Public"));
-        if !is_public && endpoint.scopes().next().is_none() {
-            return Err(format!(
-                "endpoint {:?} {} has no declared scope and is not Public",
-                endpoint.method(),
-                endpoint.path()
-            ));
-        }
-        let is_tenant_scoped = middleware
-            .iter()
-            .any(|name| name.contains("::TenantScope<"));
-        if is_tenant_scoped && !endpoint.path_params().any(|name| name == "tenant") {
-            return Err(format!(
-                "tenant-scoped endpoint {:?} {} is missing the :tenant path parameter",
-                endpoint.method(),
-                endpoint.path()
-            ));
-        }
-    }
-    Ok(())
 }

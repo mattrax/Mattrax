@@ -18,7 +18,7 @@ pub const DEVICE_INFORMATION_ACTIVATION_ID: &str = "DAAF574F-36D4-4089-B2E3-D200
 pub const DEVICE_INFORMATION_ACTIVATION_SERVER_TOKEN: &str = "660CF896-1647-4FAD-B8A8-7A2190B5B554";
 pub const DEVICE_INFORMATION_CONFIGURATION_ID: &str = "13DE3EE0-D5A8-46E9-B967-27E56A4D918F";
 pub const DEVICE_INFORMATION_CONFIGURATION_SERVER_TOKEN: &str =
-    "6C4178EE-B3BF-496D-A110-12EE4BC2A781";
+    "9A1D3F6C-4C2B-4E8F-9D5A-7B3E1C2F4A6B";
 pub const DEVICE_INFORMATION_STATUS_ITEMS: &[&str] = &[
     "device.identifier.serial-number",
     "device.identifier.udid",
@@ -29,6 +29,7 @@ pub const DEVICE_INFORMATION_STATUS_ITEMS: &[&str] = &[
     "device.operating-system.build-version",
     "device.operating-system.family",
     "device.operating-system.marketing-name",
+    "device.operating-system.supervised",
     "device.operating-system.supplemental.build-version",
     "device.operating-system.supplemental.extra-version",
     "device.operating-system.version",
@@ -295,10 +296,10 @@ pub fn facts_from_status_items(
             {
                 facts.model = Some(name.to_owned());
             }
-            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string()) {
-                if facts.model.is_none() {
-                    facts.model = Some(identifier.to_owned());
-                }
+            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string())
+                && facts.model.is_none()
+            {
+                facts.model = Some(identifier.to_owned());
             }
         }
         if let Some(os) = device
@@ -315,11 +316,11 @@ pub fn facts_from_status_items(
                         .map(|os| os.as_str().to_owned());
                 }
             }
-            if let Some(family) = os.get("family").and_then(|value| value.as_string()) {
-                if facts.os.is_none() {
-                    facts.os = apple_dm_policy::Os::from_product_name(family)
-                        .map(|os| os.as_str().to_owned());
-                }
+            if let Some(family) = os.get("family").and_then(|value| value.as_string())
+                && facts.os.is_none()
+            {
+                facts.os =
+                    apple_dm_policy::Os::from_product_name(family).map(|os| os.as_str().to_owned());
             }
         }
         if let Some(identifier) = device
@@ -358,6 +359,24 @@ pub fn facts_from_status_items(
         }
     }
     facts
+}
+
+/// Extract Apple supervision from a DDM status report, if present.
+pub fn supervised_from_status_items(
+    items: &std::collections::HashMap<String, plist::Value>,
+) -> Option<bool> {
+    let nested = items
+        .get("device")
+        .and_then(|value| value.as_dictionary())
+        .and_then(|device| device.get("operating-system"))
+        .and_then(|value| value.as_dictionary())
+        .and_then(|os| os.get("supervised"))
+        .and_then(|value| value.as_boolean());
+    nested.or_else(|| {
+        items
+            .get("device.operating-system.supervised")
+            .and_then(|value| value.as_boolean())
+    })
 }
 
 pub struct BuiltManifest {
@@ -626,6 +645,7 @@ pub async fn active_manifest_for_device(
 pub fn device_facts_report(record: &AppleDeviceRecord) -> mttx_api::DeviceFactsReport {
     let facts = facts_from_record(record);
     mttx_api::DeviceFactsReport {
+        name: record.device_name.clone(),
         os: facts.os.clone(),
         os_version: facts.os_version.clone(),
         sdk_int: None,
@@ -634,5 +654,6 @@ pub fn device_facts_report(record: &AppleDeviceRecord) -> mttx_api::DeviceFactsR
         model: facts.model.clone(),
         serial_number: facts.serial_number.clone(),
         udid: facts.udid.clone(),
+        supervised: record.supervised,
     }
 }

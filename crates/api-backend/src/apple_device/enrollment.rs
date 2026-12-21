@@ -318,22 +318,19 @@ pub(super) async fn enroll_profile_response(
             );
         }
     }
-    let credentials =
-        match apple_push::credentials_from_config(state, &enrollment.tenant_id, version, &config)
-            .await
-        {
-            Ok(Some(credentials)) => credentials,
-            Ok(None) => {
-                return problem(
-                    StatusCode::CONFLICT,
-                    "missing-apns",
-                    "Apple management requires a valid APNs certificate in the active deployment",
-                );
-            }
-            Err(error) => {
-                return problem(StatusCode::CONFLICT, "invalid-apns", error);
-            }
-        };
+    let credentials = match apple_push::active_credentials(state, &enrollment.tenant_id).await {
+        Ok(Some(credentials)) => credentials,
+        Ok(None) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "missing-apns",
+                "Apple management requires an APNs certificate; run `mttx apple apns setup`",
+            );
+        }
+        Err(error) => {
+            return problem(StatusCode::CONFLICT, "invalid-apns", error);
+        }
+    };
     let tenant_record = match state.depot.tenant_get(&enrollment.tenant_id).await {
         Ok(Some(record)) => record,
         _ => {
@@ -476,20 +473,15 @@ pub(super) async fn scep_response(
                         false
                     }
                 }
-                scep::MessageType::RenewalReq => {
-                    match state
-                        .apple_pki
-                        .verify_issued_certificate(
-                            &enrollment.tenant_id,
-                            request.signer_certificate.to_der(),
-                            now,
-                        )
-                        .await
-                    {
-                        Ok(_) => true,
-                        Err(_) => false,
-                    }
-                }
+                scep::MessageType::RenewalReq => state
+                    .apple_pki
+                    .verify_issued_certificate(
+                        &enrollment.tenant_id,
+                        request.signer_certificate.to_der(),
+                        now,
+                    )
+                    .await
+                    .is_ok(),
                 _ => false,
             };
             if !authorized {

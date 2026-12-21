@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use http::StatusCode;
@@ -277,7 +279,7 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let (status, _, body) = get_auth(
         &app,
-        &tenant_path(&tenant_text, "/secrets?all=true"),
+        &tenant_path(&tenant_text, "/secrets?include_deleted=true"),
         &alice,
     )
     .await;
@@ -348,9 +350,10 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let stale = json(&body);
-    assert_eq!(stale["code"], "stale-base");
+    assert_eq!(stale["code"], "unacknowledged-warnings");
+    assert_eq!(stale["issues"][0]["code"], "stale-base");
     assert!(
-        stale["detail"]
+        stale["issues"][0]["message"]
             .as_str()
             .unwrap()
             .contains("base 1, active 2"),

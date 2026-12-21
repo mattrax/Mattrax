@@ -296,8 +296,7 @@ pub async fn download_file(
     let actual = Sha256::from_bytes(&bytes);
     if actual != *sha256 {
         return Err(Error::Other(format!(
-            "downloaded file for {} has hash {actual}",
-            destination.display()
+            "download of {sha256} returned content with hash {actual}"
         )));
     }
     write_file_atomic(destination, &bytes).await

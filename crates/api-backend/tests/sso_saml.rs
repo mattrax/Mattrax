@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use std::time::{Duration, SystemTime};
@@ -178,6 +180,7 @@ async fn saml_setup() -> SamlSetup {
             domain: Some(Text::Plain("acme.example".to_owned())),
             support: None,
             ci: None,
+            android: None,
             sso: Some(SsoConfig {
                 providers: vec![
                     SsoProvider {
@@ -288,7 +291,7 @@ async fn begin_login(setup: &SamlSetup, start_query: &str, email: &str) -> Issue
             name_id: NameId::email(email),
             attributes: vec![Attribute::email(email)],
             authn_instant: now,
-            session_index: format!("sess-{}", ulid::Ulid::new()),
+            session_index: format!("sess-{}", ulid::Ulid::generate()),
             session_not_on_or_after: now.checked_add(Duration::from_hours(1)),
             authn_context_class_ref: AuthnContextClassRef::PasswordProtectedTransport,
             force_encrypt_assertion: Some(false),

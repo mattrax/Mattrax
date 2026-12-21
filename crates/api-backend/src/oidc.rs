@@ -85,6 +85,7 @@ impl Default for OidcVerifier {
 
 impl OidcVerifier {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
+        crate::install_tls_provider();
         Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -212,29 +213,19 @@ pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::github_allowed;
-    use mttx_config_schema::{Ci, GithubRule, ResolvedConfig, TenantConfig};
-    use mttx_domain::{Actor, Email};
+    #![allow(clippy::unwrap_used)]
 
-    fn config(rules: Vec<GithubRule>) -> ResolvedConfig {
-        ResolvedConfig {
-            tenant: TenantConfig {
-                id: None,
-                server: None,
-                name: "Acme".to_owned(),
-                icon: None,
-                domain: None,
-                support: None,
-                ci: Some(Ci { github: rules }),
-                sso: None,
-                apple: None,
-            },
-            accounts: Vec::new(),
-            policies: Vec::new(),
-        }
+    use super::*;
+
+    fn config(ci: serde_json::Value) -> ResolvedConfig {
+        serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme", "ci": ci },
+            "accounts": [],
+        }))
+        .unwrap()
     }
 
-    fn workflow(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
+    fn actor(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
         Actor::Github {
             repository: repository.to_owned(),
             git_ref: git_ref.to_owned(),
@@ -246,53 +237,59 @@ mod tests {
     }
 
     #[test]
-    fn github_ci_rules_match_repository_ref_and_environment() {
-        let config = config(vec![
-            GithubRule {
-                repository: "Acme/Infra".to_owned(),
-                git_ref: Some("refs/heads/main".to_owned()),
-                environment: None,
-            },
-            GithubRule {
-                repository: "acme/infra".to_owned(),
-                git_ref: None,
-                environment: Some("production".to_owned()),
-            },
-        ]);
+    fn repository_matches_case_insensitively() {
+        let config = config(serde_json::json!({ "github": [{ "repository": "Acme/Fleet" }] }));
         assert!(github_allowed(
-            &workflow("acme/infra", "refs/heads/main", None),
-            &config
-        ));
-        assert!(github_allowed(
-            &workflow("ACME/INFRA", "refs/heads/feature", Some("production")),
+            &actor("acme/fleet", "refs/heads/x", None),
             &config
         ));
         assert!(!github_allowed(
-            &workflow("acme/infra", "refs/heads/feature", None),
+            &actor("acme/fleet-fork", "refs/heads/x", None),
             &config
         ));
         assert!(!github_allowed(
-            &workflow("acme/other", "refs/heads/main", Some("production")),
+            &actor("evil/fleet", "refs/heads/x", None),
             &config
         ));
-        assert!(!github_allowed(
-            &Actor::Account {
-                email: Email::parse("alice@example.com").expect("test email")
-            },
-            &config
-        ));
+    }
 
-        let without_ci = ResolvedConfig {
-            tenant: TenantConfig {
-                ci: None,
-                ..config.tenant
-            },
-            ..config
-        };
-        assert!(!github_allowed(
-            &workflow("acme/infra", "refs/heads/main", None),
-            &without_ci
+    #[test]
+    fn ref_and_environment_must_match_when_the_rule_sets_them() {
+        let config = config(serde_json::json!({ "github": [{
+            "repository": "acme/fleet",
+            "ref": "refs/heads/main",
+            "environment": "production",
+        }] }));
+        assert!(github_allowed(
+            &actor("acme/fleet", "refs/heads/main", Some("production")),
+            &config
         ));
+        for actor in [
+            actor("acme/fleet", "refs/heads/main", None),
+            actor("acme/fleet", "refs/heads/main", Some("Production")),
+            actor("acme/fleet", "refs/heads/feature", Some("production")),
+            actor("acme/fleet", "refs/heads/main-2", Some("production")),
+        ] {
+            assert!(!github_allowed(&actor, &config), "{actor:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_allowed_without_ci_rules_or_for_accounts() {
+        let config_without_ci: ResolvedConfig = serde_json::from_value(serde_json::json!({
+            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme" },
+            "accounts": [],
+        }))
+        .unwrap();
+        assert!(!github_allowed(
+            &actor("acme/fleet", "refs/heads/main", None),
+            &config_without_ci
+        ));
+        let config = config(serde_json::json!({ "github": [{ "repository": "acme/fleet" }] }));
+        let account = Actor::Account {
+            email: Email::parse("a@example.test").unwrap(),
+        };
+        assert!(!github_allowed(&account, &config));
     }
 
     #[test]
@@ -308,5 +305,26 @@ mod tests {
         assert!(!github_role_allows(TenantsWrite::NAME));
         assert!(github_role_allows(DeploymentsRead::NAME));
         assert!(github_role_allows(TenantsRead::NAME));
+    }
+
+    #[tokio::test]
+    async fn tokens_that_are_not_rs256_jwts_are_rejected_before_fetching_keys() {
+        let verifier = OidcVerifier::default();
+        assert!(matches!(
+            verifier.verify("not-a-jwt", "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
+        // {"alg":"HS256","typ":"JWT"}
+        let hs256 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(hs256, "http://mattrax.test").await,
+            Err(OidcError::Invalid(_))
+        ));
+        // {"alg":"RS256"} without a kid
+        let no_kid = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
+        assert!(matches!(
+            verifier.verify(no_kid, "http://mattrax.test").await,
+            Err(OidcError::Malformed(_))
+        ));
     }
 }

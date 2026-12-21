@@ -2,18 +2,24 @@
 
 use std::sync::Arc;
 
+use std::collections::BTreeMap;
+
+use android_dm_policy::ManagementMode;
 use android_dm_protocol::EnrollmentSessionId;
 use mttx_api::{
-    AuthDecision, DECIDE_ENROLL, Enroll, EnrollmentContext, EnrollmentDecisionResponse,
-    GET_ENROLL_CONTEXT,
+    AndroidEnrollmentDetails, AppleEnrollmentDetails, AuthDecision, CREATE_ENROLLMENT,
+    DECIDE_ENROLL, DecisionStatus, DevicePlatform, Enroll, Enrollment, EnrollmentContext,
+    EnrollmentCreated, EnrollmentDecisionResponse, EnrollmentsCreate, GET_ENROLL_CONTEXT,
 };
+use mttx_config_schema::AndroidEnrollmentMode;
+use mttx_depot::{NewAppleEnrollment, NewEnrollmentToken};
 use mttx_domain::Account;
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{
-    bad_request, conflict, gone, internal, not_found, percent_encode, tenant_not_found,
-    unauthorized_code,
+    TenantScopeLayer, bad_request, conflict, forbidden, gone, internal, not_found, percent_encode,
+    tenant_not_found, unauthorized_code,
 };
 use crate::auth_ui::{browser_session_any, verify_csrf};
 use crate::crypto;
@@ -21,9 +27,167 @@ use crate::state::ApiState;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
     Group::<Enroll>::new()
+        // Internal to the enrollment approval screen, not part of the public API.
+        .annotate_endpoints(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Description("Enroll devices into a tenant."))
         .with(get_context(Arc::clone(&state)))
         .with(decide(state))
+}
+
+pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
+    Group::<Enrollment>::new()
+        .annotate(OpenAPI::Description("Enroll devices into a tenant."))
+        .with(create_enrollment(state))
+}
+
+fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
+    let layer = TenantScopeLayer::<EnrollmentsCreate>::new(&state);
+    CREATE_ENROLLMENT.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            if state
+                .depot
+                .tenant_get(&tenant)
+                .await
+                .map_err(internal)?
+                .is_none()
+            {
+                return Err(tenant_not_found());
+            }
+            let Some((config, _)) = state
+                .active_config_and_version(&tenant)
+                .await
+                .map_err(internal)?
+            else {
+                return Err(conflict(
+                    "enrollment-disabled",
+                    "enrollment needs an active deployment with enrollment configured",
+                ));
+            };
+            let expires_in_seconds = req.payload.expires_in_seconds;
+            let created = match req.payload.platform {
+                DevicePlatform::Android => {
+                    let Some(enrollment_config) = config
+                        .tenant
+                        .android
+                        .as_ref()
+                        .and_then(|android| android.enrollment.as_ref())
+                    else {
+                        return Err(conflict(
+                            "android-enrollment-disabled",
+                            "Android enrollment is not enabled in the active deployment",
+                        ));
+                    };
+                    let mode = match enrollment_config.mode {
+                        AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
+                        AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
+                    };
+                    let default_ttl = enrollment_config
+                        .token_ttl_minutes
+                        .map(i64::from)
+                        .unwrap_or(state.mdm.enrollment_ttl_minutes);
+                    let ttl_minutes = ttl_minutes(expires_in_seconds, default_ttl);
+                    let now = state.now();
+                    let expires_at = now.add_minutes(ttl_minutes);
+                    let token = format!("mtenr_{}", crypto::generate_secret());
+                    let hash = crypto::hash_secret(&token);
+                    state
+                        .depot
+                        .enrollment_token_create(NewEnrollmentToken {
+                            token_sha256: hash,
+                            tenant_id: tenant.clone(),
+                            mode: Some(mode),
+                            expires_at,
+                            created_at: now,
+                        })
+                        .await
+                        .map_err(internal)?;
+                    let root = state.pki.ensure_root().await.map_err(internal)?;
+                    let server_url = state.mdm.server_url.clone();
+                    let mode_text = mode.as_str();
+                    let enroll_uri = format!(
+                        "mattrax://enroll?v=1&server={}&ca={}&token={}&mode={}",
+                        percent_encode(&server_url),
+                        percent_encode(&root.spki_pin),
+                        percent_encode(&token),
+                        mode_text,
+                    );
+                    let mut provisioning_extras = BTreeMap::new();
+                    provisioning_extras.insert("server".to_owned(), server_url.clone());
+                    provisioning_extras.insert("ca".to_owned(), root.spki_pin.clone());
+                    provisioning_extras.insert("token".to_owned(), token.clone());
+                    provisioning_extras.insert("mode".to_owned(), mode_text.to_owned());
+                    EnrollmentCreated {
+                        platform: DevicePlatform::Android,
+                        token,
+                        expires_at,
+                        url: enroll_uri,
+                        android: Some(AndroidEnrollmentDetails {
+                            mode: crate::android_admin::mode_to_wire(mode),
+                            server_url,
+                            ca_pin: root.spki_pin,
+                            provisioning_extras,
+                        }),
+                        apple: None,
+                    }
+                }
+                DevicePlatform::Apple => {
+                    let Some(enrollment_config) = config
+                        .tenant
+                        .apple
+                        .as_ref()
+                        .and_then(|apple| apple.enrollment.as_ref())
+                    else {
+                        return Err(conflict(
+                            "apple-enrollment-disabled",
+                            "Apple enrollment is not enabled in the active deployment",
+                        ));
+                    };
+                    let ttl_minutes = ttl_minutes(expires_in_seconds, 60);
+                    let now = state.now();
+                    let expires_at = now.add_minutes(ttl_minutes);
+                    let token = format!("aple_{}", crypto::generate_secret());
+                    let hash = crypto::hash_secret(&token);
+                    let id = format!("aen_{}", ulid::Ulid::generate());
+                    state
+                        .depot
+                        .apple_enrollment_create(NewAppleEnrollment {
+                            id,
+                            tenant_id: tenant.clone(),
+                            token_sha256: hash,
+                            expires_at,
+                            max_devices: enrollment_config.max_devices,
+                            created_at: now,
+                        })
+                        .await
+                        .map_err(internal)?;
+                    let base = state.base_url(&req.raw().headers);
+                    let enroll_url = format!("{base}/enroll/apple/{token}");
+                    let profile_url = format!("{base}/enroll/apple/{token}/profile");
+                    EnrollmentCreated {
+                        platform: DevicePlatform::Apple,
+                        token,
+                        expires_at,
+                        url: enroll_url,
+                        android: None,
+                        apple: Some(AppleEnrollmentDetails {
+                            profile_url,
+                            code_required: enrollment_config.code.is_some(),
+                            max_devices: enrollment_config.max_devices,
+                        }),
+                    }
+                }
+            };
+            Ok(Responses::new(created))
+        }
+    })
+}
+
+fn ttl_minutes(expires_in_seconds: Option<u32>, default_minutes: i64) -> i64 {
+    expires_in_seconds
+        .map(|seconds| i64::from(seconds).div_euclid(60).clamp(1, 1440))
+        .unwrap_or(default_minutes.clamp(1, 1440))
 }
 
 pub fn enrollment_code(state: &ApiState, session: &EnrollmentSessionId) -> String {
@@ -117,6 +281,40 @@ async fn load_session(
     Ok(session)
 }
 
+/// Whether the signed-in browser may approve devices into `tenant`: an account
+/// with access to the tenant, or a user who signed in through one of the
+/// tenant's identity providers.
+async fn may_approve<L: ruse::ResponseSet>(
+    state: &ApiState,
+    session: &mttx_depot::SessionRecord,
+    tenant: &mttx_domain::TenantId,
+) -> Result<(), Errors<L>> {
+    let idp_allowed = match session.idp.as_deref() {
+        Some(idp) => crate::sso::idp_allowed_for_tenant(state, tenant, idp).await,
+        None => false,
+    };
+    let allowed = match session.principal {
+        mttx_domain::SessionPrincipal::Account => {
+            state
+                .depot
+                .tenant_get_for(&session.email, tenant)
+                .await
+                .map_err(internal)?
+                .is_some()
+                && (session.idp.is_none() || idp_allowed)
+        }
+        mttx_domain::SessionPrincipal::User => idp_allowed,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "enrollment-not-allowed",
+            "you cannot approve devices for this organisation",
+        ))
+    }
+}
+
 fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
     GET_ENROLL_CONTEXT.handle(move |req| {
         let state = Arc::clone(&state);
@@ -129,6 +327,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
+            may_approve(&state, &session, &enrollment.tenant_id).await?;
             let tenant = state
                 .depot
                 .tenant_get(&enrollment.tenant_id)
@@ -138,8 +337,8 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
             Ok::<_, Errors<()>>(Responses::new(EnrollmentContext {
                 tenant_id: enrollment.tenant_id.clone(),
                 tenant_name: tenant.name,
-                platform: "android".to_owned(),
-                mode: enrollment.mode.as_str().to_owned(),
+                platform: DevicePlatform::Android,
+                mode: crate::android_admin::mode_to_wire(enrollment.mode),
                 key_fingerprint: enrollment.csr_public_key_sha256.clone(),
                 expires_at: enrollment.expires_at,
                 signed_in: Account {
@@ -167,10 +366,11 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
             let enrollment = load_session(&state, &req.path.session).await?;
+            may_approve(&state, &browser, &enrollment.tenant_id).await?;
             if req.payload.decision == AuthDecision::Deny {
                 return Ok::<_, Errors<()>>(Responses::new(EnrollmentDecisionResponse {
                     redirect_to: list_to_redirect(&enrollment, None, true),
-                    status: "denied".to_owned(),
+                    status: DecisionStatus::Denied,
                 }));
             }
             let now = state.now();
@@ -189,7 +389,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
             };
             Ok(Responses::new(EnrollmentDecisionResponse {
                 redirect_to: list_to_redirect(&enrollment, Some(&code), false),
-                status: "approved".to_owned(),
+                status: DecisionStatus::Approved,
             }))
         }
     })

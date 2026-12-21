@@ -50,6 +50,15 @@ object PlatformBridge {
     fun dpmRelease(commandJson: String): String =
         runCatching { DpmAdapter.release(commandJson) }.getOrElse { errorJson("internal_error", "DPM release failed") }
     @JvmStatic
+    fun deviceReboot(): String =
+        runCatching { DpmAdapter.reboot() }.getOrElse { errorJson("internal_error", "device reboot failed") }
+    @JvmStatic
+    fun deviceLock(): String =
+        runCatching { DpmAdapter.lock() }.getOrElse { errorJson("internal_error", "device lock failed") }
+    @JvmStatic
+    fun deviceWipe(): String =
+        runCatching { DpmAdapter.wipe() }.getOrElse { errorJson("internal_error", "device wipe failed") }
+    @JvmStatic
     fun schedule(workJson: String) = ignore { ScheduleAdapter.schedule(AppContext.require(), workJson) }
     @JvmStatic
     fun notify(notificationJson: String) =

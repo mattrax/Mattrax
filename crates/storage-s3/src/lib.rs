@@ -19,21 +19,20 @@ use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_core::stream::BoxStream;
 use futures_util::{SinkExt, StreamExt};
-use instant_xml::FromXml;
-use jiff::Timestamp;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
     PresignedRequest, Storage, UploadedPart, validate_expected, validate_expires_in, validate_key,
     validate_part_number, validate_prefix, validate_sha256,
 };
+use percent_encoding::percent_decode_str;
+use quick_xml::Reader;
+use quick_xml::events::Event;
 use reqwest::StatusCode;
-use rusty_s3::actions::{
-    AbortMultipartUpload, CompleteMultipartUpload, CompleteMultipartUploadResponse,
-    CreateMultipartUpload, ListObjectsV2,
-};
+use rusty_s3::actions::AbortMultipartUpload;
 use rusty_s3::signing::sign;
 use rusty_s3::{Bucket as S3Bucket, Credentials, Method, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use url::Url;
 
 /// How long a signed server-to-server request stays valid.
@@ -44,9 +43,6 @@ const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(15 * 60);
 
 /// How long to wait for S3 before giving up on regular requests.
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-/// S3 XML namespace.
-const S3_XML_NS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 
 /// File storage backed by an S3-compatible bucket.
 #[derive(Clone, Debug)]
@@ -144,6 +140,7 @@ impl S3Storage {
 
         let credentials = Credentials::from_env().ok_or(S3Error::MissingCredentials)?;
 
+        install_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .build()
@@ -186,6 +183,26 @@ impl S3Storage {
             url,
             source,
         }
+    }
+
+    fn signed_url(
+        &self,
+        method: Method,
+        url: Url,
+        query: &[(&str, String)],
+        headers: &[(&str, String)],
+        expires_in: Duration,
+    ) -> Url {
+        sign_request(
+            &self.bucket,
+            &self.credentials,
+            &OffsetDateTime::now_utc(),
+            method,
+            url,
+            query,
+            headers,
+            expires_in,
+        )
     }
 
     async fn delete_object_best_effort(&self, key: &str) {
@@ -314,19 +331,12 @@ impl S3Storage {
         }
         params.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1)));
 
-        let url = self.bucket.base_url().clone();
-        let query = params.iter().map(|(key, value)| (*key, value.as_str()));
-        let signed = sign(
-            &Timestamp::now(),
+        let signed = self.signed_url(
             Method::Get,
-            url,
-            self.credentials.key(),
-            self.credentials.secret(),
-            self.credentials.token(),
-            self.bucket.region(),
-            SIGNED_FOR.as_secs(),
-            query,
-            std::iter::empty::<(&str, &str)>(),
+            self.bucket.base_url().clone(),
+            &params,
+            &[],
+            SIGNED_FOR,
         );
         let signed_url = signed.to_string();
 
@@ -352,12 +362,10 @@ impl S3Storage {
             )
         })?;
 
-        instant_xml::from_str(&text).map_err(|error| {
+        parse_list_multipart_uploads_response(&text).map_err(|error| {
             StorageError::backend(
                 "parse S3 multipart upload listing",
-                S3Error::ResponseFormat {
-                    message: error.to_string(),
-                },
+                S3Error::ResponseFormat { message: error },
             )
         })
     }
@@ -559,13 +567,22 @@ impl Storage for S3Storage {
         let mut continuation: Option<String> = None;
 
         loop {
-            let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
-            action.with_prefix(prefix);
+            let mut params: Vec<(&str, String)> = vec![
+                ("list-type", "2".to_owned()),
+                ("encoding-type", "url".to_owned()),
+                ("prefix", prefix.to_owned()),
+            ];
             if let Some(token) = continuation.as_deref() {
-                action.with_continuation_token(token);
+                params.push(("continuation-token", token.to_owned()));
             }
 
-            let signed = action.sign(SIGNED_FOR);
+            let signed = self.signed_url(
+                Method::Get,
+                self.bucket.base_url().clone(),
+                &params,
+                &[],
+                SIGNED_FOR,
+            );
             let signed_url = signed.to_string();
 
             let response = self.http.get(signed).send().await.map_err(|source| {
@@ -589,17 +606,18 @@ impl Storage for S3Storage {
                 )
             })?;
 
-            let page = ListObjectsV2::parse_response(&text).map_err(|error| {
+            let page = parse_list_objects_v2_response(&text).map_err(|error| {
                 StorageError::backend(
                     "parse S3 storage listing",
-                    io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
+                    io::Error::new(io::ErrorKind::InvalidData, error),
                 )
             })?;
 
-            files.extend(page.contents.into_iter().map(|content| FileInfo {
-                key: content.key,
-                size: content.size.unwrap_or(0),
-            }));
+            files.extend(
+                page.entries
+                    .into_iter()
+                    .map(|(key, size)| FileInfo { key, size }),
+            );
 
             continuation = page.next_continuation_token;
             if continuation.is_none() {
@@ -900,9 +918,15 @@ impl Storage for S3Storage {
         validate_key(key)?;
         validate_expected(&expect)?;
 
-        let mut action = CreateMultipartUpload::new(&self.bucket, Some(&self.credentials), key);
-        action.headers_mut().insert("content-length", "0");
-        let signed = action.sign(SIGNED_FOR);
+        let query = [("uploads", "1".to_owned())];
+        let headers = [("content-length", "0".to_owned())];
+        let signed = self.signed_url(
+            Method::Post,
+            self.bucket.object_url(key),
+            &query,
+            &headers,
+            SIGNED_FOR,
+        );
         let signed_url = signed.to_string();
 
         let response = self
@@ -933,16 +957,12 @@ impl Storage for S3Storage {
             )
         })?;
 
-        let parsed = CreateMultipartUpload::parse_response(&text).map_err(|error| {
+        let upload_id = parse_create_multipart_response(&text).map_err(|error| {
             StorageError::backend(
                 "parse S3 multipart upload response",
-                S3Error::ResponseFormat {
-                    message: error.to_string(),
-                },
+                S3Error::ResponseFormat { message: error },
             )
         })?;
-
-        let upload_id = parsed.upload_id().to_owned();
         if upload_id.is_empty() {
             return Err(StorageError::backend(
                 "create S3 multipart upload",
@@ -1022,25 +1042,16 @@ impl Storage for S3Storage {
             .iter()
             .map(|part| part.etag.as_str())
             .collect::<Vec<_>>();
-        let mut action = CompleteMultipartUpload::new(
-            &self.bucket,
-            Some(&self.credentials),
-            &upload.key,
-            &upload.upload_id,
-            etags.iter().copied(),
+        let body = complete_multipart_body(&etags);
+        let query = [("uploadId", upload.upload_id.clone())];
+        let headers = [("content-type", "application/xml".to_owned())];
+        let signed = self.signed_url(
+            Method::Post,
+            self.bucket.object_url(&upload.key),
+            &query,
+            &headers,
+            SIGNED_FOR,
         );
-        action
-            .headers_mut()
-            .insert("content-type", "application/xml");
-        let body = CompleteMultipartUpload::new(
-            &self.bucket,
-            Some(&self.credentials),
-            &upload.key,
-            &upload.upload_id,
-            etags.iter().copied(),
-        )
-        .body();
-        let signed = action.sign(SIGNED_FOR);
         let signed_url = signed.to_string();
 
         let response = self
@@ -1072,12 +1083,10 @@ impl Storage for S3Storage {
             )
         })?;
 
-        CompleteMultipartUploadResponse::parse(&text).map_err(|error| {
+        parse_complete_multipart_response(&text).map_err(|error| {
             StorageError::backend(
                 "complete S3 multipart upload",
-                S3Error::ResponseFormat {
-                    message: error.to_string(),
-                },
+                S3Error::ResponseFormat { message: error },
             )
         })?;
 
@@ -1137,6 +1146,39 @@ impl Storage for S3Storage {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn sign_request(
+    bucket: &S3Bucket,
+    credentials: &Credentials,
+    time: &OffsetDateTime,
+    method: Method,
+    url: Url,
+    query: &[(&str, String)],
+    headers: &[(&str, String)],
+    expires_in: Duration,
+) -> Url {
+    let mut query = query.to_vec();
+    query.sort_by(|(left_key, left_value), (right_key, right_value)| {
+        left_key
+            .cmp(right_key)
+            .then_with(|| left_value.cmp(right_value))
+    });
+    let mut headers = headers.to_vec();
+    headers.sort_by_key(|(left, _)| *left);
+    sign(
+        time,
+        method,
+        url,
+        credentials.key(),
+        credentials.secret(),
+        credentials.token(),
+        bucket.region(),
+        expires_in.as_secs(),
+        query.iter().map(|(key, value)| (*key, value.as_str())),
+        headers.iter().map(|(key, value)| (*key, value.as_str())),
+    )
+}
+
 fn checksum_base64(sha256_hex: &str) -> Result<String, StorageError> {
     validate_sha256(sha256_hex)?;
     let bytes = hex::decode(sha256_hex)
@@ -1144,26 +1186,260 @@ fn checksum_base64(sha256_hex: &str) -> Result<String, StorageError> {
     Ok(BASE64.encode(bytes))
 }
 
-#[derive(Debug, FromXml)]
-#[xml(rename = "ListMultipartUploadsResult", ns(S3_XML_NS))]
+#[derive(Debug)]
 struct ListMultipartUploadsResponse {
-    #[xml(rename = "IsTruncated")]
     is_truncated: Option<bool>,
-    #[xml(rename = "NextKeyMarker")]
     next_key_marker: Option<String>,
-    #[xml(rename = "NextUploadIdMarker")]
     next_upload_id_marker: Option<String>,
-    #[xml(rename = "Upload")]
     uploads: Vec<ListedMultipartUpload>,
 }
 
-#[derive(Debug, FromXml)]
-#[xml(rename = "Upload", ns(S3_XML_NS))]
+#[derive(Debug)]
 struct ListedMultipartUpload {
-    #[xml(rename = "Key")]
     key: String,
-    #[xml(rename = "UploadId")]
     upload_id: String,
+}
+
+#[derive(Debug)]
+struct ListObjectsV2Page {
+    entries: Vec<(String, u64)>,
+    next_continuation_token: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct XmlNode {
+    name: String,
+    text: String,
+    children: Vec<XmlNode>,
+}
+
+impl XmlNode {
+    fn child(&self, name: &str) -> Option<&XmlNode> {
+        self.children.iter().find(|child| child.name == name)
+    }
+
+    fn child_text(&self, name: &str) -> Option<&str> {
+        self.child(name).map(|child| child.text.as_str())
+    }
+}
+
+fn parse_xml_document(xml: &str) -> Result<XmlNode, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut stack: Vec<XmlNode> = Vec::new();
+    let mut root: Option<XmlNode> = None;
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(start) => {
+                stack.push(XmlNode {
+                    name: local_xml_name(start.name()),
+                    ..XmlNode::default()
+                });
+            }
+            Event::Empty(start) => {
+                let node = XmlNode {
+                    name: local_xml_name(start.name()),
+                    ..XmlNode::default()
+                };
+                attach_xml_node(&mut stack, &mut root, node)?;
+            }
+            Event::End(_) => {
+                let node = stack
+                    .pop()
+                    .ok_or_else(|| "unexpected XML end tag".to_owned())?;
+                attach_xml_node(&mut stack, &mut root, node)?;
+            }
+            Event::Text(text) => {
+                if let Some(node) = stack.last_mut() {
+                    node.text.push_str(text.as_ref());
+                }
+            }
+            Event::CData(cdata) => {
+                if let Some(node) = stack.last_mut() {
+                    node.text.push_str(cdata.as_ref());
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(node) = stack.last_mut() {
+                    let raw = format!("&{};", reference.as_ref());
+                    let decoded =
+                        quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?;
+                    node.text.push_str(&decoded);
+                }
+            }
+            Event::Eof => break,
+            Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {}
+        }
+    }
+    if !stack.is_empty() {
+        return Err("unclosed XML element".to_owned());
+    }
+    root.ok_or_else(|| "empty XML document".to_owned())
+}
+
+fn attach_xml_node(
+    stack: &mut [XmlNode],
+    root: &mut Option<XmlNode>,
+    node: XmlNode,
+) -> Result<(), String> {
+    if let Some(parent) = stack.last_mut() {
+        parent.children.push(node);
+    } else if root.is_none() {
+        *root = Some(node);
+    } else {
+        return Err("multiple XML root elements".to_owned());
+    }
+    Ok(())
+}
+
+fn local_xml_name(name: quick_xml::name::QName<'_>) -> String {
+    name.local_name().into_inner().to_owned()
+}
+
+fn parse_bool_xml(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        other => Err(format!("invalid boolean '{other}'")),
+    }
+}
+
+fn parse_list_objects_v2_response(xml: &str) -> Result<ListObjectsV2Page, String> {
+    let root = parse_xml_document(xml)?;
+    if root.name != "ListBucketResult" {
+        return Err(format!("unexpected root element '{}'", root.name));
+    }
+    let encoding_type = root.child_text("EncodingType").map(str::trim);
+    let url_encoded = encoding_type == Some("url");
+    let is_truncated = match root.child_text("IsTruncated") {
+        Some(value) => Some(parse_bool_xml(value)?),
+        None => None,
+    };
+    let next_continuation_token = match (is_truncated, root.child_text("NextContinuationToken")) {
+        (Some(false), _) => None,
+        (_, Some(token)) if !token.is_empty() => Some(token.to_owned()),
+        (Some(true), _) => {
+            return Err("truncated listing is missing NextContinuationToken".to_owned());
+        }
+        (None, _) => None,
+    };
+    let mut entries = Vec::new();
+    for content in root
+        .children
+        .iter()
+        .filter(|child| child.name == "Contents")
+    {
+        let mut key = content
+            .child_text("Key")
+            .ok_or_else(|| "listed object is missing Key".to_owned())?
+            .to_owned();
+        if url_encoded {
+            url_decode_in_place(&mut key);
+        }
+        let size = match content.child_text("Size") {
+            Some(value) => value
+                .trim()
+                .parse::<u64>()
+                .map_err(|error| format!("invalid object size: {error}"))?,
+            None => 0,
+        };
+        entries.push((key, size));
+    }
+    Ok(ListObjectsV2Page {
+        entries,
+        next_continuation_token,
+    })
+}
+
+fn parse_list_multipart_uploads_response(
+    xml: &str,
+) -> Result<ListMultipartUploadsResponse, String> {
+    let root = parse_xml_document(xml)?;
+    if root.name != "ListMultipartUploadsResult" {
+        return Err(format!("unexpected root element '{}'", root.name));
+    }
+    let is_truncated = match root.child_text("IsTruncated") {
+        Some(value) => Some(parse_bool_xml(value)?),
+        None => None,
+    };
+    let mut uploads = Vec::new();
+    for upload in root.children.iter().filter(|child| child.name == "Upload") {
+        uploads.push(ListedMultipartUpload {
+            key: upload
+                .child_text("Key")
+                .ok_or_else(|| "multipart upload is missing Key".to_owned())?
+                .to_owned(),
+            upload_id: upload
+                .child_text("UploadId")
+                .ok_or_else(|| "multipart upload is missing UploadId".to_owned())?
+                .to_owned(),
+        });
+    }
+    Ok(ListMultipartUploadsResponse {
+        is_truncated,
+        next_key_marker: root.child_text("NextKeyMarker").map(str::to_owned),
+        next_upload_id_marker: root.child_text("NextUploadIdMarker").map(str::to_owned),
+        uploads,
+    })
+}
+
+fn parse_create_multipart_response(xml: &str) -> Result<String, String> {
+    let root = parse_xml_document(xml)?;
+    if root.name != "InitiateMultipartUploadResult" {
+        return Err(format!("unexpected root element '{}'", root.name));
+    }
+    Ok(root
+        .child_text("UploadId")
+        .ok_or_else(|| "multipart upload response is missing UploadId".to_owned())?
+        .to_owned())
+}
+
+fn parse_complete_multipart_response(xml: &str) -> Result<(), String> {
+    let root = parse_xml_document(xml)?;
+    if root.name == "Error" {
+        let code = root.child_text("Code").unwrap_or("unknown error");
+        let message = root.child_text("Message").unwrap_or("");
+        return Err(format!("S3 returned an error: {code}: {message}"));
+    }
+    if root.name != "CompleteMultipartUploadResult" {
+        return Err(format!("unexpected root element '{}'", root.name));
+    }
+    if root.child("ETag").is_none() {
+        return Err("complete multipart response is missing ETag".to_owned());
+    }
+    Ok(())
+}
+
+fn complete_multipart_body(etags: &[&str]) -> String {
+    let mut body = String::from("<CompleteMultipartUpload>");
+    for (index, etag) in etags.iter().enumerate() {
+        body.push_str("<Part><ETag>");
+        push_xml_escaped(&mut body, etag);
+        body.push_str("</ETag><PartNumber>");
+        body.push_str(&(index + 1).to_string());
+        body.push_str("</PartNumber></Part>");
+    }
+    body.push_str("</CompleteMultipartUpload>");
+    body
+}
+
+fn push_xml_escaped(out: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+}
+
+fn url_decode_in_place(value: &mut String) {
+    let plus_decoded = value.replace('+', " ");
+    if let Ok(decoded) = percent_decode_str(&plus_decoded).decode_utf8() {
+        *value = decoded.into_owned();
+    }
 }
 
 /// Reads the region from the standard AWS variables.
@@ -1338,8 +1614,15 @@ impl StdError for S3Error {
         }
     }
 }
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -1361,7 +1644,7 @@ mod tests {
         "#;
 
         let parsed: ListMultipartUploadsResponse =
-            instant_xml::from_str(xml).expect("sample response should parse");
+            parse_list_multipart_uploads_response(xml).expect("sample response should parse");
         assert_eq!(parsed.is_truncated, Some(true));
         assert_eq!(
             parsed.next_key_marker.as_deref(),
@@ -1379,5 +1662,77 @@ mod tests {
             checksum_base64("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
                 .expect("valid sha256 should encode");
         assert_eq!(checksum, "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    }
+
+    #[test]
+    fn parses_list_objects_v2_response() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <IsTruncated>true</IsTruncated>
+            <NextContinuationToken>token-2</NextContinuationToken>
+            <EncodingType>url</EncodingType>
+            <Contents>
+                <Key>tenants/t1/a+b%2Fc</Key>
+                <Size>42</Size>
+            </Contents>
+        </ListBucketResult>"#;
+        let page = parse_list_objects_v2_response(xml).expect("sample listing should parse");
+        assert_eq!(page.entries, vec![("tenants/t1/a b/c".to_owned(), 42)]);
+        assert_eq!(page.next_continuation_token.as_deref(), Some("token-2"));
+    }
+
+    #[test]
+    fn parses_create_and_complete_multipart_responses() {
+        let create = r#"<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>"#;
+        assert_eq!(
+            parse_create_multipart_response(create).expect("create response should parse"),
+            "upload-1"
+        );
+        let complete = r#"<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"etag"</ETag></CompleteMultipartUploadResult>"#;
+        parse_complete_multipart_response(complete).expect("complete response should parse");
+        let error = r#"<Error><Code>InternalError</Code><Message>try again</Message></Error>"#;
+        assert!(parse_complete_multipart_response(error).is_err());
+    }
+
+    #[test]
+    fn builds_complete_multipart_body() {
+        assert_eq!(
+            complete_multipart_body(&["\"etag-1\"", "etag-2"]),
+            "<CompleteMultipartUpload><Part><ETag>&quot;etag-1&quot;</ETag><PartNumber>1</PartNumber></Part><Part><ETag>etag-2</ETag><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>"
+        );
+    }
+
+    #[test]
+    fn signs_list_objects_v2_like_rusty_s3() {
+        let bucket = S3Bucket::new(
+            Url::parse("https://s3.amazonaws.com").unwrap(),
+            UrlStyle::VirtualHost,
+            "examplebucket",
+            "us-east-1",
+        )
+        .unwrap();
+        let credentials = Credentials::new(
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        );
+        let time = OffsetDateTime::from_unix_timestamp(1_369_353_600).unwrap();
+        let query = [
+            ("list-type", "2".to_owned()),
+            ("encoding-type", "url".to_owned()),
+        ];
+        let url = sign_request(
+            &bucket,
+            &credentials,
+            &time,
+            Method::Get,
+            bucket.base_url().clone(),
+            &query,
+            &[],
+            Duration::from_secs(86400),
+        );
+        assert_eq!(
+            url.as_str(),
+            "https://examplebucket.s3.amazonaws.com/?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&encoding-type=url&list-type=2&X-Amz-Signature=58e7f65928710f045f6a7e1f7a32b3426b4895900fad799db66faa3ff8b18bd5"
+        );
     }
 }

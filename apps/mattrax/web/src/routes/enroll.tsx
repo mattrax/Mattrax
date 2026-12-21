@@ -7,13 +7,14 @@ import {
   currentPathWithQuery,
   loadSession,
   type Account,
+  type DecisionStatus,
 } from "~/lib/auth";
 
 type EnrollmentContext = {
   tenant_id: string;
   tenant_name: string;
-  platform: string;
-  mode: string;
+  platform: "android" | "apple";
+  mode: "device_owner" | "work_profile";
   key_fingerprint: string;
   expires_at: string;
   signed_in: Account;
@@ -32,7 +33,7 @@ export default function EnrollPage() {
     setBusy(true);
     setError(null);
     try {
-      const response = await apiRequest<{ redirect_to: string; status: string }>(
+      const response = await apiRequest<{ redirect_to: string; status: DecisionStatus }>(
         `/enroll/${encodeURIComponent(sessionId())}`,
         { method: "POST", body: { decision } },
       );

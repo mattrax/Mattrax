@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use mttx_api::{
-    AppleApnsImported, AppleApnsRequestStatus, AppleApnsStatus, AppleEnrollmentCreated,
-    ApproveDeploymentRequest, CompleteFileUploadRequest, CreateAppleEnrollmentRequest,
-    CreateDeploymentRequest, CreateEnrollmentRequest, CreateFileDownloadsRequest,
-    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
-    DeploymentList, DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus,
-    EnrollmentTokenCreated, Health, ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery,
-    MeInfo, OAuthTokenGrant, Problem, PutSecretRequest, SecretList, StartAppleApnsRequest,
-    StartAppleApnsResponse, TenantList, Unhealthy, UploadedPartInput,
+    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest,
+    CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
+    CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
+    CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
+    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
+    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
+    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
+    Problem, PutSecretRequest, SecretList, StartAppleApnsRequest, StartAppleApnsResponse,
+    TenantList, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -45,6 +45,7 @@ impl Client {
     pub fn new(server: impl Into<String>) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
         let credentials = Credentials::load().map_err(Error::Credentials)?;
+        install_tls_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()?;
@@ -310,6 +311,9 @@ impl Client {
     }
 
     /// GET /health (no authentication).
+    ///
+    /// Returns the report for both `200` and `503`. When `error` is set the
+    /// server is unhealthy.
     pub async fn health(&mut self) -> Result<Health, Error> {
         let response = self
             .http
@@ -317,18 +321,15 @@ impl Client {
             .header("accept", "application/json")
             .send()
             .await?;
-        if response.status().is_success() {
-            return Ok(response.json::<Health>().await?);
-        }
         let status = response.status();
         let bytes = response.bytes().await?;
+        if status.is_success() {
+            return serde_json::from_slice::<Health>(&bytes).map_err(Error::Json);
+        }
         if status == StatusCode::SERVICE_UNAVAILABLE
-            && let Ok(unhealthy) = serde_json::from_slice::<Unhealthy>(&bytes)
+            && let Ok(health) = serde_json::from_slice::<Health>(&bytes)
         {
-            return Err(Error::Api(Box::new(ApiError {
-                status,
-                problem: Problem::new(status, "unhealthy", unhealthy.error),
-            })));
+            return Ok(health);
         }
         let problem = parse_problem_bytes(status, &bytes)?;
         Err(Error::Api(Box::new(ApiError { status, problem })))
@@ -495,10 +496,10 @@ impl Client {
     pub async fn list_secrets(
         &mut self,
         tenant: &TenantId,
-        all: bool,
+        include_deleted: bool,
     ) -> Result<SecretList, Error> {
-        let path = if all {
-            format!("/tenants/{tenant}/secrets?all=true")
+        let path = if include_deleted {
+            format!("/tenants/{tenant}/secrets?include_deleted=true")
         } else {
             format!("/tenants/{tenant}/secrets")
         };
@@ -542,16 +543,11 @@ impl Client {
         tenant: &TenantId,
         config: ResolvedConfig,
         message: Option<String>,
-        allow_topic_change: bool,
     ) -> Result<Deployment, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/deployments"),
-            Some(&CreateDeploymentRequest {
-                config,
-                message,
-                allow_topic_change: allow_topic_change.then_some(true),
-            }),
+            Some(&CreateDeploymentRequest { config, message }),
         )
         .await
     }
@@ -703,8 +699,9 @@ impl Client {
         .await
     }
 
-    // ----- Android devices ------------------------------------------------
+    // ----- Devices --------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn list_devices(
         &mut self,
         tenant: &TenantId,
@@ -772,75 +769,70 @@ impl Client {
         .await
     }
 
-    pub async fn queue_device_unenroll(
+    pub async fn create_device_action(
         &mut self,
         tenant: &TenantId,
         device: &str,
-        factory_reset: bool,
-    ) -> Result<DeviceDetail, Error> {
+        action_type: DeviceActionType,
+    ) -> Result<DeviceAction, Error> {
         self.send_json(
             Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/unenroll"),
-            Some(&mttx_api::QueueUnenrollRequest {
-                factory_reset: factory_reset.then_some(true),
-            }),
+            &format!("/tenants/{tenant}/devices/{device}/actions"),
+            Some(&action_type),
         )
         .await
     }
 
-    pub async fn cancel_device_unenroll(
+    pub async fn get_device_action(
         &mut self,
         tenant: &TenantId,
         device: &str,
-    ) -> Result<DeviceDetail, Error> {
-        self.send_json::<DeviceDetail, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/unenroll/cancel"),
+        action: &str,
+    ) -> Result<DeviceAction, Error> {
+        self.send_json::<DeviceAction, ()>(
+            Method::GET,
+            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
             None,
         )
         .await
     }
 
-    pub async fn set_device_user_unenroll(
+    pub async fn cancel_device_action(
         &mut self,
         tenant: &TenantId,
         device: &str,
-        allowed: bool,
-    ) -> Result<DeviceDetail, Error> {
-        self.send_json(
-            Method::PUT,
-            &format!("/tenants/{tenant}/devices/{device}/user-unenroll"),
-            Some(&mttx_api::SetUserUnenrollRequest { allowed }),
+        action: &str,
+    ) -> Result<DeviceAction, Error> {
+        self.send_json::<DeviceAction, ()>(
+            Method::DELETE,
+            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
+            None,
         )
         .await
     }
 
-    pub async fn create_android_enrollment(
+    pub async fn delete_device(&mut self, tenant: &TenantId, device: &str) -> Result<(), Error> {
+        self.send_empty::<()>(
+            Method::DELETE,
+            &format!("/tenants/{tenant}/devices/{device}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_enrollment(
         &mut self,
         tenant: &TenantId,
-        mode: Option<DeviceMode>,
+        platform: DevicePlatform,
         expires_in_seconds: Option<u32>,
-    ) -> Result<EnrollmentTokenCreated, Error> {
+    ) -> Result<EnrollmentCreated, Error> {
         self.send_json(
             Method::POST,
-            &format!("/tenants/{tenant}/enrollments/android"),
+            &format!("/tenants/{tenant}/enrollments"),
             Some(&CreateEnrollmentRequest {
-                mode,
+                platform,
                 expires_in_seconds,
             }),
-        )
-        .await
-    }
-
-    pub async fn create_apple_enrollment(
-        &mut self,
-        tenant: &TenantId,
-        expires_in_seconds: Option<u32>,
-    ) -> Result<AppleEnrollmentCreated, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/enrollments/apple"),
-            Some(&CreateAppleEnrollmentRequest { expires_in_seconds }),
         )
         .await
     }
@@ -851,30 +843,13 @@ impl Client {
         &mut self,
         tenant: &TenantId,
         apple_id: &str,
-        certificate_secret: Option<SecretName>,
-        private_key_secret: Option<SecretName>,
     ) -> Result<StartAppleApnsResponse, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/apple/apns/requests"),
             Some(&StartAppleApnsRequest {
                 apple_id: apple_id.to_owned(),
-                certificate_secret,
-                private_key_secret,
             }),
-        )
-        .await
-    }
-
-    pub async fn get_apple_apns_request(
-        &mut self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<AppleApnsRequestStatus, Error> {
-        self.send_json::<AppleApnsRequestStatus, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/apple/apns/requests/{id}"),
-            None,
         )
         .await
     }
@@ -882,16 +857,12 @@ impl Client {
     pub async fn import_apple_apns(
         &mut self,
         tenant: &TenantId,
-        certificate: &str,
-        allow_topic_change: bool,
-    ) -> Result<AppleApnsImported, Error> {
+        request: &ImportAppleApnsRequest,
+    ) -> Result<AppleApnsCertificateSummary, Error> {
         self.send_json(
             Method::POST,
             &format!("/tenants/{tenant}/apple/apns/import"),
-            Some(&ImportAppleApnsRequest {
-                certificate: certificate.to_owned(),
-                allow_topic_change: allow_topic_change.then_some(true),
-            }),
+            Some(request),
         )
         .await
     }
@@ -987,4 +958,9 @@ fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Erro
             detail
         },
     ))
+}
+
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }

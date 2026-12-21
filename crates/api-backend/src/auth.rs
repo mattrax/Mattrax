@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mttx_api::{
     ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, DeploymentsApprove,
     DeploymentsPromote, Issue, Problem, Public, Registration, Scope, TenantCaller, TenantScope,
-    TenantsWrite,
+    TenantsWrite, normalize_granted_scopes,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenInfo};
@@ -55,42 +55,42 @@ pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
     out
 }
 
-pub fn bad_request<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn bad_request<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::BAD_REQUEST, code, detail)
 }
 
-pub fn unauthorized_code<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn unauthorized_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::UNAUTHORIZED, code, detail)
 }
 
-pub fn internal_code<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn internal_code<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::INTERNAL_SERVER_ERROR, code, detail)
 }
 
-pub fn forbidden<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn forbidden<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::FORBIDDEN, code, detail)
 }
 
-pub fn not_found<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn not_found<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::NOT_FOUND, code, detail)
 }
 
-pub fn conflict<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn conflict<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::CONFLICT, code, detail)
 }
 
-pub fn gone<L>(code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn gone<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::GONE, code, detail)
 }
 
-pub fn rate_limited<L>(detail: &str, retry: &str) -> Errors<L> {
+pub fn rate_limited<L: ruse::ResponseSet>(detail: &str, retry: &str) -> Errors<L> {
     problem_with(
         Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail),
         &[("retry-after", retry)],
     )
 }
 
-pub fn rate_limited_exhausted<L>(detail: &str, retry: &str) -> Errors<L> {
+pub fn rate_limited_exhausted<L: ruse::ResponseSet>(detail: &str, retry: &str) -> Errors<L> {
     problem_with(
         Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail)
             .with_attempts_left(0),
@@ -99,7 +99,7 @@ pub fn rate_limited_exhausted<L>(detail: &str, retry: &str) -> Errors<L> {
 }
 
 /// Build a raw problem error response.
-pub fn problem_with<L>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
+pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
     let mut builder = http::Response::builder()
@@ -115,12 +115,16 @@ pub fn problem_with<L>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> 
 }
 
 /// Build a problem error response.
-pub fn problem<L>(status: StatusCode, code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn problem<L: ruse::ResponseSet>(
+    status: StatusCode,
+    code: &str,
+    detail: impl Into<String>,
+) -> Errors<L> {
     problem_with(Problem::new(status, code, detail), &[])
 }
 
 /// A 401 problem with the WWW-Authenticate Bearer header.
-pub fn unauthorized<L>(detail: impl Into<String>) -> Errors<L> {
+pub fn unauthorized<L: ruse::ResponseSet>(detail: impl Into<String>) -> Errors<L> {
     problem_with(
         Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
         &[("www-authenticate", "Bearer")],
@@ -128,7 +132,7 @@ pub fn unauthorized<L>(detail: impl Into<String>) -> Errors<L> {
 }
 
 /// A 500 problem for an unexpected infrastructure error.
-pub fn internal<L>(error: impl std::fmt::Display) -> Errors<L> {
+pub fn internal<L: ruse::ResponseSet>(error: impl std::fmt::Display) -> Errors<L> {
     problem(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal-error",
@@ -136,7 +140,7 @@ pub fn internal<L>(error: impl std::fmt::Display) -> Errors<L> {
     )
 }
 
-pub fn unauthorized_protected<L>(
+pub fn unauthorized_protected<L: ruse::ResponseSet>(
     detail: impl Into<String>,
     state: &ApiState,
     headers: &http::HeaderMap,
@@ -153,7 +157,7 @@ pub fn unauthorized_protected<L>(
 }
 
 /// A 403 problem for an action that needs a signed-in account.
-pub fn account_required<L>() -> Errors<L> {
+pub fn account_required<L: ruse::ResponseSet>() -> Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "account-required",
@@ -161,7 +165,7 @@ pub fn account_required<L>() -> Errors<L> {
     )
 }
 
-pub fn insufficient_scope<L>(required: &str) -> Errors<L> {
+pub fn insufficient_scope<L: ruse::ResponseSet>(required: &str) -> Errors<L> {
     problem_with(
         Problem::new(
             StatusCode::FORBIDDEN,
@@ -173,7 +177,7 @@ pub fn insufficient_scope<L>(required: &str) -> Errors<L> {
 }
 
 /// A 404 problem for a missing or inaccessible tenant.
-pub fn tenant_not_found<L>() -> Errors<L> {
+pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
     problem(
         StatusCode::NOT_FOUND,
         "tenant-not-found",
@@ -255,19 +259,21 @@ impl ApiState {
             .await
             .map_err(internal)?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
-        let session = match (parsed.kind, caller.session) {
-            (TokenPrefix::Access, Some(session)) => Some(session),
-            (TokenPrefix::Personal, None) => None,
-            _ => return Err(unauthorized("invalid token kind")),
-        };
+        let session = caller.session;
         let info = self
             .depot
             .token_get(&parsed.id)
             .await
             .map_err(internal)?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
-        let idp = self.session_idp(session.as_ref()).await.map_err(internal)?;
-        Ok((caller.email, info, session, caller.scopes, idp))
+        let idp = self.session_idp(Some(&session)).await.map_err(internal)?;
+        Ok((
+            caller.email,
+            info,
+            Some(session),
+            normalize_granted_scopes(caller.scopes),
+            idp,
+        ))
     }
 
     /// Return the SSO provider that created a session. Errors are propagated
@@ -331,12 +337,14 @@ impl ApiState {
                     "GitHub OIDC is not configured for this server",
                 )
             })?;
-            let actor = self.oidc.verify(&token, public_url).await.map_err(|_| {
-                forbidden(
-                    "github-not-allowed",
-                    "GitHub OIDC token is not allowed for this tenant",
-                )
-            })?;
+            // A token that does not verify is not a credential at all, so it
+            // gets the same 401 as an unknown access token. 403 is reserved
+            // for verified GitHub tokens the tenant does not allow.
+            let actor = self
+                .oidc
+                .verify(&token, public_url)
+                .await
+                .map_err(|_| unauthorized_protected("invalid bearer token", self, headers))?;
 
             let tenant_record = self
                 .depot
@@ -399,6 +407,28 @@ impl ApiState {
         serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| format!("stored config is invalid JSON: {error}"))
+    }
+
+    /// Load the active deployment's configuration and version.
+    pub async fn active_config_and_version(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<(ResolvedConfig, mttx_domain::DeploymentVersion)>, String> {
+        let Some(record) = self
+            .depot
+            .tenant_get(tenant)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(version) = record.active_deployment else {
+            return Ok(None);
+        };
+        let Some(config) = self.active_config(tenant, version).await? else {
+            return Ok(None);
+        };
+        Ok(Some((config, version)))
     }
 
     /// Check an admin bearer token in constant time.
@@ -525,7 +555,7 @@ impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
 }
 
 /// Helper to turn a list of config issues into a 422 problem.
-pub fn invalid_config<L>(issues: Vec<Issue>) -> Errors<L> {
+pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<Issue>) -> Errors<L> {
     problem_with(
         Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,

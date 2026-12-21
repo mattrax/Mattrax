@@ -396,15 +396,14 @@ pub fn validate_profile(bytes: &[u8]) -> Result<ProfileInfo, Vec<ProfileIssue>> 
                     }
                 }
             }
-            plist::Value::Dictionary(dict) => {
+            plist::Value::Dictionary(dict)
                 if dict.get("PayloadType").and_then(|value| value.as_string())
-                    == Some("com.apple.mdm")
-                {
-                    issues.push(ProfileIssue {
-                        code: "mdm-payload",
-                        message: "profiles must not contain a com.apple.mdm payload".to_owned(),
-                    });
-                }
+                    == Some("com.apple.mdm") =>
+            {
+                issues.push(ProfileIssue {
+                    code: "mdm-payload",
+                    message: "profiles must not contain a com.apple.mdm payload".to_owned(),
+                });
             }
             _ => {}
         }
@@ -705,6 +704,8 @@ pub fn manifest_token(declarations: &[(String, String)]) -> String {
 
 #[cfg(all(test, feature = "validation"))]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn profile_plist(payload_type: &str) -> Vec<u8> {

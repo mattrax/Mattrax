@@ -388,6 +388,11 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
             "session-consumed",
             "the enrollment session was already consumed by another key",
         )),
+        EnrollmentCompleteOutcome::TokenConsumed => Err(problem(
+            StatusCode::GONE,
+            "enrollment-token-expired",
+            "the enrollment token was already used to enroll another device",
+        )),
         EnrollmentCompleteOutcome::CsrMismatch => Err(bad_request(
             "csr-key-mismatch",
             "the completing key does not match the enrolled CSR",

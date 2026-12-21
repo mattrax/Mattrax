@@ -1,0 +1,513 @@
+@import "tailwindcss";
+
+@theme {
+  --color-page: #ffffff;
+  --color-ink: #0a0a0a;
+  --color-muted: #6b6b6b;
+  --color-subtle: #a3a3a3;
+  --color-hairline: #e8e8e8;
+  --color-tile: #f5f5f5;
+  --color-console: #0b0b0b;
+
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
+
+  --ease-swift: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --safe-top: env(safe-area-inset-top);
+    --safe-right: env(safe-area-inset-right);
+    --safe-bottom: env(safe-area-inset-bottom);
+    --safe-left: env(safe-area-inset-left);
+    --edge-top-color: var(--color-page);
+    --edge-bottom-color: var(--color-page);
+  }
+
+  :root[data-edge-top="dark"] {
+    --edge-top-color: var(--color-ink);
+  }
+
+  :root[data-edge-bottom="dark"] {
+    --edge-bottom-color: var(--color-ink);
+  }
+
+  /* The document canvas is what iOS Safari reveals when rubber-banding past
+     the end of the page. Default it to the footer colour so bottom overscroll
+     is dark, then blend from the light page colour at the top to the footer
+     colour at the bottom with a scroll-driven animation. The page content
+     keeps its own opaque surface so the canvas only shows in the overscroll
+     area. */
+  html {
+    min-height: 100%;
+    background-color: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-top: calc(var(--safe-top) + 1rem);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    min-height: 100svh;
+    margin: 0;
+    background-color: var(--color-ink);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size-adjust: from-font;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  main {
+    background-color: var(--color-page);
+  }
+
+  @supports (animation-timeline: scroll()) {
+    /* Longhands keep Lightning CSS from folding the timeline into the
+       animation shorthand, which Safari does not support. */
+    html,
+    body {
+      animation-name: matt-canvas-color;
+      animation-duration: auto;
+      animation-timing-function: linear;
+      animation-fill-mode: both;
+      animation-timeline: scroll(root);
+    }
+  }
+
+  /* The footer owns the bottom safe area (including the home indicator in
+     standalone mode) and fills any extra viewport height so the dark closing
+     section always reaches the bottom of the page. The navigation owns its own
+     top inset. */
+  footer {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    padding-bottom: max(12px, var(--safe-bottom));
+  }
+
+  /* Fixed edge strips give Safari 26 an opaque full-width surface to sample
+     for the status bar and address bar. They stay mounted from first paint and
+     only change colour as dark sections reach each edge. */
+  .surface-edge {
+    position: fixed;
+    right: 0;
+    left: 0;
+    z-index: 40;
+    background-color: var(--edge-top-color);
+    pointer-events: none;
+  }
+
+  .surface-edge-top {
+    top: 0;
+    height: max(12px, var(--safe-top));
+  }
+
+  .surface-edge-bottom {
+    bottom: 0;
+    height: max(12px, var(--safe-bottom));
+    background-color: var(--edge-bottom-color);
+  }
+
+  :where(h1, h2, h3, h4, h5, h6) {
+    text-wrap: balance;
+  }
+
+  :where(p) {
+    text-wrap: pretty;
+  }
+
+  :where(*) {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+
+  ::selection {
+    background-color: var(--color-ink);
+    color: #ffffff;
+  }
+
+  .cta-section ::selection,
+  footer ::selection {
+    background-color: #fafafa;
+    color: var(--color-ink);
+  }
+
+  :where(a, button, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .shell {
+    width: 100%;
+    max-width: 1440px;
+    margin-inline: auto;
+    padding-left: max(clamp(1.25rem, 3.9vw, 3.5rem), calc(var(--safe-left) + 1rem));
+    padding-right: max(clamp(1.25rem, 3.9vw, 3.5rem), calc(var(--safe-right) + 1rem));
+  }
+
+  .cta-section {
+    overflow: clip;
+  }
+
+  .cta-headline {
+    font-family: var(--font-sans);
+    font-weight: 700;
+    font-size: clamp(2rem, 0.7rem + 6.6vw, 5.5rem);
+    line-height: 1.04;
+    letter-spacing: -0.045em;
+    color: #ffffff;
+    text-wrap: balance;
+  }
+
+  .skip-link {
+    position: fixed;
+    top: max(0.75rem, calc(var(--safe-top) + 0.5rem));
+    left: max(0.75rem, calc(var(--safe-left) + 0.5rem));
+    z-index: 50;
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    border-radius: 999px;
+    background-color: var(--color-ink);
+    padding: 0 1rem;
+    font-size: 14px;
+    font-weight: 600;
+    color: #ffffff;
+    transform: translateY(calc(-100% - 1.5rem));
+    transition: transform 150ms var(--ease-swift);
+  }
+
+  .skip-link:focus-visible {
+    transform: translateY(0);
+    background-color: #ffffff;
+    color: var(--color-ink);
+    outline: 2px solid var(--color-ink);
+    outline-offset: 3px;
+  }
+
+  .watermark-stage {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    width: 100%;
+    max-width: 1328px;
+    min-height: clamp(120px, 14.2vw, 205px);
+    overflow: clip;
+  }
+
+  .watermark-rise {
+    position: relative;
+    width: 100%;
+  }
+
+  .watermark {
+    opacity: 0.12;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .watermark-sheen {
+    display: none;
+  }
+
+  .footer-link-label {
+    position: relative;
+    display: inline-block;
+    line-height: 1;
+  }
+
+  .footer-link-label::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: -0.25em;
+    left: 0;
+    height: 1px;
+    background-color: currentColor;
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform 160ms var(--ease-swift);
+  }
+
+  .footer-link:focus-visible .footer-link-label::after {
+    transform: scaleX(1);
+  }
+
+  @media (hover: hover) {
+    .footer-link:hover .footer-link-label::after {
+      transform: scaleX(1);
+    }
+  }
+
+  /* Disabled pill CTA tooltip */
+  .pill-tooltip {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    z-index: 20;
+    padding: 6px 9px;
+    border-radius: 6px;
+    background-color: var(--color-ink);
+    color: #ffffff;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, -4px);
+    box-shadow: 0 4px 12px -4px rgb(10 10 10 / 0.35);
+    transition:
+      opacity 150ms ease-out,
+      transform 160ms var(--ease-swift);
+  }
+
+  .pill-tooltip-wrap[data-variant="light"] .pill-tooltip {
+    background-color: #ffffff;
+    color: var(--color-ink);
+  }
+
+  .pill-tooltip-wrap:hover .pill-tooltip,
+  .pill-tooltip-wrap:focus-within .pill-tooltip,
+  .pill-tooltip-wrap[data-tooltip-open="true"] .pill-tooltip {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Shared keyframes. Component stylesheets reuse these rather than defining
+   near-identical copies. */
+@keyframes matt-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes matt-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes matt-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes matt-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes matt-page-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes matt-canvas-color {
+  from {
+    background-color: var(--color-page);
+  }
+  to {
+    background-color: var(--color-ink);
+  }
+}
+
+@keyframes matt-watermark-rise {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes matt-watermark-sheen-fade {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.24;
+  }
+  70% {
+    opacity: 0.2;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes matt-watermark-sheen-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Never fade a whole page container: its background would flash through
+     white on reload. Animate only content layers over their backgrounds. */
+  header,
+  .page-enter {
+    animation: matt-page-enter 400ms var(--ease-swift) backwards;
+  }
+
+  .page-enter {
+    animation-delay: 40ms;
+  }
+
+  /* Reveal elements start hidden only after the client marks them pending;
+     without JavaScript (or with reduced motion) they stay in their final,
+     visible state. JS triggers the animation once they scroll into view, so it
+     never finishes while offscreen on small screens. */
+  .reveal[data-reveal="pending"] {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  .reveal[data-reveal="visible"] {
+    animation: matt-reveal 640ms var(--ease-swift) both;
+  }
+
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    .watermark-stage {
+      view-timeline: --watermark block;
+      /* Start the watermark timeline 5rem later in the scroll so the rise
+         finishes while the stage is fully in view instead of mostly below
+         the fold. Keep in sync with WATERMARK_INSET in cta.tsx. */
+      view-timeline-inset: 0 5rem;
+    }
+
+    .watermark-rise {
+      animation: matt-watermark-rise auto linear both;
+    }
+
+    .watermark-stage .watermark-rise {
+      animation-timeline: --watermark;
+      animation-range: entry 0% entry 100%;
+    }
+
+    .watermark-sheen {
+      display: block;
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      aspect-ratio: 922 / 142;
+      overflow: clip;
+      opacity: 0;
+      pointer-events: none;
+      -webkit-mask-image: url("/mattrax-white.png");
+      mask-image: url("/mattrax-white.png");
+      -webkit-mask-repeat: no-repeat;
+      mask-repeat: no-repeat;
+      -webkit-mask-size: 100% 100%;
+      mask-size: 100% 100%;
+      animation: matt-watermark-sheen-fade auto linear both;
+    }
+
+    .watermark-stage .watermark-sheen {
+      animation-timeline: --watermark;
+      animation-range: entry 10% entry 100%;
+    }
+
+    .watermark-sheen-beam {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        105deg,
+        transparent 40%,
+        rgb(255 255 255 / 0.5) 50%,
+        transparent 60%
+      );
+      transform: translateX(-100%);
+      animation: matt-watermark-sheen-sweep auto linear both;
+    }
+
+    .watermark-stage .watermark-sheen-beam {
+      animation-timeline: --watermark;
+      animation-range: entry 10% entry 100%;
+    }
+  }
+
+  /* Browsers without CSS scroll-driven animations get an IntersectionObserver
+     driven progress value from cta.tsx. */
+  .cta-section[data-watermark-fallback="true"] .watermark-rise {
+    opacity: var(--watermark-progress, 0);
+    transform: translateY(calc((1 - var(--watermark-progress, 0)) * 100%));
+  }
+
+  @view-transition {
+    navigation: auto;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skip-link,
+  .footer-link-label::after,
+  .pill-tooltip {
+    transition: none;
+  }
+}
+
+/* Unlayered so it wins over Tailwind's .outline-none utility (whose
+   --tw-outline-style: none otherwise leaks into focus-visible:outline-2). */
+:where(a, button, [tabindex]):focus-visible {
+  outline-style: solid;
+}
+
+#main:focus {
+  outline: none;
+}

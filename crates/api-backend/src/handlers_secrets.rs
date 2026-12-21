@@ -31,7 +31,7 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
         async move {
             let tenant = &req.path.tenant;
             let _caller: &mttx_api::TenantCaller<SecretsRead> = req.provided.get();
-            let include_deleted = req.query.all.unwrap_or(false);
+            let include_deleted = req.query.include_deleted.unwrap_or(false);
             let items = state
                 .depot
                 .secret_list(tenant, include_deleted)

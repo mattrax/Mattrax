@@ -81,6 +81,9 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 }
 ```
 
+`user_unenroll_allowed` reflects the evaluated
+`management.userUnenrollDisabled` policy setting and is `true` when unset.
+
 State strings for declarations: `inactive`, `active`, `applied`, `failed`,
 `unsupported`, `released`. `failed` and `unsupported` carry a stable `error`
 code or reason.
@@ -110,6 +113,9 @@ never calls back into the engine.
 | `deviceInfo(): String` | see below |
 | `dpmApply(commandJson: String): String` | `{"ok":true,"observed":...}` or `{"ok":false,"code":"...","message":"..."}` |
 | `dpmRelease(commandJson: String): String` | same |
+| `deviceReboot(): String` | `{"ok":true}` or `{"ok":false,"code":"...","message":"..."}`; requires device owner |
+| `deviceLock(): String` | same; device owner or profile owner |
+| `deviceWipe(): String` | same; device owner factory resets, profile owner removes the work profile |
 | `schedule(workJson: String)` | void |
 | `notify(notificationJson: String)` | void |
 | `dnsLookup(name: String): String` | `{"records":["..."]}` using Android resolver |
@@ -167,5 +173,10 @@ never calls back into the engine.
 
 Kotlin's DPM adapter must check role before applying; a device-wide setting in
 work-profile mode returns `{"ok":false,"code":"unsupported_scope",...}`.
+The device action calls follow the same role rules: `deviceReboot` requires
+device owner, `deviceLock` works as device owner or profile owner, and
+`deviceWipe` factory resets a device owner or removes a work profile. The Rust
+engine checks the management role before sending an action, and Kotlin re-checks
+the role before calling `DevicePolicyManager`.
 No management logic lives in Kotlin: it executes typed commands and returns
 results. All keys, aliases and values are validated in Rust.

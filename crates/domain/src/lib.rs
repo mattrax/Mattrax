@@ -49,9 +49,18 @@ fn parse_prefixed_ulid(value: &str, prefix: &str, name: &str) -> Result<String, 
             "{name} must be '{prefix}' followed by a 26-character ULID"
         )));
     }
-    ulid::Ulid::from_str(rest)
+    // 26 base32 characters hold 130 bits; the decoder silently drops the top
+    // two, so a leading character above 7 would alias another identifier.
+    if !rest.starts_with(['0', '1', '2', '3', '4', '5', '6', '7']) {
+        return Err(ParseError::new(format!(
+            "invalid {name}: ULID overflows 128 bits"
+        )));
+    }
+    let ulid = ulid::Ulid::from_str(rest)
         .map_err(|error| ParseError::new(format!("invalid {name}: {error}")))?;
-    Ok(value.to_owned())
+    // ULIDs decode case-insensitively, so store the canonical uppercase form:
+    // identifiers are compared and looked up as strings.
+    Ok(format!("{prefix}{ulid}"))
 }
 
 macro_rules! id_type {
@@ -69,7 +78,7 @@ macro_rules! id_type {
         impl $name {
             /// Generate a fresh identifier.
             pub fn generate() -> Self {
-                let id = ulid::Ulid::new().to_string();
+                let id = ulid::Ulid::generate().to_string();
                 Self(format!("{}{}", $prefix, id))
             }
 
@@ -387,7 +396,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         message.push(0);
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([
@@ -507,7 +516,7 @@ impl Timestamp {
         self.0.unix_timestamp()
     }
 
-    /// Add a duration, saturating (never failing).
+    /// Add a duration, returning `None` if the result is out of range.
     pub fn checked_add(self, duration: Duration) -> Option<Self> {
         self.0.checked_add(duration).map(Self)
     }
@@ -546,10 +555,10 @@ impl Timestamp {
         self.saturating_add(Duration::seconds(seconds))
     }
 
-    /// Parse an RFC 3339 string.
+    /// Parse an RFC 3339 string, converting it to UTC.
     pub fn parse(value: &str) -> Result<Self, ParseError> {
         OffsetDateTime::parse(value, &Rfc3339)
-            .map(Self)
+            .map(|parsed| Self(parsed.to_offset(time::UtcOffset::UTC)))
             .map_err(|error| ParseError::new(format!("invalid timestamp '{value}': {error}")))
     }
 }
@@ -686,6 +695,17 @@ pub struct Tenant {
     pub restore_by: Option<Timestamp>,
 }
 
+/// One problem or warning about a request, configuration or deployment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Issue {
+    /// Stable machine-readable code, such as `missing-secret` or `stale-base`.
+    pub code: String,
+    /// JSON pointer to the offending value in the request body, resolved configuration or deployment.
+    pub pointer: String,
+    /// Human-readable explanation of the problem or warning.
+    pub message: String,
+}
+
 /// Where a deployment is in the approval flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -775,6 +795,10 @@ pub struct Deployment {
     pub approved_at: Option<Timestamp>,
     /// Who approved the deployment.
     pub approved_by: Option<Actor>,
+    /// Risky changes and problems recorded for this deployment. Approving a
+    /// deployment that has warnings requires acknowledging them.
+    #[serde(default)]
+    pub warnings: Vec<Issue>,
 }
 
 /// A deployment with the secrets and files it contains.
@@ -840,53 +864,15 @@ pub struct Account {
     pub email: Email,
 }
 
-/// The kind of API token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum TokenKind {
-    /// A short-lived OAuth access token.
-    Access,
-    /// A personal token.
-    Personal,
-}
-
 /// An API token. The token itself is never returned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TokenInfo {
     /// The token's identifier.
     pub id: TokenId,
-    /// The kind of token.
-    pub kind: TokenKind,
-    /// Name given to the token.
-    pub name: Option<String>,
     /// When the token expires.
     pub expires_at: Timestamp,
     /// When the token was last used.
     pub last_used_at: Option<Timestamp>,
-}
-
-/// A freshly minted personal token. The token is shown once and never again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct NewApiToken {
-    #[serde(flatten)]
-    pub info: TokenInfo,
-    pub token: String,
-}
-
-/// A pair of session tokens.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TokenPair {
-    pub access_token: String,
-    pub refresh_token: String,
-    pub access_expires_at: Timestamp,
-    pub refresh_expires_at: Timestamp,
-}
-
-/// A new signed-in session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct NewSession {
-    pub account: Account,
-    pub tokens: TokenPair,
 }
 
 /// An encrypted secret envelope.

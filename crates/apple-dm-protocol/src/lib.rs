@@ -204,6 +204,8 @@ pub struct CommandResults {
     pub status: String,
     #[serde(default, rename = "ErrorChain")]
     pub error_chain: Vec<ErrorChain>,
+    #[serde(default, rename = "QueryResponses")]
+    pub query_responses: Option<HashMap<String, plist::Value>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -230,10 +232,27 @@ pub struct Command {
 pub struct CommandCommand {
     #[serde(rename = "RequestType")]
     pub request_type: String,
-    #[serde(rename = "Data", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "Data",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_data"
+    )]
     pub data: Option<plist::Data>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, plist::Value>,
+}
+
+/// Serialize `Data` as a plain plist `<data>`. `#[serde(flatten)]` turns the
+/// struct into a map, and the plist serializer then writes an `Option` in a
+/// map as a `{"Some": ...}` dictionary, which devices reject.
+fn serialize_data<S: serde::Serializer>(
+    data: &Option<plist::Data>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match data {
+        Some(data) => data.serialize(serializer),
+        None => serializer.serialize_none(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -541,4 +560,44 @@ pub fn enrollment_profile_plist(params: &EnrollmentProfileParams) -> Result<Vec<
     plist::to_writer_xml(&mut plist, &profile)
         .map_err(|error| format!("could not encode profile plist: {error}"))?;
     Ok(plist)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_data_is_written_as_plist_data_next_to_extra_keys() {
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert(
+            "Identifier".to_owned(),
+            plist::Value::String("x".to_owned()),
+        );
+        let command = Command {
+            command_uuid: "cmd-1".to_owned(),
+            command: CommandCommand {
+                request_type: "DeclarativeManagement".to_owned(),
+                data: Some(plist::Data::new(b"{}".to_vec())),
+                extra,
+            },
+        };
+        let mut xml = Vec::new();
+        plist::to_writer_xml(&mut xml, &command).unwrap();
+
+        let value: plist::Value = plist::from_bytes(&xml).unwrap();
+        let inner = value
+            .as_dictionary()
+            .and_then(|dict| dict.get("Command"))
+            .and_then(plist::Value::as_dictionary)
+            .unwrap();
+        assert_eq!(
+            inner.get("Data").and_then(plist::Value::as_data),
+            Some(b"{}".as_slice())
+        );
+        assert_eq!(
+            inner.get("Identifier").and_then(plist::Value::as_string),
+            Some("x")
+        );
+    }
 }

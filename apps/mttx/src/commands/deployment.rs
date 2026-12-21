@@ -24,7 +24,7 @@ pub const COMMAND: Command = Command {
 const CREATE: Action = Action {
     name: "create",
     about: "Resolve, validate and stage a new deployment",
-    usage: "mttx deployment create [-m <message>] [--jobs <n>] [--allow-topic-change]",
+    usage: "mttx deployment create [-m <message>] [--jobs <n>]",
     run: create,
 };
 const LIST: Action = Action {
@@ -82,10 +82,15 @@ fn default_jobs(value: Option<usize>) -> usize {
         .clamp(1, 64)
 }
 
+fn print_warnings(warnings: &[mttx_domain::Issue]) {
+    for warning in warnings {
+        eprintln!("warning: [{}] {}", warning.code, warning.message);
+    }
+}
+
 fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut message = None;
     let mut jobs = None;
-    let mut allow_topic_change = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -93,7 +98,6 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 return Ok(());
             }
             Short('m') | Long("message") => message = Some(parser.value()?.string()?),
-            Long("allow-topic-change") => allow_topic_change = true,
             Long("jobs") => {
                 jobs = Some(
                     parser
@@ -132,39 +136,33 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 
     runtime()?.block_on(async {
         let mut client = Client::new(&server)?;
-        if resolved
-            .config
-            .tenant
-            .apple
-            .as_ref()
-            .and_then(|apple| apple.apns.as_ref())
-            .is_some()
+        if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
             for warning in status.warnings {
                 eprintln!("warning: {warning}");
             }
         }
-        let deployment = deployment::create(
-            &mut client,
-            &tenant,
-            &resolved,
-            message,
-            jobs,
-            allow_topic_change,
-        )
-        .await
-        .map_err(crate::error::client)?;
+        let deployment = deployment::create(&mut client, &tenant, &resolved, message, jobs)
+            .await
+            .map_err(crate::error::client)?;
         println!(
             "Created deployment v{} (pending approval)",
             deployment.version
         );
+        if !deployment.warnings.is_empty() {
+            print_warnings(&deployment.warnings);
+            println!(
+                "This deployment has warnings. Approve it with `mttx deployment approve {} --force` to acknowledge them.",
+                deployment.version
+            );
+        }
         Ok::<(), Error>(())
     })
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    while let Some(arg) = parser.next()? {
+    if let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
@@ -186,8 +184,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             return Ok(());
         }
         println!(
-            "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
-            "VERSION", "STATUS", "ACTIVE", "CREATED", "BY", "MESSAGE"
+            "{:<8} {:<10} {:<8} {:<20} {:<24} MESSAGE",
+            "VERSION", "STATUS", "ACTIVE", "CREATED", "BY"
         );
         for at in rows {
             let status = match at.status {
@@ -273,6 +271,12 @@ fn print_detail(detail: &DeploymentDetail) {
     if let Some(message) = &deployment.message {
         println!("Message:    {message}");
     }
+    if !deployment.warnings.is_empty() {
+        println!("Warnings ({}):", deployment.warnings.len());
+        for warning in &deployment.warnings {
+            println!("  [{}] {}", warning.code, warning.message);
+        }
+    }
     println!("Secrets ({}):", detail.secrets.len());
     for secret in &detail.secrets {
         println!("  {secret}");
@@ -325,8 +329,22 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                 return Ok(());
             }
         }
-        let deployment = client.approve_deployment(&tenant, version, force).await?;
+        let deployment = match client.approve_deployment(&tenant, version, force).await {
+            Ok(deployment) => deployment,
+            Err(mttx_client::Error::Api(api)) if api.problem.code == "unacknowledged-warnings" => {
+                if let Some(warnings) = &api.problem.issues {
+                    print_warnings(warnings);
+                }
+                return Err(crate::error::msg(format!(
+                    "deployment v{version} has warnings; approve with `--force` to acknowledge them"
+                )));
+            }
+            Err(error) => return Err(crate::error::client(error)),
+        };
         println!("Approved deployment v{}", deployment.version);
+        if !deployment.warnings.is_empty() {
+            print_warnings(&deployment.warnings);
+        }
         Ok::<(), Error>(())
     })
 }

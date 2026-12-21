@@ -8,7 +8,7 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::DeviceFacts;
 use android_dm_protocol::{
-    CertificateId, Command, CommandId, DeviceId, EnrollmentSessionId, WakeReason,
+    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
 };
 use async_trait::async_trait;
 use mttx_depot::android::{
@@ -16,26 +16,25 @@ use mttx_depot::android::{
     DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
     EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
     EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
+    NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use mttx_depot::apple::{
-    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
+    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
     AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
     AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
     NewAppleCa, NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate,
     NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{
-    CommandState, EnrollmentCompleteCheck, apply_cancelled_unenroll, apply_command_acknowledgement,
-    apply_command_delivery, apply_queued_unenroll, apply_sync_metadata, apply_unenrolled,
-    cancel_outcome, check_enrollment_completion, queue_outcome, validate_cancel_unenroll,
-    validate_queue_unenroll,
+    EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
 };
 use mttx_depot::{
-    ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
-    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
+    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
+    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
+    TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
@@ -43,7 +42,7 @@ use mttx_domain::{
     FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
     OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenKind,
+    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 use sqlx::Row;
 use sqlx::sqlite::{
@@ -51,15 +50,7 @@ use sqlx::sqlite::{
     SqliteSynchronous,
 };
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_android.sql")),
-    (3, include_str!("../migrations/0003_oauth.sql")),
-    (4, include_str!("../migrations/0004_oauth_cutover.sql")),
-    (5, include_str!("../migrations/0005_versioned_secrets.sql")),
-    (6, include_str!("../migrations/0006_apple.sql")),
-    (7, include_str!("../migrations/0007_indexes.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 use mttx_depot::sql::*;
 
@@ -181,6 +172,10 @@ async fn begin_tx<'a>(
     pool.begin_with("BEGIN IMMEDIATE").await.db(operation)
 }
 
+fn row_lock_clause() -> &'static str {
+    ""
+}
+
 async fn backend_tenant_claim_purge(
     pool: &SqlitePool,
     now: Timestamp,
@@ -283,15 +278,20 @@ async fn backend_secret_create(
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-    let max: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(version) FROM secret_versions WHERE tenant_id = ? AND name = ?",
+    // Allocate from the high-water mark, not MAX(version): deleting a
+    // secret can remove its version rows, and a version number must never
+    // name two different values.
+    let version: i64 = sqlx::query_scalar(
+        "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)
+         ON CONFLICT (tenant_id, name)
+         DO UPDATE SET last_version = secret_names.last_version + 1
+         RETURNING last_version",
     )
     .bind(tenant.as_str())
     .bind(name.as_str())
     .fetch_one(&mut *tx)
     .await
     .db(OP)?;
-    let version = max.map_or(1, |value| value.saturating_add(1));
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
     sqlx::query(
@@ -351,6 +351,16 @@ async fn backend_apple_command_next(
         tx.rollback().await.db(OP)?;
         return Ok(None);
     }
+    sqlx::query(
+        "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
+         WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
+    )
+    .bind(&now_text)
+    .bind(tenant.as_str())
+    .bind(&command_id)
+    .execute(&mut *tx)
+    .await
+    .db(OP)?;
     let record = load_apple_command(&mut *tx, tenant, &command_id, OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
@@ -569,6 +579,39 @@ mod tests {
             .await
             .expect("connect sqlite depot");
         mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot).await;
+    }
+
+    /// Purging every tenant the suite created must leave no row behind in any
+    /// table keyed by tenant, including tables added after the purge list.
+    async fn purge_leaves_no_tenant_rows(depot: &SqliteDepot) {
+        let tenants: Vec<String> = sqlx::query_scalar("SELECT id FROM tenants")
+            .fetch_all(&depot.pool)
+            .await
+            .expect("list tenants");
+        assert!(!tenants.is_empty());
+        for id in tenants {
+            let id = TenantId::parse(&id).expect("tenant id");
+            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        }
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT m.name FROM sqlite_master m
+             JOIN pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'tenant_id'",
+        )
+        .fetch_all(&depot.pool)
+        .await
+        .expect("list tenant tables");
+        assert!(tables.len() > 20, "found only {tables:?}");
+        for table in tables {
+            let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM \"{table}\""
+            )))
+            .fetch_one(&depot.pool)
+            .await
+            .expect("count rows");
+            assert_eq!(rows, 0, "purge left rows in {table}");
+        }
     }
 
     struct FixedClock(Timestamp);
@@ -589,7 +632,7 @@ mod tests {
         let tenant = TenantId::generate();
         depot
             .tenant_create(
-                mttx_depot::NewTenant {
+                NewTenant {
                     id: tenant.clone(),
                     name: "Clock".to_owned(),
                     created_at: now,
@@ -611,12 +654,35 @@ mod tests {
         }
     }
 
+    /// A file database has a pool of several connections, so the suite's
+    /// concurrency cases really overlap instead of queueing on one connection.
     #[tokio::test]
-    async fn file_database_uses_wal_and_migrates_indexes() {
-        let path = std::env::temp_dir().join(format!(
+    async fn conformance_on_file_database() {
+        let path = temp_database_path();
+        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .expect("connect file sqlite depot");
+        mttx_depot::conformance::run(&depot).await;
+        drop(depot);
+        remove_database(&path);
+    }
+
+    fn temp_database_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
             "mttx-depot-sqlite-{}.db",
             TenantId::generate().as_str()
-        ));
+        ))
+    }
+
+    fn remove_database(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn file_database_uses_wal_and_migrates_indexes() {
+        let path = temp_database_path();
         let url = format!("sqlite://{}", path.display());
         let depot = SqliteDepot::connect(&url)
             .await
@@ -640,8 +706,6 @@ mod tests {
         .expect("read schema");
         assert!(index.is_some());
         drop(depot);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
+        remove_database(&path);
     }
 }

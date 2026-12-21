@@ -8,7 +8,7 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_policy::DeviceFacts;
 use android_dm_protocol::{
-    CertificateId, Command, CommandId, DeviceId, EnrollmentSessionId, WakeReason,
+    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
 };
 use async_trait::async_trait;
 use mttx_depot::android::{
@@ -16,26 +16,25 @@ use mttx_depot::android::{
     DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
     EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
     EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
+    NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use mttx_depot::apple::{
-    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
+    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
     AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
     AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
     NewAppleCa, NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate,
     NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{
-    CommandState, EnrollmentCompleteCheck, apply_cancelled_unenroll, apply_command_acknowledgement,
-    apply_command_delivery, apply_queued_unenroll, apply_sync_metadata, apply_unenrolled,
-    cancel_outcome, check_enrollment_completion, queue_outcome, validate_cancel_unenroll,
-    validate_queue_unenroll,
+    EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
 };
 use mttx_depot::{
-    ApiTokenInfo, Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote,
-    Depot, Error, LoginVerify, NewDeployment, NewLogin, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
+    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
+    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
+    TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
@@ -43,22 +42,14 @@ use mttx_domain::{
     FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
     OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenKind,
+    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 use sqlx::mysql::{
     MySql, MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow, MySqlTypeInfo,
 };
 use sqlx::{Connection, Row};
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_android.sql")),
-    (3, include_str!("../migrations/0003_oauth.sql")),
-    (4, include_str!("../migrations/0004_oauth_cutover.sql")),
-    (5, include_str!("../migrations/0005_versioned_secrets.sql")),
-    (6, include_str!("../migrations/0006_apple.sql")),
-    (7, include_str!("../migrations/0007_indexes.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 /// MySQL marks `utf8mb4_bin` columns with the BINARY flag in its column
 /// metadata, which makes sqlx's built-in `String` type reject them. This
@@ -199,6 +190,10 @@ async fn begin_tx<'a>(
     pool.begin().await.db(operation)
 }
 
+fn row_lock_clause() -> &'static str {
+    " FOR UPDATE"
+}
+
 async fn backend_tenant_claim_purge(
     pool: &MySqlPool,
     now: Timestamp,
@@ -308,17 +303,34 @@ async fn backend_secret_create(
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
     let mut tx = pool.begin().await.db(OP)?;
-    let max: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM secret_versions
-         WHERE tenant_id = ? AND name = ?
-         ORDER BY version DESC LIMIT 1 FOR UPDATE",
+    // Serialise version allocation on the tenant row. Locking the
+    // secret's own rows takes gap locks when it has no versions yet, and
+    // two first creates then deadlock on insert.
+    sqlx::query("SELECT id FROM tenants WHERE id = ? FOR UPDATE")
+        .bind(tenant.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+    // Allocate from the high-water mark, not MAX(version): deleting a
+    // secret can remove its version rows, and a version number must never
+    // name two different values.
+    sqlx::query(
+        "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)
+         ON DUPLICATE KEY UPDATE last_version = last_version + 1",
     )
     .bind(tenant.as_str())
     .bind(name.as_str())
-    .fetch_optional(&mut *tx)
+    .execute(&mut *tx)
     .await
     .db(OP)?;
-    let version = max.map_or(1, |value| value.saturating_add(1));
+    let version: i64 = sqlx::query_scalar(
+        "SELECT last_version FROM secret_names WHERE tenant_id = ? AND name = ?",
+    )
+    .bind(tenant.as_str())
+    .bind(name.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .db(OP)?;
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
     sqlx::query(
@@ -378,6 +390,16 @@ async fn backend_apple_command_next(
         tx.rollback().await.db(OP)?;
         return Ok(None);
     }
+    sqlx::query(
+        "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
+         WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
+    )
+    .bind(&now_text)
+    .bind(tenant.as_str())
+    .bind(command_id.as_str())
+    .execute(&mut *tx)
+    .await
+    .db(OP)?;
     let record = load_apple_command(&mut *tx, tenant, command_id.as_str(), OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
@@ -594,9 +616,72 @@ mod tests {
         let Ok(url) = std::env::var("MATTRAX_TEST_MYSQL_URL") else {
             return;
         };
+        let (url, database) = fresh_database(&url).await;
         let depot = MysqlDepot::connect(&url)
             .await
             .expect("connect mysql depot");
         mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot, &database).await;
+        drop_database(&depot, &database).await;
+    }
+
+    /// Purging every tenant the suite created must leave no row behind in any
+    /// table keyed by tenant, including tables added after the purge list.
+    async fn purge_leaves_no_tenant_rows(depot: &MysqlDepot, database: &str) {
+        let tenants: Vec<String> = sqlx::query_scalar("SELECT id FROM tenants")
+            .fetch_all(&depot.pool)
+            .await
+            .expect("list tenants");
+        assert!(!tenants.is_empty());
+        for id in tenants {
+            let id = TenantId::parse(&id).expect("tenant id");
+            assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+        }
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT CAST(table_name AS CHAR) FROM information_schema.columns
+             WHERE table_schema = ? AND column_name = 'tenant_id'",
+        )
+        .bind(database)
+        .fetch_all(&depot.pool)
+        .await
+        .expect("list tenant tables");
+        assert!(tables.len() > 20, "found only {tables:?}");
+        for table in tables {
+            let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM `{table}`"
+            )))
+            .fetch_one(&depot.pool)
+            .await
+            .expect("count rows");
+            assert_eq!(rows, 0, "purge left rows in {table}");
+        }
+    }
+
+    /// Create an empty database next to the one in `url`, so every run starts
+    /// from a fresh migration and fixed ids in the suite never collide.
+    async fn fresh_database(url: &str) -> (String, String) {
+        let database = format!("mttx_test_{}", TenantId::generate().as_str().to_lowercase());
+        let pool = MySqlPool::connect(url).await.expect("connect mysql server");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE `{database}`")))
+            .execute(&pool)
+            .await
+            .expect("create test database");
+        pool.close().await;
+        let (base, query) = url
+            .split_once('?')
+            .map_or((url, None), |(b, q)| (b, Some(q)));
+        let server = base.rsplit_once('/').map_or(base, |(server, _)| server);
+        let url = match query {
+            Some(query) => format!("{server}/{database}?{query}"),
+            None => format!("{server}/{database}"),
+        };
+        (url, database)
+    }
+
+    async fn drop_database(depot: &MysqlDepot, database: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE `{database}`")))
+            .execute(&depot.pool)
+            .await
+            .expect("drop test database");
     }
 }

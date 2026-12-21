@@ -70,6 +70,15 @@ fn pem_to_der(pem: &str) -> PkiResult<Vec<u8>> {
         .map_err(|error| PkiError::new(format!("invalid PEM: {error}")))
 }
 
+/// The DER of the first certificate in a PEM chain.
+pub fn chain_leaf_der(chain_pem: &str) -> PkiResult<Vec<u8>> {
+    let first = chain_pem
+        .split_inclusive("-----END CERTIFICATE-----")
+        .next()
+        .ok_or_else(|| PkiError::new("certificate chain is empty"))?;
+    pem_to_der(first)
+}
+
 fn cert_der_from_pem(pem: &str) -> PkiResult<CertificateDer<'static>> {
     Ok(CertificateDer::from(pem_to_der(pem)?))
 }
@@ -350,7 +359,7 @@ impl Pki {
         if let Some(state) = self.root_state().await? {
             return Ok(state);
         }
-        let key_id = format!("root-{}", ulid::Ulid::new());
+        let key_id = format!("root-{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate root key: {error}")))?;
         let now = to_dt(self.clock.now());
@@ -441,7 +450,7 @@ impl Pki {
             .as_ref()
             .map(|state| state.current.generation + 1)
             .unwrap_or(1);
-        let issuer_id = format!("iss_{}", ulid::Ulid::new());
+        let issuer_id = format!("iss_{}", ulid::Ulid::generate());
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
             .map_err(|error| PkiError::new(format!("generate issuer key: {error}")))?;
         let now = to_dt(self.clock.now());
@@ -571,7 +580,7 @@ impl Pki {
             .signed_by(&key, &root_issuer)
             .map_err(|error| PkiError::new(format!("sign server cert: {error}")))?;
         let cert_pem = cert.pem();
-        let key_id = format!("server-{}", ulid::Ulid::new());
+        let key_id = format!("server-{}", ulid::Ulid::generate());
         let storage_key = format!("pki/server/{key_id}.key.enc");
         let purpose = format!("mattrax pki server {key_id}");
         self.store_key(&storage_key, &purpose, &key.serialize_pem())

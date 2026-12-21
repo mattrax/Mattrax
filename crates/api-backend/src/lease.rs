@@ -23,7 +23,7 @@ impl LeaseGuard {
         name: &str,
         duration_seconds: i64,
     ) -> Result<Option<Self>, mttx_depot::Error> {
-        let holder = format!("{label}-{}", ulid::Ulid::new());
+        let holder = format!("{label}-{}", ulid::Ulid::generate());
         let now = clock.now();
         let expires_at = now.add_seconds(duration_seconds);
         let acquired = depot.lease_acquire(name, &holder, now, expires_at).await?;

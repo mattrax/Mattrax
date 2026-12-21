@@ -26,6 +26,37 @@ object DpmAdapter {
     )
     fun apply(commandJson: String): String = handle(commandJson, release = false)
     fun release(commandJson: String): String = handle(commandJson, release = true)
+
+    fun reboot(): String = deviceAction { role, dpm, admin ->
+        if (role != ManagementRole.DEVICE_OWNER) err("unsupported_scope", "reboot requires device owner")
+        else { dpm.reboot(admin); ok() }
+    }
+
+    fun lock(): String = deviceAction { role, dpm, _ ->
+        if (role == ManagementRole.NONE) err("unsupported_scope", "device has no device owner or profile owner role")
+        else { dpm.lockNow(); ok() }
+    }
+
+    fun wipe(): String = deviceAction { role, dpm, _ ->
+        when {
+            role == ManagementRole.NONE -> err("unsupported_scope", "device has no device owner or profile owner role")
+            role == ManagementRole.DEVICE_OWNER && Build.VERSION.SDK_INT >= 34 -> { dpm.wipeDevice(0); ok() }
+            else -> { dpm.wipeData(0); ok() }
+        }
+    }
+
+    private inline fun deviceAction(block: (String, DevicePolicyManager, ComponentName) -> String): String {
+        return try {
+            val context = AppContext.require()
+            val role = ManagementRole.resolve(context)
+            val dpm = context.getSystemService(DevicePolicyManager::class.java)
+                ?: return err("unsupported_api", "DevicePolicyManager unavailable")
+            val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
+            block(role, dpm, admin)
+        } catch (e: SecurityException) { err("unsupported_scope", e.message ?: "permission denied by DevicePolicyManager") }
+        catch (e: Throwable) { err("operation_failed", e.message ?: "DPM action failed") }
+    }
+
     private fun handle(json: String, release: Boolean): String {
         val command = try { JSONObject(json) } catch (_: JSONException) {
             return err("invalid_request", "command is not valid JSON")

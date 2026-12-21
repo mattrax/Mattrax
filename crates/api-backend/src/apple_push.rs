@@ -1,111 +1,79 @@
 //! Apple Push Notification service (APNs) delivery.
 //!
-//! Each server talks to Apple directly over HTTP/2 using the APNs certificate
-//! and key from the tenant's active deployment.
+//! Each server talks to Apple directly over HTTP/2 using the tenant's most
+//! recently imported APNs certificate. Certificates are managed with
+//! `mttx apple apns`, not configuration, so renewing one takes effect
+//! immediately.
 
 use std::time::Duration;
 
-use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{AppleDeviceFilter, AppleDeviceRecord};
-use mttx_domain::{DeploymentVersion, SecretRef, TenantId, Timestamp};
+use mttx_depot::{AppleApnsRequestRecord, AppleDeviceFilter, AppleDeviceRecord};
+use mttx_domain::TenantId;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
-use crate::deployment_secrets::load_secret_map;
 use crate::state::ApiState;
 
 #[derive(Clone, Debug)]
 pub struct ApnsCredentials {
     pub topic: String,
-    pub fingerprint: String,
-    pub not_before: Timestamp,
-    pub not_after: Timestamp,
     pub cert_pem: String,
     pub key_pem: String,
-    pub certificate_ref: Option<SecretRef>,
-    pub private_key_ref: Option<SecretRef>,
 }
 
-pub async fn credentials_from_config(
-    state: &ApiState,
-    tenant: &TenantId,
-    version: DeploymentVersion,
-    config: &ResolvedConfig,
-) -> Result<Option<ApnsCredentials>, String> {
-    let Some(apns) = &config
-        .tenant
-        .apple
-        .as_ref()
-        .and_then(|apple| apple.apns.as_ref())
-    else {
-        return Ok(None);
-    };
-    let cert_ref = apns.certificate.to_domain();
-    let key_ref = apns.private_key.to_domain();
-    let secrets = load_secret_map(state, tenant, version).await?;
-    let cert_pem = secrets
-        .get(&cert_ref)
-        .cloned()
-        .ok_or_else(|| format!("APNs certificate secret '{cert_ref}' is missing"))?;
-    let key_pem = secrets
-        .get(&key_ref)
-        .cloned()
-        .ok_or_else(|| format!("APNs private key secret '{key_ref}' is missing"))?;
-    let cert = apple_certs::Certificate::from_pem(&cert_pem)
-        .map_err(|error| format!("invalid APNs certificate: {error}"))?;
-    let key = apple_certs::PrivateKey::from_pem(&key_pem)
-        .map_err(|error| format!("invalid APNs private key: {error}"))?;
-    if !cert.matches_private_key(&key) {
-        return Err("APNs certificate and private key do not match".to_owned());
-    }
-    let topic = cert
-        .subject()
-        .user_id
-        .ok_or_else(|| "APNs certificate is missing its topic".to_owned())?;
-    if !topic.starts_with("com.apple.mgmt.") {
-        return Err(format!(
-            "APNs certificate topic '{topic}' is not a com.apple.mgmt topic"
-        ));
-    }
-    let now = state.now().unix_timestamp();
-    if cert.not_before() > now || cert.not_after() <= now {
-        return Err("APNs certificate is outside its validity period".to_owned());
-    }
-    Ok(Some(ApnsCredentials {
-        topic,
-        fingerprint: cert.fingerprint_sha256(),
-        not_before: Timestamp::from_unix_timestamp(cert.not_before())
-            .map_err(|error| error.to_string())?,
-        not_after: Timestamp::from_unix_timestamp(cert.not_after())
-            .map_err(|error| error.to_string())?,
-        cert_pem,
-        key_pem,
-        certificate_ref: Some(cert_ref),
-        private_key_ref: Some(key_ref),
-    }))
+/// Encryption purpose for the private key of an APNs request.
+pub fn key_purpose(tenant: &TenantId, id: &str) -> String {
+    format!("mattrax apple apns request {tenant} {id}")
+}
+
+/// The certificate the server pushes with: the most recently imported one.
+pub(crate) fn active_record(records: &[AppleApnsRequestRecord]) -> Option<&AppleApnsRequestRecord> {
+    records
+        .iter()
+        .filter(|record| record.state == "imported")
+        .max_by_key(|record| record.completed_at)
 }
 
 pub async fn active_credentials(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Option<ApnsCredentials>, String> {
-    let Some(record) = state
+    let records = state
         .depot
-        .tenant_get(tenant)
+        .apple_apns_request_list(tenant)
         .await
-        .map_err(|error| error.to_string())?
-    else {
+        .map_err(|error| error.to_string())?;
+    let Some(record) = active_record(&records) else {
         return Ok(None);
     };
-    let Some(version) = record.active_deployment else {
-        return Ok(None);
-    };
-    let Some(config) = state.active_config(tenant, version).await? else {
-        return Ok(None);
-    };
-    credentials_from_config(state, tenant, version, &config).await
+    let cert_pem = record
+        .certificate_pem
+        .clone()
+        .ok_or_else(|| "imported APNs certificate is missing".to_owned())?;
+    let key_pem = state
+        .crypto
+        .decrypt_bytes(&key_purpose(tenant, &record.id), &record.encrypted_key)
+        .map_err(|error| format!("decrypt APNs private key: {error}"))?;
+    let key_pem =
+        String::from_utf8(key_pem).map_err(|_| "APNs private key is not UTF-8".to_owned())?;
+    let topic = record
+        .topic
+        .clone()
+        .ok_or_else(|| "imported APNs certificate has no topic".to_owned())?;
+    if record
+        .not_after
+        .is_some_and(|not_after| not_after <= state.now())
+    {
+        return Err("APNs certificate has expired".to_owned());
+    }
+    Ok(Some(ApnsCredentials {
+        topic,
+        cert_pem,
+        key_pem,
+    }))
 }
 
 fn client_with_identity(credentials: &ApnsCredentials) -> Result<reqwest::Client, String> {
+    crate::install_tls_provider();
     let pem = format!("{}\n{}", credentials.cert_pem, credentials.key_pem);
     let identity = reqwest::Identity::from_pem(pem.as_bytes())
         .map_err(|error| format!("could not build APNs identity: {error}"))?;
@@ -188,26 +156,32 @@ async fn send_with_retries(
 }
 
 /// Send a push to one device, clearing its token when Apple rejects it.
-pub async fn push_device(state: &ApiState, tenant: &TenantId, device: &AppleDeviceRecord) {
-    let Some(token) = device.push_token.as_deref() else {
-        return;
-    };
-    let Some(push_magic) = device.push_magic.as_deref() else {
-        return;
+///
+/// Errors are logged and returned so callers waiting on a check-in can
+/// record why the device was not woken.
+pub async fn push_device(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
+) -> Result<(), String> {
+    let (Some(token), Some(push_magic)) =
+        (device.push_token.as_deref(), device.push_magic.as_deref())
+    else {
+        return Err("the device has not registered an APNs push token".to_owned());
     };
     let credentials = match active_credentials(state, tenant).await {
         Ok(Some(credentials)) => credentials,
         Ok(None) => {
             eprintln!("apple push: tenant {tenant} has no active APNs certificate");
-            return;
+            return Err("the tenant has no active APNs certificate".to_owned());
         }
         Err(error) => {
             eprintln!("apple push: tenant {tenant} APNs certificate error: {error}");
-            return;
+            return Err(format!("the tenant APNs certificate is unusable: {error}"));
         }
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
-        Ok(()) => {}
+        Ok(()) => Ok(()),
         Err(error) if error.starts_with("APNS_TOKEN_REJECTED:") => {
             eprintln!(
                 "apple push: clearing rejected token for device {}: {error}",
@@ -220,11 +194,70 @@ pub async fn push_device(state: &ApiState, tenant: &TenantId, device: &AppleDevi
             {
                 eprintln!("apple push: could not clear push token: {error}");
             }
+            Err("APNs rejected the device push token".to_owned())
         }
-        Err(error) => eprintln!(
-            "apple push: could not push to device {}: {error}",
-            device.id
-        ),
+        Err(error) => {
+            eprintln!(
+                "apple push: could not push to device {}: {error}",
+                device.id
+            );
+            Err(error)
+        }
+    }
+}
+
+/// Wake a device for an administrator sync: push the device channel and its
+/// user channels, then record whether the device-channel push was accepted.
+pub async fn push_sync(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: &AppleDeviceRecord,
+    action_id: &str,
+) {
+    let result = push_device(state, tenant, device).await;
+    let now = state.now();
+    let recorded = match &result {
+        Ok(()) => {
+            state
+                .depot
+                .device_action_mark_delivered(tenant, &device.id, action_id, now)
+                .await
+        }
+        Err(error) => {
+            state
+                .depot
+                .device_action_fail(
+                    tenant,
+                    &device.id,
+                    action_id,
+                    &format!("could not wake the device: {error}"),
+                    now,
+                )
+                .await
+        }
+    };
+    if let Err(error) = recorded {
+        eprintln!("apple push: could not record sync delivery for {action_id}: {error}");
+    }
+    if result.is_err() {
+        return;
+    }
+    if let Ok(channels) = state
+        .depot
+        .apple_user_channel_list(tenant, &device.id)
+        .await
+    {
+        for channel in channels {
+            push_user_channel(
+                state,
+                tenant,
+                &device.id,
+                &channel.user_id,
+                channel.push_token.as_deref(),
+                channel.push_magic.as_deref(),
+            )
+            .await;
+        }
     }
 }
 
@@ -282,7 +315,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             if device.state != mttx_depot::AppleDeviceState::Enrolled {
                 continue;
             }
-            push_device(&state, &tenant, device).await;
+            let _ = push_device(&state, &tenant, device).await;
             if let Ok(channels) = state
                 .depot
                 .apple_user_channel_list(&tenant, &device.id)

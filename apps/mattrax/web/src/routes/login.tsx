@@ -12,7 +12,7 @@ import {
 } from "~/lib/auth";
 import { passkeyLogin } from "~/lib/webauthn";
 
-type Provider = { key: string; id: string; name: string; protocol: string };
+type Provider = { key: string; id: string; name: string; protocol: "saml" | "oidc" };
 
 export default function LoginPage() {
   const navigate = useNavigate();

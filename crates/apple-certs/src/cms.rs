@@ -235,11 +235,13 @@ fn parse_signer_info<'a>(tlv: &Tlv<'a>) -> Result<ParsedSignerInfo<'a>> {
     let digest = DigestAlg::from_digest_oid(&digest_oids)
         .ok_or_else(|| Error::Cms("unsupported CMS digestAlgorithm".into()))?;
     let mut signed_attrs = None;
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 0 && field.tag.constructed {
-            signed_attrs = Some(*field);
-            idx += 1;
-        }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 0
+        && field.tag.constructed
+    {
+        signed_attrs = Some(*field);
+        idx += 1;
     }
     let sig_alg_field = fields
         .get(idx)
@@ -251,10 +253,12 @@ fn parse_signer_info<'a>(tlv: &Tlv<'a>) -> Result<ParsedSignerInfo<'a>> {
         .ok_or_else(|| Error::Cms("truncated SignerInfo signature".into()))?;
     idx += 1;
     let signature = ber::octet_string_content(sig_field)?;
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 1 && field.tag.constructed {
-            idx += 1;
-        }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 1
+        && field.tag.constructed
+    {
+        idx += 1;
     }
     if idx != fields.len() {
         return Err(Error::Cms("unexpected trailing SignerInfo fields".into()));
@@ -296,23 +300,26 @@ fn parse_signed_data_der<'a>(der: &'a [u8]) -> Result<ParsedSignedData<'a>> {
     };
     let mut idx = 3usize;
     let mut certificates = Vec::new();
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 0 && field.tag.constructed {
-            for choice in ber::parse_children(field)? {
-                if choice.tag.class == ber::CLASS_UNIVERSAL
-                    && choice.tag.constructed
-                    && choice.tag.number == 16
-                {
-                    certificates.push(Certificate::from_der(choice.raw)?);
-                }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 0
+        && field.tag.constructed
+    {
+        for choice in ber::parse_children(field)? {
+            if choice.tag.class == ber::CLASS_UNIVERSAL
+                && choice.tag.constructed
+                && choice.tag.number == 16
+            {
+                certificates.push(Certificate::from_der(choice.raw)?);
             }
-            idx += 1;
         }
+        idx += 1;
     }
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 1 {
-            idx += 1;
-        }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 1
+    {
+        idx += 1;
     }
     let signer_infos = fields
         .get(idx)
@@ -339,9 +346,9 @@ struct ParsedAttribute {
     values: Vec<Vec<u8>>,
 }
 
-fn parse_signed_attributes(
-    tlv: &Tlv<'_>,
-) -> Result<(Vec<ParsedAttribute>, Vec<(Vec<u64>, Vec<u8>)>)> {
+type RawAttribute = (Vec<u64>, Vec<u8>);
+
+fn parse_signed_attributes(tlv: &Tlv<'_>) -> Result<(Vec<ParsedAttribute>, Vec<RawAttribute>)> {
     ber::expect_context(tlv, true, 0)?;
     let attrs = ber::parse_children(tlv)?;
     let mut parsed = Vec::new();
@@ -663,10 +670,12 @@ pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -
     }
     let _version = ber::integer_to_u64(&fields[0])?;
     let mut idx = 1usize;
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 0 && field.tag.constructed {
-            idx += 1;
-        }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 0
+        && field.tag.constructed
+    {
+        idx += 1;
     }
     let recipient_infos = fields
         .get(idx)
@@ -677,10 +686,11 @@ pub fn cms_enveloped_decrypt(der: &[u8], cert: &Certificate, key: &PrivateKey) -
         .get(idx)
         .ok_or_else(|| Error::Cms("missing EncryptedContentInfo".into()))?;
     idx += 1;
-    if let Some(field) = fields.get(idx) {
-        if field.tag.class == ber::CLASS_CONTEXT && field.tag.number == 1 {
-            idx += 1;
-        }
+    if let Some(field) = fields.get(idx)
+        && field.tag.class == ber::CLASS_CONTEXT
+        && field.tag.number == 1
+    {
+        idx += 1;
     }
     if idx != fields.len() {
         return Err(Error::Cms(

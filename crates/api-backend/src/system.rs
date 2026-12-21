@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, System, Unhealthy, Version};
+use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -38,23 +38,19 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                 }
             };
 
-            if errors.is_empty() {
-                Ok(Responses::new(Health {
-                    version,
-                    storage: storage_status,
-                    depot: depot_status,
-                    registration: state.registration,
-                    login: state.login_mode(),
-                }))
+            let error = (!errors.is_empty()).then(|| errors.join("; "));
+            let health = Health {
+                version,
+                storage: storage_status,
+                depot: depot_status,
+                registration: state.registration,
+                login: state.login_mode(),
+                error,
+            };
+            if health.error.is_some() {
+                Err(Errors::new(HealthUnavailable(health)))
             } else {
-                Err(Errors::new(Unhealthy {
-                    version,
-                    storage: storage_status,
-                    depot: depot_status,
-                    registration: state.registration,
-                    login: state.login_mode(),
-                    error: errors.join("; "),
-                }))
+                Ok(Responses::new(health))
             }
         }
     })

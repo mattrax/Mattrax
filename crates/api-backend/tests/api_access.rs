@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use http::StatusCode;
@@ -6,7 +8,7 @@ use serde_json::{Value, json};
 
 use common::*;
 
-const ALL_API_SCOPES: &str = "account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write files:read files:write devices:read devices:manage enrollments:create";
+const ALL_API_SCOPES: &str = "account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write";
 
 fn fill_path(template: &str, tenant: &str) -> String {
     template
@@ -127,11 +129,11 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
     );
 
     // Non-mttx bearer credentials follow the GitHub OIDC path and reject
-    // malformed tokens without granting tenant access.
+    // malformed tokens as unauthorized without granting tenant access.
     let (status, _, body) =
         get_auth(&app, &format!("/api/v1/tenants/{tenant}"), "not-a-token").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "github-not-allowed", "{body}");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(json(&body)["code"], "unauthorized", "{body}");
 
     // A valid token sees its session scopes and client identity.
     let (status, _, body) = get_auth(&app, "/api/v1/me", &owner).await;

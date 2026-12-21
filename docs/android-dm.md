@@ -16,6 +16,23 @@ admin API/CLI routes.
 | `crates/android-dm-jni` | JNI glue between the Rust runtime and the Kotlin app. |
 | `apps/android` | Compose UI shell, DPC receiver, foreground service, provisioning and platform adapters. |
 
+## Configuration
+
+Android enrollment is enabled when `tenant.android.enrollment` is present in
+the active deployment:
+
+```yaml
+tenant:
+  name: Acme School Inc.
+  android:
+    enrollment:
+      mode: device_owner      # device_owner or work_profile; defaults to device_owner
+      token_ttl_minutes: 15   # optional default token lifetime
+```
+
+The management mode and default token lifetime come from this block rather than
+from each enrollment request. A request can still override the lifetime.
+
 ## Deployment and policies
 
 Android policies are files referenced from the tenant configuration:
@@ -37,6 +54,13 @@ disabling flags win, password length takes the maximum, timeouts the minimum,
 denylists/blocked packages union, allowlists intersect (empty intersection is a
 conflict), Wi-Fi networks and delegated grants union with per-identity conflict,
 and schedules/always-on VPN/global proxy conflict unless equal.
+
+Mattrax-defined settings in the `management` area control the app and runtime
+rather than Android's device policy manager. Setting
+`management.userUnenrollDisabled: true` prevents the device user from
+unenrolling it from the app; when no active policy sets it, user-initiated
+unenroll is allowed. Like other settings it supports conditions and merges
+most-restrictively across policies.
 
 ## Server configuration
 
@@ -65,24 +89,63 @@ server also serves the discovery document for publicly trusted TLS setups.
 
 ## Admin API and CLI
 
-- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable summaries.
-- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate and unenroll state.
-- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll` — queue unenroll (optional `factory_reset`).
-- `POST /api/v1/tenants/{tenant}/devices/{device}/unenroll/cancel` — cancel while undelivered.
-- `PUT /api/v1/tenants/{tenant}/devices/{device}/user-unenroll` — `{"allowed": true|false}`.
-- `POST /api/v1/tenants/{tenant}/enrollments/android` — create a one-time enrollment token and link.
+- `GET /api/v1/tenants/{tenant}/devices` — paginated, filterable device summaries across Android and Apple, including each device's actions.
+- `GET /api/v1/tenants/{tenant}/devices/{device}` — facts, declaration statuses, certificate, actions and `available_actions` computed from platform, OS, mode and state.
+- `POST /api/v1/tenants/{tenant}/devices/{device}/actions` — queue an action. Returns `409 action-unsupported` when the device cannot run it and `409 action-pending` when a non-terminal action of the same type is already queued.
+- `GET /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — fetch one action, including its macOS lock/wipe `pin` for callers with `devices:manage`.
+- `DELETE /api/v1/tenants/{tenant}/devices/{device}/actions/{action}` — cancel an action before delivery (`409 action-already-delivered` once delivered).
+- `DELETE /api/v1/tenants/{tenant}/devices/{device}` — remove a device record that is no longer managed (unenrolled, unenroll unconfirmed or revoked), along with its actions, certificates and platform rows. Returns `409 device-still-managed` otherwise.
+- `POST /api/v1/tenants/{tenant}/enrollments` — create a one-time enrollment token or link for a platform (`android` or `apple`).
+
+### Android device actions
+
+| Action | Device owner | Work profile | Behaviour |
+| --- | --- | --- | --- |
+| `sync` | yes | yes | Wakes the device through the SSE wake channel and is delivered as a `sync` command on its next check-in. The agent re-applies every managed setting, then acknowledges with a full status report: `completed`, or `failed` with the reconcile error code. A device without a live SSE connection picks it up at its next periodic sync. |
+| `restart` | yes | no | Queues `DevicePolicyManager.reboot`. |
+| `lock` | yes | yes | Queues `DevicePolicyManager.lockNow`. `message` and `phone_number` are rejected on Android. |
+| `wipe` | yes | yes | Queues `wipeData`. On a device owner it factory resets the device; on a work profile it removes the work profile, which is effectively an unenroll. |
+| `unenroll` | yes | yes | Removes Mattrax management from the device. |
+| `shutdown` | no | no | Unsupported on Android. |
+| `clear_passcode`, `enable_lost_mode`, `disable_lost_mode`, `play_lost_mode_sound` | no | no | Apple-only actions. |
+
+Actions are stored in the platform-neutral `device_actions` table and delivered in sync responses; device acknowledgements update the action and the device state.
 
 CLI:
 
 ```sh
 mttx enrollment show
-mttx enrollment create --mode device_owner
+mttx enrollment create --platform android
 mttx devices list
 mttx devices get <device-id>
-mttx devices unenroll [--factory-reset] <device-id>
-mttx devices user-unenroll <device-id> allow|server-only
+mttx devices sync <device-id>...
+mttx devices restart <device-id>...
+mttx devices shutdown <device-id>...
+mttx devices lock [--message <text>] [--phone <number>] <device-id>...
+mttx devices wipe <device-id>...
+mttx devices unenroll <device-id>...
+mttx devices clear-passcode <device-id>...
+mttx devices lost-mode enable [--message <text>] [--phone <number>] [--footnote <text>] <device-id>...
+mttx devices lost-mode disable <device-id>...
+mttx devices lost-mode sound <device-id>...
+mttx devices remove <device-id>...
+mttx devices action <device-id> <action-id>
+mttx devices cancel-action <device-id> <action-id>
 mttx policies validate mdm/policies/hello_android.yaml
 ```
+
+Action and remove commands accept one or more device ids. Before acting they
+fetch each device, show the planned action and check `available_actions`
+client-side to report devices that cannot run it. `sync`, `restart`,
+`shutdown`, `lock` and `lost-mode` ask for yes/no confirmation; `wipe`,
+`unenroll`, `clear-passcode` and `remove` require typing the device names
+(or ids when unnamed), comma-separated for fewer than four devices, or the
+device count for four or more. Pass `--yes`/`-y` to skip confirmation; without
+it the commands refuse to run when stdin is not a terminal. macOS lock and wipe
+PINs are printed when the action is queued and can be fetched later with
+`mttx devices action <device-id> <action-id>`. Bulk runs continue after a
+failure, print a per-device result and a final `N succeeded, M failed`
+summary, and exit non-zero if any device failed.
 
 ## Enrollment
 

@@ -36,11 +36,12 @@ pub(crate) fn parse_csr(csr_der: &[u8]) -> Result<CsrParts<'_>> {
     ber::expect_universal(subject, true, 16)?;
     let spki = &cri_fields[2];
     ber::expect_universal(spki, true, 16)?;
-    if let Some(attrs) = cri_fields.get(3) {
-        if attrs.tag.class != ber::CLASS_CONTEXT || attrs.tag.number != 0 || !attrs.tag.constructed
-        {
-            return Err(Error::Csr("invalid CSR attributes field".into()));
-        }
+    if let Some(attrs) = cri_fields.get(3)
+        && (attrs.tag.class != ber::CLASS_CONTEXT
+            || attrs.tag.number != 0
+            || !attrs.tag.constructed)
+    {
+        return Err(Error::Csr("invalid CSR attributes field".into()));
     }
     let (sig_alg_oids, _params) = crypto::parse_alg_id(&parts[1])?;
     let (unused, signature) = ber::bit_string_content(&parts[2])?;

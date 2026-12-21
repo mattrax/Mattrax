@@ -517,6 +517,7 @@ fn walk(root: &Path, prefix: &str) -> io::Result<Vec<FileInfo>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::io;
     use std::path::PathBuf;
@@ -824,5 +825,193 @@ mod tests {
             storage.multipart_abort(&upload).await,
             Err(Error::Unsupported { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn every_operation_rejects_keys_that_escape_the_root() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+        let outside = root.path.with_extension("outside");
+        let escape = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let sha = hash(b"x");
+
+        assert!(matches!(
+            storage.get(&escape).await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(matches!(
+            storage.head(&escape).await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(matches!(
+            storage.delete(&escape).await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(matches!(
+            storage.put(&escape, b"x").await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(matches!(
+            storage
+                .put_verified(
+                    &escape,
+                    Box::pin(stream(vec![b"x"])),
+                    Expected {
+                        size: 1,
+                        sha256: sha
+                    },
+                )
+                .await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(matches!(
+            storage.list("../").await,
+            Err(Error::InvalidKey { .. })
+        ));
+        assert!(!outside.exists());
+    }
+
+    #[tokio::test]
+    async fn missing_objects_read_as_absent() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+
+        assert_eq!(storage.get("tenants/t1/missing").await.unwrap(), None);
+        assert_eq!(storage.head("tenants/t1/missing").await.unwrap(), None);
+        assert!(!storage.delete("tenants/t1/missing").await.unwrap());
+        assert!(storage.list("tenants/").await.unwrap().is_empty());
+
+        // A directory is not an object.
+        storage.put("tenants/t1/file", b"x").await.unwrap();
+        assert_eq!(storage.head("tenants/t1").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn put_replaces_and_delete_removes() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+
+        storage.put("a/b", b"first").await.unwrap();
+        storage.put("a/b", b"second!").await.unwrap();
+        assert_eq!(storage.get("a/b").await.unwrap(), Some(b"second!".to_vec()));
+        assert_eq!(storage.head("a/b").await.unwrap(), Some(7));
+
+        assert!(storage.delete("a/b").await.unwrap());
+        assert!(!storage.delete("a/b").await.unwrap());
+        assert_eq!(storage.get("a/b").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn list_is_sorted_filtered_by_prefix_and_skips_temporary_files() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+        for key in ["t/b/2", "t/a/1", "t/a/0", "u/x"] {
+            storage.put(key, key.as_bytes()).await.unwrap();
+        }
+        std::fs::write(root.path.join("t/a/.mttx-tmp-leftover"), b"partial").unwrap();
+
+        let keys = |files: Vec<mttx_storage::FileInfo>| {
+            files.into_iter().map(|file| file.key).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(storage.list("t/").await.unwrap()),
+            ["t/a/0", "t/a/1", "t/b/2"]
+        );
+        assert_eq!(
+            keys(storage.list("t/a/").await.unwrap()),
+            ["t/a/0", "t/a/1"]
+        );
+        assert_eq!(
+            keys(storage.list("").await.unwrap()),
+            ["t/a/0", "t/a/1", "t/b/2", "u/x"]
+        );
+        assert_eq!(storage.list("t/a/0").await.unwrap()[0].size, 5);
+    }
+
+    #[tokio::test]
+    async fn put_verified_replaces_an_existing_file_only_when_valid() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+        let key = "tenants/t1/files/sha256/same";
+        storage.put(key, b"original").await.unwrap();
+
+        let error = storage
+            .put_verified(
+                key,
+                Box::pin(stream(vec![b"wrong"])),
+                Expected {
+                    size: 5,
+                    sha256: hash(b"right"),
+                },
+            )
+            .await
+            .expect_err("hash mismatch should fail");
+        assert!(matches!(error, Error::HashMismatch { .. }));
+        assert_eq!(storage.get(key).await.unwrap(), Some(b"original".to_vec()));
+
+        storage
+            .put_verified(
+                key,
+                Box::pin(stream(vec![b"right"])),
+                Expected {
+                    size: 5,
+                    sha256: hash(b"right"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(storage.get(key).await.unwrap(), Some(b"right".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn put_verified_rejects_malformed_hashes_and_failed_bodies() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+        let key = "tenants/t1/files/sha256/x";
+
+        for sha256 in [hash(b"x").to_uppercase(), "abc".to_owned(), String::new()] {
+            let error = storage
+                .put_verified(
+                    key,
+                    Box::pin(stream(vec![b"x"])),
+                    Expected { size: 1, sha256 },
+                )
+                .await
+                .expect_err("malformed hash should fail");
+            assert!(matches!(error, Error::InvalidArgument { .. }));
+        }
+
+        let failing = futures_util::stream::iter(vec![
+            Ok(Bytes::from_static(b"x")),
+            Err(io::Error::other("connection reset")),
+        ]);
+        let error = storage
+            .put_verified(
+                key,
+                Box::pin(failing),
+                Expected {
+                    size: 1,
+                    sha256: hash(b"x"),
+                },
+            )
+            .await
+            .expect_err("body error should fail");
+        assert!(matches!(error, Error::Backend { .. }));
+        assert_eq!(storage.get(key).await.unwrap(), None);
+        assert!(!has_temp_files(root.path.as_path()));
+    }
+
+    #[tokio::test]
+    async fn delete_prefix_with_empty_prefix_clears_the_root_but_keeps_it() {
+        let root = TempRoot::new();
+        let storage = root.storage();
+        storage.put("a/1", b"1").await.unwrap();
+        storage.put("b", b"2").await.unwrap();
+
+        storage.delete_prefix("").await.unwrap();
+
+        assert!(storage.list("").await.unwrap().is_empty());
+        storage.health().await.unwrap();
+        storage.put("c", b"3").await.unwrap();
     }
 }

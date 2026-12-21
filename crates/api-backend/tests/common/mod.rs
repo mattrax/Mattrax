@@ -481,6 +481,7 @@ pub fn tenant_config(id: &TenantId, name: &str) -> TenantConfig {
         support: None,
         ci: None,
         sso: None,
+        android: None,
         apple: None,
     }
 }
@@ -523,6 +524,7 @@ pub async fn deploy_config(
                 secrets,
                 files: Vec::new(),
                 accounts,
+                warnings: Vec::new(),
             },
             &actor,
         )

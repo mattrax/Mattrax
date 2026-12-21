@@ -59,7 +59,7 @@ pub struct PolicyId(String);
 
 impl PolicyId {
     pub fn generate() -> Self {
-        Self(format!("pol_{}", ulid::Ulid::new()))
+        Self(format!("pol_{}", ulid::Ulid::generate()))
     }
 
     pub fn parse(value: impl Into<String>) -> Result<Self, String> {
@@ -706,6 +706,8 @@ pub fn validate_document(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use android_dm_policy::{PolicyPayload, PolicyPlatform};
     use serde_json::Value;

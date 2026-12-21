@@ -481,7 +481,7 @@ macro_rules! prefixed_id {
         impl $name {
             /// Generate a fresh prefixed ULID identifier.
             pub fn generate() -> Self {
-                Self(format!("{}{}", $prefix, ulid::Ulid::new()))
+                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
         }
     };
@@ -573,36 +573,28 @@ pub enum ManifestChange {
     },
 }
 
-/// Per-device settings delivered outside declarations.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceSettings {
-    /// Whether the user may unenroll the device from the app.
-    pub user_unenroll_allowed: bool,
-}
-
-impl Default for DeviceSettings {
-    fn default() -> Self {
-        Self {
-            user_unenroll_allowed: true,
-        }
-    }
-}
-
 /// A durable server-initiated command.
+///
+/// `Sync` asks the device to re-apply every managed setting and acknowledge
+/// with a full status report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Command {
-    Unenroll {
-        id: CommandId,
-        #[serde(default)]
-        factory_reset: bool,
-    },
+    Sync { id: CommandId },
+    Unenroll { id: CommandId },
+    Restart { id: CommandId },
+    Lock { id: CommandId },
+    Wipe { id: CommandId },
 }
 
 impl Command {
     pub fn id(&self) -> &CommandId {
         match self {
-            Self::Unenroll { id, .. } => id,
+            Self::Sync { id }
+            | Self::Unenroll { id }
+            | Self::Restart { id }
+            | Self::Lock { id }
+            | Self::Wipe { id } => id,
         }
     }
 }
@@ -614,6 +606,7 @@ pub enum CommandOutcome {
     Received,
     Completed,
     Failed,
+    Unsupported,
 }
 
 /// A command acknowledgement sent by the device.
@@ -649,7 +642,6 @@ pub struct SyncResponse {
     pub status_ack: Sha256,
     /// True when the server has no matching report and asks for full statuses.
     pub request_status: bool,
-    pub device_settings: DeviceSettings,
     pub commands: Vec<Command>,
     /// True when the device reported an out-of-date manifest token that the
     /// server no longer retains; the response contains the full manifest.
@@ -738,7 +730,6 @@ pub enum WakeReason {
     DesiredStateChanged,
     CommandQueued,
     CertificateRevoked,
-    UserUnenrollChanged,
     Unenrolled,
 }
 
@@ -767,6 +758,8 @@ pub const SSE_HEARTBEAT: &str = ": heartbeat\n\n";
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn valid_ca() -> String {

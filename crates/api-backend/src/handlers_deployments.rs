@@ -165,27 +165,27 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
                 }
                 return;
             }
-            if map.len() == 1 {
-                if let Some(Value::Object(file)) = map.get("$file") {
-                    let sha = file
-                        .get("sha256")
-                        .and_then(Value::as_str)
-                        .and_then(|value| Sha256::from_hex(value).ok());
-                    let size = file.get("size").and_then(Value::as_u64);
-                    match (sha, size) {
-                        (Some(sha256), Some(size)) => {
-                            if !collected.files.iter().any(|f| f.sha256 == sha256) {
-                                collected.files.push(FileInfo { sha256, size });
-                            }
+            if map.len() == 1
+                && let Some(Value::Object(file)) = map.get("$file")
+            {
+                let sha = file
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .and_then(|value| Sha256::from_hex(value).ok());
+                let size = file.get("size").and_then(Value::as_u64);
+                match (sha, size) {
+                    (Some(sha256), Some(size)) => {
+                        if !collected.files.iter().any(|f| f.sha256 == sha256) {
+                            collected.files.push(FileInfo { sha256, size });
                         }
-                        _ => collected.issues.push(Issue {
-                            code: "invalid-file".to_owned(),
-                            pointer: format!("{pointer}/$file"),
-                            message: "file reference is missing a valid sha256 or size".to_owned(),
-                        }),
                     }
-                    return;
+                    _ => collected.issues.push(Issue {
+                        code: "invalid-file".to_owned(),
+                        pointer: format!("{pointer}/$file"),
+                        message: "file reference is missing a valid sha256 or size".to_owned(),
+                    }),
                 }
+                return;
             }
             for (key, child) in map {
                 let child_pointer = format!("{pointer}/{}", escape_pointer(key));
@@ -211,19 +211,7 @@ fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issu
     })
 }
 
-fn validate_config_shape(config: &ResolvedConfig) -> Option<Issue> {
-    if config.tenant.name.trim().is_empty() {
-        Some(Issue {
-            code: "missing-name".to_owned(),
-            pointer: "/tenant/name".to_owned(),
-            message: "tenant name must not be empty".to_owned(),
-        })
-    } else {
-        None
-    }
-}
-
-async fn ensure_files_present<L>(
+async fn ensure_files_present<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     files: &[FileInfo],
@@ -267,20 +255,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let actor = caller.actor();
             let tenant = req.path.tenant.clone();
             let origin = state.base_url(&req.raw().headers);
-            let CreateDeploymentRequest {
-                config,
-                message,
-                allow_topic_change,
-            } = req.payload;
-            let allow_topic_change = allow_topic_change.unwrap_or(false);
+            let CreateDeploymentRequest { config, message } = req.payload;
 
             let mut issues = Vec::new();
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
                 issues.push(issue);
             }
-            if let Some(issue) = validate_config_shape(&config) {
-                issues.push(issue);
-            }
+            issues.extend(config.validate().into_iter().map(Issue::from));
             let collected = collect_config(&config);
             issues.extend(collected.issues);
             if !issues.is_empty() {
@@ -329,7 +310,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 ));
             }
 
-            // Validate Apple APNs settings when Apple management is used.
+            // Apple management needs an APNs certificate, imported with `mttx apple apns`.
             let has_apple_policy = config
                 .policies
                 .iter()
@@ -341,126 +322,21 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .and_then(|apple| apple.enrollment.as_ref())
                 .is_some();
             if has_apple_policy || has_apple_enrollment {
-                match config
-                    .tenant
-                    .apple
-                    .as_ref()
-                    .and_then(|apple| apple.apns.as_ref())
-                {
-                    None => {
-                        return Err(crate::auth::problem_with(
-                            mttx_api::Problem::new(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "missing-apns",
-                                "Apple policies and enrollment require tenant.apple.apns",
-                            )
+                let message = match crate::apple_push::active_credentials(&state, &tenant).await {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some("Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned()),
+                    Err(error) => Some(format!("the APNs certificate is unusable: {error}; run `mttx apple apns setup` to renew it")),
+                };
+                if let Some(message) = message {
+                    return Err(crate::auth::problem_with(
+                        mttx_api::Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "missing-apns", message.clone())
                             .with_issues(vec![Issue {
                                 code: "missing-apns".to_owned(),
-                                pointer: "/tenant/apple/apns".to_owned(),
-                                message: "add an apns block with certificate and private_key secrets"
-                                    .to_owned(),
+                                pointer: "/tenant/apple".to_owned(),
+                                message,
                             }]),
-                            &[],
-                        ));
-                    }
-                    Some(apns) => {
-                        let cert_ref = apns.certificate.to_domain();
-                        let key_ref = apns.private_key.to_domain();
-                        let mut apns_issues = Vec::new();
-                        let cert_env = state
-                            .depot
-                            .secret_version_get(&tenant, &cert_ref.name, cert_ref.version)
-                            .await
-                            .map_err(internal)?;
-                        let key_env = state
-                            .depot
-                            .secret_version_get(&tenant, &key_ref.name, key_ref.version)
-                            .await
-                            .map_err(internal)?;
-                        let (Some(cert_env), Some(key_env)) = (cert_env, key_env) else {
-                            return Err(crate::auth::problem_with(
-                                mttx_api::Problem::new(
-                                    StatusCode::UNPROCESSABLE_ENTITY,
-                                    "invalid-secrets",
-                                    "APNs certificate or private key secret version is missing",
-                                ),
-                                &[],
-                            ));
-                        };
-                        let cert_pem = state
-                            .crypto
-                            .decrypt(&tenant, &cert_ref.name, &cert_env)
-                            .map_err(|error| internal(format!("decrypt APNs certificate: {error}")))?;
-                        let key_pem = state
-                            .crypto
-                            .decrypt(&tenant, &key_ref.name, &key_env)
-                            .map_err(|error| internal(format!("decrypt APNs private key: {error}")))?;
-                        match (
-                            apple_certs::Certificate::from_pem(&cert_pem),
-                            apple_certs::PrivateKey::from_pem(&key_pem),
-                        ) {
-                            (Ok(cert), Ok(key)) => {
-                                let now = state.now();
-                                match apple_certs::validate_apns_certificate(
-                                    cert.to_der(),
-                                    &key,
-                                    now.unix_timestamp(),
-                                ) {
-                                    Ok(info) => {
-                                        if info.not_after < now.add_days(30).unix_timestamp() {
-                                            eprintln!(
-                                                "warning: tenant {tenant} APNs certificate expires soon"
-                                            );
-                                        }
-                                        if let Ok(Some(active)) = state.depot.tenant_get(&tenant).await
-                                            && let Some(active_version) = active.active_deployment
-                                            && let Ok(Some(active_config)) =
-                                                state.active_config(&tenant, active_version).await
-                                            && let Ok(Some(active_credentials)) =
-                                                crate::apple_push::credentials_from_config(
-                                                    &state,
-                                                    &tenant,
-                                                    active_version,
-                                                    &active_config,
-                                                )
-                                                .await
-                                            && active_credentials.topic != info.topic
-                                            && !allow_topic_change
-                                        {
-                                            apns_issues.push(Issue {
-                                                code: "topic-change".to_owned(),
-                                                pointer: "/tenant/apple/apns/certificate".to_owned(),
-                                                message: format!(
-                                                    "the APNs topic '{}' differs from the active deployment's topic '{}'; pass --allow-topic-change to replace it",
-                                                    info.topic, active_credentials.topic
-                                                ),
-                                            });
-                                        }
-                                    }
-                                    Err(error) => {
-                                        apns_issues.push(Issue {
-                                            code: "invalid-apns-certificate".to_owned(),
-                                            pointer: "/tenant/apple/apns".to_owned(),
-                                            message: error.to_string(),
-                                        });
-                                    }
-                                }
-                            }
-                            (Err(error), _) => apns_issues.push(Issue {
-                                code: "invalid-apns-certificate".to_owned(),
-                                pointer: "/tenant/apple/apns/certificate".to_owned(),
-                                message: format!("invalid APNs certificate: {error}"),
-                            }),
-                            (_, Err(error)) => apns_issues.push(Issue {
-                                code: "invalid-apns-key".to_owned(),
-                                pointer: "/tenant/apple/apns/private_key".to_owned(),
-                                message: format!("invalid APNs private key: {error}"),
-                            }),
-                        }
-                        if !apns_issues.is_empty() {
-                            return Err(invalid_config(apns_issues));
-                        }
-                    }
+                        &[],
+                    ));
                 }
             }
 
@@ -533,6 +409,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         secrets,
                         files,
                         accounts: collected.accounts,
+                        warnings: Vec::new(),
                     },
                     &actor,
                 )
@@ -719,16 +596,14 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "not-pending",
                     "the deployment has already been approved",
                 )),
-                DeploymentApprove::StaleBase { base, active } => Err(problem(
-                    StatusCode::CONFLICT,
-                    "stale-base",
-                    format!(
-                        "the active deployment changed since this one was created (base {}, active {})",
-                        base.map(|v| v.to_string()).unwrap_or_else(|| "none".to_owned()),
-                        active
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "none".to_owned())
-                    ),
+                DeploymentApprove::Warnings(warnings) => Err(crate::auth::problem_with(
+                    mttx_api::Problem::new(
+                        StatusCode::CONFLICT,
+                        "unacknowledged-warnings",
+                        "approving this deployment requires force to acknowledge its warnings",
+                    )
+                    .with_issues(warnings),
+                    &[],
                 )),
             }
         }

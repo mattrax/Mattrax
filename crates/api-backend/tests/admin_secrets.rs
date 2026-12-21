@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use http::StatusCode;
@@ -137,7 +139,12 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["items"].as_array().unwrap().is_empty());
-    let (status, _, body) = get_auth(&app, &format!("{secrets_path}?all=true"), &alice).await;
+    let (status, _, body) = get_auth(
+        &app,
+        &format!("{secrets_path}?include_deleted=true"),
+        &alice,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let history = json(&body);
     assert!(
@@ -145,7 +152,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         "unreferenced deleted versions are purged: {history}"
     );
 
-    // A new secret starts from version 1 after all versions were purged.
+    // Version numbers are never reused after all version rows are purged.
     let (status, _, body) = put_auth_json(
         &app,
         &secret_path,
@@ -154,9 +161,9 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(json(&body)["version"], 1);
+    assert_eq!(json(&body)["version"], 3);
     let (status, _, body) = get_auth(&app, &secrets_path, &alice).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["items"][0]["latest_version"], 1);
+    assert_eq!(json(&body)["items"][0]["latest_version"], 3);
     assert_eq!(json(&body)["items"][0]["deleted_at"], Value::Null);
 }

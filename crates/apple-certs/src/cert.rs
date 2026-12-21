@@ -84,10 +84,8 @@ fn decode_name(name: &X509Name<'_>) -> CertificateName {
                     out.organizational_unit = Some(value);
                 }
             }
-            OID_UID => {
-                if out.user_id.is_none() {
-                    out.user_id = Some(value);
-                }
+            OID_UID if out.user_id.is_none() => {
+                out.user_id = Some(value);
             }
             _ => {}
         }
@@ -101,11 +99,13 @@ fn atav_string(atav: &AttributeTypeAndValue<'_>) -> Option<String> {
     }
     let bytes = atav.as_slice();
     if bytes.len() >= 2
-        && bytes.len() % 2 == 0
+        && bytes.len().is_multiple_of(2)
         && atav.attr_value().tag() == x509_parser::asn1_rs::Tag::BmpString
     {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
             .collect();
         return String::from_utf16(&units).ok();
@@ -570,6 +570,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, m, d)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_certificate(
     serial_int: &[u8],
     issuer: &[u8],
@@ -663,17 +664,17 @@ fn rewrite_subject(
         }
         out_rdns.push(ber::set_sorted(out_attrs));
     }
-    if let Some(value) = common_name {
-        if !cn_found {
-            let attr = ber::sequence(&[ber::oid_from_str(OID_CN)?, ber::utf8_string(value)]);
-            out_rdns.push(ber::set_sorted(vec![attr]));
-        }
+    if let Some(value) = common_name
+        && !cn_found
+    {
+        let attr = ber::sequence(&[ber::oid_from_str(OID_CN)?, ber::utf8_string(value)]);
+        out_rdns.push(ber::set_sorted(vec![attr]));
     }
-    if let Some(value) = organizational_unit {
-        if !ou_found {
-            let attr = ber::sequence(&[ber::oid_from_str(OID_OU)?, ber::utf8_string(value)]);
-            out_rdns.push(ber::set_sorted(vec![attr]));
-        }
+    if let Some(value) = organizational_unit
+        && !ou_found
+    {
+        let attr = ber::sequence(&[ber::oid_from_str(OID_OU)?, ber::utf8_string(value)]);
+        out_rdns.push(ber::set_sorted(vec![attr]));
     }
     Ok(ber::sequence(&out_rdns))
 }

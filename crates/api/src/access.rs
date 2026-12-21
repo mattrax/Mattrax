@@ -60,16 +60,34 @@ define_scopes! {
     DeploymentsPromote => "deployments:promote", "Promote deployments to devices";
     SecretsRead => "secrets:read", "List secrets";
     SecretsWrite => "secrets:write", "Create and delete secrets";
-    FilesRead => "files:read", "Download files";
-    FilesWrite => "files:write", "Upload files";
     DevicesRead => "devices:read", "View managed devices";
     DevicesManage => "devices:manage", "Manage and unenroll devices";
     EnrollmentsCreate => "enrollments:create", "Create device enrollment tokens";
+    ApnsRead => "apns:read", "View the Apple push certificate";
+    ApnsWrite => "apns:write", "Create, renew and replace the Apple push certificate";
     OfflineAccess => "offline_access", "Refresh access tokens without signing in again";
 }
 
 pub fn scope_def(name: &str) -> Option<&'static ScopeDef> {
     ALL_SCOPES.iter().find(|scope| scope.name == name)
+}
+
+/// Filter stored grant scopes to the ones currently defined, removing
+/// duplicates and ignoring unknown names.
+pub fn normalize_granted_scopes(scopes: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for scope in scopes {
+        if scope_def(&scope).is_none() {
+            continue;
+        }
+        if !normalized
+            .iter()
+            .any(|existing: &String| existing == &scope)
+        {
+            normalized.push(scope);
+        }
+    }
+    normalized
 }
 
 pub fn all_scope_names() -> String {

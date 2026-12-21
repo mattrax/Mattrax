@@ -10,20 +10,30 @@ export type ScopeInfo = { name: string; description: string };
 
 export type AuthRequestContext = {
   id: string;
-  kind: "consent" | "device" | string;
+  kind: "consent" | "device";
   client_id: string;
   client_name: string;
   logo_uri: string | null;
-  client_source: string;
-  is_builtin: boolean;
+  client_source: "built-in" | "cimd" | "dcr";
   redirect_uri: string | null;
-  redirect_origin: string | null;
   scopes: ScopeInfo[];
   state: string | null;
   user_code: string | null;
   expires_at: string;
   signed_in: Account | null;
 };
+
+export type DecisionStatus = "approved" | "denied";
+
+export function redirectOrigin(uri: string | null): string | null {
+  if (!uri) return null;
+  try {
+    const url = new URL(uri);
+    return url.host ? `${url.protocol}//${url.host}` : null;
+  } catch {
+    return null;
+  }
+}
 
 export type ApiProblem = {
   code?: string;

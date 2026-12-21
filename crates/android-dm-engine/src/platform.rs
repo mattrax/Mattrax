@@ -420,6 +420,10 @@ pub trait Platform: Send + Sync + 'static {
     async fn management_role(&self) -> Result<ManagementRole, PlatformError>;
     async fn device_info(&self) -> Result<DeviceInfo, PlatformError>;
 
+    async fn device_reboot(&self) -> Result<(), PlatformError>;
+    async fn device_lock(&self) -> Result<(), PlatformError>;
+    async fn device_wipe(&self) -> Result<(), PlatformError>;
+
     async fn schedule(&self, work: &ScheduledWork) -> Result<(), PlatformError>;
     async fn notify(&self, notification: &Notification) -> Result<(), PlatformError>;
     async fn dns_lookup(&self, name: &str) -> Result<Vec<String>, PlatformError>;
@@ -452,7 +456,8 @@ struct FakeKey {
     backing: KeyBacking,
 }
 
-#[derive(Debug)]
+type DeviceActionHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
 struct FakeState {
     keys: BTreeMap<String, FakeKey>,
     applied: BTreeMap<(DpmScope, String), Value>,
@@ -469,6 +474,8 @@ struct FakeState {
     google: VecDeque<GoogleAdapterResult>,
     installs: VecDeque<PackageInstallResult>,
     fail_settings: BTreeMap<String, (String, String)>,
+    fail_device_actions: BTreeMap<String, String>,
+    device_action_hook: Option<DeviceActionHook>,
     next_key_id: u64,
     default_backing: KeyBacking,
 }
@@ -503,6 +510,8 @@ impl FakePlatform {
                 google: VecDeque::new(),
                 installs: VecDeque::new(),
                 fail_settings: BTreeMap::new(),
+                fail_device_actions: BTreeMap::new(),
+                device_action_hook: None,
                 next_key_id: 0,
                 default_backing: KeyBacking::Strongbox,
             }),
@@ -513,6 +522,24 @@ impl FakePlatform {
         self.state
             .lock()
             .map_err(|_| PlatformError::new("fake_poisoned", "fake platform lock poisoned"))
+    }
+
+    fn run_device_action(&self, action: &str) -> Result<(), PlatformError> {
+        let (hook, failure) = {
+            let mut state = self.state()?;
+            state.operations.push(format!("device_{action}"));
+            (
+                state.device_action_hook.clone(),
+                state.fail_device_actions.get(action).cloned(),
+            )
+        };
+        if let Some(hook) = hook {
+            hook(action);
+        }
+        match failure {
+            Some(code) => Err(PlatformError::new(code, "configured failure")),
+            None => Ok(()),
+        }
     }
 
     /// Set the granted management role.
@@ -593,6 +620,23 @@ impl FakePlatform {
     pub fn clear_failures(&self) {
         if let Ok(mut state) = self.state() {
             state.fail_settings.clear();
+        }
+    }
+
+    /// Make the next device action fail with `code`.
+    pub fn fail_device_action(&self, action: &str, code: impl Into<String>) {
+        if let Ok(mut state) = self.state() {
+            state
+                .fail_device_actions
+                .insert(action.to_owned(), code.into());
+        }
+    }
+
+    /// Observe a device action when the engine invokes it, outside the fake's
+    /// lock so tests can inspect other state.
+    pub fn set_device_action_hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        if let Ok(mut state) = self.state() {
+            state.device_action_hook = Some(std::sync::Arc::new(hook));
         }
     }
 
@@ -839,6 +883,18 @@ impl Platform for FakePlatform {
         let mut info = state.device_info.clone();
         info.management_mode = state.role;
         Ok(info)
+    }
+
+    async fn device_reboot(&self) -> Result<(), PlatformError> {
+        self.run_device_action("reboot")
+    }
+
+    async fn device_lock(&self) -> Result<(), PlatformError> {
+        self.run_device_action("lock")
+    }
+
+    async fn device_wipe(&self) -> Result<(), PlatformError> {
+        self.run_device_action("wipe")
     }
 
     async fn schedule(&self, work: &ScheduledWork) -> Result<(), PlatformError> {

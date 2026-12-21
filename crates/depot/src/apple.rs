@@ -1,6 +1,6 @@
 //! Apple MDM depot records and operations.
 
-use mttx_domain::{SecretName, Sha256, TenantId, Timestamp};
+use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Lifecycle state of an Apple device.
@@ -53,13 +53,19 @@ impl AppleDeviceState {
         if self == next {
             return true;
         }
-        match (self, next) {
+        matches!(
+            (self, next),
             (Self::Enrolling, Self::Enrolled | Self::Unenrolling)
-            | (Self::Enrolled, Self::Unenrolling)
-            | (Self::Enrolling | Self::Enrolled | Self::Unenrolling, Self::Unenrolled)
-            | (Self::Enrolling | Self::Enrolled | Self::Unenrolling, Self::Revoked) => true,
-            _ => false,
-        }
+                | (Self::Enrolled | Self::Unenrolling, Self::Enrolled)
+                | (
+                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
+                    Self::Unenrolled
+                )
+                | (
+                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
+                    Self::Revoked
+                )
+        )
     }
 }
 
@@ -85,6 +91,7 @@ pub struct AppleDeviceRecord {
     pub product_name: Option<String>,
     pub os_version: Option<String>,
     pub build_version: Option<String>,
+    pub supervised: Option<bool>,
     pub state: AppleDeviceState,
     pub certificate_id: Option<String>,
     pub topic: Option<String>,
@@ -298,27 +305,30 @@ pub struct NewAppleCommand {
     pub created_at: Timestamp,
 }
 
-/// An APNs certificate signing request and import job.
+/// A tenant's APNs push certificate: a signing request started with
+/// `mttx apple apns setup`, or a certificate imported with its own key.
+///
+/// The newest imported record is the certificate the server pushes with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleApnsRequestRecord {
     pub id: String,
     pub tenant_id: TenantId,
     pub apple_id: String,
-    pub certificate_secret_name: SecretName,
-    pub private_key_secret_name: SecretName,
     pub encrypted_key: String,
-    pub csr_der: Vec<u8>,
-    pub link_id: String,
-    pub poll_token: String,
-    pub verification_url: String,
+    /// Signing-service fields. Absent when a certificate was imported with its own key.
+    pub csr_der: Option<Vec<u8>>,
+    pub link_id: Option<String>,
+    pub poll_token: Option<String>,
+    pub verification_url: Option<String>,
     pub state: String,
     pub plist: Option<Vec<u8>>,
+    pub certificate_pem: Option<String>,
     pub topic: Option<String>,
     pub fingerprint: Option<String>,
     pub not_before: Option<Timestamp>,
     pub not_after: Option<Timestamp>,
-    pub certificate_version: Option<u32>,
-    pub private_key_version: Option<u32>,
+    pub created_by: Actor,
+    pub imported_by: Option<Actor>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub completed_at: Option<Timestamp>,
@@ -330,14 +340,25 @@ pub struct NewAppleApnsRequest {
     pub id: String,
     pub tenant_id: TenantId,
     pub apple_id: String,
-    pub certificate_secret_name: SecretName,
-    pub private_key_secret_name: SecretName,
     pub encrypted_key: String,
-    pub csr_der: Vec<u8>,
-    pub link_id: String,
-    pub poll_token: String,
-    pub verification_url: String,
+    pub csr_der: Option<Vec<u8>>,
+    pub link_id: Option<String>,
+    pub poll_token: Option<String>,
+    pub verification_url: Option<String>,
+    pub created_by: Actor,
     pub created_at: Timestamp,
+}
+
+/// A validated certificate to attach to an APNs request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleApnsImport {
+    pub certificate_pem: String,
+    pub topic: String,
+    pub fingerprint: String,
+    pub not_before: Timestamp,
+    pub not_after: Timestamp,
+    pub imported_by: Actor,
+    pub imported_at: Timestamp,
 }
 
 /// Filter and pagination for Apple device listings.

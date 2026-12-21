@@ -9,12 +9,13 @@ use std::fmt;
 
 use async_trait::async_trait;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, LoginId,
-    NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
+    LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
     PasskeyRecord, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind,
     SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
 
+pub mod actions;
 pub mod android;
 pub mod apple;
 pub mod conformance;
@@ -23,32 +24,28 @@ mod oauth_sql;
 pub mod sql;
 mod sql_impl;
 
+pub use actions::{
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DevicePlatform, NewDeviceAction,
+};
 pub use android::{
     CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
     CommandRow, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
     DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
     EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, UnenrollCancelOutcome, UnenrollQueueOutcome, WakeRow,
+    NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 pub use apple::{
-    AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord, AppleCommandRecord,
-    AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
+    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
     AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
     AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
     NewAppleCa, NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
     NewAppleScepChallenge, NewAppleUserChannel,
 };
-
-/// Metadata about an API token.
-///
-/// The domain crate calls this record `TokenInfo`. PLAN.md refers to it as
-/// `ApiTokenInfo` in this crate's trait; the alias keeps both names usable
-/// without duplicating the record. `NewApiToken` in `mttx-domain` flattens
-/// this type and adds the one-time raw token string.
-pub type ApiTokenInfo = TokenInfo;
 
 /// A storage backend for Mattrax metadata.
 ///
@@ -165,8 +162,8 @@ pub trait Depot: Send + Sync {
         id: &TokenId,
         secret_sha256: &[u8; 32],
     ) -> Result<Option<Caller>, Error>;
-    /// Token metadata for any kind, regardless of expiry or revocation.
-    async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error>;
+    /// Token metadata, regardless of expiry or revocation.
+    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
 
     // Secrets
     /// List secrets, newest version metadata per name. Deleted secrets are
@@ -427,36 +424,93 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device sync"))
     }
 
-    async fn device_set_user_unenroll(
+    // Device actions
+
+    async fn device_action_create(
         &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        allowed: bool,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, allowed, now);
-        Err(unsupported("device set user unenroll"))
+        action: NewDeviceAction,
+    ) -> Result<DeviceActionCreateOutcome, Error> {
+        let _ = action;
+        Err(unsupported("device action create"))
     }
 
-    async fn device_queue_unenroll(
+    async fn device_action_get(
         &self,
         tenant: &TenantId,
-        id: &DeviceId,
-        factory_reset: bool,
-        now: Timestamp,
-    ) -> Result<UnenrollQueueOutcome, Error> {
-        let _ = (tenant, id, factory_reset, now);
-        Err(unsupported("device queue unenroll"))
+        device_id: &str,
+        id: &str,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id);
+        Err(unsupported("device action get"))
     }
 
-    async fn device_cancel_unenroll(
+    async fn device_action_list(
         &self,
         tenant: &TenantId,
-        id: &DeviceId,
+        device_id: &str,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id);
+        Err(unsupported("device action list"))
+    }
+
+    async fn device_action_cancel(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
         now: Timestamp,
-    ) -> Result<UnenrollCancelOutcome, Error> {
-        let _ = (tenant, id, now);
-        Err(unsupported("device cancel unenroll"))
+    ) -> Result<DeviceActionCancelOutcome, Error> {
+        let _ = (tenant, device_id, id, now);
+        Err(unsupported("device action cancel"))
+    }
+
+    /// Complete pending actions of one type when the device checks in.
+    async fn device_action_complete_pending(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        platform: DevicePlatform,
+        action_type: &str,
+        now: Timestamp,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, platform, action_type, now);
+        Err(unsupported("device action complete pending"))
+    }
+
+    /// Record that a wake for a pending action reached the push service or device.
+    async fn device_action_mark_delivered(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id, now);
+        Err(unsupported("device action mark delivered"))
+    }
+
+    /// Fail a pending action that can no longer be delivered.
+    async fn device_action_fail(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        let _ = (tenant, device_id, id, error, now);
+        Err(unsupported("device action fail"))
+    }
+
+    /// Remove a device that is no longer managed and its dependent rows.
+    async fn device_delete(
+        &self,
+        tenant: &TenantId,
+        platform: DevicePlatform,
+        device_id: &str,
+    ) -> Result<DeviceDeleteOutcome, Error> {
+        let _ = (tenant, platform, device_id);
+        Err(unsupported("device delete"))
     }
 
     /// Record a device-initiated unenroll notice.
@@ -675,6 +729,17 @@ pub trait Depot: Send + Sync {
     ) -> Result<bool, Error> {
         let _ = (tenant, device_id, facts, manifest_token, now);
         Err(unsupported("apple device set facts"))
+    }
+
+    async fn apple_device_set_supervised(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        supervised: bool,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, device_id, supervised, now);
+        Err(unsupported("apple device set supervised"))
     }
 
     async fn apple_device_set_manifest(
@@ -917,19 +982,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple apns request list"))
     }
 
-    async fn apple_apns_request_update_worker(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        link_id: &str,
-        poll_token: &str,
-        verification_url: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, link_id, poll_token, verification_url, now);
-        Err(unsupported("apple apns request update worker"))
-    }
-
     async fn apple_apns_request_set_state(
         &self,
         tenant: &TenantId,
@@ -942,35 +994,15 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple apns request set state"))
     }
 
+    /// Attach a validated certificate to a request and mark it imported.
     async fn apple_apns_request_complete(
         &self,
         tenant: &TenantId,
         id: &str,
-        topic: &str,
-        fingerprint: &str,
-        not_before: Timestamp,
-        not_after: Timestamp,
-        certificate_version: u32,
-        private_key_version: u32,
-        now: Timestamp,
+        import: AppleApnsImport,
     ) -> Result<bool, Error> {
-        let _ = (
-            tenant,
-            id,
-            topic,
-            fingerprint,
-            not_before,
-            not_after,
-            certificate_version,
-            private_key_version,
-            now,
-        );
+        let _ = (tenant, id, import);
         Err(unsupported("apple apns request complete"))
-    }
-
-    async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple apns request delete"))
     }
 }
 
@@ -1120,7 +1152,7 @@ pub enum SessionRefresh {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub email: Email,
-    pub session: Option<SessionId>,
+    pub session: SessionId,
     pub scopes: Vec<String>,
 }
 
@@ -1135,6 +1167,8 @@ pub struct NewDeployment {
     pub files: Vec<Sha256>,
     /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
     pub accounts: Vec<Email>,
+    /// Warnings recorded when the deployment was created.
+    pub warnings: Vec<Issue>,
 }
 
 /// A page request for deployments, newest first.
@@ -1155,6 +1189,7 @@ pub struct DeploymentPage {
 
 /// The outcome of creating a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentCreate {
     Created(Deployment),
     TenantNotFound,
@@ -1166,19 +1201,19 @@ pub enum DeploymentCreate {
 
 /// The outcome of approving a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentApprove {
     Approved(Deployment),
     NotFound,
     NotPending,
-    /// The active deployment changed since this one was created.
-    StaleBase {
-        base: Option<DeploymentVersion>,
-        active: Option<DeploymentVersion>,
-    },
+    /// The deployment has warnings, including a stale base, that must be
+    /// acknowledged before it can be approved.
+    Warnings(Vec<Issue>),
 }
 
 /// The outcome of promoting a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DeploymentPromote {
     Promoted(Deployment),
     NotFound,

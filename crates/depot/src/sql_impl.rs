@@ -16,6 +16,7 @@ type DeploymentRow = (
     $text,
     Option<$text>,
     Option<$text>,
+    Option<$text>,
 );
 
 fn row_text<'r>(
@@ -39,32 +40,23 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
     let tenant_id = row_text(row, 1, operation)?;
     let mode = row_text(row, 2, operation)?;
     let state = row_text(row, 3, operation)?;
-    let user_unenroll_allowed: i64 = row.try_get_unchecked(4).db(operation)?;
-    let facts = row_text(row, 5, operation)?;
-    let manifest_token = row_opt_text(row, 6, operation)?;
-    let last_status_token = row_opt_text(row, 7, operation)?;
-    let statuses = row_text(row, 8, operation)?;
-    let last_error = row_opt_text(row, 9, operation)?;
-    let current_certificate_id = row_opt_text(row, 10, operation)?;
-    let pending_certificate_id = row_opt_text(row, 11, operation)?;
-    let csr_public_key_sha256 = row_opt_text(row, 12, operation)?;
-    let approved_by = row_opt_text(row, 13, operation)?;
-    let enrolled_at = row_text(row, 14, operation)?;
-    let last_check_in_at = row_opt_text(row, 15, operation)?;
-    let unenroll_command_id = row_opt_text(row, 16, operation)?;
-    let unenroll_factory_reset: i64 = row.try_get_unchecked(17).db(operation)?;
-    let unenroll_requested_at = row_opt_text(row, 18, operation)?;
-    let unenroll_delivered_at = row_opt_text(row, 19, operation)?;
-    let unenroll_acknowledged_at = row_opt_text(row, 20, operation)?;
-    let unenroll_completed_at = row_opt_text(row, 21, operation)?;
-    let unenroll_cancelled_at = row_opt_text(row, 22, operation)?;
-    let created_at = row_text(row, 23, operation)?;
+    let facts = row_text(row, 4, operation)?;
+    let manifest_token = row_opt_text(row, 5, operation)?;
+    let last_status_token = row_opt_text(row, 6, operation)?;
+    let statuses = row_text(row, 7, operation)?;
+    let last_error = row_opt_text(row, 8, operation)?;
+    let current_certificate_id = row_opt_text(row, 9, operation)?;
+    let pending_certificate_id = row_opt_text(row, 10, operation)?;
+    let csr_public_key_sha256 = row_opt_text(row, 11, operation)?;
+    let approved_by = row_opt_text(row, 12, operation)?;
+    let enrolled_at = row_text(row, 13, operation)?;
+    let last_check_in_at = row_opt_text(row, 14, operation)?;
+    let created_at = row_text(row, 15, operation)?;
     Ok(DeviceRecord {
         id: DeviceId::new(id.to_owned()),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         mode: decode_mode(mode, operation)?,
         state: decode_device_state(state, operation)?,
-        user_unenroll_allowed: user_unenroll_allowed != 0,
         facts: serde_json::from_str(facts).db(operation)?,
         manifest_token: manifest_token
             .map(|value| decode_sha256(value, operation))
@@ -82,15 +74,72 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
             .transpose()?,
         enrolled_at: decode_ts(enrolled_at, operation)?,
         last_check_in_at: opt_ts(last_check_in_at, operation)?,
-        unenroll_command_id: unenroll_command_id.map(|id| CommandId::new(id.to_owned())),
-        unenroll_factory_reset: unenroll_factory_reset != 0,
-        unenroll_requested_at: opt_ts(unenroll_requested_at, operation)?,
-        unenroll_delivered_at: opt_ts(unenroll_delivered_at, operation)?,
-        unenroll_acknowledged_at: opt_ts(unenroll_acknowledged_at, operation)?,
-        unenroll_completed_at: opt_ts(unenroll_completed_at, operation)?,
-        unenroll_cancelled_at: opt_ts(unenroll_cancelled_at, operation)?,
         created_at: decode_ts(created_at, operation)?,
     })
+}
+
+fn device_action_from_row(
+    row: &$row,
+    operation: &'static str,
+) -> Result<DeviceActionRecord, Error> {
+    let id = row_text(row, 0, operation)?.to_owned();
+    let tenant_id = row_text(row, 1, operation)?;
+    let device_id = row_text(row, 2, operation)?.to_owned();
+    let platform = decode_device_platform(row_text(row, 3, operation)?, operation)?;
+    let action_type = row_text(row, 4, operation)?.to_owned();
+    let parameters = row_text(row, 5, operation)?.to_owned();
+    let encrypted_secret = row_opt_text(row, 6, operation)?.map(str::to_owned);
+    let requested_at = row_text(row, 7, operation)?;
+    let requested_by = decode_actor(row_text(row, 8, operation)?, operation)?;
+    let delivered_at = row_opt_text(row, 9, operation)?;
+    let acknowledged_at = row_opt_text(row, 10, operation)?;
+    let completed_at = row_opt_text(row, 11, operation)?;
+    let cancelled_at = row_opt_text(row, 12, operation)?;
+    let failed_at = row_opt_text(row, 13, operation)?;
+    let error = row_opt_text(row, 14, operation)?.map(str::to_owned);
+    Ok(DeviceActionRecord {
+        id,
+        tenant_id: TenantId::parse(tenant_id).db(operation)?,
+        device_id,
+        platform,
+        action_type,
+        parameters,
+        encrypted_secret,
+        requested_at: decode_ts(requested_at, operation)?,
+        requested_by,
+        delivered_at: opt_ts(delivered_at, operation)?,
+        acknowledged_at: opt_ts(acknowledged_at, operation)?,
+        completed_at: opt_ts(completed_at, operation)?,
+        cancelled_at: opt_ts(cancelled_at, operation)?,
+        failed_at: opt_ts(failed_at, operation)?,
+        error,
+    })
+}
+
+async fn load_device_action<'e, E>(
+    executor: E,
+    tenant: &TenantId,
+    device_id: &str,
+    id: &str,
+    operation: &'static str,
+) -> Result<Option<DeviceActionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!(
+        "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+         WHERE tenant_id = ? AND device_id = ? AND id = ?"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| device_action_from_row(row, operation))
+        .transpose()
 }
 
 fn certificate_from_row(
@@ -223,7 +272,32 @@ async fn load_session<'e, E>(
 where
     E: sqlx::Executor<'e, Database = $db>,
 {
-    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?");
+    load_session_sql(executor, id, "", operation).await
+}
+
+/// Load an enrollment session and hold its row lock until the transaction
+/// ends, so concurrent completions of one session run one after another.
+async fn lock_session<'e, E>(
+    executor: E,
+    id: &EnrollmentSessionId,
+    operation: &'static str,
+) -> Result<Option<EnrollmentSessionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    load_session_sql(executor, id, row_lock_clause(), operation).await
+}
+
+async fn load_session_sql<'e, E>(
+    executor: E,
+    id: &EnrollmentSessionId,
+    lock: &str,
+    operation: &'static str,
+) -> Result<Option<EnrollmentSessionRecord>, Error>
+where
+    E: sqlx::Executor<'e, Database = $db>,
+{
+    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
     let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -277,19 +351,16 @@ where
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
     sqlx::query(
         "INSERT INTO devices
-            (id, tenant_id, mode, state, user_unenroll_allowed, facts, manifest_token,
+            (id, tenant_id, mode, state, facts, manifest_token,
              last_status_token, statuses, last_error, current_certificate_id,
              pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
-             last_check_in_at, unenroll_command_id, unenroll_factory_reset,
-             unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at,
-             unenroll_completed_at, unenroll_cancelled_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             last_check_in_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(device.id.as_str())
     .bind(device.tenant_id.as_str())
     .bind(device.mode.as_str())
     .bind(device.state.as_str())
-    .bind(bool_int(device.user_unenroll_allowed))
     .bind(facts.as_str())
     .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
     .bind(
@@ -306,13 +377,6 @@ where
     .bind(device.approved_by.as_ref().map(|email| email.as_str()))
     .bind(encode_ts(device.enrolled_at))
     .bind(device.last_check_in_at.map(encode_ts))
-    .bind(device.unenroll_command_id.as_ref().map(|id| id.as_str()))
-    .bind(bool_int(device.unenroll_factory_reset))
-    .bind(device.unenroll_requested_at.map(encode_ts))
-    .bind(device.unenroll_delivered_at.map(encode_ts))
-    .bind(device.unenroll_acknowledged_at.map(encode_ts))
-    .bind(device.unenroll_completed_at.map(encode_ts))
-    .bind(device.unenroll_cancelled_at.map(encode_ts))
     .bind(encode_ts(device.created_at))
     .execute(executor)
     .await
@@ -332,16 +396,12 @@ where
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
     sqlx::query(
         "UPDATE devices SET
-            state = ?, user_unenroll_allowed = ?, facts = ?, manifest_token = ?,
+            state = ?, facts = ?, manifest_token = ?,
             last_status_token = ?, statuses = ?, last_error = ?,
-            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?,
-            unenroll_command_id = ?, unenroll_factory_reset = ?, unenroll_requested_at = ?,
-            unenroll_delivered_at = ?, unenroll_acknowledged_at = ?,
-            unenroll_completed_at = ?, unenroll_cancelled_at = ?
+            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?
          WHERE tenant_id = ? AND id = ?",
     )
     .bind(device.state.as_str())
-    .bind(bool_int(device.user_unenroll_allowed))
     .bind(facts.as_str())
     .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
     .bind(
@@ -355,13 +415,6 @@ where
     .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
     .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
     .bind(device.last_check_in_at.map(encode_ts))
-    .bind(device.unenroll_command_id.as_ref().map(|id| id.as_str()))
-    .bind(bool_int(device.unenroll_factory_reset))
-    .bind(device.unenroll_requested_at.map(encode_ts))
-    .bind(device.unenroll_delivered_at.map(encode_ts))
-    .bind(device.unenroll_acknowledged_at.map(encode_ts))
-    .bind(device.unenroll_completed_at.map(encode_ts))
-    .bind(device.unenroll_cancelled_at.map(encode_ts))
     .bind(device.tenant_id.as_str())
     .bind(device.id.as_str())
     .execute(executor)
@@ -488,7 +541,17 @@ fn deployment_from_row(
     active_version: Option<DeploymentVersion>,
     operation: &'static str,
 ) -> Result<Deployment, Error> {
-    let (version, status, base, message, created_at, created_by, approved_at, approved_by) = row;
+    let (
+        version,
+        status,
+        base,
+        message,
+        created_at,
+        created_by,
+        approved_at,
+        approved_by,
+        warnings,
+    ) = row;
     let version = parse_version(version, operation)?;
     let status = decode_status(&status, operation)?;
     let base = opt_version(base, operation)?;
@@ -509,6 +572,7 @@ fn deployment_from_row(
         created_by,
         approved_at,
         approved_by,
+        warnings: decode_warnings(warnings, operation)?,
     })
 }
 
@@ -540,6 +604,7 @@ fn apple_device_from_row(
     let enrolled_at = row_opt_text(row, 21, operation)?;
     let unenrolled_at = row_opt_text(row, 22, operation)?;
     let created_at = row_text(row, 23, operation)?;
+    let supervised: Option<i64> = row.try_get_unchecked(24).db(operation)?;
     Ok(AppleDeviceRecord {
         id: id.to_owned(),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
@@ -552,6 +617,7 @@ fn apple_device_from_row(
         product_name: product_name.map(str::to_owned),
         os_version: os_version.map(str::to_owned),
         build_version: build_version.map(str::to_owned),
+        supervised: supervised.map(|value| value != 0),
         state: decode_apple_device_state(state, operation)?,
         certificate_id: certificate_id.map(str::to_owned),
         topic: topic.map(str::to_owned),
@@ -728,49 +794,34 @@ fn apple_apns_request_from_row(
     row: &$row,
     operation: &'static str,
 ) -> Result<AppleApnsRequestRecord, Error> {
-    let id = row_text(row, 0, operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let apple_id = row_text(row, 2, operation)?;
-    let certificate_secret_name = row_text(row, 3, operation)?;
-    let private_key_secret_name = row_text(row, 4, operation)?;
-    let encrypted_key = row_text(row, 5, operation)?;
-    let csr_der: Vec<u8> = row.try_get_unchecked(6).db(operation)?;
-    let link_id = row_text(row, 7, operation)?;
-    let poll_token = row_text(row, 8, operation)?;
-    let verification_url = row_text(row, 9, operation)?;
-    let state = row_text(row, 10, operation)?;
-    let plist: Option<Vec<u8>> = row.try_get_unchecked(11).db(operation)?;
-    let topic = row_opt_text(row, 12, operation)?;
-    let fingerprint = row_opt_text(row, 13, operation)?;
-    let not_before = row_opt_text(row, 14, operation)?;
-    let not_after = row_opt_text(row, 15, operation)?;
-    let certificate_version: Option<i64> = row.try_get_unchecked(16).db(operation)?;
-    let private_key_version: Option<i64> = row.try_get_unchecked(17).db(operation)?;
-    let created_at = row_text(row, 18, operation)?;
-    let updated_at = row_text(row, 19, operation)?;
-    let completed_at = row_opt_text(row, 20, operation)?;
+    let opt_text = |index| -> Result<Option<String>, Error> {
+        Ok(row_opt_text(row, index, operation)?.map(str::to_owned))
+    };
+    let csr_der: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
+    let plist: Option<Vec<u8>> = row.try_get_unchecked(9).db(operation)?;
     Ok(AppleApnsRequestRecord {
-        id: id.to_owned(),
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        apple_id: apple_id.to_owned(),
-        certificate_secret_name: decode_secret_name(certificate_secret_name, operation)?,
-        private_key_secret_name: decode_secret_name(private_key_secret_name, operation)?,
-        encrypted_key: encrypted_key.to_owned(),
+        id: row_text(row, 0, operation)?.to_owned(),
+        tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
+        apple_id: row_text(row, 2, operation)?.to_owned(),
+        encrypted_key: row_text(row, 3, operation)?.to_owned(),
         csr_der,
-        link_id: link_id.to_owned(),
-        poll_token: poll_token.to_owned(),
-        verification_url: verification_url.to_owned(),
-        state: state.to_owned(),
+        link_id: opt_text(5)?,
+        poll_token: opt_text(6)?,
+        verification_url: opt_text(7)?,
+        state: row_text(row, 8, operation)?.to_owned(),
         plist,
-        topic: topic.map(str::to_owned),
-        fingerprint: fingerprint.map(str::to_owned),
-        not_before: opt_ts(not_before, operation)?,
-        not_after: opt_ts(not_after, operation)?,
-        certificate_version: opt_u32(certificate_version, operation)?,
-        private_key_version: opt_u32(private_key_version, operation)?,
-        created_at: decode_ts(created_at, operation)?,
-        updated_at: decode_ts(updated_at, operation)?,
-        completed_at: opt_ts(completed_at, operation)?,
+        certificate_pem: opt_text(10)?,
+        topic: opt_text(11)?,
+        fingerprint: opt_text(12)?,
+        not_before: opt_ts(row_opt_text(row, 13, operation)?, operation)?,
+        not_after: opt_ts(row_opt_text(row, 14, operation)?, operation)?,
+        created_by: decode_actor(row_text(row, 15, operation)?, operation)?,
+        imported_by: row_opt_text(row, 16, operation)?
+            .map(|value| decode_actor(value, operation))
+            .transpose()?,
+        created_at: decode_ts(row_text(row, 17, operation)?, operation)?,
+        updated_at: decode_ts(row_text(row, 18, operation)?, operation)?,
+        completed_at: opt_ts(row_opt_text(row, 19, operation)?, operation)?,
     })
 }
 
@@ -1017,12 +1068,17 @@ impl Depot for $depot {
         } = tenant;
         let mut tx = begin_tx(&self.pool, OP).await?;
 
-        let active_count: i64 = sqlx::query_scalar(
+        // Lock the owner's account rows (and the index gap when there are
+        // none) so concurrent creates for one email cannot both pass the
+        // limit check. A losing racer gets a deadlock error instead.
+        let sql = format!(
             "SELECT COUNT(*)
-             FROM tenants t
-             JOIN tenant_accounts ta ON ta.tenant_id = t.id
-             WHERE ta.email = ? AND t.deleted_at IS NULL",
-        )
+             FROM tenant_accounts ta
+             JOIN tenants t ON t.id = ta.tenant_id
+             WHERE ta.email = ? AND t.deleted_at IS NULL{}",
+            row_lock_clause()
+        );
+        let active_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(owner.as_str())
         .fetch_one(&mut *tx)
         .await
@@ -1253,7 +1309,7 @@ impl Depot for $depot {
             "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
             "DELETE FROM deployment_files WHERE tenant_id = ?",
             "DELETE FROM deployment_android WHERE tenant_id = ?",
-            "DELETE FROM device_commands WHERE tenant_id = ?",
+            "DELETE FROM device_actions WHERE tenant_id = ?",
             "DELETE FROM wake_rows WHERE tenant_id = ?",
             "DELETE FROM issued_certificates WHERE tenant_id = ?",
             "DELETE FROM devices WHERE tenant_id = ?",
@@ -1265,6 +1321,7 @@ impl Depot for $depot {
             "DELETE FROM android_policies WHERE tenant_id = ?",
             "DELETE FROM deployments WHERE tenant_id = ?",
             "DELETE FROM secret_versions WHERE tenant_id = ?",
+            "DELETE FROM secret_names WHERE tenant_id = ?",
             "DELETE FROM files WHERE tenant_id = ?",
             "DELETE FROM tenant_accounts WHERE tenant_id = ?",
         ];
@@ -1660,7 +1717,7 @@ impl Depot for $depot {
         }
         let caller = Caller {
             email: decode_email(&email, OP)?,
-            session: Some(SessionId::parse(&session_id).db(OP)?),
+            session: SessionId::parse(&session_id).db(OP)?,
             scopes: scopes.split_whitespace().map(str::to_owned).collect(),
         };
 
@@ -1677,7 +1734,7 @@ impl Depot for $depot {
         Ok(Some(caller))
     }
 
-        async fn token_get(&self, id: &TokenId) -> Result<Option<ApiTokenInfo>, Error> {
+        async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error> {
         const OP: &str = "get token";
         let row: Option<($text, $text, Option<$text>)> =
             sqlx::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
@@ -1687,10 +1744,8 @@ impl Depot for $depot {
                 .db(OP)?;
         match row {
             None => Ok(None),
-            Some((id, expires_at, last_used_at)) => Ok(Some(ApiTokenInfo {
+            Some((id, expires_at, last_used_at)) => Ok(Some(TokenInfo {
                 id: TokenId::parse(&*id).db(OP)?,
-                kind: TokenKind::Access,
-                name: None,
                 expires_at: decode_ts(&expires_at, OP)?,
                 last_used_at: opt_ts(last_used_at, OP)?,
             })),
@@ -1850,9 +1905,11 @@ impl Depot for $depot {
             secrets,
             files,
             accounts,
+            warnings,
         } = deployment;
         let created_at = self.clock.now();
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
+        let warnings_json = encode_warnings(&warnings, OP)?;
         let secret_refs: Vec<SecretRef> = secrets
             .into_iter()
             .collect::<BTreeSet<_>>()
@@ -1893,8 +1950,8 @@ impl Depot for $depot {
         sqlx::query(
             "INSERT INTO deployments
                 (tenant_id, version, base_version, status, config_sha256, message,
-                 created_at, created_by, approved_at, approved_by)
-             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL)",
+                 created_at, created_by, approved_at, approved_by, warnings)
+             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, ?)",
         )
         .bind(tenant.as_str())
         .bind(latest_version)
@@ -1903,6 +1960,7 @@ impl Depot for $depot {
         .bind(message.as_deref())
         .bind(encode_ts(created_at))
         .bind(&created_by_json)
+        .bind(&warnings_json)
         .execute(&mut *tx)
         .await
         .db(OP)?;
@@ -2025,6 +2083,7 @@ impl Depot for $depot {
             created_by: created_by.clone(),
             approved_at: None,
             approved_by: None,
+            warnings,
         }))
     }
 
@@ -2050,7 +2109,7 @@ impl Depot for $depot {
         let rows: Vec<DeploymentRow> = match page.cursor {
             Some(cursor) => sqlx::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by
+                            approved_at, approved_by, warnings
                      FROM deployments
                      WHERE tenant_id = ? AND version < ?
                      ORDER BY version DESC
@@ -2064,7 +2123,7 @@ impl Depot for $depot {
             .db(OP)?,
             None => sqlx::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by
+                            approved_at, approved_by, warnings
                      FROM deployments
                      WHERE tenant_id = ?
                      ORDER BY version DESC
@@ -2116,7 +2175,7 @@ impl Depot for $depot {
         };
         let row: Option<DeploymentRow> = sqlx::query_as(
             "SELECT version, status, base_version, message, created_at, created_by,
-                    approved_at, approved_by
+                    approved_at, approved_by, warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2241,8 +2300,15 @@ impl Depot for $depot {
         let approved_by_json = serde_json::to_string(approved_by).db(OP)?;
         let version_value = i64::from(version.get());
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<($text, Option<i64>, Option<$text>, $text, $text)> = sqlx::query_as(
-            "SELECT status, base_version, message, created_at, created_by
+        let row: Option<(
+            $text,
+            Option<i64>,
+            Option<$text>,
+            $text,
+            $text,
+            Option<$text>,
+        )> = sqlx::query_as(
+            "SELECT status, base_version, message, created_at, created_by, warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2250,27 +2316,12 @@ impl Depot for $depot {
         .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
-        let Some((status, base_version, message, created_at, created_by)) = row else {
+        let Some((status, base_version, message, created_at, created_by, warnings_raw)) = row
+        else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::NotFound);
         };
         if status.as_str() != "pending" {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeploymentApprove::NotPending);
-        }
-
-        let updated = sqlx::query(
-            "UPDATE deployments SET status = 'approved', approved_at = ?, approved_by = ?
-             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
-        )
-        .bind(&now_text)
-        .bind(&approved_by_json)
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if updated.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::NotPending);
         }
@@ -2282,6 +2333,37 @@ impl Depot for $depot {
                 .await
                 .db(OP)?;
         let previous_active = previous_active_row.and_then(|(value,)| value);
+        let mut warnings = decode_warnings(warnings_raw, OP)?;
+        if previous_active != base_version {
+            warnings.push(stale_base_warning(
+                opt_version(base_version, OP)?,
+                opt_version(previous_active, OP)?,
+            ));
+        }
+        if !warnings.is_empty() && !force {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::Warnings(warnings));
+        }
+        let warnings_json = encode_warnings(&warnings, OP)?;
+
+        let updated = sqlx::query(
+            "UPDATE deployments
+             SET status = 'approved', approved_at = ?, approved_by = ?, warnings = ?
+             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
+        )
+        .bind(&now_text)
+        .bind(&approved_by_json)
+        .bind(&warnings_json)
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeploymentApprove::NotPending);
+        }
+
         let tenant_update = if force {
             sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
                 .bind(version_value)
@@ -2315,10 +2397,10 @@ impl Depot for $depot {
                 Some((active_version,)) => opt_version(active_version, OP)?,
                 None => None,
             };
-            return Ok(DeploymentApprove::StaleBase {
-                base: opt_version(base_version, OP)?,
+            return Ok(DeploymentApprove::Warnings(vec![stale_base_warning(
+                opt_version(base_version, OP)?,
                 active,
-            });
+            )]));
         }
 
         activate_deployment_rows(
@@ -2342,6 +2424,7 @@ impl Depot for $depot {
             created_by: decode_actor(&created_by, OP)?,
             approved_at: Some(now),
             approved_by: Some(approved_by.clone()),
+            warnings,
         }))
     }
 
@@ -2363,8 +2446,10 @@ impl Depot for $depot {
             $text,
             Option<$text>,
             Option<$text>,
+            Option<$text>,
         )> = sqlx::query_as(
-            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by
+            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by,
+                    warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2372,8 +2457,16 @@ impl Depot for $depot {
         .fetch_optional(&mut *tx)
         .await
         .db(OP)?;
-        let Some((status, base_version, message, created_at, created_by, approved_at, approved_by)) =
-            row
+        let Some((
+            status,
+            base_version,
+            message,
+            created_at,
+            created_by,
+            approved_at,
+            approved_by,
+            warnings_raw,
+        )) = row
         else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentPromote::NotFound);
@@ -2421,6 +2514,7 @@ impl Depot for $depot {
             created_by: decode_actor(&created_by, OP)?,
             approved_at: opt_ts(approved_at, OP)?,
             approved_by,
+            warnings: decode_warnings(warnings_raw, OP)?,
         }))
     }
 
@@ -2724,7 +2818,7 @@ impl Depot for $depot {
     ) -> Result<EnrollmentCompleteOutcome, Error> {
         const OP: &str = "complete enrollment";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(session) = load_session(&mut *tx, &completion.session_id, OP).await? else {
+        let Some(session) = lock_session(&mut *tx, &completion.session_id, OP).await? else {
             tx.rollback().await.db(OP)?;
             return Ok(EnrollmentCompleteOutcome::SessionNotFound);
         };
@@ -2833,7 +2927,7 @@ impl Depot for $depot {
             .db(OP)?;
             if consumed.rows_affected() == 0 {
                 tx.rollback().await.db(OP)?;
-                return Ok(EnrollmentCompleteOutcome::SessionConsumed);
+                return Ok(EnrollmentCompleteOutcome::TokenConsumed);
             }
         }
 
@@ -2842,7 +2936,6 @@ impl Depot for $depot {
             tenant_id: session.tenant_id.clone(),
             mode: completion.mode,
             state: DeviceState::Enrolled,
-            user_unenroll_allowed: true,
             facts: DeviceFacts::default(),
             manifest_token: None,
             last_status_token: None,
@@ -2854,13 +2947,6 @@ impl Depot for $depot {
             approved_by: completion.approved_by.clone(),
             enrolled_at: completion.now,
             last_check_in_at: None,
-            unenroll_command_id: None,
-            unenroll_factory_reset: false,
-            unenroll_requested_at: None,
-            unenroll_delivered_at: None,
-            unenroll_acknowledged_at: None,
-            unenroll_completed_at: None,
-            unenroll_cancelled_at: None,
             created_at: completion.now,
         };
         insert_device(&mut *tx, &device, OP).await?;
@@ -2968,15 +3054,25 @@ impl Depot for $depot {
         };
         let now_text = encode_ts(update.now);
 
-        let ack_states: HashMap<String, CommandState> = if update.command_acks.is_empty() {
+        type ActionStateRow = (
+            $text,
+            $text,
+            Option<$text>,
+            Option<$text>,
+            Option<$text>,
+            Option<$text>,
+        );
+        let action_states: HashMap<String, ActionStateRow> = if update.command_acks.is_empty() {
             HashMap::new()
         } else {
             let sql = format!(
-                "SELECT id, state FROM device_commands
-                 WHERE tenant_id = ? AND device_id = ? AND id IN ({})",
+                "SELECT id, action_type, acknowledged_at, completed_at, cancelled_at, failed_at
+                 FROM device_actions
+                 WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
+                   AND id IN ({})",
                 placeholders(update.command_acks.len())
             );
-            let mut query = sqlx::query_as::<_, ($text, $text)>(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = sqlx::query_as::<_, ActionStateRow>(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(update.tenant_id.as_str())
                 .bind(update.device_id.as_str());
             for ack in &update.command_acks {
@@ -2987,119 +3083,129 @@ impl Depot for $depot {
                 .await
                 .db(OP)?
                 .into_iter()
-                .map(|(id, state)| {
-                    let state = state.as_str().to_owned();
-                    let parsed = CommandState::parse(&state).ok_or_else(|| {
-                        data_error(OP, format!("invalid command state '{state}'"))
-                    })?;
-                    Ok((id.as_str().to_owned(), parsed))
-                })
-                .collect::<Result<HashMap<_, _>, Error>>()?
+                .map(|row| (row.0.as_str().to_owned(), row))
+                .collect()
         };
         for ack in &update.command_acks {
-            let Some(state) = ack_states.get(ack.id.as_str()).copied() else {
+            let Some((_, action_type, _, completed, cancelled, failed)) =
+                action_states.get(ack.id.as_str())
+            else {
                 continue;
             };
-            let Some(next_state) = state.acknowledged(ack.outcome) else {
+            let terminal = completed.is_some() || cancelled.is_some() || failed.is_some();
+            if terminal {
                 continue;
-            };
-            match next_state {
-                CommandState::Acknowledged => {
-                    sqlx::query(
-                        "UPDATE device_commands
-                         SET state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?)
-                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
-                    )
-                    .bind(&now_text)
-                    .bind(ack.id.as_str())
-                    .bind(update.tenant_id.as_str())
-                    .bind(update.device_id.as_str())
-                    .execute(&mut *tx)
-                    .await
-                    .db(OP)?;
-                }
-                CommandState::Completed => {
-                    sqlx::query(
-                        "UPDATE device_commands
-                         SET state = 'completed', completed_at = COALESCE(completed_at, ?),
-                             detail = COALESCE(?, detail)
-                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
-                    )
-                    .bind(&now_text)
-                    .bind(ack.detail.as_deref())
-                    .bind(ack.id.as_str())
-                    .bind(update.tenant_id.as_str())
-                    .bind(update.device_id.as_str())
-                    .execute(&mut *tx)
-                    .await
-                    .db(OP)?;
-                }
-                CommandState::Failed => {
-                    sqlx::query(
-                        "UPDATE device_commands
-                         SET state = 'failed', completed_at = COALESCE(completed_at, ?),
-                             detail = COALESCE(?, detail)
-                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
-                    )
-                    .bind(&now_text)
-                    .bind(ack.detail.as_deref())
-                    .bind(ack.id.as_str())
-                    .bind(update.tenant_id.as_str())
-                    .bind(update.device_id.as_str())
-                    .execute(&mut *tx)
-                    .await
-                    .db(OP)?;
-                }
-                _ => {}
             }
-            apply_command_acknowledgement(&mut device, ack, update.now);
+            match ack.outcome {
+                CommandOutcome::Received => {
+                    sqlx::query(
+                        "UPDATE device_actions
+                         SET acknowledged_at = COALESCE(acknowledged_at, ?)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    if matches!(action_type.as_str(), "unenroll" | "wipe")
+                        && device.state == DeviceState::Enrolled
+                    {
+                        device.state = DeviceState::Unenrolling;
+                    }
+                }
+                CommandOutcome::Completed => {
+                    sqlx::query(
+                        "UPDATE device_actions
+                         SET acknowledged_at = COALESCE(acknowledged_at, ?),
+                             completed_at = COALESCE(completed_at, ?)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(&now_text)
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    if matches!(action_type.as_str(), "unenroll" | "wipe") {
+                        device.state = DeviceState::Unenrolled;
+                    }
+                }
+                CommandOutcome::Failed | CommandOutcome::Unsupported => {
+                    let error = ack.detail.as_deref().unwrap_or(
+                        if matches!(ack.outcome, CommandOutcome::Unsupported) {
+                            "unsupported"
+                        } else {
+                            "failed"
+                        },
+                    );
+                    sqlx::query(
+                        "UPDATE device_actions
+                         SET failed_at = COALESCE(failed_at, ?), error = COALESCE(?, error)
+                         WHERE id = ? AND tenant_id = ? AND device_id = ?",
+                    )
+                    .bind(&now_text)
+                    .bind(error)
+                    .bind(ack.id.as_str())
+                    .bind(update.tenant_id.as_str())
+                    .bind(update.device_id.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    if matches!(action_type.as_str(), "unenroll" | "wipe")
+                        && device.state == DeviceState::Unenrolling
+                    {
+                        device.state = DeviceState::Enrolled;
+                    }
+                }
+            }
         }
 
         apply_sync_metadata(&mut device, &update);
 
-        let command_rows: Vec<($text, i64, $text)> = sqlx::query_as(
-            "SELECT id, factory_reset, state FROM device_commands
-             WHERE tenant_id = ? AND device_id = ?
-               AND state IN ('queued', 'delivered')
-               AND acknowledged_at IS NULL AND completed_at IS NULL
-             ORDER BY created_at, id",
+        let command_rows: Vec<($text, $text)> = sqlx::query_as(
+            "SELECT id, action_type FROM device_actions
+             WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
+               AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
+               AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
+               AND acknowledged_at IS NULL
+             ORDER BY requested_at, id",
         )
         .bind(update.tenant_id.as_str())
         .bind(update.device_id.as_str())
         .fetch_all(&mut *tx)
         .await
         .db(OP)?;
-        let queued_ids: Vec<&str> = command_rows
-            .iter()
-            .filter(|(_, _, state)| state.as_str() == "queued")
-            .map(|(id, _, _)| id.as_str())
-            .collect();
-        if !queued_ids.is_empty() {
-            let sql = format!(
-                "UPDATE device_commands
-                 SET state = 'delivered', delivered_at = COALESCE(delivered_at, ?)
-                 WHERE tenant_id = ? AND device_id = ?
-                   AND state = 'queued' AND acknowledged_at IS NULL AND completed_at IS NULL
-                   AND id IN ({})",
-                placeholders(queued_ids.len())
-            );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(&now_text)
-                .bind(update.tenant_id.as_str())
-                .bind(update.device_id.as_str());
-            for id in queued_ids {
-                query = query.bind(id);
-            }
-            query.execute(&mut *tx).await.db(OP)?;
-        }
+        sqlx::query(
+            "UPDATE device_actions
+             SET delivered_at = COALESCE(delivered_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
+               AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
+               AND cancelled_at IS NULL AND completed_at IS NULL AND failed_at IS NULL
+               AND acknowledged_at IS NULL",
+        )
+        .bind(&now_text)
+        .bind(update.tenant_id.as_str())
+        .bind(update.device_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
         let mut commands = Vec::with_capacity(command_rows.len());
-        for (command_id, factory_reset, _) in command_rows {
-            let command_id = CommandId::new(command_id.as_str().to_owned());
-            apply_command_delivery(&mut device, &command_id, update.now);
-            commands.push(Command::Unenroll {
-                id: command_id,
-                factory_reset: factory_reset != 0,
-            });
+        for (action_id, action_type) in command_rows {
+            let id = CommandId::new(action_id.as_str().to_owned());
+            let command = match action_type.as_str() {
+                "sync" => Command::Sync { id },
+                "unenroll" => Command::Unenroll { id },
+                "wipe" => Command::Wipe { id },
+                "restart" => Command::Restart { id },
+                "lock" => Command::Lock { id },
+                _ => continue,
+            };
+            commands.push(command);
         }
 
         let stored_status_token = device.last_status_token.clone();
@@ -3112,157 +3218,423 @@ impl Depot for $depot {
         }))
     }
 
-        async fn device_set_user_unenroll(
+        async fn device_action_create(
+        &self,
+        action: NewDeviceAction,
+    ) -> Result<DeviceActionCreateOutcome, Error> {
+        const OP: &str = "create device action";
+        let NewDeviceAction {
+            id,
+            tenant_id,
+            device_id,
+            platform,
+            action_type,
+            parameters,
+            encrypted_secret,
+            requested_at,
+            requested_by,
+        } = action;
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        // Lock the device row so two requests cannot both find no pending
+        // action of this type and queue duplicates.
+        let lock = row_lock_clause();
+        let exists_sql = match platform {
+            DevicePlatform::Android => format!(
+                "SELECT 1 FROM devices WHERE tenant_id = ? AND id = ?{lock}"
+            ),
+            DevicePlatform::Apple => format!(
+                "SELECT 1 FROM apple_devices WHERE tenant_id = ? AND id = ?{lock}"
+            ),
+        };
+        let exists: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(exists_sql.as_str()))
+            .bind(tenant_id.as_str())
+            .bind(device_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        if exists.is_none() {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeviceActionCreateOutcome::DeviceNotFound);
+        }
+        let pending_sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+             WHERE tenant_id = ? AND device_id = ? AND action_type = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL
+             ORDER BY requested_at, id LIMIT 1"
+        );
+        let pending = sqlx::query(sqlx::AssertSqlSafe(pending_sql.as_str()))
+            .bind(tenant_id.as_str())
+            .bind(device_id.as_str())
+            .bind(action_type.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        if let Some(row) = pending {
+            let record = device_action_from_row(&row, OP)?;
+            tx.rollback().await.db(OP)?;
+            return Ok(DeviceActionCreateOutcome::AlreadyPending(record));
+        }
+        let requested_by = serde_json::to_string(&requested_by).db(OP)?;
+        sqlx::query(
+            "INSERT INTO device_actions
+                (id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret,
+                 requested_at, requested_by, delivered_at, acknowledged_at, completed_at,
+                 cancelled_at, failed_at, error)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)",
+        )
+        .bind(id.as_str())
+        .bind(tenant_id.as_str())
+        .bind(device_id.as_str())
+        .bind(platform.as_str())
+        .bind(action_type.as_str())
+        .bind(parameters.as_str())
+        .bind(encrypted_secret.as_deref())
+        .bind(encode_ts(requested_at))
+        .bind(requested_by.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if platform == DevicePlatform::Android {
+            insert_wake_row(
+                &mut *tx,
+                &tenant_id,
+                &DeviceId::new(device_id.clone()),
+                WakeReason::CommandQueued,
+                requested_at,
+                OP,
+            )
+            .await?;
+        }
+        let record = load_device_action(&mut *tx, &tenant_id, &device_id, &id, OP)
+            .await?
+            .ok_or_else(|| data_error(OP, "created device action is missing".to_owned()))?;
+        tx.commit().await.db(OP)?;
+        Ok(DeviceActionCreateOutcome::Created(record))
+    }
+
+        async fn device_action_get(
         &self,
         tenant: &TenantId,
-        id: &DeviceId,
-        allowed: bool,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        const OP: &str = "set device user unenroll";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(None);
-        };
-        sqlx::query("UPDATE devices SET user_unenroll_allowed = ? WHERE tenant_id = ? AND id = ?")
-            .bind(bool_int(allowed))
+        device_id: &str,
+        id: &str,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        const OP: &str = "get device action";
+        load_device_action(&self.pool, tenant, device_id, id, OP).await
+    }
+
+        async fn device_action_list(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        const OP: &str = "list device actions";
+        let sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+             WHERE tenant_id = ? AND device_id = ?
+             ORDER BY requested_at ASC, id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(tenant.as_str())
-            .bind(id.as_str())
+            .bind(device_id)
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.iter()
+            .map(|row| device_action_from_row(row, OP))
+            .collect()
+    }
+
+        async fn device_action_cancel(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        now: Timestamp,
+    ) -> Result<DeviceActionCancelOutcome, Error> {
+        const OP: &str = "cancel device action";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        let Some(record) = load_device_action(&mut *tx, tenant, device_id, id, OP).await? else {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeviceActionCancelOutcome::NotFound);
+        };
+        if record.delivered_at.is_some()
+            || record.acknowledged_at.is_some()
+            || record.completed_at.is_some()
+            || record.cancelled_at.is_some()
+            || record.failed_at.is_some()
+        {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeviceActionCancelOutcome::InvalidState(record));
+        }
+        let now_text = encode_ts(now);
+        let result = sqlx::query(
+            "UPDATE device_actions SET cancelled_at = ?
+             WHERE tenant_id = ? AND device_id = ? AND id = ?
+               AND delivered_at IS NULL AND acknowledged_at IS NULL
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(DeviceActionCancelOutcome::InvalidState(record));
+        }
+        if record.platform == DevicePlatform::Apple {
+            sqlx::query(
+                "UPDATE apple_commands SET state = 'cancelled'
+                 WHERE tenant_id = ? AND id = ? AND state = 'queued'",
+            )
+            .bind(tenant.as_str())
+            .bind(id)
             .execute(&mut *tx)
             .await
             .db(OP)?;
-        device.user_unenroll_allowed = allowed;
-        insert_wake_row(
-            &mut *tx,
-            tenant,
-            id,
-            WakeReason::UserUnenrollChanged,
-            now,
-            OP,
-        )
-        .await?;
+        }
+        let mut updated = record;
+        updated.cancelled_at = Some(now);
         tx.commit().await.db(OP)?;
-        Ok(Some(device))
+        Ok(DeviceActionCancelOutcome::Cancelled(updated))
     }
 
-        async fn device_queue_unenroll(
+        async fn device_action_complete_pending(
         &self,
         tenant: &TenantId,
-        id: &DeviceId,
-        factory_reset: bool,
+        device_id: &str,
+        platform: DevicePlatform,
+        action_type: &str,
         now: Timestamp,
-    ) -> Result<UnenrollQueueOutcome, Error> {
-        const OP: &str = "queue device unenroll";
+    ) -> Result<Vec<DeviceActionRecord>, Error> {
+        const OP: &str = "complete pending device actions";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(UnenrollQueueOutcome::NotFound);
-        };
-        let active: Option<($text,)> = sqlx::query_as(
-            "SELECT id FROM device_commands
-             WHERE tenant_id = ? AND device_id = ? AND state IN ('queued', 'delivered')
-             LIMIT 1",
-        )
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .fetch_optional(&mut *tx)
-        .await
-        .db(OP)?;
-        if let Err(block) = validate_queue_unenroll(&device, active.is_some()) {
-            tx.rollback().await.db(OP)?;
-            return Ok(queue_outcome(block, device));
-        }
-
-        let command_id = CommandId::generate();
+        let sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
+             WHERE tenant_id = ? AND device_id = ? AND platform = ? AND action_type = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL
+             ORDER BY requested_at ASC, id ASC{}",
+            row_lock_clause()
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(tenant.as_str())
+            .bind(device_id)
+            .bind(platform.as_str())
+            .bind(action_type)
+            .fetch_all(&mut *tx)
+            .await
+            .db(OP)?;
+        let mut records = rows
+            .iter()
+            .map(|row| device_action_from_row(row, OP))
+            .collect::<Result<Vec<_>, _>>()?;
         let now_text = encode_ts(now);
         sqlx::query(
-            "INSERT INTO device_commands
-                (id, tenant_id, device_id, factory_reset, state, created_at,
-                 delivered_at, acknowledged_at, completed_at, detail)
-             VALUES (?, ?, ?, ?, 'queued', ?, NULL, NULL, NULL, NULL)",
+            "UPDATE device_actions
+             SET delivered_at = COALESCE(delivered_at, ?),
+                 acknowledged_at = COALESCE(acknowledged_at, ?),
+                 completed_at = COALESCE(completed_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND platform = ? AND action_type = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
         )
-        .bind(command_id.as_str())
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .bind(bool_int(factory_reset))
         .bind(&now_text)
+        .bind(&now_text)
+        .bind(&now_text)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(platform.as_str())
+        .bind(action_type)
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
-            "UPDATE devices SET
-                unenroll_command_id = ?, unenroll_factory_reset = ?,
-                unenroll_requested_at = ?, unenroll_delivered_at = NULL,
-                unenroll_acknowledged_at = NULL, unenroll_completed_at = NULL,
-                unenroll_cancelled_at = NULL
-             WHERE tenant_id = ? AND id = ?",
-        )
-        .bind(command_id.as_str())
-        .bind(bool_int(factory_reset))
-        .bind(&now_text)
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        apply_queued_unenroll(&mut device, command_id, factory_reset, now);
-        insert_wake_row(&mut *tx, tenant, id, WakeReason::CommandQueued, now, OP).await?;
-        tx.commit().await.db(OP)?;
-        Ok(UnenrollQueueOutcome::Queued(device))
-    }
-
-        async fn device_cancel_unenroll(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        now: Timestamp,
-    ) -> Result<UnenrollCancelOutcome, Error> {
-        const OP: &str = "cancel device unenroll";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(UnenrollCancelOutcome::NotFound);
-        };
-        let command_id = match validate_cancel_unenroll(&device) {
-            Ok(command_id) => command_id,
-            Err(block) => {
-                tx.rollback().await.db(OP)?;
-                return Ok(cancel_outcome(block, device));
+        for record in &mut records {
+            if record.delivered_at.is_none() {
+                record.delivered_at = Some(now);
             }
-        };
-        let now_text = encode_ts(now);
-        let updated = sqlx::query(
-            "UPDATE device_commands SET state = 'cancelled'
-             WHERE id = ? AND tenant_id = ? AND device_id = ?
-               AND state IN ('queued', 'delivered')",
-        )
-        .bind(command_id.as_str())
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if updated.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            return Ok(UnenrollCancelOutcome::InvalidState(device));
+            if record.acknowledged_at.is_none() {
+                record.acknowledged_at = Some(now);
+            }
+            record.completed_at = Some(now);
         }
+        tx.commit().await.db(OP)?;
+        Ok(records)
+    }
+
+        async fn device_action_mark_delivered(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        const OP: &str = "mark device action delivered";
         sqlx::query(
-            "UPDATE devices SET
-                unenroll_command_id = NULL, unenroll_factory_reset = 0,
-                unenroll_requested_at = NULL, unenroll_delivered_at = NULL,
-                unenroll_acknowledged_at = NULL, unenroll_cancelled_at = ?
-             WHERE tenant_id = ? AND id = ?",
+            "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND id = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
         )
-        .bind(&now_text)
+        .bind(encode_ts(now))
         .bind(tenant.as_str())
-        .bind(id.as_str())
-        .execute(&mut *tx)
+        .bind(device_id)
+        .bind(id)
+        .execute(&self.pool)
         .await
         .db(OP)?;
-        apply_cancelled_unenroll(&mut device, now);
+        load_device_action(&self.pool, tenant, device_id, id, OP).await
+    }
+
+        async fn device_action_fail(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        id: &str,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceActionRecord>, Error> {
+        const OP: &str = "fail device action";
+        sqlx::query(
+            "UPDATE device_actions SET failed_at = ?, error = ?
+             WHERE tenant_id = ? AND device_id = ? AND id = ?
+               AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+        )
+        .bind(encode_ts(now))
+        .bind(error)
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        load_device_action(&self.pool, tenant, device_id, id, OP).await
+    }
+
+        async fn device_delete(
+        &self,
+        tenant: &TenantId,
+        platform: DevicePlatform,
+        device_id: &str,
+    ) -> Result<DeviceDeleteOutcome, Error> {
+        const OP: &str = "delete device";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        match platform {
+            DevicePlatform::Android => {
+                let row: Option<($text,)> =
+                    sqlx::query_as("SELECT state FROM devices WHERE tenant_id = ? AND id = ?")
+                        .bind(tenant.as_str())
+                        .bind(device_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .db(OP)?;
+                let Some((state,)) = row else {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceDeleteOutcome::NotFound);
+                };
+                let state = decode_device_state(state.as_str(), OP)?;
+                if !matches!(
+                    state,
+                    DeviceState::Unenrolled
+                        | DeviceState::UnenrollUnconfirmed
+                        | DeviceState::Revoked
+                ) {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceDeleteOutcome::StillManaged);
+                }
+                sqlx::query(
+                    "DELETE FROM device_actions
+                     WHERE tenant_id = ? AND device_id = ? AND platform = 'android'",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+                sqlx::query(
+                    "DELETE FROM issued_certificates WHERE tenant_id = ? AND device_id = ?",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+                sqlx::query("DELETE FROM wake_rows WHERE tenant_id = ? AND device_id = ?")
+                    .bind(tenant.as_str())
+                    .bind(device_id)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                sqlx::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
+                    .bind(tenant.as_str())
+                    .bind(device_id)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+            }
+            DevicePlatform::Apple => {
+                let row: Option<($text,)> = sqlx::query_as(
+                    "SELECT state FROM apple_devices WHERE tenant_id = ? AND id = ?",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+                let Some((state,)) = row else {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceDeleteOutcome::NotFound);
+                };
+                let state = AppleDeviceState::parse(state.as_str()).ok_or_else(|| {
+                    data_error(OP, format!("invalid Apple device state '{}'", state.as_str()))
+                })?;
+                if matches!(
+                    state,
+                    AppleDeviceState::Enrolled | AppleDeviceState::Unenrolling
+                ) {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceDeleteOutcome::StillManaged);
+                }
+                sqlx::query(
+                    "DELETE FROM device_actions
+                     WHERE tenant_id = ? AND device_id = ? AND platform = 'apple'",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+                sqlx::query(
+                    "DELETE FROM apple_user_channels WHERE tenant_id = ? AND device_id = ?",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+                sqlx::query("DELETE FROM apple_commands WHERE tenant_id = ? AND device_id = ?")
+                    .bind(tenant.as_str())
+                    .bind(device_id)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                sqlx::query(
+                    "DELETE FROM apple_issued_certificates WHERE tenant_id = ? AND device_id = ?",
+                )
+                .bind(tenant.as_str())
+                .bind(device_id)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+                sqlx::query("DELETE FROM apple_devices WHERE tenant_id = ? AND id = ?")
+                    .bind(tenant.as_str())
+                    .bind(device_id)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+            }
+        }
         tx.commit().await.db(OP)?;
-        Ok(UnenrollCancelOutcome::Cancelled(device))
+        Ok(DeviceDeleteOutcome::Deleted)
     }
 
         async fn device_user_unenroll(
@@ -3273,6 +3645,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<Option<DeviceRecord>, Error> {
         const OP: &str = "record user unenroll";
+        let _ = reason;
         let mut tx = begin_tx(&self.pool, OP).await?;
         let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
             tx.rollback().await.db(OP)?;
@@ -3280,33 +3653,33 @@ impl Depot for $depot {
         };
         let now_text = encode_ts(now);
         sqlx::query(
-            "UPDATE devices SET state = ?, unenroll_completed_at = ?
+            "UPDATE devices SET state = ?
              WHERE tenant_id = ? AND id = ?",
         )
         .bind(DeviceState::Unenrolled.as_str())
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        sqlx::query(
+            "UPDATE device_actions
+             SET delivered_at = COALESCE(delivered_at, ?),
+                 acknowledged_at = COALESCE(acknowledged_at, ?),
+                 completed_at = COALESCE(completed_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
+               AND action_type IN ('unenroll', 'wipe')
+               AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL",
+        )
+        .bind(&now_text)
+        .bind(&now_text)
         .bind(&now_text)
         .bind(tenant.as_str())
         .bind(id.as_str())
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        if let Some(command_id) = &device.unenroll_command_id {
-            sqlx::query(
-                "UPDATE device_commands
-                 SET state = 'completed', completed_at = COALESCE(completed_at, ?),
-                     detail = COALESCE(?, detail)
-                 WHERE id = ? AND tenant_id = ? AND device_id = ?",
-            )
-            .bind(&now_text)
-            .bind(reason)
-            .bind(command_id.as_str())
-            .bind(tenant.as_str())
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
-        apply_unenrolled(&mut device, now);
+        device.state = DeviceState::Unenrolled;
         tx.commit().await.db(OP)?;
         Ok(Some(device))
     }
@@ -3319,6 +3692,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<Option<DeviceRecord>, Error> {
         const OP: &str = "record device unenrolled report";
+        let _ = reason;
         let mut tx = begin_tx(&self.pool, OP).await?;
         let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
             tx.rollback().await.db(OP)?;
@@ -3326,33 +3700,33 @@ impl Depot for $depot {
         };
         let now_text = encode_ts(now);
         sqlx::query(
-            "UPDATE devices SET state = ?, unenroll_completed_at = ?
+            "UPDATE devices SET state = ?
              WHERE tenant_id = ? AND id = ?",
         )
         .bind(DeviceState::Unenrolled.as_str())
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await
+        .db(OP)?;
+        sqlx::query(
+            "UPDATE device_actions
+             SET delivered_at = COALESCE(delivered_at, ?),
+                 acknowledged_at = COALESCE(acknowledged_at, ?),
+                 completed_at = COALESCE(completed_at, ?)
+             WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
+               AND action_type IN ('unenroll', 'wipe')
+               AND cancelled_at IS NULL AND failed_at IS NULL AND completed_at IS NULL",
+        )
+        .bind(&now_text)
+        .bind(&now_text)
         .bind(&now_text)
         .bind(tenant.as_str())
         .bind(id.as_str())
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        if let Some(command_id) = &device.unenroll_command_id {
-            sqlx::query(
-                "UPDATE device_commands
-                 SET state = 'completed', completed_at = COALESCE(completed_at, ?),
-                     detail = COALESCE(?, detail)
-                 WHERE id = ? AND tenant_id = ? AND device_id = ?",
-            )
-            .bind(&now_text)
-            .bind(reason)
-            .bind(command_id.as_str())
-            .bind(tenant.as_str())
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        }
-        apply_unenrolled(&mut device, now);
+        device.state = DeviceState::Unenrolled;
         tx.commit().await.db(OP)?;
         Ok(Some(device))
     }
@@ -3673,15 +4047,17 @@ impl Depot for $depot {
 
         sqlx::query(
             "UPDATE devices SET state = 'unenroll_unconfirmed'
-             WHERE state = 'unenrolling' AND unenroll_completed_at IS NULL
-               AND (
-                   (unenroll_acknowledged_at IS NOT NULL AND unenroll_acknowledged_at < ?)
-                   OR (unenroll_delivered_at IS NOT NULL AND unenroll_delivered_at < ?)
-                   OR (unenroll_requested_at IS NOT NULL AND unenroll_requested_at < ?)
+             WHERE state = 'unenrolling'
+               AND EXISTS (
+                   SELECT 1 FROM device_actions a
+                   WHERE a.tenant_id = devices.tenant_id AND a.device_id = devices.id
+                     AND a.platform = 'android'
+                     AND a.action_type IN ('unenroll', 'wipe')
+                     AND a.cancelled_at IS NULL AND a.failed_at IS NULL
+                     AND a.completed_at IS NULL
+                     AND COALESCE(a.acknowledged_at, a.delivered_at, a.requested_at) < ?
                )",
         )
-        .bind(&window_cutoff)
-        .bind(&window_cutoff)
         .bind(&window_cutoff)
         .execute(&mut *tx)
         .await
@@ -3949,8 +4325,8 @@ impl Depot for $depot {
                     model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
                     state = 'enrolling', certificate_id = ?, topic = NULL, push_token = NULL,
                     push_magic = NULL, unlock_token = NULL, bootstrap_token = NULL,
-                    facts = '{}', manifest_token = NULL, last_check_in_at = ?, enrolled_at = NULL,
-                    unenrolled_at = NULL
+                    facts = '{}', manifest_token = NULL, supervised = NULL,
+                    last_check_in_at = ?, enrolled_at = NULL, unenrolled_at = NULL
                  WHERE tenant_id = ? AND id = ?",
             )
             .bind(input.enrollment_id.as_deref())
@@ -4176,6 +4552,28 @@ impl Depot for $depot {
             "UPDATE apple_devices SET topic = NULL, push_token = NULL, push_magic = NULL
              WHERE tenant_id = ? AND id = ?",
         )
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn apple_device_set_supervised(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        supervised: bool,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "set Apple device supervised";
+        let result = sqlx::query(
+            "UPDATE apple_devices SET supervised = ?, last_check_in_at = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(bool_int(supervised))
+        .bind(encode_ts(now))
         .bind(tenant.as_str())
         .bind(device_id)
         .execute(&self.pool)
@@ -4624,19 +5022,76 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "complete Apple command";
-        let result = sqlx::query(
+        let now_text = encode_ts(now);
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        if status.eq_ignore_ascii_case("notnow") {
+            let updated = sqlx::query(
+                "UPDATE apple_commands SET state = 'queued'
+                 WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
+            )
+            .bind(tenant.as_str())
+            .bind(command_id)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+            if updated.rows_affected() == 0 {
+                tx.rollback().await.db(OP)?;
+                return Ok(false);
+            }
+            tx.commit().await.db(OP)?;
+            return Ok(true);
+        }
+        let updated = sqlx::query(
             "UPDATE apple_commands SET state = ?, acknowledged_at = ?, result = ?
              WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
         )
         .bind(status)
-        .bind(encode_ts(now))
+        .bind(&now_text)
         .bind(result)
         .bind(tenant.as_str())
         .bind(command_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .db(OP)?;
-        Ok(result.rows_affected() > 0)
+        if updated.rows_affected() == 0 {
+            tx.rollback().await.db(OP)?;
+            return Ok(false);
+        }
+        if status.eq_ignore_ascii_case("acknowledged") {
+            sqlx::query(
+                "UPDATE device_actions
+                 SET acknowledged_at = COALESCE(acknowledged_at, ?),
+                     completed_at = COALESCE(completed_at, ?)
+                 WHERE tenant_id = ? AND id = ? AND platform = 'apple'
+                   AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+            )
+            .bind(&now_text)
+            .bind(&now_text)
+            .bind(tenant.as_str())
+            .bind(command_id)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        } else {
+            let error = result.unwrap_or(status);
+            sqlx::query(
+                "UPDATE device_actions
+                 SET acknowledged_at = COALESCE(acknowledged_at, ?),
+                     failed_at = COALESCE(failed_at, ?), error = COALESCE(?, error)
+                 WHERE tenant_id = ? AND id = ? AND platform = 'apple'
+                   AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
+            )
+            .bind(&now_text)
+            .bind(&now_text)
+            .bind(error)
+            .bind(tenant.as_str())
+            .bind(command_id)
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(true)
     }
 
         async fn apple_command_list(
@@ -4670,8 +5125,6 @@ impl Depot for $depot {
             id: request.id,
             tenant_id: request.tenant_id,
             apple_id: request.apple_id,
-            certificate_secret_name: request.certificate_secret_name,
-            private_key_secret_name: request.private_key_secret_name,
             encrypted_key: request.encrypted_key,
             csr_der: request.csr_der,
             link_id: request.link_id,
@@ -4679,37 +5132,34 @@ impl Depot for $depot {
             verification_url: request.verification_url,
             state: "pending".to_owned(),
             plist: None,
+            certificate_pem: None,
             topic: None,
             fingerprint: None,
             not_before: None,
             not_after: None,
-            certificate_version: None,
-            private_key_version: None,
+            created_by: request.created_by,
+            imported_by: None,
             created_at: request.created_at,
             updated_at: request.created_at,
             completed_at: None,
         };
+        let created_by = serde_json::to_string(&record.created_by).db(OP)?;
         sqlx::query(
             "INSERT INTO apple_apns_requests
-                (id, tenant_id, apple_id, certificate_secret_name,
-                 private_key_secret_name, encrypted_key, csr_der, link_id, poll_token,
-                 verification_url, state, plist, topic, fingerprint, not_before, not_after,
-                 certificate_version, private_key_version, created_at, updated_at,
-                 completed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL,
-                     NULL, ?, ?, NULL)",
+                (id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token,
+                 verification_url, state, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(record.id.as_str())
         .bind(record.tenant_id.as_str())
         .bind(record.apple_id.as_str())
-        .bind(record.certificate_secret_name.as_str())
-        .bind(record.private_key_secret_name.as_str())
         .bind(record.encrypted_key.as_str())
-        .bind(record.csr_der.as_slice())
-        .bind(record.link_id.as_str())
-        .bind(record.poll_token.as_str())
-        .bind(record.verification_url.as_str())
+        .bind(record.csr_der.as_deref())
+        .bind(record.link_id.as_deref())
+        .bind(record.poll_token.as_deref())
+        .bind(record.verification_url.as_deref())
         .bind(record.state.as_str())
+        .bind(created_by)
         .bind(encode_ts(record.created_at))
         .bind(encode_ts(record.updated_at))
         .execute(&self.pool)
@@ -4746,33 +5196,6 @@ impl Depot for $depot {
             .collect()
     }
 
-        async fn apple_apns_request_update_worker(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        link_id: &str,
-        poll_token: &str,
-        verification_url: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        const OP: &str = "update Apple APNs request worker state";
-        let result = sqlx::query(
-            "UPDATE apple_apns_requests
-             SET link_id = ?, poll_token = ?, verification_url = ?, updated_at = ?
-             WHERE tenant_id = ? AND id = ?",
-        )
-        .bind(link_id)
-        .bind(poll_token)
-        .bind(verification_url)
-        .bind(encode_ts(now))
-        .bind(tenant.as_str())
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
         async fn apple_apns_request_set_state(
         &self,
         tenant: &TenantId,
@@ -4801,28 +5224,23 @@ impl Depot for $depot {
         &self,
         tenant: &TenantId,
         id: &str,
-        topic: &str,
-        fingerprint: &str,
-        not_before: Timestamp,
-        not_after: Timestamp,
-        certificate_version: u32,
-        private_key_version: u32,
-        now: Timestamp,
+        import: AppleApnsImport,
     ) -> Result<bool, Error> {
         const OP: &str = "complete Apple APNs request";
-        let now_text = encode_ts(now);
+        let imported_by = serde_json::to_string(&import.imported_by).db(OP)?;
+        let now_text = encode_ts(import.imported_at);
         let result = sqlx::query(
             "UPDATE apple_apns_requests SET
-                state = 'imported', topic = ?, fingerprint = ?, not_before = ?, not_after = ?,
-                certificate_version = ?, private_key_version = ?, completed_at = ?, updated_at = ?
+                state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
+                not_before = ?, not_after = ?, imported_by = ?, completed_at = ?, updated_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
-        .bind(topic)
-        .bind(fingerprint)
-        .bind(encode_ts(not_before))
-        .bind(encode_ts(not_after))
-        .bind(i64::from(certificate_version))
-        .bind(i64::from(private_key_version))
+        .bind(import.certificate_pem.as_str())
+        .bind(import.topic.as_str())
+        .bind(import.fingerprint.as_str())
+        .bind(encode_ts(import.not_before))
+        .bind(encode_ts(import.not_after))
+        .bind(imported_by)
         .bind(&now_text)
         .bind(&now_text)
         .bind(tenant.as_str())
@@ -4830,17 +5248,6 @@ impl Depot for $depot {
         .execute(&self.pool)
         .await
         .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-        async fn apple_apns_request_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        const OP: &str = "delete Apple APNs request";
-        let result = sqlx::query("DELETE FROM apple_apns_requests WHERE tenant_id = ? AND id = ?")
-            .bind(tenant.as_str())
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
         Ok(result.rows_affected() > 0)
     }
 }

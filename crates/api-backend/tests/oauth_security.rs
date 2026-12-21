@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use http::StatusCode;
@@ -392,7 +394,7 @@ async fn oauth_authorize_validates_requests_and_denial_is_terminal() {
     assert_eq!(context["client_name"], "Test client");
     assert_eq!(context["kind"], "consent");
     assert_eq!(context["signed_in"]["email"], "alice@example.com");
-    assert_eq!(context["redirect_origin"], "http://127.0.0.1:4321");
+    assert_eq!(context["redirect_uri"], "http://127.0.0.1:4321/callback");
     assert_eq!(context["scopes"][0]["name"], "account:read");
 
     let (status, _, body) = post_json(

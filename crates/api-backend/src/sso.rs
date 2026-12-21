@@ -135,9 +135,18 @@ fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
     Some(value)
 }
 
+/// A same-origin path to return to after sign-in, or `/`. Browsers read a
+/// backslash as a slash, so `/\evil.example` is protocol-relative too.
 fn safe_next(next: Option<&str>) -> String {
     match next {
-        Some(value) if value.starts_with('/') && !value.starts_with("//") => value.to_owned(),
+        Some(value)
+            if value.starts_with('/')
+                && !value.starts_with("//")
+                && !value.contains('\\')
+                && !value.chars().any(char::is_control) =>
+        {
+            value.to_owned()
+        }
         _ => "/".to_owned(),
     }
 }
@@ -380,10 +389,7 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
         key: provider.key.clone(),
         id: provider.id.clone(),
         name: provider.name.clone(),
-        protocol: match provider.protocol {
-            SsoProtocol::Saml => "saml".to_owned(),
-            SsoProtocol::Oidc => "oidc".to_owned(),
-        },
+        protocol: provider.protocol,
         tenant_id: provider.tenant_id.clone(),
         tenant_name: provider.tenant_name.clone(),
     }
@@ -391,6 +397,8 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
 
 pub fn sso(state: Arc<ApiState>) -> Group<Sso> {
     Group::<Sso>::new()
+        // Internal to the first-party sign-in flow, not part of the public API.
+        .annotate_endpoints(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Description(
             "Sign in through a SAML or OpenID Connect identity provider.",
         ))
@@ -467,6 +475,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
+    crate::install_tls_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -639,7 +648,7 @@ async fn start_inner(
                         StatusCode::OK,
                         format!(
                             "<!doctype html><html><body onload=\"document.forms[0].submit()\"><form method=\"post\" action=\"{}\">{input}{relay}<noscript><button type=\"submit\">Continue</button></noscript></form></body></html>",
-                            form.action
+                            xml_escape(form.action.as_str())
                         ),
                     )
                 }
@@ -1019,4 +1028,138 @@ fn callback(state: Arc<ApiState>) -> Handled<Sso> {
             Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::crypto::SecretCrypto;
+
+    async fn api_state(key: u8) -> Arc<ApiState> {
+        let dir = std::env::temp_dir().join(format!("mattrax-sso-test-{}", ulid::Ulid::generate()));
+        let storage: Arc<dyn mttx_storage::Storage> = Arc::new(
+            mttx_storage_fs::FsStorage::from_url(&format!("fs://{}", dir.display())).unwrap(),
+        );
+        let depot = mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        ApiState::new(
+            storage,
+            Arc::new(depot),
+            SecretCrypto::new([key; 32]),
+            None,
+            Some("http://mattrax.test".to_owned()),
+            None,
+            mttx_api::Registration::Disabled,
+        )
+    }
+
+    fn sso_state(exp: i64) -> SsoState {
+        SsoState {
+            provider: "env~oidc".to_owned(),
+            nonce: "nonce".to_owned(),
+            pkce: Some("verifier".to_owned()),
+            next: "/".to_owned(),
+            enrollment: None,
+            exp,
+            saml_tracker: None,
+        }
+    }
+
+    fn provider(allowed_domains: &[&str]) -> ResolvedProvider {
+        ResolvedProvider {
+            key: "env~oidc".to_owned(),
+            id: "oidc".to_owned(),
+            name: "SSO".to_owned(),
+            protocol: SsoProtocol::Oidc,
+            tenant_id: None,
+            tenant_name: None,
+            allowed_domains: parse_domains(allowed_domains.iter().map(|d| (*d).to_owned())),
+            saml: None,
+            oidc: None,
+        }
+    }
+
+    #[test]
+    fn next_must_be_a_same_origin_path() {
+        assert_eq!(safe_next(Some("/enroll/abc?x=1")), "/enroll/abc?x=1");
+        for next in [
+            None,
+            Some(""),
+            Some("https://evil.example/"),
+            Some("//evil.example/"),
+            Some("/\\evil.example/"),
+            Some("/\\/evil.example/"),
+            Some("\\\\evil.example"),
+            Some("/\t/evil.example"),
+            Some("/\n/evil.example"),
+            Some("javascript:alert(1)"),
+        ] {
+            assert_eq!(safe_next(next), "/", "{next:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn state_must_be_signed_by_this_server_and_unexpired() {
+        let state = api_state(1).await;
+        let future = state.now().unix_timestamp() + 60;
+        let signed = sign_state(&state, &sso_state(future)).unwrap();
+        assert_eq!(verify_state(&state, &signed).unwrap().nonce, "nonce");
+
+        let other_server = api_state(2).await;
+        assert!(verify_state(&other_server, &signed).is_none());
+
+        let (payload, mac) = signed.split_once('.').unwrap();
+        let mut tampered: SsoState =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+        tampered.next = "/elsewhere".to_owned();
+        let forged = format!(
+            "{}.{mac}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&tampered).unwrap())
+        );
+        assert!(verify_state(&state, &forged).is_none());
+        assert!(verify_state(&state, payload).is_none());
+        assert!(verify_state(&state, "").is_none());
+
+        let expired = sign_state(&state, &sso_state(state.now().unix_timestamp() - 1)).unwrap();
+        assert!(verify_state(&state, &expired).is_none());
+    }
+
+    #[test]
+    fn allowed_domains_match_whole_domains_case_insensitively() {
+        let restricted = provider(&[" Example.COM ", ""]);
+        assert_eq!(restricted.allowed_domains, vec!["example.com".to_owned()]);
+        assert!(domain_matches(
+            &restricted,
+            &Email::parse("a@EXAMPLE.com").unwrap()
+        ));
+        for email in [
+            "a@sub.example.com",
+            "a@example.com.evil",
+            "a@notexample.com",
+        ] {
+            assert!(
+                !domain_matches(&restricted, &Email::parse(email).unwrap()),
+                "{email}"
+            );
+        }
+        assert!(domain_matches(
+            &provider(&[]),
+            &Email::parse("a@any.example").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn error_page_escapes_the_message() {
+        let response = error_page("<script>alert('x')</script>");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!body.contains("<script>"), "{body}");
+        assert!(body.contains("&lt;script&gt;"), "{body}");
+    }
 }

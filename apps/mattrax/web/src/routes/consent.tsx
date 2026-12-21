@@ -8,6 +8,7 @@ import {
   firstSearchValue,
   loadSession,
   type AuthRequestContext,
+  type DecisionStatus,
 } from "~/lib/auth";
 
 export default function ConsentPage() {
@@ -24,7 +25,7 @@ export default function ConsentPage() {
     setBusy(true);
     setError(null);
     try {
-      const response = await apiRequest<{ redirect_to: string | null; status: string }>(
+      const response = await apiRequest<{ redirect_to: string | null; status: DecisionStatus }>(
         `/auth/requests/${encodeURIComponent(context()!.id)}`,
         { method: "POST", body: { decision } },
       );
@@ -53,7 +54,7 @@ export default function ConsentPage() {
           `/auth/requests/${encodeURIComponent(requestId())}`,
         );
         setContext(info);
-        if (info.is_builtin) {
+        if (info.client_source === "built-in") {
           await decide("approve");
         }
       } catch (err) {

@@ -176,7 +176,7 @@ impl ApplePki {
             .max()
             .unwrap_or(0)
             + 1;
-        let issuer_id = format!("aiss_{}", ulid::Ulid::new());
+        let issuer_id = format!("aiss_{}", ulid::Ulid::generate());
         let key = apple_certs::PrivateKey::generate_rsa_2048()
             .map_err(|error| ApplePkiError::new(format!("generate Apple CA key: {error}")))?;
         let now = self.clock.now();
@@ -251,7 +251,7 @@ impl ApplePki {
         }
         chain_pem.push_str(&ca_record.cert_pem);
         let record = NewAppleIssuedCertificate {
-            id: format!("aic_{}", ulid::Ulid::new()),
+            id: format!("aic_{}", ulid::Ulid::generate()),
             tenant_id: tenant.clone(),
             device_id: None,
             serial,

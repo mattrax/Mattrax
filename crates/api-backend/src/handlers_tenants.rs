@@ -55,7 +55,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             let caller: &AdminOrScopeCaller<TenantsWrite> = req.provided.get();
             let CreateTenantRequest { name, owner_email } = req.payload;
             let name = name.trim().to_owned();
-            if name.is_empty() || name.len() > 200 {
+            if name.is_empty() || name.chars().count() > 200 {
                 return Err(problem_with(
                     Problem::new(
                         StatusCode::UNPROCESSABLE_ENTITY,
@@ -65,7 +65,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     .with_issues(vec![Issue {
                         code: "invalid-name".to_owned(),
                         pointer: "/name".to_owned(),
-                        message: "name must not be empty".to_owned(),
+                        message: "name must be between 1 and 200 characters".to_owned(),
                     }]),
                     &[],
                 ));

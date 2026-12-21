@@ -88,15 +88,18 @@ fn apple_embedded_certificates_parse_and_chain() {
     assert!(aia.verify_signed_by(&root).is_ok());
     assert!(wwdr.verify_signed_by(&root).is_ok());
     assert!(root.verify_signed_by(&aia).is_err());
-    aia.verify_chain(&[], &[root.clone()], NOW)
+    aia.verify_chain(&[], std::slice::from_ref(&root), NOW)
         .expect("AIA chain");
-    wwdr.verify_chain(&[], &[root.clone()], NOW)
+    wwdr.verify_chain(&[], std::slice::from_ref(&root), NOW)
         .expect("WWDR chain");
     assert!(
-        aia.verify_chain(&[], &[root.clone()], 2_000_000_000)
+        aia.verify_chain(&[], std::slice::from_ref(&root), 2_000_000_000)
             .is_err()
     );
-    assert!(root.verify_chain(&[], &[root.clone()], NOW).is_ok());
+    assert!(
+        root.verify_chain(&[], std::slice::from_ref(&root), NOW)
+            .is_ok()
+    );
     assert!(aia.to_pem().contains("BEGIN CERTIFICATE"));
     assert_eq!(aia.fingerprint_sha256().len(), 64);
     let reencoded = Certificate::from_der(aia.to_der()).expect("reparse");
@@ -189,9 +192,12 @@ fn csr_generation_validation_and_certificate_signing() {
     assert_eq!(subject.organizational_unit.as_deref(), Some("Leaf OU"));
     assert_eq!(subject.organization.as_deref(), Some("Example Org"));
     leaf.verify_signed_by(&ca).expect("leaf issued by ca");
-    leaf.verify_chain(&[], &[ca.clone()], NOW)
+    leaf.verify_chain(&[], std::slice::from_ref(&ca), NOW)
         .expect("leaf chain");
-    assert!(leaf.verify_chain(&[ca.clone()], &[ca.clone()], 0).is_err());
+    assert!(
+        leaf.verify_chain(std::slice::from_ref(&ca), std::slice::from_ref(&ca), 0)
+            .is_err()
+    );
     let ca_leaf = Certificate::sign_csr(&csr, &ca, key, None, None, NB, NA)
         .expect("sign csr without overrides");
     assert_eq!(ca_leaf.subject().common_name.as_deref(), None);
@@ -339,7 +345,7 @@ fn cms_sign_parse_and_verify() {
         cert
     );
 
-    let degenerate = cms_degenerate_certificates(&[cert.clone()]).expect("degenerate");
+    let degenerate = cms_degenerate_certificates(std::slice::from_ref(&cert)).expect("degenerate");
     let parsed = cms_parse_signed_data(&degenerate).expect("parse degenerate");
     assert_eq!(parsed.content, None);
     assert_eq!(parsed.signer_certificate, None);
@@ -372,7 +378,9 @@ fn cms_enveloped_encrypt_decrypt() {
 
     let apple_root = Certificate::from_pem(APPLE_ROOT_CA).expect("root");
     assert!(cms_enveloped_decrypt(&encrypted, &apple_root, key).is_err());
-    let mut corrupted = encrypted;
+    // Flip a ciphertext byte using the fixed key and IV so the resulting padding
+    // is deterministic; a random key would only fail padding about 255 times in 256.
+    let mut corrupted = deterministic;
     let last = corrupted.len() - 1;
     corrupted[last] ^= 0xff;
     assert!(cms_enveloped_decrypt(&corrupted, &cert, key).is_err());

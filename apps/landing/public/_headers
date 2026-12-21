@@ -1,0 +1,22 @@
+# Vite emits content-hashed JS, CSS and fonts under /assets, so they are
+# immutable for a given filename.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Rspress emits content-hashed docs CSS, JS and fonts under /docs/static.
+/docs/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Public images and icons are not fingerprinted. Cache them briefly and allow
+# stale responses to be served while they revalidate in the background.
+/*.png
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/*.jpg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/*.ico
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# Static HTML, JSON and text keep the Workers default of
+# "public, max-age=0, must-revalidate": browsers revalidate on every visit
+# (using the ETag) so a new deployment is picked up immediately, while
+# Cloudflare caches the assets at the edge without invoking any Worker code.

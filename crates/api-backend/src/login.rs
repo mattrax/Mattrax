@@ -55,6 +55,8 @@ impl RateLimiter {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     struct FixedClock(Mutex<Timestamp>);
@@ -65,18 +67,50 @@ mod tests {
         }
     }
 
+    fn fixed_clock(now: Timestamp) -> Arc<FixedClock> {
+        Arc::new(FixedClock(Mutex::new(now)))
+    }
+
+    fn set_clock(clock: &FixedClock, now: Timestamp) {
+        *clock.0.lock().unwrap_or_else(|error| error.into_inner()) = now;
+    }
+
     #[test]
     fn sliding_window_expires_entries_at_the_boundary() {
-        let clock = Arc::new(FixedClock(Mutex::new(Timestamp::UNIX_EPOCH)));
+        let clock = fixed_clock(Timestamp::UNIX_EPOCH);
         let limiter = RateLimiter::new(clock.clone());
         let window = Duration::from_secs(60);
         assert!(limiter.check("ip", 2, window).is_ok());
-        *clock.0.lock().unwrap_or_else(|error| error.into_inner()) =
-            Timestamp::UNIX_EPOCH.add_seconds(30);
+        set_clock(&clock, Timestamp::UNIX_EPOCH.add_seconds(30));
         assert!(limiter.check("ip", 2, window).is_ok());
         assert_eq!(limiter.check("ip", 2, window), Err(30));
-        *clock.0.lock().unwrap_or_else(|error| error.into_inner()) =
-            Timestamp::UNIX_EPOCH.add_seconds(60);
+        set_clock(&clock, Timestamp::UNIX_EPOCH.add_seconds(60));
         assert!(limiter.check("ip", 2, window).is_ok());
+    }
+
+    #[test]
+    fn allows_up_to_the_limit_per_key() {
+        let clock = fixed_clock(Timestamp::UNIX_EPOCH);
+        let limiter = RateLimiter::new(clock);
+        let window = Duration::from_secs(60);
+        for _ in 0..3 {
+            assert_eq!(limiter.check("a", 3, window), Ok(()));
+        }
+        let retry = limiter.check("a", 3, window).unwrap_err();
+        assert!((1..=60).contains(&retry), "{retry}");
+        assert_eq!(limiter.check("b", 3, window), Ok(()));
+    }
+
+    #[test]
+    fn rejected_requests_do_not_extend_the_wait() {
+        let clock = fixed_clock(Timestamp::UNIX_EPOCH);
+        let limiter = RateLimiter::new(clock.clone());
+        let window = Duration::from_secs(1);
+        assert_eq!(limiter.check("a", 1, window), Ok(()));
+        for _ in 0..5 {
+            assert!(limiter.check("a", 1, window).is_err());
+        }
+        set_clock(&clock, Timestamp::UNIX_EPOCH.add_seconds(1));
+        assert_eq!(limiter.check("a", 1, window), Ok(()));
     }
 }

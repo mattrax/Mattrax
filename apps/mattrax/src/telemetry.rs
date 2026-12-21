@@ -26,21 +26,18 @@ use std::env;
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::error::Error;
 
-/// Console filter used when `RUST_LOG` is unset.
-const DEFAULT_FILTER: &str = "info";
-
 /// Installs the global subscriber, with an OTLP exporter when configured.
 ///
 /// Dropping the returned value flushes and shuts the exporter down.
 pub fn init() -> Result<Telemetry, Error> {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    mttx_api_backend::install_tls_provider();
+    let filter = console_filter();
 
     let registry = tracing_subscriber::registry()
         .with(filter)
@@ -59,6 +56,50 @@ pub fn init() -> Result<Telemetry, Error> {
     }
 
     Ok(Telemetry { provider })
+}
+
+/// Builds a target-level filter from `RUST_LOG`.
+///
+/// Supports the common comma-separated `level` and `target=level` directives
+/// (for example `info,mattrax=debug,hyper=warn`). Invalid input falls back to
+/// the default `info` level.
+fn console_filter() -> Targets {
+    let Some(raw) = env::var("RUST_LOG")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return default_filter();
+    };
+    parse_filter(&raw).unwrap_or_else(default_filter)
+}
+
+fn default_filter() -> Targets {
+    Targets::new().with_default(LevelFilter::INFO)
+}
+
+fn parse_filter(raw: &str) -> Option<Targets> {
+    let mut targets = default_filter();
+    let mut saw_directive = false;
+    for directive in raw
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        saw_directive = true;
+        if let Some((target, level)) = directive.split_once('=') {
+            let target = target.trim();
+            let level = level.trim().parse::<LevelFilter>().ok()?;
+            if target.is_empty() {
+                return None;
+            }
+            targets = targets.with_target(target, level);
+        } else if let Ok(level) = directive.parse::<LevelFilter>() {
+            targets = targets.with_default(level);
+        } else {
+            targets = targets.with_target(directive, LevelFilter::TRACE);
+        }
+    }
+    saw_directive.then_some(targets)
 }
 
 /// The OpenTelemetry exporter, kept alive for the process and flushed on drop.

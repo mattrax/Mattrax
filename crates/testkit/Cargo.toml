@@ -1,0 +1,36 @@
+[package]
+name = "mttx-testkit"
+description = "Shared fixtures for Mattrax integration tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+android-dm-protocol = { path = "../android-dm-protocol" }
+apple-certs = { path = "../apple-certs" }
+async-trait.workspace = true
+base64 = "0.23"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+mttx-api.workspace = true
+mttx-api-backend.workspace = true
+mttx-config-schema.workspace = true
+mttx-depot.workspace = true
+mttx-depot-sqlite.workspace = true
+mttx-domain.workspace = true
+mttx-storage.workspace = true
+mttx-storage-fs.workspace = true
+plist = "1.8"
+rcgen = { version = "0.14", features = ["x509-parser"] }
+ruse.workspace = true
+scep = { path = "../scep" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+ulid = "3"

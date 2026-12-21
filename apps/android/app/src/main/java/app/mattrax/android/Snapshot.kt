@@ -17,7 +17,7 @@ data class Snapshot(
     val tenantId: String? = null, val deviceId: String? = null, val mode: String? = null,
     val lastSyncAt: String? = null, val lastError: String? = null, val lastErrorDetail: String? = null,
     val syncInProgress: Boolean = false,
-    val userUnenrollAllowed: Boolean = false, val desired: List<DeclarationUi> = emptyList(),
+    val userUnenrollAllowed: Boolean = true, val desired: List<DeclarationUi> = emptyList(),
     val declarations: List<DeclarationUi> = emptyList(), val certificate: CertificateUi? = null,
     val discovery: DiscoveryUi? = null, val enrollmentInProgress: EnrollmentUi? = null,
 )
@@ -39,7 +39,7 @@ object SnapshotParser {
             lastError = stringOrNull(root, "last_error", "lastError"),
             lastErrorDetail = stringOrNull(root, "last_error_detail", "lastErrorDetail"),
             syncInProgress = root.optBoolean("sync_in_progress", root.optBoolean("syncInProgress", false)),
-            userUnenrollAllowed = root.optBoolean("user_unenroll_allowed", false),
+            userUnenrollAllowed = root.optBoolean("user_unenroll_allowed", true),
             desired = parseDeclarations(root.optJSONArray("desired")),
             declarations = parseDeclarations(root.optJSONArray("declarations")),
             certificate = root.optJSONObject("certificate")?.let {

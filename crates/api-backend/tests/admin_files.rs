@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use http::StatusCode;
@@ -36,13 +38,13 @@ async fn file_upload_download_blob_tokens_and_validation() {
     let alice = insert_access_token(
         &app,
         "alice@example.com",
-        "tenants:write tenants:read files:read files:write",
+        "tenants:write tenants:read files:read files:write deployments:read deployments:write",
     )
     .await;
     let bob = insert_access_token(
         &app,
         "bob@example.com",
-        "tenants:write tenants:read files:read files:write",
+        "tenants:write tenants:read files:read files:write deployments:read deployments:write",
     )
     .await;
     let tenant_text = create_tenant_with_token(&app, &alice, "File Tenant").await;

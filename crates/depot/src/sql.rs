@@ -7,10 +7,11 @@ use android_dm_declarations::PolicyId;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::WakeReason;
 use mttx_domain::{
-    Actor, DeploymentStatus, DeploymentVersion, Email, SecretName, Sha256, Timestamp,
+    Actor, DeploymentStatus, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp,
 };
 
 use crate::Error;
+use crate::actions::DevicePlatform;
 use crate::android::{CertificateKind, DeviceState};
 use crate::apple::AppleDeviceState;
 
@@ -123,7 +124,9 @@ pub fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
-pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, user_unenroll_allowed, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at, last_check_in_at, unenroll_command_id, unenroll_factory_reset, unenroll_requested_at, unenroll_delivered_at, unenroll_acknowledged_at, unenroll_completed_at, unenroll_cancelled_at, created_at";
+pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at, last_check_in_at, created_at";
+
+pub const DEVICE_ACTION_COLUMNS: &str = "id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret, requested_at, requested_by, delivered_at, acknowledged_at, completed_at, cancelled_at, failed_at, error";
 
 pub const CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem, csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at";
 
@@ -166,7 +169,6 @@ pub fn wake_reason_str(reason: WakeReason) -> &'static str {
         WakeReason::DesiredStateChanged => "desired_state_changed",
         WakeReason::CommandQueued => "command_queued",
         WakeReason::CertificateRevoked => "certificate_revoked",
-        WakeReason::UserUnenrollChanged => "user_unenroll_changed",
         WakeReason::Unenrolled => "unenrolled",
     }
 }
@@ -176,7 +178,6 @@ pub fn decode_wake_reason(value: &str, operation: &'static str) -> Result<WakeRe
         "desired_state_changed" => Ok(WakeReason::DesiredStateChanged),
         "command_queued" => Ok(WakeReason::CommandQueued),
         "certificate_revoked" => Ok(WakeReason::CertificateRevoked),
-        "user_unenroll_changed" => Ok(WakeReason::UserUnenrollChanged),
         "unenrolled" => Ok(WakeReason::Unenrolled),
         other => Err(data_error(
             operation,
@@ -235,7 +236,7 @@ pub fn row_placeholders(rows: usize, columns: usize) -> String {
     out
 }
 
-pub const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at";
+pub const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at, supervised";
 
 pub const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, enrollment_id, user_short_name, user_long_name, topic, push_token, push_magic, configured, updated_at, created_at";
 
@@ -251,7 +252,50 @@ pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, i
 
 pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
 
-pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, certificate_secret_name, private_key_secret_name, encrypted_key, csr_der, link_id, poll_token, verification_url, state, plist, topic, fingerprint, not_before, not_after, certificate_version, private_key_version, created_at, updated_at, completed_at";
+pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, link_id, poll_token, verification_url, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
+
+pub fn decode_device_platform(
+    value: &str,
+    operation: &'static str,
+) -> Result<DevicePlatform, Error> {
+    DevicePlatform::parse(value)
+        .ok_or_else(|| data_error(operation, format!("invalid device platform '{value}'")))
+}
+
+pub fn encode_warnings(warnings: &[Issue], operation: &'static str) -> Result<String, Error> {
+    serde_json::to_string(warnings).db(operation)
+}
+
+pub fn decode_warnings(
+    raw: Option<impl AsRef<str>>,
+    operation: &'static str,
+) -> Result<Vec<Issue>, Error> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.as_ref().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(raw.as_ref()).db(operation)
+}
+
+pub fn stale_base_warning(
+    base: Option<DeploymentVersion>,
+    active: Option<DeploymentVersion>,
+) -> Issue {
+    Issue {
+        code: "stale-base".to_owned(),
+        pointer: "/base".to_owned(),
+        message: format!(
+            "the active deployment changed since this one was created (base {}, active {})",
+            base.map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_owned()),
+            active
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_owned())
+        ),
+    }
+}
 
 pub fn decode_apple_device_state(
     value: &str,

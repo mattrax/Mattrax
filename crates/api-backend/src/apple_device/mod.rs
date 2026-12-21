@@ -9,21 +9,23 @@ use apple_dm_protocol::{
 };
 use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
+use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleDeviceRecord, AppleDeviceState, AppleTokenUpdateInput,
-    NewAppleScepChallenge, NewAppleUserChannel,
+    AppleAuthenticateInput, AppleCommandRecord, AppleDeviceRecord, AppleDeviceState,
+    AppleTokenUpdateInput, NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_domain::{SecretRef, TenantId, Timestamp};
-use ruse::{Body, Endpoint, ErasedEndpoint, Path, Responses, status};
+use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use serde::Deserialize;
 
 use crate::apple_deploy::{
     active_manifest_for_device, asset_key, build_manifest, device_facts_from_auth,
-    facts_from_record, facts_from_status_items,
+    facts_from_record, facts_from_status_items, supervised_from_status_items,
 };
 use crate::apple_push;
 use crate::auth::percent_encode;
 use crate::crypto;
+use crate::device_actions::{AppleCommandKind, action_from_record, pin_purpose};
 use crate::state::ApiState;
 
 mod enrollment;
@@ -80,6 +82,50 @@ pub(super) fn ok() -> Response<Body> {
         .status(StatusCode::OK)
         .body(Body::empty())
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+const DEVICE_INFORMATION_QUERIES: &[&str] = &[
+    "IsSupervised",
+    "OSVersion",
+    "BuildVersion",
+    "Model",
+    "ProductName",
+    "SerialNumber",
+    "DeviceName",
+];
+
+/// Queue a DeviceInformation command unless one is already awaiting a response.
+pub(crate) async fn ensure_device_information_queued(
+    state: &ApiState,
+    tenant: &TenantId,
+    device_id: &str,
+    now: Timestamp,
+) -> Result<bool, String> {
+    let commands = state
+        .depot
+        .apple_command_list(tenant, device_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if commands.iter().any(|command| {
+        AppleCommandKind::parse(&command.command_type) == Some(AppleCommandKind::DeviceInformation)
+            && command.acknowledged_at.is_none()
+    }) {
+        return Ok(false);
+    }
+    state
+        .depot
+        .apple_command_queue(NewAppleCommand {
+            id: format!("cmd_{}", ulid::Ulid::generate()),
+            tenant_id: tenant.clone(),
+            device_id: device_id.to_owned(),
+            user_id: None,
+            command_type: AppleCommandKind::DeviceInformation.as_str().to_owned(),
+            payload: "{}".to_owned(),
+            created_at: now,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 pub(super) fn html_escape(input: &str) -> String {
@@ -181,7 +227,7 @@ pub(super) async fn verify_mdm(
 
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     let enroll_page =
-        Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollPage",
             "/enroll/apple/:token",
         )
@@ -197,7 +243,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             }
         });
     let enroll_profile =
-        Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollProfile",
             "/enroll/apple/:token/profile",
         )
@@ -217,23 +263,24 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
                 }
             }
         });
-    let scep_get = Endpoint::<Path<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
-        "appleScepGet",
-        "/mdm/apple/scep/:token",
-    )
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
+    let scep_get =
+        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+            "appleScepGet",
+            "/mdm/apple/scep/:token",
+        )
+        .handle({
             let state = Arc::clone(&state);
-            async move {
-                let query = req.raw().uri.query().unwrap_or("");
-                let response = scep_response(&state, &req.path.token, query, &[]).await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            move |req| {
+                let state = Arc::clone(&state);
+                async move {
+                    let query = req.raw().uri.query().unwrap_or("");
+                    let response = scep_response(&state, &req.path.token, query, &[]).await;
+                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+                }
             }
-        }
-    });
+        });
     let scep_post = Endpoint::<
-        (Path<EnrollTokenPath>, Body),
+        Input<EnrollTokenPath, (), (), Body>,
         ruse::Response<status::Code<200>, Body>,
     >::post("appleScepPost", "/mdm/apple/scep/:token")
     .handle({
@@ -248,7 +295,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             }
         }
     });
-    let mdm_get = Endpoint::<(), ruse::Response<status::Code<200>, Body>>::get(
+    let mdm_get = Endpoint::<Input, ruse::Response<status::Code<200>, Body>>::get(
         "appleMdmGet",
         "/mdm/apple/mdm",
     )
@@ -263,39 +310,41 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             }
         }
     });
-    let mdm_post = Endpoint::<Body, ruse::Response<status::Code<200>, Body>>::post(
-        "appleMdmPost",
-        "/mdm/apple/mdm",
-    )
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
+    let mdm_post =
+        Endpoint::<Input<(), (), (), Body>, ruse::Response<status::Code<200>, Body>>::post(
+            "appleMdmPost",
+            "/mdm/apple/mdm",
+        )
+        .handle({
             let state = Arc::clone(&state);
-            async move {
-                let headers = req.raw().headers.clone();
-                let body = req.payload.collect().await.unwrap_or_default();
-                let response = mdm_response(Arc::clone(&state), &headers, &body).await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            move |req| {
+                let state = Arc::clone(&state);
+                async move {
+                    let headers = req.raw().headers.clone();
+                    let body = req.payload.collect().await.unwrap_or_default();
+                    let response = mdm_response(Arc::clone(&state), &headers, &body).await;
+                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+                }
             }
-        }
-    });
-    let mdm_put = Endpoint::<Body, ruse::Response<status::Code<200>, Body>>::put(
-        "appleMdmPut",
-        "/mdm/apple/mdm",
-    )
-    .handle({
-        let state = Arc::clone(&state);
-        move |req| {
+        });
+    let mdm_put =
+        Endpoint::<Input<(), (), (), Body>, ruse::Response<status::Code<200>, Body>>::put(
+            "appleMdmPut",
+            "/mdm/apple/mdm",
+        )
+        .handle({
             let state = Arc::clone(&state);
-            async move {
-                let headers = req.raw().headers.clone();
-                let body = req.payload.collect().await.unwrap_or_default();
-                let response = mdm_response(Arc::clone(&state), &headers, &body).await;
-                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            move |req| {
+                let state = Arc::clone(&state);
+                async move {
+                    let headers = req.raw().headers.clone();
+                    let body = req.payload.collect().await.unwrap_or_default();
+                    let response = mdm_response(Arc::clone(&state), &headers, &body).await;
+                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+                }
             }
-        }
-    });
-    let asset = Endpoint::<Path<AssetPath>, ruse::Response<status::Code<200>, Body>>::get(
+        });
+    let asset = Endpoint::<Input<AssetPath>, ruse::Response<status::Code<200>, Body>>::get(
         "appleAsset",
         "/mdm/apple/assets/:policy",
     )

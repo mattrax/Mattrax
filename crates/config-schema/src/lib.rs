@@ -4,7 +4,7 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use mttx_domain::{SecretName, SecretRef as DomainSecretRef, Sha256, TenantId};
+use mttx_domain::{Issue, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -22,6 +22,169 @@ pub struct ResolvedConfig {
     pub policies: Vec<PolicyEntry>,
 }
 
+/// A problem with a configuration that deserialised but cannot work as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigIssue {
+    /// Stable machine-readable code.
+    pub code: &'static str,
+    /// JSON pointer to the offending value.
+    pub pointer: String,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+impl From<ConfigIssue> for Issue {
+    fn from(issue: ConfigIssue) -> Self {
+        Issue {
+            code: issue.code.to_owned(),
+            pointer: issue.pointer,
+            message: issue.message,
+        }
+    }
+}
+
+impl ResolvedConfig {
+    /// Check rules the types alone cannot express. The CLI reports these
+    /// against the source files and the server refuses deployments that have
+    /// any.
+    pub fn validate(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        let mut issue = |code, pointer: String, message: String| {
+            issues.push(ConfigIssue {
+                code,
+                pointer,
+                message,
+            })
+        };
+
+        if self.tenant.name.trim().is_empty() {
+            issue(
+                "missing-name",
+                "/tenant/name".to_owned(),
+                "tenant name must not be empty".to_owned(),
+            );
+        }
+
+        let providers = self
+            .tenant
+            .sso
+            .as_ref()
+            .map(|sso| sso.providers.as_slice())
+            .unwrap_or_default();
+        for (index, provider) in providers.iter().enumerate() {
+            let pointer = format!("/tenant/sso/providers/{index}");
+            if provider.id.trim().is_empty() {
+                issue(
+                    "sso-invalid-provider",
+                    format!("{pointer}/id"),
+                    "identity provider id must not be empty".to_owned(),
+                );
+            } else if providers[..index]
+                .iter()
+                .any(|earlier| earlier.id == provider.id)
+            {
+                issue(
+                    "sso-duplicate-provider",
+                    format!("{pointer}/id"),
+                    format!(
+                        "identity provider id `{}` is used more than once",
+                        provider.id
+                    ),
+                );
+            }
+
+            // An empty list allows every domain, so an entry that would be
+            // ignored must not silently widen the provider to everyone.
+            for (domain_index, domain) in provider.allowed_domains.iter().enumerate() {
+                if !is_bare_domain(domain) {
+                    issue(
+                        "sso-invalid-domain",
+                        format!("{pointer}/allowed_domains/{domain_index}"),
+                        format!(
+                            "`{domain}` is not a domain; write a bare domain such as example.com"
+                        ),
+                    );
+                }
+            }
+
+            match provider.protocol {
+                SsoProtocol::Saml => match &provider.saml {
+                    None => issue(
+                        "sso-missing-settings",
+                        pointer.clone(),
+                        "a SAML identity provider needs a `saml` block".to_owned(),
+                    ),
+                    Some(saml) => {
+                        let has_metadata = saml.metadata.is_some() || saml.metadata_url.is_some();
+                        let has_manual = saml.issuer.is_some()
+                            && saml.sso_url.is_some()
+                            && saml.certificate.is_some();
+                        if !has_metadata && !has_manual {
+                            issue(
+                                "sso-missing-settings",
+                                format!("{pointer}/saml"),
+                                "give the provider's `metadata` or `metadata_url`, or its `issuer`, `sso_url` and `certificate`".to_owned(),
+                            );
+                        }
+                    }
+                },
+                SsoProtocol::Oidc => {
+                    if provider.oidc.is_none() {
+                        issue(
+                            "sso-missing-settings",
+                            pointer.clone(),
+                            "an OpenID Connect identity provider needs an `oidc` block".to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+        issues
+    }
+}
+
+fn is_bare_domain(domain: &str) -> bool {
+    let domain = domain.trim();
+    !domain.is_empty()
+        && domain
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+/// The `tenant.android:` block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidConfig {
+    /// Android enrollment settings. Enrollment is off when absent.
+    #[serde(default)]
+    pub enrollment: Option<AndroidEnrollment>,
+}
+
+/// The `tenant.android.enrollment:` block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidEnrollment {
+    /// How enrolled Android devices are managed. Defaults to `device_owner`.
+    #[serde(default)]
+    pub mode: AndroidEnrollmentMode,
+    /// How long enrollment tokens are valid, in minutes. Defaults to the server's setting when absent.
+    #[serde(default)]
+    pub token_ttl_minutes: Option<u32>,
+}
+
+/// How an Android device is managed. The same modes as `android-dm-policy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidEnrollmentMode {
+    /// Mattrax manages the whole device.
+    #[default]
+    DeviceOwner,
+    /// Mattrax manages a work profile on a personal device.
+    WorkProfile,
+}
+
 /// The `tenant.apple:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -29,9 +192,6 @@ pub struct AppleConfig {
     /// Apple enrollment settings. Enrollment is off when absent.
     #[serde(default)]
     pub enrollment: Option<AppleEnrollment>,
-    /// Apple Push Notification service settings.
-    #[serde(default)]
-    pub apns: Option<AppleApns>,
 }
 
 /// The `tenant.apple.enrollment:` block.
@@ -47,18 +207,6 @@ pub struct AppleEnrollment {
     /// Whether to ask for an asset tag during enrollment.
     #[serde(default)]
     pub asset_tag: Option<bool>,
-}
-
-/// The `tenant.apple.apns:` block.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct AppleApns {
-    /// The Apple ID used to create the push certificate. Informational only.
-    pub apple_id: String,
-    /// The push certificate secret version.
-    pub certificate: ConfigSecretRef,
-    /// The push private key secret version.
-    pub private_key: ConfigSecretRef,
 }
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
@@ -178,6 +326,9 @@ pub struct TenantConfig {
     /// Identity providers that can sign in the tenant's users.
     #[serde(default)]
     pub sso: Option<SsoConfig>,
+    /// Android device management settings.
+    #[serde(default)]
+    pub android: Option<AndroidConfig>,
     /// Apple device management settings.
     #[serde(default)]
     pub apple: Option<AppleConfig>,

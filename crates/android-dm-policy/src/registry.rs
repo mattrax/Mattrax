@@ -769,6 +769,21 @@ static REGISTRY: &[SettingSpec] = &[
         None,
         "Enable Play Integrity checks where Play Services is present."
     ),
+    spec!(
+        "management.userUnenrollDisabled",
+        Management,
+        Bool,
+        Both,
+        BOTH,
+        21,
+        true,
+        false,
+        None,
+        FlagTrueWins,
+        &[],
+        None,
+        "Prevent the device user from unenrolling from the Mattrax app; allowed when unset."
+    ),
 ];
 
 /// The complete setting registry.
@@ -1107,6 +1122,8 @@ pub fn merge_settings(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
