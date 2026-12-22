@@ -697,6 +697,7 @@ html.rp-dark .rp-doc-layout__sidebar .rp-sidebar-item--group-item.rp-sidebar-ite
 }
 
 /* No tree connectors — cards already carry the hierarchy. */
+html .rp-doc-layout__sidebar .rp-sidebar-group__line,
 html .rp-doc-layout__sidebar .rp-sidebar-item--group-item::before,
 html
   .rp-doc-layout__sidebar
