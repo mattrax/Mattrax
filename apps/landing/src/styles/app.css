@@ -46,6 +46,7 @@
          its translucent bars. Keep the edge strips only for touch WebKit;
          elsewhere they would paint a visible band over scrolling content. */
       --edge-top-height: max(12px, env(safe-area-inset-top, 0px));
+      --toolbar-clearance: 3rem;
     }
   }
 }
@@ -58,6 +59,7 @@
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
     --edge-top-height: 0px;
+    --toolbar-clearance: 0px;
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
@@ -111,15 +113,14 @@
   footer {
     display: flex;
     flex-direction: column;
-    padding-bottom: max(12px, var(--safe-bottom));
+    padding-bottom: calc(max(12px, var(--safe-bottom)) + var(--toolbar-clearance));
   }
 
-  /* Each surface has a sticky strip at the top viewport edge in its own
-     colour, for iOS Safari 26 to tint the status bar from. Sticky strips move
-     with scrolling, so the tint never lags the section at the top. Strips in
-     later surfaces stack above earlier ones. There is deliberately no bottom
-     strip: once Safari samples one, it fills the whole collapsed address bar
-     area with that colour and hides the content behind it. */
+  /* A sticky light strip at the top viewport edge for iOS Safari 26 to tint
+     the status bar from. The dark CTA and footer stack above it, so where they
+     reach the top Safari finds no strip and shows them under the status bar.
+     Nothing sticky or fixed may cross the bottom edge: Safari would tint the
+     address bar from it and keep that colour after it scrolls away. */
   .edge-strip {
     position: sticky;
     top: 0;
@@ -128,10 +129,6 @@
     margin-bottom: calc(-1 * var(--edge-top-height));
     background-color: var(--color-canvas);
     pointer-events: none;
-  }
-
-  .edge-strip-dark {
-    background-color: var(--color-ink);
   }
 
   :where(h1, h2, h3, h4, h5, h6) {
