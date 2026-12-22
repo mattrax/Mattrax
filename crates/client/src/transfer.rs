@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use mttx_api::FileUploadSpec;
 use mttx_config::AssetPath;
-use mttx_domain::{MultipartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
+use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 use crate::client::Client;
@@ -73,15 +73,50 @@ pub async fn upload_assets(
     Ok(())
 }
 
+/// The local file for an asset the server asked to upload.
+fn local_path(paths: &BTreeMap<Sha256, PathBuf>, sha256: &Sha256) -> Result<PathBuf, Error> {
+    paths
+        .get(sha256)
+        .cloned()
+        .ok_or_else(|| Error::Other(format!("no local path for {sha256}")))
+}
+
+async fn open_file(path: &Path) -> Result<tokio::fs::File, Error> {
+    tokio::fs::File::open(path)
+        .await
+        .map_err(|error| Error::Other(format!("could not open '{}': {error}", path.display())))
+}
+
+/// Wait before retry `attempt` (0-based): 250ms, 500ms, 1s, ...
+async fn backoff(attempt: u32) {
+    tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+}
+
+/// Add a presigned request's signed headers, plus content-length when the
+/// signature didn't cover it.
+fn with_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &BTreeMap<String, String>,
+    size: u64,
+) -> reqwest::RequestBuilder {
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    if !headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("content-length"))
+    {
+        request = request.header("content-length", size.to_string());
+    }
+    request
+}
+
 async fn upload_single(
     http: &reqwest::Client,
     paths: &BTreeMap<Sha256, PathBuf>,
     upload: SingleUpload,
 ) -> Result<(), Error> {
-    let path = paths
-        .get(&upload.sha256)
-        .ok_or_else(|| Error::Other(format!("no local path for {}", upload.sha256)))?
-        .clone();
+    let path = local_path(paths, &upload.sha256)?;
     let mut last_error = None;
     for attempt in 0..3u32 {
         match send_single_once(http, &path, &upload).await {
@@ -90,7 +125,7 @@ async fn upload_single(
                 let status = response.status();
                 let text = response.text().await.unwrap_or_default();
                 if status.is_server_error() && attempt + 1 < 3 {
-                    tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+                    backoff(attempt).await;
                     continue;
                 }
                 return Err(Error::Other(format!("upload failed with {status}: {text}")));
@@ -98,7 +133,7 @@ async fn upload_single(
             Err(error) => {
                 last_error = Some(error);
                 if attempt + 1 < 3 {
-                    tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
+                    backoff(attempt).await;
                 }
             }
         }
@@ -116,9 +151,7 @@ async fn send_single_once(
     path: &Path,
     upload: &SingleUpload,
 ) -> Result<reqwest::Response, Error> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| Error::Other(format!("could not open '{}': {error}", path.display())))?;
+    let file = open_file(path).await?;
     let size = file
         .metadata()
         .await
@@ -142,18 +175,48 @@ async fn send_single_once(
         }
     });
     let body = reqwest::Body::wrap_stream(stream);
-    let mut request = http.put(&upload.url).body(body);
-    for (name, value) in &upload.headers {
-        request = request.header(name, value);
+    with_headers(http.put(&upload.url).body(body), &upload.headers, size)
+        .send()
+        .await
+        .map_err(Error::Http)
+}
+
+/// Upload one part of a multipart upload, returning its number and ETag.
+async fn upload_part(
+    http: &reqwest::Client,
+    path: &Path,
+    upload: &MultipartUpload,
+    part: PartUpload,
+) -> Result<(u32, String), Error> {
+    let offset = u64::from(part.part_number - 1) * upload.part_size;
+    let remaining = upload.size.saturating_sub(offset);
+    let size = upload.part_size.min(remaining);
+    let mut file = open_file(path).await?;
+    file.seek(std::io::SeekFrom::Start(offset))
+        .await
+        .map_err(|error| Error::Other(format!("seek failed: {error}")))?;
+    let mut bytes = vec![0u8; usize::try_from(size).unwrap_or(usize::MAX)];
+    file.read_exact(&mut bytes)
+        .await
+        .map_err(|error| Error::Other(format!("read failed: {error}")))?;
+    let response = with_headers(http.put(&part.url).body(bytes), &part.headers, size)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(Error::Other(format!(
+            "part {} upload failed with {status}: {text}",
+            part.part_number
+        )));
     }
-    if !upload
-        .headers
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case("content-length"))
-    {
-        request = request.header("content-length", size.to_string());
-    }
-    request.send().await.map_err(Error::Http)
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Other(format!("part {} response has no ETag", part.part_number)))?;
+    Ok((part.part_number, etag))
 }
 
 async fn upload_multipart(
@@ -164,10 +227,7 @@ async fn upload_multipart(
     upload: MultipartUpload,
     jobs: usize,
 ) -> Result<(), Error> {
-    let path = paths
-        .get(&upload.sha256)
-        .ok_or_else(|| Error::Other(format!("no local path for {}", upload.sha256)))?
-        .clone();
+    let path = local_path(paths, &upload.sha256)?;
     let mut parts = Vec::new();
     let batch_size = 500u32;
     let mut next_part = 1u32;
@@ -188,53 +248,8 @@ async fn upload_multipart(
             .map(|part| {
                 let http = http.clone();
                 let path = path.clone();
-                async move {
-                    let offset = u64::from(part.part_number - 1) * upload.part_size;
-                    let remaining = upload.size.saturating_sub(offset);
-                    let size = upload.part_size.min(remaining);
-                    let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
-                        Error::Other(format!("could not open '{}': {error}", path.display()))
-                    })?;
-                    file.seek(std::io::SeekFrom::Start(offset))
-                        .await
-                        .map_err(|error| Error::Other(format!("seek failed: {error}")))?;
-                    let mut bytes = vec![0u8; usize::try_from(size).unwrap_or(usize::MAX)];
-                    file.read_exact(&mut bytes)
-                        .await
-                        .map_err(|error| Error::Other(format!("read failed: {error}")))?;
-                    let request = {
-                        let mut request = http.put(&part.url).body(bytes);
-                        for (name, value) in &part.headers {
-                            request = request.header(name, value);
-                        }
-                        if !part
-                            .headers
-                            .keys()
-                            .any(|key| key.eq_ignore_ascii_case("content-length"))
-                        {
-                            request = request.header("content-length", size.to_string());
-                        }
-                        request
-                    };
-                    let response = request.send().await?;
-                    if !response.status().is_success() {
-                        let status = response.status();
-                        let text = response.text().await.unwrap_or_default();
-                        return Err(Error::Other(format!(
-                            "part {} upload failed with {status}: {text}",
-                            part.part_number
-                        )));
-                    }
-                    let etag = response
-                        .headers()
-                        .get("etag")
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            Error::Other(format!("part {} response has no ETag", part.part_number))
-                        })?;
-                    Ok((part.part_number, etag))
-                }
+                let upload = &upload;
+                async move { upload_part(&http, &path, upload, part).await }
             })
             .buffer_unordered(jobs.max(1))
             .collect()
