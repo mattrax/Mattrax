@@ -14,17 +14,71 @@ export default function Nav() {
   let panel!: HTMLDivElement;
   let firstItem!: HTMLButtonElement;
 
-  // Right-clicking the wordmark opens brand shortcuts under it, instead of
-  // the browser's menu for a link.
-  const openBrandMenu = (event: MouseEvent) => {
-    event.preventDefault();
+  // Right-clicking or long-pressing the wordmark opens brand shortcuts under
+  // it, instead of the browser's menu or link preview. The panel is a manual
+  // popover with its own dismissal: an auto popover would light-dismiss on
+  // the pointerup that ends the long press.
+  const closeBrandMenu = () => {
+    document.removeEventListener("pointerdown", dismissOutside, true);
+    document.removeEventListener("keydown", dismissOnEscape);
+    panel.removeEventListener("focusout", dismissOnFocusOut);
+    if (panel.matches(":popover-open")) panel.hidePopover();
+  };
+  const dismissOutside = (event: PointerEvent) => {
+    if (!panel.contains(event.target as Node)) closeBrandMenu();
+  };
+  const dismissOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    closeBrandMenu();
+    logo.focus();
+  };
+  const dismissOnFocusOut = (event: FocusEvent) => {
+    if (!panel.contains(event.relatedTarget as Node | null)) closeBrandMenu();
+  };
+
+  const openBrandMenu = () => {
+    if (panel.matches(":popover-open")) return;
     if (!CSS.supports("position-area: block-end")) {
       const { left, bottom } = logo.getBoundingClientRect();
       panel.style.left = `${left}px`;
       panel.style.top = `${bottom + 8}px`;
     }
     panel.showPopover({ source: logo });
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("keydown", dismissOnEscape);
+    panel.addEventListener("focusout", dismissOnFocusOut);
     firstItem.focus();
+  };
+
+  // iOS Safari fires no contextmenu event for a long press on a link, so
+  // touches time the press themselves. Android fires both; opening twice is
+  // a no-op.
+  let pressTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressStart = { x: 0, y: 0 };
+  let longPressed = false;
+  const cancelPress = () => clearTimeout(pressTimer);
+  onCleanup(() => {
+    cancelPress();
+    closeBrandMenu();
+  });
+
+  const onPointerDown = (event: PointerEvent) => {
+    longPressed = false;
+    if (event.pointerType !== "touch") return;
+    pressStart = { x: event.clientX, y: event.clientY };
+    cancelPress();
+    pressTimer = setTimeout(() => {
+      longPressed = true;
+      openBrandMenu();
+    }, 450);
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > 10) cancelPress();
+  };
+  // The tap that ends a long press must not also follow the link home.
+  const onClick = (event: MouseEvent) => {
+    if (longPressed) event.preventDefault();
+    longPressed = false;
   };
 
   return (
@@ -34,22 +88,31 @@ export default function Nav() {
           ref={logo}
           href="/"
           aria-label="Mattrax home"
-          onContextMenu={openBrandMenu}
-          class="inline-flex min-h-11 shrink-0 touch-manipulation items-center rounded-sm outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            openBrandMenu();
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={cancelPress}
+          onPointerCancel={cancelPress}
+          onClick={onClick}
+          class="inline-flex min-h-11 shrink-0 touch-manipulation items-center rounded-sm select-none [-webkit-touch-callout:none] outline-none transition-opacity duration-150 ease-out hover:opacity-70 active:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
         >
           <img
             src={wordmark}
             alt="Mattrax"
             width="354"
             height="54"
-            class="h-4 w-auto sm:h-[18px]"
+            class="pointer-events-none h-4 w-auto sm:h-[18px]"
+            draggable={false}
             fetchpriority="high"
             decoding="async"
           />
         </a>
         <div
           ref={panel}
-          popover="auto"
+          popover="manual"
           aria-label="Brand"
           class="brand-menu w-[min(340px,calc(100vw-2rem))] rounded-xl border border-hairline bg-canvas p-2 text-ink shadow-[0_16px_40px_-16px_rgb(10_10_10/0.3)]"
         >
@@ -62,8 +125,8 @@ export default function Nav() {
             </CopyTile>
           </div>
           <div class="flex flex-col pt-2">
-            <DownloadItem onDone={() => panel.hidePopover()} />
-            <a href={BRAND_URL} class={itemClass} onClick={() => panel.hidePopover()}>
+            <DownloadItem onDone={closeBrandMenu} />
+            <a href={BRAND_URL} class={itemClass} onClick={closeBrandMenu}>
               <PaletteIcon class="size-4 shrink-0 text-ink-muted" />
               Brand guidelines
             </a>
