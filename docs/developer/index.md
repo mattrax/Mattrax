@@ -146,24 +146,6 @@ pnpm landing:dev   # http://localhost:9060
 
 The landing page is at <http://localhost:9060> and the docs are at <http://localhost:9060/docs/>. The landing dev server starts the Rspress dev server and proxies `/docs` to it, so both reload on change.
 
-### Editing the docs
-
-- Pages are Markdown files in `docs/`. The file path becomes the URL: `docs/self-hosting.md` is `/docs/self-hosting` and `docs/policies/index.md` is `/docs/policies/`.
-- Every page starts with frontmatter. `title` and `description` are used for search results and link previews, so write them for someone searching. The `#` heading is what readers see on the page.
-- New pages do not appear in the sidebar automatically. Add them to `themeConfig.sidebar` in `docs/.config/rspress.config.ts`.
-- Code blocks are highlighted with Shiki. Only the languages listed under `markdown.shiki.langs` in the config work, and an unlisted language fails the build. Add the language there if you need a new one.
-- Link to other pages with absolute paths without the `/docs` prefix, such as `/self-hosting`. Rspress adds the prefix.
-- The [project guide](/developer/guide) is the repository-root `AGENTS.md`, published by a plugin in the config. Edit `AGENTS.md` directly.
-- Theme overrides are in `docs/.config/theme` and global styles are in `docs/.config/global.css`.
-
-### Editing the landing page
-
-The landing page is a Solid Start app that is prerendered to static HTML at build time.
-
-- Routes are in `apps/landing/src/routes` and components are in `apps/landing/src/components`.
-- Static assets such as the logo, icons and Open Graph image are in `apps/landing/public`.
-- `apps/landing/src/services` is Mattrax Services, the API that self-hosted servers call. It runs in the same Worker, is never prerendered and has its own tests. See [`apps/landing/README.md`](https://github.com/mattrax/Mattrax/tree/main/apps/landing) before changing it.
-
 ### Building
 
 ```sh
@@ -171,32 +153,3 @@ pnpm landing:build
 ```
 
 This builds the docs, prerenders the landing page, copies the docs into the Worker's assets and generates Open Graph images. CI runs the same build on every pull request. Deploys are covered in the landing README.
-
-## Before you send a change
-
-CI runs these checks. Run the ones that cover what you changed:
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked
-cargo test --workspace --locked
-
-pnpm lint
-pnpm typecheck
-pnpm --filter @mattrax/landing test
-```
-
-`pnpm typecheck` and the landing tests need the Worker's binding types, which are generated and not committed. Create them once with:
-
-```sh
-pnpm --filter @mattrax/landing exec cf workers types
-```
-
-The MySQL depot tests are skipped unless `MATTRAX_TEST_MYSQL_URL` points at a MySQL database.
-
-A few conventions:
-
-- Update existing docs in the same change when behaviour changes.
-- Ask before adding new top-level docs pages or concepts. Concepts are listed in the [project guide](/developer/guide).
-- Prefer fixing a problem where it starts over working around it, and keep code comments rare.
-- Write tests that check Mattrax's behaviour, not tests that restate the code or test a library.
