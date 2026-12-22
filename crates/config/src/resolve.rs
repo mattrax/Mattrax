@@ -391,6 +391,26 @@ impl Resolver {
                                 ));
                             }
                         },
+                        "validate" => match entry.value.kind {
+                            NodeKind::Bool(true) => {}
+                            NodeKind::Bool(false) => {
+                                self.warnings.push(
+                                    Diagnostic::warning(
+                                        "policy-validate-unsupported",
+                                        "`validate: false` is not supported yet; the policy is still validated",
+                                        entry.value.span.clone(),
+                                    )
+                                    .with_help("remove `validate: false` or fix the reported issues"),
+                                );
+                            }
+                            _ => {
+                                self.diagnostics.push(Diagnostic::new(
+                                    "schema",
+                                    "`validate` must be true or false",
+                                    entry.value.span.clone(),
+                                ));
+                            }
+                        },
                         "conditions" => conditions_node = Some(entry.value),
                         key => {
                             self.diagnostics.push(Diagnostic::new(

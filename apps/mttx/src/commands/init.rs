@@ -14,6 +14,9 @@ use crate::signin;
 use mttx_client::config::CONFIG_NAMES;
 use mttx_client::{CLOUD_URL, Client, Credentials, auth};
 
+/// Guidance for coding agents working in a tenant's configuration repository.
+const AGENTS_MD: &str = include_str!("../../templates/AGENTS.md");
+
 pub const COMMAND: Command = Command {
     name: "init",
     about: "Create a tenant and initial configuration",
@@ -193,6 +196,18 @@ async fn init(directory: &Path) -> Result<(), Error> {
 
     println!("Created tenant {}", tenant.id);
     println!("Wrote {}", config_path.display());
+
+    let agents_path = directory.join("AGENTS.md");
+    if agents_path.exists() {
+        println!(
+            "Skipped {} because it already exists",
+            agents_path.display()
+        );
+    } else {
+        fs::write(&agents_path, AGENTS_MD)
+            .map_err(|error| format!("could not write '{}': {error}", agents_path.display()))?;
+        println!("Wrote {}", agents_path.display());
+    }
     if prompt::stdin_is_terminal()
         && prompt::confirm(
             "Link this tenant to Mattrax Services for APNs signing and email?",
