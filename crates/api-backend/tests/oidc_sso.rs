@@ -231,6 +231,7 @@ struct Started {
     state: String,
     nonce: String,
     challenge: String,
+    cookie: String,
 }
 
 async fn start_oidc(app: &TestApp, key: &str, query: &str) -> Started {
@@ -268,20 +269,31 @@ async fn start_oidc(app: &TestApp, key: &str, query: &str) -> Started {
         Some("S256")
     );
     Started {
+        cookie: set_cookie_pair(&headers, "mttx_sso").expect("browser binding cookie"),
         state: params.get("state").cloned().expect("state"),
         nonce: params.get("nonce").cloned().expect("nonce"),
         challenge: params.get("code_challenge").cloned().expect("challenge"),
     }
 }
 
-async fn callback(app: &TestApp, key: &str, query: &str) -> (StatusCode, http::HeaderMap, String) {
-    get(app, &format!("/auth/sso/{key}/callback?{query}")).await
+async fn callback(
+    app: &TestApp,
+    key: &str,
+    query: &str,
+    cookie: &str,
+) -> (StatusCode, http::HeaderMap, String) {
+    get_headers(
+        app,
+        &format!("/auth/sso/{key}/callback?{query}"),
+        &[("cookie", cookie)],
+    )
+    .await
 }
 
 #[tokio::test]
 async fn oidc_discovery_start_callback_and_principal_flows() {
     let fake = spawn_fake_oidc().await;
-    let (app, tenant, key) = oidc_setup(&fake).await;
+    let (app, _tenant, key) = oidc_setup(&fake).await;
 
     let (status, _, body) = get(&app, "/auth/sso/providers?email=owner%40acme.example").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -292,8 +304,8 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     assert_eq!(provider["id"], "oidc");
     assert_eq!(provider["name"], "Acme OIDC");
     assert_eq!(provider["protocol"], "oidc");
-    assert_eq!(provider["tenant_id"], tenant.as_str());
-    assert_eq!(provider["tenant_name"], "Acme");
+    assert!(provider.get("tenant_id").is_none(), "{provider}");
+    assert!(provider.get("tenant_name").is_none(), "{provider}");
     let (status, _, body) = get(&app, "/auth/sso/providers?email=outsider%40evil.example").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["providers"].as_array().unwrap().is_empty());
@@ -304,7 +316,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     let started = start_oidc(&app, &key, "next=%2Fdashboard").await;
     fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-1"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query).await;
+    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
     assert_eq!(header(&headers, "location"), Some("/dashboard"));
     assert_eq!(header(&headers, "cache-control"), Some("no-store"));
@@ -364,7 +376,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     let started = start_oidc(&app, &key, "enrollment=ens_abc123").await;
     fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-2"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query).await;
+    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
     assert_eq!(header(&headers, "location"), Some("/enroll/ens_abc123"));
     let user_pair = set_cookie_pair(&headers, "mttx_session").expect("user session cookie");
@@ -388,7 +400,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     let started = start_oidc(&app, &key, "next=%2F%2Fevil.example").await;
     fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-3"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query).await;
+    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
     assert_eq!(header(&headers, "location"), Some("/"));
 }
@@ -398,58 +410,63 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     let fake = spawn_fake_oidc().await;
     let (app, _tenant, key) = oidc_setup(&fake).await;
 
-    let (status, _, body) =
-        callback(&app, &key, "error=access_denied&error_description=denied").await;
+    let (status, _, body) = callback(
+        &app,
+        &key,
+        "error=access_denied&error_description=denied",
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body.contains("identity provider returned an error: access_denied"),
         "{body}"
     );
 
-    let (status, _, body) = callback(&app, &key, "code=abc").await;
+    let (status, _, body) = callback(&app, &key, "code=abc", "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("missing OIDC state"), "{body}");
 
-    let (status, _, body) = callback(&app, &key, "code=abc&state=not-a-state").await;
+    let (status, _, body) = callback(&app, &key, "code=abc&state=not-a-state", "").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("invalid or expired SSO state"), "{body}");
 
     let started = start_oidc(&app, &key, "").await;
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, "wrong-provider", &query).await;
+    let (status, _, body) = callback(&app, "wrong-provider", &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("does not match provider"), "{body}");
 
     let query = encode_pairs(&[("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("missing authorization code"), "{body}");
 
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some("different-nonce"), "owner@acme.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("nonce did not match"), "{body}");
 
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some(&started.nonce), "owner@acme.example", false);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("email is not verified"), "{body}");
 
     let started = start_oidc(&app, &key, "").await;
     fake.set_identity(Some(&started.nonce), "outsider@evil.example", true);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("domain is not allowed"), "{body}");
 
     let started = start_oidc(&app, &key, "").await;
     fake.state.lock().unwrap().token_status = 500;
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("OIDC token exchange failed"), "{body}");
     fake.state.lock().unwrap().token_status = 200;
@@ -464,9 +481,46 @@ async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
     fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
     app.clock.advance_seconds(601);
     let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query).await;
+    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("invalid or expired SSO state"), "{body}");
+}
+
+fn set_cookie_header<'a>(headers: &'a http::HeaderMap, name: &str) -> &'a str {
+    headers
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .expect("set-cookie header")
+}
+
+#[tokio::test]
+async fn oidc_callback_must_come_from_the_browser_that_started_sign_in() {
+    let fake = spawn_fake_oidc().await;
+    let (app, _tenant, key) = oidc_setup(&fake).await;
+    let (_, headers, _) = get(&app, &format!("/auth/sso/{key}/start")).await;
+    let binding = set_cookie_header(&headers, "mttx_sso");
+    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/auth/sso/"] {
+        assert!(binding.contains(attribute), "{binding}");
+    }
+
+    let victim = start_oidc(&app, &key, "").await;
+    let attacker = start_oidc(&app, &key, "").await;
+    fake.set_identity(Some(&attacker.nonce), "owner@acme.example", true);
+    let query = encode_pairs(&[("code", "attacker-code"), ("state", &attacker.state)]);
+    for cookie in ["", victim.cookie.as_str()] {
+        let (status, headers, body) = callback(&app, &key, &query, cookie).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("started in a different browser"), "{body}");
+        assert!(set_cookie_pair(&headers, "mttx_session").is_none());
+    }
+    assert!(fake.state.lock().unwrap().token_forms.is_empty());
+
+    let (status, headers, body) = callback(&app, &key, &query, &attacker.cookie).await;
+    assert_eq!(status, StatusCode::FOUND, "{body}");
+    assert!(set_cookie_pair(&headers, "mttx_session").is_some());
+    assert!(set_cookie_header(&headers, "mttx_sso").contains("Max-Age=0"));
 }
 
 #[tokio::test]

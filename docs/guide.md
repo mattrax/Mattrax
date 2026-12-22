@@ -321,6 +321,8 @@ One provider serves both kinds of people:
 
 Use `allowed_domains` to limit which email domains a provider can sign in. When it's empty, the provider can sign in any email address.
 
+The sign-in page offers a provider to anyone who enters an email address from one of its `allowed_domains`. A provider without `allowed_domains` isn't offered there; people start it from `<server>/auth/sso/<tenant>~<id>/start` instead.
+
 ### URLs for your identity provider
 
 Each provider has its own URLs on your Mattrax server. `<server>` is your server's public URL, `<tenant>` is your tenant ID and `<id>` is the provider's `id` in configuration.
@@ -413,5 +415,5 @@ Mattrax requests the `openid`, `email` and `profile` scopes unless you set `scop
 After you approve the deployment, the sign-in page offers the provider to anyone who enters an email address from an allowed domain.
 
 :::info
-Passkeys can only be added from a session signed in by email code, not by single sign-on.
+A sign-in through your tenant's provider is only trusted for your tenant. To add a passkey, or to list, create or restore tenants, sign in with an email code or a passkey instead.
 :::

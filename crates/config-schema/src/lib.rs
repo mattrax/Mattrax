@@ -344,7 +344,7 @@ pub struct SsoProvider {
     pub name: Option<Text>,
     /// The protocol the provider speaks.
     pub protocol: SsoProtocol,
-    /// Email domains the provider may sign in. Any domain when empty.
+    /// Email domains the provider may sign in. Any domain when empty. The sign-in page only offers the provider to email addresses from these domains.
     #[serde(default)]
     pub allowed_domains: Vec<String>,
     /// SAML settings. Required when `protocol` is `saml`.

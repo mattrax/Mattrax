@@ -4,7 +4,7 @@
 
 use mttx_api::Registration;
 use mttx_domain::Tenant;
-use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant};
+use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant, all_scopes};
 use serde_json::{Value, json};
 
 const ADMIN_TOKEN: &str = "admin-token-for-tests";
@@ -334,6 +334,96 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
         .send()
         .await
         .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn tenant_sso_tokens_cannot_list_or_restore_the_accounts_tenants() {
+    let server = TestServer::new().await;
+    let acme = server.tenant_named("Acme").await;
+    let globex = server.tenant_named("Globex").await;
+    server
+        .delete(tenant_path(&acme))
+        .bearer(&acme.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let forged = server
+        .sso_token_for(&acme.owner, &all_scopes(), &format!("{}~okta", globex.id))
+        .await;
+
+    for include_deleted in ["false", "true"] {
+        server
+            .get(format!("/api/v1/tenants?include_deleted={include_deleted}"))
+            .bearer(&forged)
+            .send()
+            .await
+            .assert_error(StatusCode::FORBIDDEN, "global-identity-required");
+    }
+    server
+        .post(format!("{}/restore", tenant_path(&acme)))
+        .bearer(&forged)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "global-identity-required");
+    assert!(list_tenant_ids(&server, &acme, false).await.is_empty());
+}
+
+#[tokio::test]
+async fn tenant_sso_tokens_cannot_create_tenants_with_open_registration() {
+    let server = open_server().await;
+    let globex = server.tenant_named("Globex").await;
+    let victim = mttx_testkit::unique_email("victim");
+    let forged = server
+        .sso_token_for(&victim, &all_scopes(), &format!("{}~okta", globex.id))
+        .await;
+
+    create_tenant(&server, &forged, json!({ "name": "Owned by victim" }))
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "global-identity-required");
+    assert!(
+        server
+            .depot()
+            .tenant_list_for(&victim, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn server_wide_sso_tokens_can_list_tenants() {
+    let server = TestServer::new().await;
+    let acme = server.tenant().await;
+    let token = server
+        .sso_token_for(&acme.owner, &all_scopes(), "env~oidc")
+        .await;
+
+    let list = server
+        .get("/api/v1/tenants")
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(list["items"][0]["id"], acme.id.as_str());
+}
+
+#[tokio::test]
+async fn tenant_sso_tokens_can_read_their_own_account() {
+    let server = TestServer::new().await;
+    let acme = server.tenant().await;
+    let token = server
+        .sso_token_for(&acme.owner, &all_scopes(), &format!("{}~okta", acme.id))
+        .await;
+
+    let me = server
+        .get("/api/v1/me")
+        .bearer(&token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(me["account"]["email"], acme.owner.as_str());
 }
 
 async fn list_tenant_ids(

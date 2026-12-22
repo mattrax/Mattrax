@@ -114,6 +114,7 @@ pub async fn run(depot: &dyn Depot) {
     test_deployments(depot).await;
     test_secret_versions_are_never_reused(depot).await;
     test_android_policies_and_domains(depot).await;
+    test_tenant_sso_domains(depot).await;
     test_android_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
@@ -1460,6 +1461,50 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
     assert!(ok(depot.tenant_find_by_domain(&domain2).await).is_some());
     ok(depot.tenant_domain_set(&tenant, None).await);
     assert_eq!(ok(depot.tenant_find_by_domain(&domain2).await), None);
+}
+
+async fn test_tenant_sso_domains(depot: &dyn Depot) {
+    let acme = create_test_tenant(depot, "SSO Acme").await;
+    let globex = create_test_tenant(depot, "SSO Globex").await;
+    let shared = format!(
+        "{}.sso.example.test",
+        TenantId::generate().as_str().to_lowercase()
+    );
+    let only_acme = format!(
+        "{}.sso.example.test",
+        TenantId::generate().as_str().to_lowercase()
+    );
+
+    assert!(ok(depot.tenant_list_by_sso_domain(&shared).await).is_empty());
+    ok(depot
+        .tenant_sso_domains_set(&acme, &[shared.clone(), only_acme.clone(), shared.clone()])
+        .await);
+    ok(depot
+        .tenant_sso_domains_set(&globex, std::slice::from_ref(&shared))
+        .await);
+    let both = ok(depot.tenant_list_by_sso_domain(&shared).await);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&acme) && both.contains(&globex));
+    assert_eq!(
+        ok(depot.tenant_list_by_sso_domain(&only_acme).await),
+        vec![acme.clone()]
+    );
+
+    ok(depot.tenant_sso_domains_set(&acme, &[]).await);
+    assert!(ok(depot.tenant_list_by_sso_domain(&only_acme).await).is_empty());
+    assert_eq!(
+        ok(depot.tenant_list_by_sso_domain(&shared).await),
+        vec![globex.clone()]
+    );
+
+    let owner = some(
+        ok(depot.tenant_accounts_list(&globex).await)
+            .into_iter()
+            .next(),
+        "globex owner",
+    );
+    ok(depot.tenant_delete(&globex, &owner).await);
+    assert!(ok(depot.tenant_list_by_sso_domain(&shared).await).is_empty());
 }
 
 async fn test_android_enrollment(depot: &dyn Depot) {

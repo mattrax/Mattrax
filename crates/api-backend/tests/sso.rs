@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_testkit::{
-    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, config_json, query_param,
+    FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant, config_json,
+    query_param,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +31,7 @@ async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
             "/auth/sso/providers?email={}",
             email.replace('+', "%2B")
         ))
+        .header("x-forwarded-for", ulid::Ulid::generate().to_string())
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -39,32 +41,99 @@ async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
         .clone()
 }
 
+fn unique_domain(tenant: &TestTenant) -> String {
+    let id = tenant.id.as_str().trim_start_matches("tnt_");
+    format!("{}.example", id.to_lowercase())
+}
+
+fn keys(providers: &[Value]) -> Vec<&str> {
+    providers.iter().filter_map(|p| p["key"].as_str()).collect()
+}
+
 #[tokio::test]
-async fn providers_are_listed_for_tenants_the_email_administers_and_matching_domains() {
+async fn providers_are_discovered_by_email_domain_without_naming_the_tenant() {
     let server = TestServer::new().await;
     let acme = server.tenant().await;
+    let domain = unique_domain(&acme);
     deploy_sso(
         &server,
         &acme,
         json!([
-            oidc_provider("okta", "https://okta.example", &["Example.Test"]),
-            oidc_provider("partner", "https://partner.example", &["partner.example"]),
+            oidc_provider("okta", "https://okta.example", &[&domain]),
+            oidc_provider("anyone", "https://anyone.example", &[]),
         ]),
     )
     .await;
+    let okta = format!("{}~okta", acme.id);
 
-    let providers = providers_for(&server, &acme.owner.as_str().to_uppercase()).await;
-    let keys: Vec<&str> = providers.iter().filter_map(|p| p["key"].as_str()).collect();
-    assert_eq!(keys, vec![format!("{}~okta", acme.id).as_str()]);
-    assert_eq!(providers[0]["name"], "okta sign-in");
-    assert_eq!(providers[0]["tenant_id"], acme.id.as_str());
+    for email in [
+        format!("someone@{}", domain.to_uppercase()),
+        format!("owner@{domain}"),
+    ] {
+        let providers = providers_for(&server, &email).await;
+        assert_eq!(keys(&providers), [okta.as_str()], "{email}");
+        assert_eq!(providers[0]["name"], "okta sign-in");
+        assert!(providers[0].get("tenant_id").is_none());
+        assert!(providers[0].get("tenant_name").is_none());
+    }
 
+    assert!(providers_for(&server, acme.owner.as_str()).await.is_empty());
     assert!(
-        providers_for(&server, "stranger@example.test")
+        providers_for(&server, &format!("a@sub.{domain}"))
             .await
             .is_empty()
     );
     assert!(providers_for(&server, "not-an-email").await.is_empty());
+}
+
+#[tokio::test]
+async fn providers_stop_being_discovered_when_removed_or_the_tenant_is_deleted() {
+    let server = TestServer::new().await;
+    let acme = server.tenant().await;
+    let domain = unique_domain(&acme);
+    let email = format!("someone@{domain}");
+    deploy_sso(
+        &server,
+        &acme,
+        json!([oidc_provider("okta", "https://okta.example", &[&domain])]),
+    )
+    .await;
+    assert_eq!(providers_for(&server, &email).await.len(), 1);
+
+    deploy_sso(&server, &acme, json!([])).await;
+    assert!(providers_for(&server, &email).await.is_empty());
+
+    deploy_sso(
+        &server,
+        &acme,
+        json!([oidc_provider("okta", "https://okta.example", &[&domain])]),
+    )
+    .await;
+    server
+        .delete(format!("/api/v1/tenants/{}", acme.id))
+        .bearer(&acme.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(providers_for(&server, &email).await.is_empty());
+}
+
+#[tokio::test]
+async fn provider_discovery_is_rate_limited_per_address() {
+    let server = TestServer::new().await;
+    let lookup = |ip: &'static str| {
+        server
+            .get("/auth/sso/providers?email=someone%40example.test")
+            .header("x-forwarded-for", ip)
+            .send()
+    };
+    for _ in 0..60 {
+        lookup("203.0.113.7").await.assert_status(StatusCode::OK);
+    }
+    lookup("203.0.113.7")
+        .await
+        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
+    lookup("203.0.113.8").await.assert_status(StatusCode::OK);
 }
 
 #[tokio::test]

@@ -12,9 +12,9 @@ use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_PROVIDERS, GET_SSO_START, POST_SSO_ACS, Sso, SsoCallbackQuery,
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
-use mttx_config_schema::{SsoProtocol, Text};
+use mttx_config_schema::{ResolvedConfig, SsoProtocol, Text};
 use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
-use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
+use ruse::{Body, Errors, Group, Handled, Responses, SameSite, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
     Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::auth_ui::{create_browser_session_with, session_cookie};
+use crate::auth::client_ip;
+use crate::auth_ui::{check_rate, cookie_value, create_browser_session_with, session_cookie};
 use crate::crypto;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{build, env_trimmed};
@@ -70,7 +71,6 @@ struct ResolvedProvider {
     name: String,
     protocol: SsoProtocol,
     tenant_id: Option<TenantId>,
-    tenant_name: Option<String>,
     allowed_domains: Vec<String>,
     saml: Option<ResolvedSaml>,
     oidc: Option<ResolvedOidc>,
@@ -86,6 +86,50 @@ struct SsoState {
     exp: i64,
     #[serde(default)]
     saml_tracker: Option<String>,
+    browser: String,
+}
+
+const BROWSER_COOKIE: &str = "mttx_sso";
+const BROWSER_COOKIE_PATH: &str = "/auth/sso/";
+
+/// A cookie that ties an SSO sign-in to the browser that started it. A SAML
+/// response arrives in a cross-site POST, which only carries a
+/// `SameSite=None` cookie.
+fn browser_cookie(value: &str, protocol: SsoProtocol, max_age: Duration) -> ruse::Cookie {
+    ruse::Cookie::new(BROWSER_COOKIE, value)
+        .path(BROWSER_COOKIE_PATH)
+        .http_only(true)
+        .secure(true)
+        .same_site(match protocol {
+            SsoProtocol::Saml => SameSite::None,
+            SsoProtocol::Oidc => SameSite::Lax,
+        })
+        .max_age(max_age)
+}
+
+fn browser_hash(value: &str) -> String {
+    hex::encode(crypto::hash_secret(value))
+}
+
+fn verify_browser(headers: &http::HeaderMap, sso_state: &SsoState) -> Result<(), String> {
+    let matches = cookie_value(headers, BROWSER_COOKIE).is_some_and(|value| {
+        crypto::constant_time_eq(
+            browser_hash(&value).as_bytes(),
+            sso_state.browser.as_bytes(),
+        )
+    });
+    if matches {
+        Ok(())
+    } else {
+        Err("this sign-in was started in a different browser; start again".to_owned())
+    }
+}
+
+fn with_cookie(mut response: http::Response<Body>, cookie: &ruse::Cookie) -> http::Response<Body> {
+    response
+        .headers_mut()
+        .append(http::header::SET_COOKIE, cookie.to_header_value());
+    response
 }
 
 const SAML_TRACKER_KEY_INFO: &[u8] = b"mattrax saml login tracker v1";
@@ -261,7 +305,6 @@ async fn tenant_providers(
             name,
             protocol: provider.protocol,
             tenant_id: Some(tenant.clone()),
-            tenant_name: Some(record.name.clone()),
             allowed_domains: parse_domains(provider.allowed_domains.iter().cloned()),
             saml,
             oidc,
@@ -290,7 +333,6 @@ fn env_providers() -> Vec<ResolvedProvider> {
             name: env_trimmed("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: domains("MATTRAX_OIDC_ALLOWED_DOMAINS"),
             saml: None,
             oidc: Some(ResolvedOidc {
@@ -312,7 +354,6 @@ fn env_providers() -> Vec<ResolvedProvider> {
             name: env_trimmed("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Saml,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: domains("MATTRAX_SAML_ALLOWED_DOMAINS"),
             saml: Some(ResolvedSaml {
                 metadata_xml: env_trimmed("MATTRAX_SAML_METADATA"),
@@ -328,18 +369,39 @@ fn env_providers() -> Vec<ResolvedProvider> {
     providers
 }
 
+fn email_domain(email: &Email) -> Option<String> {
+    email
+        .as_str()
+        .split_once('@')
+        .map(|(_, domain)| domain.to_ascii_lowercase())
+}
+
 fn domain_matches(provider: &ResolvedProvider, email: &Email) -> bool {
     if provider.allowed_domains.is_empty() {
         return true;
     }
-    let Some((_, domain)) = email.as_str().split_once('@') else {
-        return false;
-    };
-    let domain = domain.to_ascii_lowercase();
-    provider
-        .allowed_domains
+    email_domain(email).is_some_and(|domain| provider.allowed_domains.contains(&domain))
+}
+
+/// Record which email domains the tenant's providers are offered for, so
+/// sign-in discovery can find them without loading every tenant.
+pub async fn sync_sso_domains(
+    state: &ApiState,
+    tenant: &TenantId,
+    config: &ResolvedConfig,
+) -> Result<(), String> {
+    let domains = config
+        .tenant
+        .sso
         .iter()
-        .any(|allowed| allowed == &domain)
+        .flat_map(|sso| &sso.providers)
+        .flat_map(|provider| parse_domains(provider.allowed_domains.iter().cloned()))
+        .collect::<Vec<_>>();
+    state
+        .depot
+        .tenant_sso_domains_set(tenant, &domains)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedProvider>, String> {
@@ -358,8 +420,13 @@ async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedP
         .find(|provider| provider.id == provider_id))
 }
 
+/// Whether a session's provider belongs to a tenant rather than the server.
+pub(crate) fn is_tenant_provider(idp: &str) -> bool {
+    !idp.starts_with("env~")
+}
+
 pub(crate) async fn idp_allowed_for_tenant(state: &ApiState, tenant: &TenantId, idp: &str) -> bool {
-    if idp.starts_with("env~") {
+    if !is_tenant_provider(idp) {
         return env_providers().iter().any(|provider| provider.key == idp);
     }
     match tenant_providers(state, tenant).await {
@@ -376,8 +443,6 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
         id: provider.id.clone(),
         name: provider.name.clone(),
         protocol: provider.protocol,
-        tenant_id: provider.tenant_id.clone(),
-        tenant_name: provider.tenant_name.clone(),
     }
 }
 
@@ -398,6 +463,13 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
     GET_SSO_PROVIDERS.handle(move |req| {
         let state = Arc::clone(&state);
         async move {
+            let ip = client_ip(&req.raw().headers);
+            check_rate::<()>(
+                &state,
+                &format!("sso-providers:{ip}"),
+                60,
+                "too many sign-in lookups from this address",
+            )?;
             let Some(email) = req
                 .query
                 .email
@@ -408,21 +480,32 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                     providers: Vec::new(),
                 }));
             };
+            let Some(domain) = email_domain(&email) else {
+                return Ok(Responses::new(SsoProvidersResponse {
+                    providers: Vec::new(),
+                }));
+            };
             let tenants = state
                 .depot
-                .tenant_list_for(&email, false)
+                .tenant_list_by_sso_domain(&domain)
                 .await
                 .or_internal()?;
             let mut providers = Vec::new();
             for tenant in tenants {
-                providers.extend(tenant_providers(&state, &tenant.id).await.or_internal()?);
+                providers.extend(
+                    tenant_providers(&state, &tenant)
+                        .await
+                        .or_internal()?
+                        .into_iter()
+                        .filter(|provider| provider.allowed_domains.contains(&domain)),
+                );
             }
-            providers.extend(env_providers());
-            let items = providers
-                .into_iter()
-                .filter(|provider| domain_matches(provider, &email))
-                .map(|provider| provider_info(&provider))
-                .collect();
+            providers.extend(
+                env_providers()
+                    .into_iter()
+                    .filter(|provider| domain_matches(provider, &email)),
+            );
+            let items = providers.iter().map(provider_info).collect();
             Ok::<_, Errors<()>>(Responses::new(SsoProvidersResponse { providers: items }))
         }
     })
@@ -583,7 +666,14 @@ async fn start_inner(
     let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
     let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
     let exp = state.now().unix_timestamp() + STATE_TTL_SECONDS;
-    match provider.protocol {
+    let browser = crypto::generate_secret();
+    let cookie = browser_cookie(
+        &browser,
+        provider.protocol,
+        Duration::from_secs(STATE_TTL_SECONDS as u64),
+    );
+    let browser = browser_hash(&browser);
+    let response = match provider.protocol {
         SsoProtocol::Saml => {
             let saml = provider
                 .saml
@@ -620,10 +710,11 @@ async fn start_inner(
                 enrollment,
                 exp,
                 saml_tracker: Some(tracker),
+                browser,
             };
             let signed = sign_state(state, &sso_state)?;
             let dispatch = attach_relay_state(result.dispatch, &signed)?;
-            Ok(match dispatch {
+            match dispatch {
                 Dispatch::Redirect(url) => redirect_response(url.as_str()),
                 Dispatch::Post(form) => {
                     let input = hidden_input("SAMLRequest", form.saml_request);
@@ -636,7 +727,7 @@ async fn start_inner(
                         ),
                     )
                 }
-            })
+            }
         }
         SsoProtocol::Oidc => {
             let oidc = provider
@@ -658,6 +749,7 @@ async fn start_inner(
                 enrollment,
                 exp,
                 saml_tracker: None,
+                browser,
             };
             let signed = sign_state(state, &sso_state)?;
             let url = crate::auth::append_query(
@@ -673,9 +765,10 @@ async fn start_inner(
                     ("code_challenge_method", "S256"),
                 ],
             );
-            Ok(redirect_response(&url))
+            redirect_response(&url)
         }
-    }
+    };
+    Ok(with_cookie(response, &cookie))
 }
 
 fn start(state: Arc<ApiState>) -> Handled<Sso> {
@@ -750,7 +843,7 @@ async fn finish_login(
         _ => sso_state.next.clone(),
     };
     let cookie = session_cookie(&session.id).to_string();
-    Ok(build(
+    let response = build(
         StatusCode::FOUND,
         &[
             ("location", &target),
@@ -758,6 +851,10 @@ async fn finish_login(
             ("set-cookie", &cookie),
         ],
         Body::empty(),
+    );
+    Ok(with_cookie(
+        response,
+        &browser_cookie("", provider.protocol, Duration::ZERO),
     ))
 }
 
@@ -765,6 +862,7 @@ async fn acs_inner(
     state: &ApiState,
     key: &str,
     form: &HashMap<String, String>,
+    headers: &http::HeaderMap,
     base: &str,
 ) -> Result<http::Response<Body>, String> {
     let relay_state = form
@@ -775,6 +873,7 @@ async fn acs_inner(
     if sso_state.provider != key {
         return Err("SSO state does not match provider".to_owned());
     }
+    verify_browser(headers, &sso_state)?;
     let saml_response_b64 = form
         .get("SAMLResponse")
         .ok_or_else(|| "missing SAMLResponse".to_owned())?;
@@ -866,10 +965,8 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let base = state
-                .base_url(&req.raw().headers)
-                .trim_end_matches('/')
-                .to_owned();
+            let headers = req.raw().headers.clone();
+            let base = state.base_url(&headers).trim_end_matches('/').to_owned();
             let bytes = match req.payload.collect().await {
                 Ok(bytes) => bytes,
                 Err(_) => {
@@ -877,7 +974,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
                 }
             };
             let response = match parse_form(&bytes) {
-                Ok(form) => match acs_inner(&state, &key, &form, &base).await {
+                Ok(form) => match acs_inner(&state, &key, &form, &headers, &base).await {
                     Ok(response) => response,
                     Err(message) => error_page(&message),
                 },
@@ -892,6 +989,7 @@ async fn callback_inner(
     state: &ApiState,
     key: &str,
     query: &SsoCallbackQuery,
+    headers: &http::HeaderMap,
     base: &str,
 ) -> Result<http::Response<Body>, String> {
     if let Some(error) = query.error.as_deref() {
@@ -906,6 +1004,7 @@ async fn callback_inner(
     if sso_state.provider != key {
         return Err("SSO state does not match provider".to_owned());
     }
+    verify_browser(headers, &sso_state)?;
     let code = query
         .code
         .as_deref()
@@ -1004,10 +1103,11 @@ fn callback(state: Arc<ApiState>) -> Handled<Sso> {
                 .base_url(&req.raw().headers)
                 .trim_end_matches('/')
                 .to_owned();
-            let response = match callback_inner(&state, &key, &req.query, &base).await {
-                Ok(response) => response,
-                Err(message) => error_page(&message),
-            };
+            let response =
+                match callback_inner(&state, &key, &req.query, &req.raw().headers, &base).await {
+                    Ok(response) => response,
+                    Err(message) => error_page(&message),
+                };
             Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
@@ -1050,6 +1150,7 @@ mod tests {
             enrollment: None,
             exp,
             saml_tracker: None,
+            browser: browser_hash("browser"),
         }
     }
 
@@ -1060,7 +1161,6 @@ mod tests {
             name: "SSO".to_owned(),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: parse_domains(allowed_domains.iter().map(|d| (*d).to_owned())),
             saml: None,
             oidc: None,

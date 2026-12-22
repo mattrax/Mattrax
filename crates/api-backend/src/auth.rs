@@ -154,6 +154,16 @@ pub fn insufficient_scope<L: ruse::ResponseSet>(required: &str) -> Errors<L> {
     )
 }
 
+/// A 403 problem for a token from a tenant's identity provider on an
+/// endpoint that acts across every tenant of the account.
+pub fn global_identity_required<L: ruse::ResponseSet>() -> Errors<L> {
+    problem(
+        StatusCode::FORBIDDEN,
+        "global-identity-required",
+        "this action needs a sign-in by email code, passkey or a server-wide identity provider",
+    )
+}
+
 /// A 404 problem for a missing or inaccessible tenant.
 pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
     problem(
@@ -267,8 +277,14 @@ impl ApiState {
     pub async fn authenticate_account_scoped<S: Scope>(
         &self,
         headers: &http::HeaderMap,
+        identity: AccountIdentity,
     ) -> Result<AccountCaller<S>, Errors<()>> {
-        let (email, token, session, scopes, _idp) = self.bearer_account(headers).await?;
+        let (email, token, session, scopes, idp) = self.bearer_account(headers).await?;
+        if identity == AccountIdentity::Global
+            && idp.as_deref().is_some_and(crate::sso::is_tenant_provider)
+        {
+            return Err(global_identity_required());
+        }
         if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
             return Err(insufficient_scope(S::NAME));
         }
@@ -454,8 +470,43 @@ macro_rules! scope_layer {
 }
 
 scope_layer!(TenantScopeLayer);
-scope_layer!(AccountScopeLayer);
 scope_layer!(AdminOrScopeLayer);
+
+/// Which sign-ins an account-scoped endpoint accepts. A tenant's
+/// administrators control that tenant's identity provider and can make it
+/// assert any email address, so its sessions are only trusted for that
+/// tenant. Endpoints that act across all of an account's tenants need a
+/// `Global` identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountIdentity {
+    Global,
+    Any,
+}
+
+pub struct AccountScopeLayer<S: Scope> {
+    state: Arc<ApiState>,
+    identity: AccountIdentity,
+    _scope: PhantomData<fn() -> S>,
+}
+
+impl<S: Scope> AccountScopeLayer<S> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            identity: AccountIdentity::Global,
+            _scope: PhantomData,
+        }
+    }
+
+    /// Also accept tokens from a tenant's identity provider. Only for
+    /// endpoints that reveal nothing beyond the caller's own token.
+    pub fn any_identity(state: &Arc<ApiState>) -> Self {
+        Self {
+            identity: AccountIdentity::Any,
+            ..Self::new(state)
+        }
+    }
+}
 
 impl<S: Scope> ruse::Layer for TenantScopeLayer<S> {
     type Middleware = TenantScope<S>;
@@ -493,7 +544,7 @@ impl<S: Scope> ruse::Layer for AccountScopeLayer<S> {
     ) -> Result<http::Response<Body>, Errors<()>> {
         let caller = self
             .state
-            .authenticate_account_scoped::<S>(request.headers())
+            .authenticate_account_scoped::<S>(request.headers(), self.identity)
             .await?;
         Ok(next.run(request, (caller,)).await)
     }
@@ -515,7 +566,7 @@ impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
             Registration::Open => {
                 let account = self
                     .state
-                    .authenticate_account_scoped::<S>(request.headers())
+                    .authenticate_account_scoped::<S>(request.headers(), AccountIdentity::Global)
                     .await?;
                 AdminOrScopeCaller::__account(account)
             }

@@ -239,6 +239,7 @@ struct IssuedForm {
     response: String,
     relay_state: String,
     action: String,
+    cookie: String,
 }
 
 async fn begin_login(setup: &SamlSetup, start_query: &str, email: &str) -> IssuedForm {
@@ -253,6 +254,7 @@ async fn begin_login(setup: &SamlSetup, start_query: &str, email: &str) -> Issue
     );
     let (status, headers, body) = get(&setup.app, &start_path).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
+    let cookie = set_cookie_pair(&headers, "mttx_sso").expect("browser binding cookie");
     let location = header(&headers, "location").expect("sso redirect location");
     let url = Url::parse(location).expect("redirect url");
     assert_eq!(
@@ -303,6 +305,7 @@ async fn begin_login(setup: &SamlSetup, start_query: &str, email: &str) -> Issue
         .expect("idp issue response");
     match dispatch {
         SsoResponseDispatch::Post(form) => IssuedForm {
+            cookie,
             action: form.action.to_string(),
             response: form.saml_response,
             relay_state: form.relay_state.expect("relay state"),
@@ -316,6 +319,15 @@ async fn post_saml_response(
     provider_key: &str,
     form: &IssuedForm,
 ) -> (StatusCode, http::HeaderMap, String) {
+    post_saml_response_with_cookie(app, provider_key, form, &form.cookie).await
+}
+
+async fn post_saml_response_with_cookie(
+    app: &TestApp,
+    provider_key: &str,
+    form: &IssuedForm,
+    cookie: &str,
+) -> (StatusCode, http::HeaderMap, String) {
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("SAMLResponse", &form.response)
         .append_pair("RelayState", &form.relay_state)
@@ -324,7 +336,10 @@ async fn post_saml_response(
         app,
         "POST",
         &format!("/auth/sso/{provider_key}/acs"),
-        &[("content-type", "application/x-www-form-urlencoded")],
+        &[
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("cookie", cookie),
+        ],
         Some(body),
     )
     .await
@@ -469,6 +484,41 @@ async fn saml_user_principal_and_enrollment_redirect() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json(&body)["account"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn saml_response_must_come_from_the_browser_that_started_sign_in() {
+    let setup = saml_setup().await;
+    let (_, headers, _) = get(
+        &setup.app,
+        &format!("/auth/sso/{}/start", setup.provider_key),
+    )
+    .await;
+    let binding = headers
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("mttx_sso="))
+        .expect("browser binding cookie");
+    for attribute in ["HttpOnly", "Secure", "SameSite=None", "Path=/auth/sso/"] {
+        assert!(binding.contains(attribute), "{binding}");
+    }
+
+    let victim = begin_login(&setup, "", "owner@acme.example").await;
+    let attacker = begin_login(&setup, "", "owner@acme.example").await;
+    for cookie in ["", victim.cookie.as_str()] {
+        let (status, headers, body) =
+            post_saml_response_with_cookie(&setup.app, &setup.provider_key, &attacker, cookie)
+                .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("started in a different browser"), "{body}");
+        assert!(set_cookie_pair(&headers, "mttx_session").is_none());
+    }
+
+    let (status, headers, body) =
+        post_saml_response(&setup.app, &setup.provider_key, &attacker).await;
+    assert_eq!(status, StatusCode::FOUND, "{body}");
+    assert!(set_cookie_pair(&headers, "mttx_session").is_some());
 }
 
 #[tokio::test]

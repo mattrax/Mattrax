@@ -548,6 +548,9 @@ pub async fn deploy_config(
         DeploymentApprove::Approved(_) => {}
         other => panic!("unexpected deployment approval: {other:?}"),
     }
+    sso::sync_sso_domains(&app.state, id, config)
+        .await
+        .expect("sync SSO domains");
     version
 }
 

@@ -705,6 +705,75 @@ async fn denied_device_request_reports_access_denied() {
 }
 
 #[tokio::test]
+async fn a_used_device_code_looks_like_an_unknown_one() {
+    let server = TestServer::new().await;
+    let device = start_device_flow(&server, "mttx-cli", "account:read").await;
+    let user_code = device["user_code"].as_str().unwrap();
+    let browser = server.signed_in_browser(&email("alice")).await;
+    let request_id = browser
+        .get(format!("/auth/requests/{user_code}"))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    browser
+        .decide(user_code, "approve")
+        .await
+        .assert_status(StatusCode::OK);
+
+    browser
+        .get(format!("/auth/requests/{user_code}"))
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+    browser
+        .decide(user_code, "deny")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+    browser
+        .get(format!("/auth/requests/{request_id}"))
+        .send()
+        .await
+        .assert_error(StatusCode::GONE, "request-expired");
+}
+
+#[tokio::test]
+async fn device_code_lookups_are_rate_limited_per_address() {
+    let server = TestServer::new().await;
+    let browser = server.signed_in_browser(&email("alice")).await;
+    let lookup = |code: &str, ip: &'static str| {
+        browser
+            .get(format!("/auth/requests/{code}"))
+            .header("x-forwarded-for", ip)
+            .send()
+    };
+    for attempt in 0..15 {
+        lookup(&format!("GUES-{attempt:04}"), "198.51.100.1")
+            .await
+            .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+        browser
+            .post(format!("/auth/requests/GUES-{attempt:04}"))
+            .header("x-forwarded-for", "198.51.100.1")
+            .json(json!({ "decision": "approve" }))
+            .send()
+            .await
+            .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+    }
+    lookup("GUES-9999", "198.51.100.1")
+        .await
+        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
+    lookup("oar_01ARZ3NDEKTSV4RRFFQ69G5FAV", "198.51.100.1")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+    lookup("GUES-9999", "198.51.100.2")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
+}
+
+#[tokio::test]
 async fn device_code_only_works_for_the_client_that_requested_it() {
     let server = TestServer::new().await;
     let device = start_device_flow(&server, "mttx-cli", "account:read").await;

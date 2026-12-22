@@ -57,7 +57,7 @@ pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
         .with(decide_request(state))
 }
 
-fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<String> {
     for header in headers.get_all(http::header::COOKIE) {
         let Ok(text) = header.to_str() else {
             continue;
@@ -105,7 +105,7 @@ fn clear_session_cookie() -> ruse::Cookie {
 }
 
 /// Count a request against `key`, answering `429` once `limit` is reached.
-fn check_rate<L: ruse::ResponseSet>(
+pub(crate) fn check_rate<L: ruse::ResponseSet>(
     state: &ApiState,
     key: &str,
     limit: usize,
@@ -245,13 +245,17 @@ async fn require_session<S: ruse::ResponseSet>(
 /// whose email the server verified itself (email code, passkey or a
 /// server-wide provider).
 fn require_global_identity(session: &SessionRecord) -> Result<(), Errors<()>> {
-    match session.idp.as_deref() {
-        Some(idp) if !idp.starts_with("env~") => Err(forbidden(
+    if session
+        .idp
+        .as_deref()
+        .is_some_and(crate::sso::is_tenant_provider)
+    {
+        return Err(forbidden(
             "passkey-not-allowed",
             "sign in with an email code to add a passkey",
-        )),
-        _ => Ok(()),
+        ));
     }
+    Ok(())
 }
 
 fn get_session(state: Arc<ApiState>) -> Handled<AuthUi> {
@@ -723,17 +727,32 @@ async fn find_request(
     }
 }
 
+/// Load an authorization request that can still be decided, by its `oar_`
+/// id or a device's user code. User codes are short enough to guess, so
+/// lookups by code are rate limited and an unknown code is reported the
+/// same way as one that expired or was already used.
 async fn load_pending_request(
     state: &ApiState,
+    headers: &http::HeaderMap,
     id: &str,
 ) -> Result<OAuthRequestRecord, Errors<()>> {
+    let by_user_code = !id.starts_with("oar_");
+    if by_user_code {
+        check_rate(
+            state,
+            &format!("user-code:{}", client_ip(headers)),
+            30,
+            "too many device codes tried from this address",
+        )?;
+    }
+    let not_found = || not_found("request-not-found", "authorization request not found");
     let Some(request) = find_request(state, id).await? else {
-        return Err(not_found(
-            "request-not-found",
-            "authorization request not found",
-        ));
+        return Err(not_found());
     };
     if !request.status.can_be_approved() || request.expires_at <= state.now() {
+        if by_user_code {
+            return Err(not_found());
+        }
         return Err(gone(
             "request-expired",
             "this authorization request has expired or was already handled",
@@ -747,7 +766,7 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
-            let request = load_pending_request(&state, &req.path.id).await?;
+            let request = load_pending_request(&state, &headers, &req.path.id).await?;
             let snapshot: ClientSnapshot = serde_json::from_str(&request.client_snapshot)
                 .unwrap_or(ClientSnapshot {
                     client_id: request.client_id.clone(),
@@ -799,7 +818,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let session = require_session::<()>(&state, &headers).await?;
-            let request = load_pending_request(&state, &req.path.id).await?;
+            let request = load_pending_request(&state, &headers, &req.path.id).await?;
             let now = state.now();
             let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
             let decision = req.payload.decision;
