@@ -1,12 +1,11 @@
 import {
   AUTHOR_URL,
-  BRAND_URL,
   DISCORD_URL,
   DOCS_URL,
   GITHUB_URL,
   LEGAL_URL,
 } from "~/lib/links";
-import { BookOpenIcon, DiscordIcon, GithubIcon, PaletteIcon, ScaleIcon } from "./icons";
+import { BookOpenIcon, DiscordIcon, GithubIcon, ScaleIcon } from "./icons";
 
 const linkClass =
   "footer-link inline-flex min-h-11 touch-manipulation items-center rounded-sm text-[15px] leading-none outline-none transition-colors duration-150 ease-out active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white md:text-[13.5px]";
@@ -59,10 +58,6 @@ export default function Footer() {
           >
             <DiscordIcon class="size-[15px] shrink-0" />
             <span class="footer-link-label">Discord</span>
-          </a>
-          <a href={BRAND_URL} class={`${mutedLinkClass} gap-[7px]`}>
-            <PaletteIcon class="size-[15px] shrink-0" />
-            <span class="footer-link-label">Brand</span>
           </a>
           <a href={LEGAL_URL} class={`${mutedLinkClass} gap-[7px]`}>
             <ScaleIcon class="size-[15px] shrink-0" />

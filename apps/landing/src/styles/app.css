@@ -164,6 +164,21 @@
 }
 
 @layer components {
+  /* The nav's brand menu sits under the wordmark. Without anchor positioning
+     the nav places it from the wordmark's box when it opens. */
+  .brand-menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+
+  @supports (position-area: block-end) {
+    .brand-menu {
+      margin-block-start: 0.5rem;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-inline;
+    }
+  }
   .shell {
     width: 100%;
     max-width: 1440px;

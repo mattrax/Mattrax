@@ -4,6 +4,7 @@ import wordmark from "~/assets/mattrax.webp";
 import wordmarkWhite from "~/assets/mattrax-white.webp";
 import { CheckIcon, CopyIcon, DownloadIcon } from "~/components/icons";
 import Seo from "~/components/seo";
+import { brandAssets, downloadBrandAssets } from "~/lib/brand";
 import { BRAND_URL } from "~/lib/links";
 
 const DESCRIPTION =
@@ -40,6 +41,7 @@ export default function BrandPage() {
             <p class="mt-4 max-w-[600px] text-[15px] leading-[1.7] text-ink-muted sm:text-[16px]">
               {DESCRIPTION}
             </p>
+            <DownloadAllButton />
           </header>
 
           <div class="flex flex-col divide-y divide-hairline">
@@ -48,8 +50,7 @@ export default function BrandPage() {
                 <AssetCard
                   name="Wordmark, black"
                   detail="PNG · 922 × 142"
-                  href="/mattrax.png"
-                  filename="mattrax-wordmark-black.png"
+                  {...brandAssets.wordmark}
                   preview={
                     <div class="flex aspect-[16/9] items-center justify-center border-b border-hairline bg-canvas">
                       <img src={wordmark} alt="Mattrax wordmark in black" width="354" height="54" class="h-auto w-1/2" loading="lazy" decoding="async" />
@@ -59,8 +60,7 @@ export default function BrandPage() {
                 <AssetCard
                   name="Wordmark, white"
                   detail="PNG · 922 × 142"
-                  href="/mattrax-white.png"
-                  filename="mattrax-wordmark-white.png"
+                  {...brandAssets.wordmarkWhite}
                   preview={
                     <div class="flex aspect-[16/9] items-center justify-center border-b border-hairline bg-ink">
                       <img src={wordmarkWhite} alt="Mattrax wordmark in white" width="354" height="54" class="h-auto w-1/2" loading="lazy" decoding="async" />
@@ -75,8 +75,7 @@ export default function BrandPage() {
                 <AssetCard
                   name="App icon"
                   detail="PNG · 1024 × 1024"
-                  href="/icon-1024.png"
-                  filename="mattrax-icon.png"
+                  {...brandAssets.icon}
                   preview={
                     <div class="flex aspect-[16/9] items-center justify-center border-b border-hairline bg-tile">
                       <img src="/icon-512.png" alt="Mattrax app icon" width="512" height="512" class="aspect-square h-[62%] w-auto rounded-[22%] shadow-[0_8px_24px_-12px_rgb(10_10_10/0.35)]" loading="lazy" decoding="async" />
@@ -194,6 +193,23 @@ function TypeCard(props: { name: string; use: string; href: string; sample: JSX.
         </a>
       </div>
     </div>
+  );
+}
+
+function DownloadAllButton() {
+  const [failed, setFailed] = createSignal(false);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setFailed(false);
+        downloadBrandAssets().catch(() => setFailed(true));
+      }}
+      class="mt-6 inline-flex min-h-11 touch-manipulation items-center gap-2 rounded-full bg-ink px-5 text-[15px] font-semibold text-white outline-none transition-[background-color,transform] duration-150 ease-[var(--ease-swift)] hover:bg-[#242424] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink motion-safe:active:scale-[0.97]"
+    >
+      <DownloadIcon class="size-4 shrink-0" />
+      <span aria-live="polite">{failed() ? "Download failed, try again" : "Download all assets"}</span>
+    </button>
   );
 }
 

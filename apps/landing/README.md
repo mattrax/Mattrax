@@ -181,7 +181,10 @@ update every "Get Started" button.
 
 - `src/routes/index.tsx` — landing page shell, metadata and section order.
 - `src/routes/brand.tsx` — brand page with downloads of the wordmark and app
-  icon from `public/`, plus colours, typefaces and usage rules.
+  icon from `public/`, plus colours, typefaces and usage rules. Right-clicking
+  the nav wordmark opens a menu to copy the wordmark or icon, download every
+  asset as a zip (`src/lib/brand.ts`, built in the browser by `src/lib/zip.ts`)
+  or open the brand page.
 - `src/routes/legal/index.tsx` — legal hub listing the policies.
 - `src/routes/legal/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and
   security pages under `/legal/*`, sharing `src/components/legal-page.tsx`.
