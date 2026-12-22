@@ -40,9 +40,13 @@ function docsDevServer(): Plugin {
     apply: "serve",
     async config() {
       port = await freePort();
+      const docs = { target: `http://127.0.0.1:${port}`, changeOrigin: false, ws: true };
       return {
         server: {
-          proxy: { "/docs": { target: `http://127.0.0.1:${port}`, changeOrigin: false, ws: true } },
+          // Rsbuild's lazy compilation trigger lives at the root, not under the
+          // docs base, so it is proxied too. Its HMR socket connects to the
+          // docs server directly (see `builderConfig` in the Rspress config).
+          proxy: { "/docs": docs, "/_rspack": docs },
         },
       };
     },

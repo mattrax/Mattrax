@@ -84,6 +84,12 @@ export default defineConfig({
   globalStyles: fileURLToPath(new URL("./global.css", import.meta.url)),
   llms: false,
   plugins: [pluginLlms()],
+  // In development the docs are proxied through the landing dev server, which
+  // runs its own HMR socket on the same origin. The Rsbuild client connects
+  // straight to the docs server's port instead of the page's.
+  builderConfig: {
+    dev: { client: { port: "<port>" } },
+  },
   route: {
     cleanUrls: true,
     cleanUrlsRedirect: true,
