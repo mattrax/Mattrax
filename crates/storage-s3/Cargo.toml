@@ -23,5 +23,6 @@ percent-encoding = "2"
 quick-xml = "0.43"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
+serde_json = "1"
 sha2 = "0.11"
 url = "2"

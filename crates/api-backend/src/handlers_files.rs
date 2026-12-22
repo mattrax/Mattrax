@@ -195,6 +195,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                             sha256: sha256.as_hex().to_owned(),
                             expires_in: MAX_UPLOAD_URL_TTL,
                         })
+                        .await
                         .map_err(|error| internal(format!("presign upload: {error}")))?;
                     match presigned {
                         Some(request) => {
@@ -288,6 +289,7 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
                             sha256: String::new(),
                         },
                     )
+                    .await
                     .map_err(|error| internal(format!("presign part: {error}")))?;
                 parts.push(PartUpload {
                     part_number,
@@ -413,6 +415,7 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
                         key,
                         expires_in: MAX_UPLOAD_URL_TTL,
                     })
+                    .await
                     .map_err(|error| internal(format!("presign download: {error}")))?;
                 let url = match presigned {
                     Some(request) => request.url,

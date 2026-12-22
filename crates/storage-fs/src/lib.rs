@@ -291,7 +291,7 @@ impl Storage for FsStorage {
         Ok(())
     }
 
-    fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
+    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
         match request {
             Presign::Put {
                 key,
@@ -336,7 +336,7 @@ impl Storage for FsStorage {
         })
     }
 
-    fn presign_part(
+    async fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,
@@ -771,6 +771,7 @@ mod tests {
                     key: "tenants/t1/files/sha256/x".to_owned(),
                     expires_in: std::time::Duration::from_secs(60),
                 })
+                .await
                 .expect("fs presign should succeed"),
             None
         );
@@ -782,6 +783,7 @@ mod tests {
                     sha256: sha.clone(),
                     expires_in: std::time::Duration::from_secs(60),
                 })
+                .await
                 .expect("fs presign should succeed"),
             None
         );
@@ -799,14 +801,16 @@ mod tests {
             expected,
         };
         assert!(matches!(
-            storage.presign_part(
-                &upload,
-                PartSpec {
-                    part_number: 1,
-                    size: 4,
-                    sha256: sha,
-                }
-            ),
+            storage
+                .presign_part(
+                    &upload,
+                    PartSpec {
+                        part_number: 1,
+                        size: 4,
+                        sha256: sha,
+                    }
+                )
+                .await,
             Err(Error::Unsupported { .. })
         ));
         assert!(matches!(

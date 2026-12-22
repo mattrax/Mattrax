@@ -56,6 +56,30 @@ don't block it. The server forwards only `Content-Type`, `Content-Encoding`,
 reach PostHog. Autocapture, session replay and heatmaps are off, query strings
 are dropped from captured URLs and enrollment sessions are redacted from paths.
 
+## Storage and tracing
+
+Production keeps files in the `mattrax-cloud-storage-101829795063-us-east-1`
+S3 bucket in `us-east-1` using the `mattrax-cloud-storage` IAM role attached
+to the EC2 instance. The bucket blocks public access, uses SSE-S3 and aborts
+incomplete multipart uploads after a day. The server's
+`/etc/mattrax/mattrax.env` sets
+`MATTRAX_STORAGE_URL=s3://mattrax-cloud-storage-101829795063-us-east-1` and
+`AWS_REGION=us-east-1`; its credentials come from instance metadata.
+
+Traces are exported over OTLP to Axiom's `mattrax-production-traces` dataset
+(linked with the `mattrax-production-logs` and `mattrax-production-metrics`
+datasets in the `mattrax-production` correlation group) when
+`/etc/mattrax/mattrax.env` sets:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://us-east-1.aws.edge.axiom.co
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>,x-axiom-dataset=mattrax-production-traces
+OTEL_SERVICE_NAME=mattrax
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+```
+
+The ingest token only needs permission to ingest into the traces dataset.
+
 ## CloudFront
 
 Distribution `ESAMVKL7TRRW2` has one origin and one behavior, so it doesn't

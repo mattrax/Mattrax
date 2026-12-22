@@ -1814,6 +1814,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rusty-s3",
+ "serde_json",
  "sha2",
  "url",
 ]

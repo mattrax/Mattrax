@@ -68,14 +68,14 @@ pub trait Storage: Send + Sync {
 
     /// Presign a request, or None when the backend signs its own URLs
     /// (filesystem storage).
-    fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
+    async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error>;
 
     /// Start a multipart upload. Unsupported on filesystem storage.
     async fn multipart_create(&self, key: &str, expect: Expected)
     -> Result<MultipartUpload, Error>;
 
     /// Presign one part of a multipart upload.
-    fn presign_part(
+    async fn presign_part(
         &self,
         upload: &MultipartUpload,
         part: PartSpec,

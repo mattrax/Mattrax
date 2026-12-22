@@ -46,8 +46,11 @@ Files are stored in a backend selected by the storage URL scheme:
   style, e.g. `http://localhost:9000/mattrax`.
 
 S3 credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus
-`AWS_SESSION_TOKEN` for temporary credentials. Signing is SigV4 with the
-`rusty-s3` crate.
+`AWS_SESSION_TOKEN` for temporary credentials. When they are unset, `s3://`
+uses the EC2 instance's IAM role through the instance metadata service and
+refreshes the credentials before they expire. `AWS_EC2_METADATA_SERVICE_ENDPOINT`
+overrides the metadata endpoint and `AWS_EC2_METADATA_DISABLED=true` disables it.
+Signing is SigV4 with the `rusty-s3` crate.
 
 `mattrax` loads `.env` from the working directory or a parent before reading
 the environment, so secrets can stay out of shell history. Copy

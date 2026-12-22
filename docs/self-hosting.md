@@ -105,7 +105,8 @@ Database URLs use `sqlite://<path>` or
 `mysql://<user>:<password>@<host>:<port>/<database>`. Storage URLs use
 `fs://<path>` (or `file://<path>`), `s3://<bucket>`, or an
 `http(s)://<endpoint>/<bucket>` S3-compatible endpoint. S3 credentials come from
-`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`;
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; when
+unset, `s3://` uses the EC2 instance's IAM role through instance metadata.
 `AWS_ENDPOINT_URL` overrides the endpoint and `AWS_REGION` sets the region.
 
 Back up the data directory, or the configured database and storage backend. The
