@@ -33,4 +33,4 @@ Find out more at [mattrax.app](https://mattrax.app).
 
 ## Contributing
 
-See the [developer docs](https://mattrax.app/docs/developer/) for the codebase layout and how to run Mattrax locally.
+Checkout the [developer docs](https://mattrax.app/docs/developer/).
