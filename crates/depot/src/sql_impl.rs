@@ -4,38 +4,38 @@
 
 #[macro_export]
 macro_rules! depot_sql_impl {
-    ($depot:ty, $pool:ty, $row:ty, $db:ty, $text:ty, $kind:literal, $check_op:literal $(,)?) => {
-type TenantRow = ($text, $text, $text, Option<i64>, Option<$text>);
+    ($depot:ty, $pool:ty, $tx:ty, $kind:literal, $check_op:literal $(,)?) => {
+type TenantRow = (String, String, String, Option<i64>, Option<String>);
 
 type DeploymentRow = (
     i64,
-    $text,
+    String,
     Option<i64>,
-    Option<$text>,
-    $text,
-    $text,
-    Option<$text>,
-    Option<$text>,
-    Option<$text>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 fn row_text<'r>(
-    row: &'r $row,
+    row: &'r mttx_sql::Row,
     index: usize,
     operation: &'static str,
 ) -> Result<&'r str, Error> {
-    row.try_get_unchecked(index).db(operation)
+    row.get(index).db(operation)
 }
 
 fn row_opt_text<'r>(
-    row: &'r $row,
+    row: &'r mttx_sql::Row,
     index: usize,
     operation: &'static str,
 ) -> Result<Option<&'r str>, Error> {
-    row.try_get_unchecked(index).db(operation)
+    row.get(index).db(operation)
 }
 
-fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, Error> {
+fn device_from_row(row: &mttx_sql::Row, operation: &'static str) -> Result<DeviceRecord, Error> {
     let id = row_text(row, 0, operation)?;
     let tenant_id = row_text(row, 1, operation)?;
     let mode = row_text(row, 2, operation)?;
@@ -48,7 +48,7 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
     let current_certificate_id = row_opt_text(row, 9, operation)?;
     let pending_certificate_id = row_opt_text(row, 10, operation)?;
     let device_public_key_spki = row_opt_text(row, 11, operation)?;
-    let request_sequence = row.try_get_unchecked::<i64, _>(12).db(operation)?;
+    let request_sequence = row.get::<i64>(12).db(operation)?;
     let approved_by = row_opt_text(row, 13, operation)?;
     let enrolled_at = row_text(row, 14, operation)?;
     let last_check_in_at = row_opt_text(row, 15, operation)?;
@@ -81,7 +81,7 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
 }
 
 fn device_action_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<DeviceActionRecord, Error> {
     let id = row_text(row, 0, operation)?.to_owned();
@@ -118,7 +118,7 @@ fn device_action_from_row(
     })
 }
 
-async fn load_device_action<'e, E>(
+async fn load_device_action<E>(
     executor: E,
     tenant: &TenantId,
     device_id: &str,
@@ -126,13 +126,13 @@ async fn load_device_action<'e, E>(
     operation: &'static str,
 ) -> Result<Option<DeviceActionRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
          WHERE tenant_id = ? AND device_id = ? AND id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(device_id)
         .bind(id)
@@ -145,7 +145,7 @@ where
 }
 
 fn certificate_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<IssuedCertificateRecord, Error> {
     let id = row_text(row, 0, operation)?;
@@ -179,7 +179,7 @@ fn certificate_from_row(
 }
 
 fn enrollment_session_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<EnrollmentSessionRecord, Error> {
     let id = row_text(row, 0, operation)?;
@@ -188,9 +188,9 @@ fn enrollment_session_from_row(
     let device_public_key_spki = row_text(row, 3, operation)?;
     let pkce_challenge = row_text(row, 4, operation)?;
     let state = row_text(row, 5, operation)?;
-    let token_sha256: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
+    let token_sha256: Option<Vec<u8>> = row.get(6).db(operation)?;
     let email = row_opt_text(row, 7, operation)?;
-    let code_sha256: Option<Vec<u8>> = row.try_get_unchecked(8).db(operation)?;
+    let code_sha256: Option<Vec<u8>> = row.get(8).db(operation)?;
     let approver = row_opt_text(row, 9, operation)?;
     let expires_at = row_text(row, 10, operation)?;
     let approved_at = row_opt_text(row, 11, operation)?;
@@ -222,17 +222,17 @@ fn enrollment_session_from_row(
     })
 }
 
-async fn load_device<'e, E>(
+async fn load_device<E>(
     executor: E,
     tenant: &TenantId,
     id: &DeviceId,
     operation: &'static str,
 ) -> Result<Option<DeviceRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND id = ?");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -243,19 +243,19 @@ where
         .transpose()
 }
 
-async fn load_certificate<'e, E>(
+async fn load_certificate<E>(
     executor: E,
     tenant: &TenantId,
     id: &CertificateId,
     operation: &'static str,
 ) -> Result<Option<IssuedCertificateRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id.as_str())
         .fetch_optional(executor)
@@ -266,41 +266,41 @@ where
         .transpose()
 }
 
-async fn load_session<'e, E>(
+async fn load_session<E>(
     executor: E,
     id: &EnrollmentSessionId,
     operation: &'static str,
 ) -> Result<Option<EnrollmentSessionRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     load_session_sql(executor, id, "", operation).await
 }
 
 /// Load an enrollment session and hold its row lock until the transaction
 /// ends, so concurrent completions of one session run one after another.
-async fn lock_session<'e, E>(
+async fn lock_session<E>(
     executor: E,
     id: &EnrollmentSessionId,
     operation: &'static str,
 ) -> Result<Option<EnrollmentSessionRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     load_session_sql(executor, id, row_lock_clause(), operation).await
 }
 
-async fn load_session_sql<'e, E>(
+async fn load_session_sql<E>(
     executor: E,
     id: &EnrollmentSessionId,
     lock: &str,
     operation: &'static str,
 ) -> Result<Option<EnrollmentSessionRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(id.as_str())
         .fetch_optional(executor)
         .await
@@ -310,15 +310,15 @@ where
         .transpose()
 }
 
-async fn load_token<'e, E>(
+async fn load_token<E>(
     executor: E,
     token_sha256: &[u8; 32],
     operation: &'static str,
 ) -> Result<Option<EnrollmentTokenRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
-    let row: Option<(Vec<u8>, $text, Option<$text>, $text, Option<$text>, $text)> = sqlx::query_as(
+    let row: Option<(Vec<u8>, String, Option<String>, String, Option<String>, String)> = mttx_sql::query_as(
         "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
              FROM enrollment_tokens WHERE token_sha256 = ?",
     )
@@ -341,17 +341,17 @@ where
     }
 }
 
-async fn insert_device<'e, E>(
+async fn insert_device<E>(
     executor: E,
     device: &DeviceRecord,
     operation: &'static str,
 ) -> Result<(), Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let facts = serde_json::to_string(&device.facts).db(operation)?;
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO devices
             (id, tenant_id, mode, state, facts, manifest_token,
              last_status_token, statuses, last_error, current_certificate_id,
@@ -387,17 +387,17 @@ where
     Ok(())
 }
 
-async fn write_device_mutable<'e, E>(
+async fn write_device_mutable<E>(
     executor: E,
     device: &DeviceRecord,
     operation: &'static str,
 ) -> Result<(), Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let facts = serde_json::to_string(&device.facts).db(operation)?;
     let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    sqlx::query(
+    mttx_sql::query(
         "UPDATE devices SET
             state = ?, facts = ?, manifest_token = ?,
             last_status_token = ?, statuses = ?, last_error = ?,
@@ -426,15 +426,15 @@ where
     Ok(())
 }
 
-async fn insert_certificate<'e, E>(
+async fn insert_certificate<E>(
     executor: E,
     certificate: &IssuedCertificateRecord,
     operation: &'static str,
 ) -> Result<(), Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO issued_certificates
             (id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem,
              csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at)
@@ -459,7 +459,7 @@ where
     Ok(())
 }
 
-async fn insert_wake_row<'e, E>(
+async fn insert_wake_row<E>(
     executor: E,
     tenant: &TenantId,
     device: &DeviceId,
@@ -468,9 +468,9 @@ async fn insert_wake_row<'e, E>(
     operation: &'static str,
 ) -> Result<(), Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
     )
     .bind(tenant.as_str())
@@ -484,19 +484,19 @@ where
 }
 
 async fn activate_deployment_rows(
-    tx: &mut sqlx::Transaction<'_, $db>,
+    tx: &mut $tx,
     tenant: &TenantId,
     version: i64,
     previous_active: Option<i64>,
     now_text: &str,
     operation: &'static str,
 ) -> Result<(), Error> {
-    sqlx::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
+    mttx_sql::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
         .bind(tenant.as_str())
         .execute(&mut **tx)
         .await
         .db(operation)?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO tenant_accounts (tenant_id, email)
          SELECT tenant_id, email FROM deployment_accounts
          WHERE tenant_id = ? AND version = ?",
@@ -507,7 +507,7 @@ async fn activate_deployment_rows(
     .await
     .db(operation)?;
     if previous_active != Some(version) {
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
              SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
         )
@@ -531,7 +531,7 @@ fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Er
     let restore_by = deleted_at.map(|deleted_at| deleted_at.add_days(30));
     Ok(Tenant {
         id,
-        name: name.as_str().to_owned(),
+        name,
         created_at,
         active_deployment,
         deleted_at,
@@ -570,7 +570,7 @@ fn deployment_from_row(
         status,
         active: active_version == Some(version),
         base,
-        message: message.map(|value| value.as_str().to_owned()),
+        message,
         created_at,
         created_by,
         approved_at,
@@ -580,7 +580,7 @@ fn deployment_from_row(
 }
 
 fn apple_device_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleDeviceRecord, Error> {
     let id = row_text(row, 0, operation)?;
@@ -597,17 +597,17 @@ fn apple_device_from_row(
     let state = row_text(row, 11, operation)?;
     let certificate_id = row_opt_text(row, 12, operation)?;
     let topic = row_opt_text(row, 13, operation)?;
-    let push_token: Option<Vec<u8>> = row.try_get_unchecked(14).db(operation)?;
+    let push_token: Option<Vec<u8>> = row.get(14).db(operation)?;
     let push_magic = row_opt_text(row, 15, operation)?;
-    let unlock_token: Option<Vec<u8>> = row.try_get_unchecked(16).db(operation)?;
-    let bootstrap_token: Option<Vec<u8>> = row.try_get_unchecked(17).db(operation)?;
+    let unlock_token: Option<Vec<u8>> = row.get(16).db(operation)?;
+    let bootstrap_token: Option<Vec<u8>> = row.get(17).db(operation)?;
     let facts = row_text(row, 18, operation)?;
     let manifest_token = row_opt_text(row, 19, operation)?;
     let last_check_in_at = row_opt_text(row, 20, operation)?;
     let enrolled_at = row_opt_text(row, 21, operation)?;
     let unenrolled_at = row_opt_text(row, 22, operation)?;
     let created_at = row_text(row, 23, operation)?;
-    let supervised: Option<i64> = row.try_get_unchecked(24).db(operation)?;
+    let supervised: Option<i64> = row.get(24).db(operation)?;
     Ok(AppleDeviceRecord {
         id: id.to_owned(),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
@@ -640,7 +640,7 @@ fn apple_device_from_row(
 }
 
 fn apple_user_channel_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleUserChannelRecord, Error> {
     let tenant_id = row_text(row, 0, operation)?;
@@ -650,9 +650,9 @@ fn apple_user_channel_from_row(
     let user_short_name = row_opt_text(row, 4, operation)?;
     let user_long_name = row_opt_text(row, 5, operation)?;
     let topic = row_opt_text(row, 6, operation)?;
-    let push_token: Option<Vec<u8>> = row.try_get_unchecked(7).db(operation)?;
+    let push_token: Option<Vec<u8>> = row.get(7).db(operation)?;
     let push_magic = row_opt_text(row, 8, operation)?;
-    let configured: i64 = row.try_get_unchecked(9).db(operation)?;
+    let configured: i64 = row.get(9).db(operation)?;
     let updated_at = row_text(row, 10, operation)?;
     let created_at = row_text(row, 11, operation)?;
     Ok(AppleUserChannelRecord {
@@ -672,14 +672,14 @@ fn apple_user_channel_from_row(
 }
 
 fn apple_enrollment_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleEnrollmentRecord, Error> {
     let id = row_text(row, 0, operation)?;
     let tenant_id = row_text(row, 1, operation)?;
-    let token_sha256: Vec<u8> = row.try_get_unchecked(2).db(operation)?;
+    let token_sha256: Vec<u8> = row.get(2).db(operation)?;
     let expires_at = row_text(row, 3, operation)?;
-    let max_devices: Option<i64> = row.try_get_unchecked(4).db(operation)?;
+    let max_devices: Option<i64> = row.get(4).db(operation)?;
     let created_at = row_text(row, 5, operation)?;
     Ok(AppleEnrollmentRecord {
         id: id.to_owned(),
@@ -692,10 +692,10 @@ fn apple_enrollment_from_row(
 }
 
 fn apple_scep_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleScepChallengeRecord, Error> {
-    let challenge_sha256: Vec<u8> = row.try_get_unchecked(0).db(operation)?;
+    let challenge_sha256: Vec<u8> = row.get(0).db(operation)?;
     let tenant_id = row_text(row, 1, operation)?;
     let enrollment_id = row_text(row, 2, operation)?;
     let expires_at = row_text(row, 3, operation)?;
@@ -712,18 +712,18 @@ fn apple_scep_from_row(
 }
 
 fn apple_ca_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleCaRecord, Error> {
     let tenant_id = row_text(row, 0, operation)?;
     let issuer_id = row_text(row, 1, operation)?;
-    let generation: i64 = row.try_get_unchecked(2).db(operation)?;
+    let generation: i64 = row.get(2).db(operation)?;
     let cert_pem = row_text(row, 3, operation)?;
     let key_storage_key = row_text(row, 4, operation)?;
     let created_at = row_text(row, 5, operation)?;
     let not_after = row_text(row, 6, operation)?;
     let retired_at = row_opt_text(row, 7, operation)?;
-    let is_current: i64 = row.try_get_unchecked(8).db(operation)?;
+    let is_current: i64 = row.get(8).db(operation)?;
     Ok(AppleCaRecord {
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         issuer_id: issuer_id.to_owned(),
@@ -738,7 +738,7 @@ fn apple_ca_from_row(
 }
 
 fn apple_certificate_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleIssuedCertificateRecord, Error> {
     let id = row_text(row, 0, operation)?;
@@ -764,7 +764,7 @@ fn apple_certificate_from_row(
 }
 
 fn apple_command_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleCommandRecord, Error> {
     let id = row_text(row, 0, operation)?;
@@ -794,14 +794,14 @@ fn apple_command_from_row(
 }
 
 fn apple_apns_request_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<AppleApnsRequestRecord, Error> {
     let opt_text = |index| -> Result<Option<String>, Error> {
         Ok(row_opt_text(row, index, operation)?.map(str::to_owned))
     };
-    let csr_der: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
-    let plist: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
+    let csr_der: Option<Vec<u8>> = row.get(4).db(operation)?;
+    let plist: Option<Vec<u8>> = row.get(6).db(operation)?;
     Ok(AppleApnsRequestRecord {
         id: row_text(row, 0, operation)?.to_owned(),
         tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
@@ -826,11 +826,11 @@ fn apple_apns_request_from_row(
 }
 
 fn tenant_service_link_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<mttx_depot::services::TenantServiceLink, Error> {
-    let encrypted_private_key: Option<Vec<u8>> = row.try_get_unchecked(3).db(operation)?;
-    let next_private_key: Option<Vec<u8>> = row.try_get_unchecked(4).db(operation)?;
+    let encrypted_private_key: Option<Vec<u8>> = row.get(3).db(operation)?;
+    let next_private_key: Option<Vec<u8>> = row.get(4).db(operation)?;
     let status_text = row_text(row, 2, operation)?;
     let status = mttx_depot::services::TenantServiceLinkStatus::parse(status_text)
         .ok_or_else(|| data_error(operation, format!("invalid service link status '{status_text}'")))?;
@@ -851,7 +851,7 @@ fn tenant_service_link_from_row(
 }
 
 fn service_outbox_from_row(
-    row: &$row,
+    row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<mttx_depot::services::ServiceOutboxRow, Error> {
     let kind_text = row_text(row, 2, operation)?;
@@ -860,7 +860,7 @@ fn service_outbox_from_row(
     let state_text = row_text(row, 4, operation)?;
     let state = mttx_depot::services::ServiceOutboxState::parse(state_text)
         .ok_or_else(|| data_error(operation, format!("invalid service outbox state '{state_text}'")))?;
-    let attempts_text: i64 = row.try_get_unchecked(5).db(operation)?;
+    let attempts_text: i64 = row.get(5).db(operation)?;
     let attempts = u32::try_from(attempts_text)
         .map_err(|_| data_error(operation, format!("invalid service outbox attempts {attempts_text}")))?;
     Ok(mttx_depot::services::ServiceOutboxRow {
@@ -880,18 +880,18 @@ fn service_outbox_from_row(
     })
 }
 
-async fn load_apple_device<'e, E>(
+async fn load_apple_device<E>(
     executor: E,
     tenant: &TenantId,
     id: &str,
     operation: &'static str,
 ) -> Result<Option<AppleDeviceRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql =
         format!("SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND id = ?");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -902,19 +902,19 @@ where
         .transpose()
 }
 
-async fn load_apple_device_by_udid<'e, E>(
+async fn load_apple_device_by_udid<E>(
     executor: E,
     tenant: &TenantId,
     udid: &str,
     operation: &'static str,
 ) -> Result<Option<AppleDeviceRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE tenant_id = ? AND udid = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(udid)
         .fetch_optional(executor)
@@ -925,7 +925,7 @@ where
         .transpose()
 }
 
-async fn load_apple_user_channel<'e, E>(
+async fn load_apple_user_channel<E>(
     executor: E,
     tenant: &TenantId,
     device_id: &str,
@@ -933,13 +933,13 @@ async fn load_apple_user_channel<'e, E>(
     operation: &'static str,
 ) -> Result<Option<AppleUserChannelRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
          WHERE tenant_id = ? AND device_id = ? AND user_id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(device_id)
         .bind(user_id)
@@ -951,20 +951,20 @@ where
         .transpose()
 }
 
-async fn load_apple_certificate<'e, E>(
+async fn load_apple_certificate<E>(
     executor: E,
     tenant: &TenantId,
     id: &str,
     operation: &'static str,
 ) -> Result<Option<AppleIssuedCertificateRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates
          WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -975,19 +975,19 @@ where
         .transpose()
 }
 
-async fn load_apple_command<'e, E>(
+async fn load_apple_command<E>(
     executor: E,
     tenant: &TenantId,
     id: &str,
     operation: &'static str,
 ) -> Result<Option<AppleCommandRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -998,19 +998,19 @@ where
         .transpose()
 }
 
-async fn load_apple_apns_request<'e, E>(
+async fn load_apple_apns_request<E>(
     executor: E,
     tenant: &TenantId,
     id: &str,
     operation: &'static str,
 ) -> Result<Option<AppleApnsRequestRecord>, Error>
 where
-    E: sqlx::Executor<'e, Database = $db>,
+    E: mttx_sql::Executor,
 {
     let sql = format!(
         "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?"
     );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let row = mttx_sql::query(sql.as_str())
         .bind(tenant.as_str())
         .bind(id)
         .fetch_optional(executor)
@@ -1029,7 +1029,7 @@ impl Depot for $depot {
 
     async fn health(&self) -> Result<(), Error> {
         const OP: &str = $check_op;
-        sqlx::query_scalar::<_, i64>("SELECT 1")
+        mttx_sql::query_scalar::<i64>("SELECT 1")
             .fetch_one(&self.pool)
             .await
             .db(OP)?;
@@ -1133,7 +1133,7 @@ impl Depot for $depot {
              WHERE ta.email = ? AND t.deleted_at IS NULL{}",
             row_lock_clause()
         );
-        let active_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        let active_count: i64 = mttx_sql::query_scalar(sql.as_str())
         .bind(owner.as_str())
         .fetch_one(&mut *tx)
         .await
@@ -1143,7 +1143,7 @@ impl Depot for $depot {
             return Ok(TenantCreate::EmailLimitReached { max: 5 });
         }
 
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO tenants
                 (id, name, latest_version, active_version, created_at, deleted_at, purge_started_at)
              VALUES (?, ?, 0, NULL, ?, NULL, NULL)",
@@ -1155,7 +1155,7 @@ impl Depot for $depot {
         .await
         .db(OP)?;
 
-        sqlx::query("INSERT INTO tenant_accounts (tenant_id, email) VALUES (?, ?)")
+        mttx_sql::query("INSERT INTO tenant_accounts (tenant_id, email) VALUES (?, ?)")
             .bind(id.as_str())
             .bind(owner.as_str())
             .execute(&mut *tx)
@@ -1194,7 +1194,7 @@ impl Depot for $depot {
              WHERE ta.email = ? AND t.deleted_at IS NULL
              ORDER BY t.created_at, t.id"
         };
-        let rows: Vec<TenantRow> = sqlx::query_as(sql)
+        let rows: Vec<TenantRow> = mttx_sql::query_as(sql)
             .bind(email.as_str())
             .fetch_all(&self.pool)
             .await
@@ -1206,7 +1206,7 @@ impl Depot for $depot {
 
         async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant";
-        let row: Option<TenantRow> = sqlx::query_as(
+        let row: Option<TenantRow> = mttx_sql::query_as(
             "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
              FROM tenants t
              JOIN tenant_accounts ta ON ta.tenant_id = t.id
@@ -1222,7 +1222,7 @@ impl Depot for $depot {
 
         async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         const OP: &str = "list active tenants";
-        let rows: Vec<TenantRow> = sqlx::query_as(
+        let rows: Vec<TenantRow> = mttx_sql::query_as(
             "SELECT id, name, created_at, active_version, deleted_at
              FROM tenants WHERE deleted_at IS NULL
              ORDER BY created_at, id",
@@ -1237,7 +1237,7 @@ impl Depot for $depot {
 
         async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant";
-        let row: Option<TenantRow> = sqlx::query_as(
+        let row: Option<TenantRow> = mttx_sql::query_as(
             "SELECT id, name, created_at, active_version, deleted_at
              FROM tenants WHERE id = ? AND deleted_at IS NULL",
         )
@@ -1252,7 +1252,7 @@ impl Depot for $depot {
         const OP: &str = "delete tenant";
         let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE tenants SET deleted_at = ?
              WHERE id = ? AND deleted_at IS NULL
                AND EXISTS (
@@ -1271,7 +1271,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(TenantDelete::NotFound);
         }
-        let row: TenantRow = sqlx::query_as(
+        let row: TenantRow = mttx_sql::query_as(
             "SELECT id, name, created_at, active_version, deleted_at
              FROM tenants WHERE id = ?",
         )
@@ -1288,8 +1288,8 @@ impl Depot for $depot {
         const OP: &str = "restore tenant";
         let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<($text, $text, $text, Option<i64>, Option<$text>, Option<$text>)> =
-            sqlx::query_as(
+        let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>)> =
+            mttx_sql::query_as(
                 "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at, t.purge_started_at
                  FROM tenants t
                  WHERE t.id = ?
@@ -1323,7 +1323,7 @@ impl Depot for $depot {
             return Ok(TenantRestore::Expired);
         }
 
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE tenants SET deleted_at = NULL
              WHERE id = ? AND deleted_at IS NOT NULL AND purge_started_at IS NULL",
         )
@@ -1339,7 +1339,7 @@ impl Depot for $depot {
 
         let tenant = Tenant {
             id: TenantId::parse(&row_id).db(OP)?,
-            name: name.as_str().to_owned(),
+            name,
             created_at: decode_ts(&created_at, OP)?,
             active_deployment: opt_version(active_version, OP)?,
             deleted_at: None,
@@ -1383,13 +1383,13 @@ impl Depot for $depot {
             "DELETE FROM tenant_accounts WHERE tenant_id = ?",
         ];
         for sql in PURGE_STATEMENTS {
-            sqlx::query(*sql)
+            mttx_sql::query(*sql)
                 .bind(id.as_str())
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
         }
-        let result = sqlx::query("DELETE FROM tenants WHERE id = ?")
+        let result = mttx_sql::query("DELETE FROM tenants WHERE id = ?")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await
@@ -1407,7 +1407,7 @@ impl Depot for $depot {
             created_at,
             expires_at,
         } = login;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO logins
                 (id, email, code_hmac, attempts, created_at, expires_at, used_at)
              VALUES (?, ?, ?, 0, ?, ?, NULL)",
@@ -1428,7 +1428,7 @@ impl Depot for $depot {
         let now = self.clock.now();
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE logins SET used_at = ?
              WHERE id = ? AND used_at IS NULL
                AND expires_at > ? AND attempts < 5 AND code_hmac = ?",
@@ -1441,7 +1441,7 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         if result.rows_affected() == 1 {
-            let email: $text = sqlx::query_scalar("SELECT email FROM logins WHERE id = ?")
+            let email: String = mttx_sql::query_scalar("SELECT email FROM logins WHERE id = ?")
                 .bind(id.as_str())
                 .fetch_one(&mut *tx)
                 .await
@@ -1452,8 +1452,8 @@ impl Depot for $depot {
             });
         }
 
-        let row: Option<(i64, $text, Option<$text>)> =
-            sqlx::query_as("SELECT attempts, expires_at, used_at FROM logins WHERE id = ?")
+        let row: Option<(i64, String, Option<String>)> =
+            mttx_sql::query_as("SELECT attempts, expires_at, used_at FROM logins WHERE id = ?")
                 .bind(id.as_str())
                 .fetch_optional(&mut *tx)
                 .await
@@ -1467,7 +1467,7 @@ impl Depot for $depot {
             return Ok(LoginVerify::Gone);
         }
 
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE logins SET attempts = attempts + 1
              WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < 5",
         )
@@ -1480,7 +1480,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(LoginVerify::Gone);
         }
-        let new_attempts: i64 = sqlx::query_scalar("SELECT attempts FROM logins WHERE id = ?")
+        let new_attempts: i64 = mttx_sql::query_scalar("SELECT attempts FROM logins WHERE id = ?")
             .bind(id.as_str())
             .fetch_one(&mut *tx)
             .await
@@ -1509,7 +1509,7 @@ impl Depot for $depot {
             access_expires_at,
         } = session;
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO sessions
                 (id, email, created_at, expires_at, revoked_at, kind, principal, client_id, scopes, idp)
              VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
@@ -1528,7 +1528,7 @@ impl Depot for $depot {
         .db(OP)?;
         if let (Some(refresh_id), Some(refresh_secret_sha256)) = (refresh_id, refresh_secret_sha256)
         {
-            sqlx::query(
+            mttx_sql::query(
                 "INSERT INTO refresh_tokens
                     (id, session_id, secret_sha256, created_at, expires_at, used_at)
                  VALUES (?, ?, ?, ?, ?, NULL)",
@@ -1545,7 +1545,7 @@ impl Depot for $depot {
         if let (Some(access_id), Some(access_secret_sha256), Some(access_expires_at)) =
             (access_id, access_secret_sha256, access_expires_at)
         {
-            sqlx::query(
+            mttx_sql::query(
                 "INSERT INTO api_tokens
                     (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
                  VALUES (?, ?, ?, ?, ?, ?, NULL)",
@@ -1586,8 +1586,8 @@ impl Depot for $depot {
         } = next;
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<($text, Vec<u8>, $text, Option<$text>, $text, $text, Option<$text>)> =
-            sqlx::query_as(
+        let row: Option<(String, Vec<u8>, String, Option<String>, String, String, Option<String>)> =
+            mttx_sql::query_as(
                 "SELECT rt.session_id, rt.secret_sha256, rt.expires_at, rt.used_at,
                     s.email, s.expires_at, s.revoked_at
              FROM refresh_tokens rt
@@ -1620,7 +1620,7 @@ impl Depot for $depot {
             return Ok(SessionRefresh::Invalid);
         }
         if used_at.is_some() {
-            sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+            mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
                 .bind(&now_text)
                 .bind(session_id.as_str())
                 .execute(&mut *tx)
@@ -1630,7 +1630,7 @@ impl Depot for $depot {
             return Ok(SessionRefresh::Reused);
         }
 
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE refresh_tokens SET used_at = ?
              WHERE id = ? AND used_at IS NULL AND secret_sha256 = ?",
         )
@@ -1641,7 +1641,7 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         if result.rows_affected() == 0 {
-            sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+            mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
                 .bind(&now_text)
                 .bind(session_id.as_str())
                 .execute(&mut *tx)
@@ -1651,7 +1651,7 @@ impl Depot for $depot {
             return Ok(SessionRefresh::Reused);
         }
 
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO refresh_tokens
                 (id, session_id, secret_sha256, created_at, expires_at, used_at)
              VALUES (?, ?, ?, ?, ?, NULL)",
@@ -1664,7 +1664,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO api_tokens
                 (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
              VALUES (?, ?, ?, ?, ?, ?, NULL)",
@@ -1694,8 +1694,8 @@ impl Depot for $depot {
             now,
         } = proof;
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<($text, Vec<u8>)> =
-            sqlx::query_as("SELECT session_id, secret_sha256 FROM refresh_tokens WHERE id = ?")
+        let row: Option<(String, Vec<u8>)> =
+            mttx_sql::query_as("SELECT session_id, secret_sha256 FROM refresh_tokens WHERE id = ?")
                 .bind(refresh_id.as_str())
                 .fetch_optional(&mut *tx)
                 .await
@@ -1708,7 +1708,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(false);
         }
-        sqlx::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+        mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
             .bind(encode_ts(now))
             .bind(session_id.as_str())
             .execute(&mut *tx)
@@ -1733,7 +1733,7 @@ impl Depot for $depot {
             Option<String>,
             Option<String>,
             String,
-        )> = sqlx::query_as(
+        )> = mttx_sql::query_as(
             "SELECT t.email, t.session_id, t.secret_sha256, t.expires_at,
                     s.revoked_at, s.expires_at, COALESCE(s.scopes, '')
              FROM api_tokens t
@@ -1779,7 +1779,7 @@ impl Depot for $depot {
         };
 
         let threshold = encode_ts(now.add_seconds(-60));
-        let _ = sqlx::query(
+        let _ = mttx_sql::query(
             "UPDATE api_tokens SET last_used_at = ?
              WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
         )
@@ -1793,8 +1793,8 @@ impl Depot for $depot {
 
         async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error> {
         const OP: &str = "get token";
-        let row: Option<($text, $text, Option<$text>)> =
-            sqlx::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
+        let row: Option<(String, String, Option<String>)> =
+            mttx_sql::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
                 .bind(id.as_str())
                 .fetch_optional(&self.pool)
                 .await
@@ -1815,7 +1815,7 @@ impl Depot for $depot {
         include_deleted: bool,
     ) -> Result<Vec<SecretInfo>, Error> {
         const OP: &str = "list secrets";
-        let rows: Vec<($text, i64, $text, Option<$text>)> = sqlx::query_as(
+        let rows: Vec<(String, i64, String, Option<String>)> = mttx_sql::query_as(
             "SELECT name, version, created_at, deleted_at
              FROM secret_versions WHERE tenant_id = ?
              ORDER BY name, version",
@@ -1853,7 +1853,6 @@ impl Depot for $depot {
             Ok(())
         };
         for (raw_name, version, created_at, deleted) in rows {
-            let raw_name = raw_name.as_str().to_owned();
             if group.as_ref().is_none_or(|g| g.name != raw_name) {
                 if let Some(finished) = group.take() {
                     flush(&mut out, finished)?;
@@ -1893,7 +1892,7 @@ impl Depot for $depot {
         const OP: &str = "delete secret";
         let now = encode_ts(self.clock.now());
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE secret_versions SET deleted_at = ?
              WHERE tenant_id = ? AND name = ? AND deleted_at IS NULL",
         )
@@ -1907,7 +1906,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(false);
         }
-        sqlx::query(
+        mttx_sql::query(
             "DELETE FROM secret_versions
              WHERE tenant_id = ? AND name = ? AND deleted_at IS NOT NULL
                AND NOT EXISTS (
@@ -1933,7 +1932,7 @@ impl Depot for $depot {
         version: u32,
     ) -> Result<Option<Envelope>, Error> {
         const OP: &str = "get secret version";
-        let envelope: Option<(Vec<u8>,)> = sqlx::query_as(
+        let envelope: Option<(Vec<u8>,)> = mttx_sql::query_as(
             "SELECT envelope FROM secret_versions
              WHERE tenant_id = ? AND name = ? AND version = ?",
         )
@@ -1986,7 +1985,7 @@ impl Depot for $depot {
 
         let mut tx = begin_tx(&self.pool, OP).await?;
         let updated =
-            sqlx::query("UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?")
+            mttx_sql::query("UPDATE tenants SET latest_version = latest_version + 1 WHERE id = ?")
                 .bind(tenant.as_str())
                 .execute(&mut *tx)
                 .await
@@ -1996,7 +1995,7 @@ impl Depot for $depot {
             return Ok(DeploymentCreate::TenantNotFound);
         }
         let (latest_version, active_version): (i64, Option<i64>) =
-            sqlx::query_as("SELECT latest_version, active_version FROM tenants WHERE id = ?")
+            mttx_sql::query_as("SELECT latest_version, active_version FROM tenants WHERE id = ?")
                 .bind(tenant.as_str())
                 .fetch_one(&mut *tx)
                 .await
@@ -2004,7 +2003,7 @@ impl Depot for $depot {
         let version = parse_version(latest_version, OP)?;
         let base = opt_version(active_version, OP)?;
 
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO deployments
                 (tenant_id, version, base_version, status, config_sha256, message,
                  created_at, created_by, approved_at, approved_by, warnings)
@@ -2027,7 +2026,7 @@ impl Depot for $depot {
                 "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES {}",
                 row_placeholders(account_emails.len(), 3)
             );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            let mut query = mttx_sql::query(sql.as_str());
             for email in &account_emails {
                 query = query
                     .bind(tenant.as_str())
@@ -2045,7 +2044,7 @@ impl Depot for $depot {
                 placeholders(secret_refs.len())
             );
             let mut query =
-                sqlx::query_as::<_, ($text, Option<i64>)>(sqlx::AssertSqlSafe(sql.as_str()))
+                mttx_sql::query_as::<(String, Option<i64>)>(sql.as_str())
                     .bind(tenant.as_str());
             for reference in &secret_refs {
                 query = query.bind(reference.name.as_str());
@@ -2055,7 +2054,6 @@ impl Depot for $depot {
                 .await
                 .db(OP)?
                 .into_iter()
-                .map(|(name, version)| (name.as_str().to_owned(), version))
                 .collect();
             let mut missing_secrets = Vec::new();
             let mut stale_secrets = Vec::new();
@@ -2083,7 +2081,7 @@ impl Depot for $depot {
                 "INSERT INTO deployment_secret_refs (tenant_id, deployment, name, version) VALUES {}",
                 row_placeholders(secret_refs.len(), 4)
             );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+            let mut query = mttx_sql::query(sql.as_str());
             for reference in &secret_refs {
                 query = query
                     .bind(tenant.as_str())
@@ -2102,7 +2100,7 @@ impl Depot for $depot {
                  WHERE tenant_id = ? AND sha256 IN ({})",
                 placeholders(file_hashes.len())
             );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = mttx_sql::query(sql.as_str())
                 .bind(latest_version)
                 .bind(tenant.as_str());
             for hash in &file_hashes {
@@ -2110,7 +2108,7 @@ impl Depot for $depot {
             }
             let inserted = query.execute(&mut *tx).await.db(OP)?;
             if inserted.rows_affected() < file_hashes.len() as u64 {
-                let copied: Vec<($text,)> = sqlx::query_as(
+                let copied: Vec<(String,)> = mttx_sql::query_as(
                     "SELECT sha256 FROM deployment_files WHERE tenant_id = ? AND version = ?",
                 )
                 .bind(tenant.as_str())
@@ -2153,7 +2151,7 @@ impl Depot for $depot {
         let limit = page.limit.clamp(1, 100) as i64;
         let fetch_limit = limit + 1;
         let active_row: Option<(Option<i64>,)> =
-            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
                 .bind(tenant.as_str())
                 .fetch_optional(&self.pool)
                 .await
@@ -2164,7 +2162,7 @@ impl Depot for $depot {
         };
 
         let rows: Vec<DeploymentRow> = match page.cursor {
-            Some(cursor) => sqlx::query_as(
+            Some(cursor) => mttx_sql::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
                             approved_at, approved_by, warnings
                      FROM deployments
@@ -2178,7 +2176,7 @@ impl Depot for $depot {
             .fetch_all(&self.pool)
             .await
             .db(OP)?,
-            None => sqlx::query_as(
+            None => mttx_sql::query_as(
                 "SELECT version, status, base_version, message, created_at, created_by,
                             approved_at, approved_by, warnings
                      FROM deployments
@@ -2221,7 +2219,7 @@ impl Depot for $depot {
     ) -> Result<Option<DeploymentDetail>, Error> {
         const OP: &str = "get deployment";
         let active_row: Option<(Option<i64>,)> =
-            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
                 .bind(tenant.as_str())
                 .fetch_optional(&self.pool)
                 .await
@@ -2230,7 +2228,7 @@ impl Depot for $depot {
             Some((active_version,)) => opt_version(active_version, OP)?,
             None => None,
         };
-        let row: Option<DeploymentRow> = sqlx::query_as(
+        let row: Option<DeploymentRow> = mttx_sql::query_as(
             "SELECT version, status, base_version, message, created_at, created_by,
                     approved_at, approved_by, warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
@@ -2245,7 +2243,7 @@ impl Depot for $depot {
         };
         let deployment = deployment_from_row(row, active, OP)?;
 
-        let secret_rows: Vec<($text, i64)> = sqlx::query_as(
+        let secret_rows: Vec<(String, i64)> = mttx_sql::query_as(
             "SELECT name, version FROM deployment_secret_refs
              WHERE tenant_id = ? AND deployment = ? ORDER BY name",
         )
@@ -2264,7 +2262,7 @@ impl Depot for $depot {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        let file_rows: Vec<($text, i64)> = sqlx::query_as(
+        let file_rows: Vec<(String, i64)> = mttx_sql::query_as(
             "SELECT df.sha256, f.size
              FROM deployment_files df
              JOIN files f ON f.tenant_id = df.tenant_id AND f.sha256 = df.sha256
@@ -2299,7 +2297,7 @@ impl Depot for $depot {
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         const OP: &str = "get deployment config";
-        let config: Option<$text> = sqlx::query_scalar(
+        let config: Option<String> = mttx_sql::query_scalar(
             "SELECT config_sha256 FROM deployments WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2319,7 +2317,7 @@ impl Depot for $depot {
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error> {
         const OP: &str = "list deployment secrets";
-        let rows: Vec<($text, i64, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(String, i64, Vec<u8>)> = mttx_sql::query_as(
             "SELECT r.name, r.version, sv.envelope
              FROM deployment_secret_refs r
              JOIN secret_versions sv
@@ -2358,13 +2356,13 @@ impl Depot for $depot {
         let version_value = i64::from(version.get());
         let mut tx = begin_tx(&self.pool, OP).await?;
         let row: Option<(
-            $text,
+            String,
             Option<i64>,
-            Option<$text>,
-            $text,
-            $text,
-            Option<$text>,
-        )> = sqlx::query_as(
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+        )> = mttx_sql::query_as(
             "SELECT status, base_version, message, created_at, created_by, warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
         )
@@ -2384,7 +2382,7 @@ impl Depot for $depot {
         }
 
         let previous_active_row: Option<(Option<i64>,)> =
-            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
                 .bind(tenant.as_str())
                 .fetch_optional(&mut *tx)
                 .await
@@ -2403,7 +2401,7 @@ impl Depot for $depot {
         }
         let warnings_json = encode_warnings(&warnings, OP)?;
 
-        let updated = sqlx::query(
+        let updated = mttx_sql::query(
             "UPDATE deployments
              SET status = 'approved', approved_at = ?, approved_by = ?, warnings = ?
              WHERE tenant_id = ? AND version = ? AND status = 'pending'",
@@ -2422,14 +2420,14 @@ impl Depot for $depot {
         }
 
         let tenant_update = if force {
-            sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
+            mttx_sql::query("UPDATE tenants SET active_version = ? WHERE id = ?")
                 .bind(version_value)
                 .bind(tenant.as_str())
                 .execute(&mut *tx)
                 .await
                 .db(OP)?
         } else {
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE tenants SET active_version = ?
                  WHERE id = ?
                    AND ((active_version IS NULL AND ? IS NULL) OR active_version = ?)",
@@ -2445,7 +2443,7 @@ impl Depot for $depot {
         if tenant_update.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
             let active_row: Option<(Option<i64>,)> =
-                sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+                mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
                     .bind(tenant.as_str())
                     .fetch_optional(&self.pool)
                     .await
@@ -2476,7 +2474,7 @@ impl Depot for $depot {
             status: DeploymentStatus::Approved,
             active: true,
             base: opt_version(base_version, OP)?,
-            message: message.map(|value| value.as_str().to_owned()),
+            message,
             created_at: decode_ts(&created_at, OP)?,
             created_by: decode_actor(&created_by, OP)?,
             approved_at: Some(now),
@@ -2496,15 +2494,15 @@ impl Depot for $depot {
         let version_value = i64::from(version.get());
         let mut tx = begin_tx(&self.pool, OP).await?;
         let row: Option<(
-            $text,
+            String,
             Option<i64>,
-            Option<$text>,
-            $text,
-            $text,
-            Option<$text>,
-            Option<$text>,
-            Option<$text>,
-        )> = sqlx::query_as(
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = mttx_sql::query_as(
             "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by,
                     warnings
              FROM deployments WHERE tenant_id = ? AND version = ?",
@@ -2534,13 +2532,13 @@ impl Depot for $depot {
         }
 
         let previous_active_row: Option<(Option<i64>,)> =
-            sqlx::query_as("SELECT active_version FROM tenants WHERE id = ?")
+            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
                 .bind(tenant.as_str())
                 .fetch_optional(&mut *tx)
                 .await
                 .db(OP)?;
         let previous_active = previous_active_row.and_then(|(value,)| value);
-        sqlx::query("UPDATE tenants SET active_version = ? WHERE id = ?")
+        mttx_sql::query("UPDATE tenants SET active_version = ? WHERE id = ?")
             .bind(version_value)
             .bind(tenant.as_str())
             .execute(&mut *tx)
@@ -2566,7 +2564,7 @@ impl Depot for $depot {
             status: DeploymentStatus::Approved,
             active: true,
             base: opt_version(base_version, OP)?,
-            message: message.map(|value| value.as_str().to_owned()),
+            message,
             created_at: decode_ts(&created_at, OP)?,
             created_by: decode_actor(&created_by, OP)?,
             approved_at: opt_ts(approved_at, OP)?,
@@ -2589,12 +2587,12 @@ impl Depot for $depot {
             placeholders(hashes.len())
         );
         let mut query =
-            sqlx::query_scalar::<_, $text>(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+            mttx_sql::query_scalar::<String>(sql.as_str()).bind(tenant.as_str());
         for hash in hashes {
             query = query.bind(hash.as_hex());
         }
-        let present: Vec<$text> = query.fetch_all(&self.pool).await.db(OP)?;
-        let present: HashSet<String> = present.into_iter().map(|value| value.as_str().to_owned()).collect();
+        let present: Vec<String> = query.fetch_all(&self.pool).await.db(OP)?;
+        let present: HashSet<String> = present.into_iter().collect();
         Ok(hashes
             .iter()
             .filter(|hash| !present.contains(hash.as_hex()))
@@ -2608,7 +2606,7 @@ impl Depot for $depot {
         source_key: &str,
     ) -> Result<Option<(PolicyId, String)>, Error> {
         const OP: &str = "get Android policy mapping";
-        let row: Option<($text, $text)> = sqlx::query_as(
+        let row: Option<(String, String)> = mttx_sql::query_as(
             "SELECT policy_id, revision FROM android_policies WHERE tenant_id = ? AND source_key = ?",
         )
         .bind(tenant.as_str())
@@ -2619,7 +2617,7 @@ impl Depot for $depot {
         match row {
             Some((policy_id, revision)) => Ok(Some((
                 decode_policy_id(&policy_id, OP)?,
-                revision.as_str().to_owned(),
+                revision,
             ))),
             None => Ok(None),
         }
@@ -2639,7 +2637,7 @@ impl Depot for $depot {
              WHERE tenant_id = ? AND (declaration_id, token) IN ({})",
             row_placeholders(refs.len(), 2)
         );
-        let mut query = sqlx::query_as::<_, ($text, $text, $text)>(sqlx::AssertSqlSafe(sql.as_str()))
+        let mut query = mttx_sql::query_as::<(String, String, String)>(sql.as_str())
             .bind(tenant.as_str());
         for reference in refs {
             query = query
@@ -2667,7 +2665,7 @@ impl Depot for $depot {
         token: &Sha256,
     ) -> Result<Option<Manifest>, Error> {
         const OP: &str = "get Android manifest";
-        let content: Option<$text> = sqlx::query_scalar(
+        let content: Option<String> = mttx_sql::query_scalar(
             "SELECT manifest FROM android_manifests WHERE tenant_id = ? AND token = ?",
         )
         .bind(tenant.as_str())
@@ -2687,7 +2685,7 @@ impl Depot for $depot {
         version: DeploymentVersion,
     ) -> Result<Option<Sha256>, Error> {
         const OP: &str = "get deployment Android manifest";
-        let token: Option<$text> = sqlx::query_scalar(
+        let token: Option<String> = mttx_sql::query_scalar(
             "SELECT manifest_token FROM deployment_android WHERE tenant_id = ? AND version = ?",
         )
         .bind(tenant.as_str())
@@ -2705,13 +2703,13 @@ impl Depot for $depot {
     ) -> Result<(), Error> {
         const OP: &str = "set tenant domain";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query("DELETE FROM tenant_domains WHERE tenant_id = ?")
+        mttx_sql::query("DELETE FROM tenant_domains WHERE tenant_id = ?")
             .bind(tenant.as_str())
             .execute(&mut *tx)
             .await
             .db(OP)?;
         if let Some(domain) = domain {
-            sqlx::query("INSERT INTO tenant_domains (tenant_id, domain) VALUES (?, ?)")
+            mttx_sql::query("INSERT INTO tenant_domains (tenant_id, domain) VALUES (?, ?)")
                 .bind(tenant.as_str())
                 .bind(domain)
                 .execute(&mut *tx)
@@ -2724,7 +2722,7 @@ impl Depot for $depot {
 
         async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         const OP: &str = "find tenant by domain";
-        let row: Option<TenantRow> = sqlx::query_as(
+        let row: Option<TenantRow> = mttx_sql::query_as(
             "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
              FROM tenants t
              JOIN tenant_domains td ON td.tenant_id = t.id
@@ -2746,7 +2744,7 @@ impl Depot for $depot {
             expires_at,
             created_at,
         } = token;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO enrollment_tokens
                 (token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)
              VALUES (?, ?, ?, ?, NULL, ?)",
@@ -2784,7 +2782,7 @@ impl Depot for $depot {
             expires_at,
             created_at,
         } = session;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO enrollment_sessions
                 (id, tenant_id, mode, device_public_key_spki, pkce_challenge, state,
                  token_sha256, email, code_sha256, approver, expires_at, approved_at,
@@ -2826,7 +2824,7 @@ impl Depot for $depot {
              WHERE token_sha256 = ? AND device_public_key_spki = ?
              ORDER BY created_at DESC, id DESC LIMIT 1"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(token_sha256.to_vec())
             .bind(device_key)
             .fetch_optional(&self.pool)
@@ -2847,7 +2845,7 @@ impl Depot for $depot {
         const OP: &str = "authorize enrollment session";
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE enrollment_sessions
              SET code_sha256 = ?, approver = ?, approved_at = ?
              WHERE id = ? AND consumed_at IS NULL AND approved_at IS NULL AND expires_at > ?",
@@ -2902,7 +2900,7 @@ impl Depot for $depot {
         // Claim the session with a compare-and-swap so concurrent completions
         // cannot both mint a device from one enrollment grant.
         let now_text = encode_ts(completion.now);
-        let claimed = sqlx::query(
+        let claimed = mttx_sql::query(
             "UPDATE enrollment_sessions
              SET consumed_at = ?, device_id = ?, certificate_id = NULL
              WHERE id = ? AND consumed_at IS NULL AND expires_at > ?
@@ -2944,7 +2942,7 @@ impl Depot for $depot {
         }
 
         if let Some(token_sha256) = completion.token_sha256 {
-            let consumed = sqlx::query(
+            let consumed = mttx_sql::query(
                 "UPDATE enrollment_tokens SET consumed_at = ?
                  WHERE token_sha256 = ? AND consumed_at IS NULL",
             )
@@ -3016,7 +3014,7 @@ impl Depot for $depot {
             sql.push_str(" AND id > ?");
         }
         sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
         if let Some(mode) = filter.mode {
             query = query.bind(mode.as_str());
         }
@@ -3063,12 +3061,12 @@ impl Depot for $depot {
         let now_text = encode_ts(update.now);
 
         type ActionStateRow = (
-            $text,
-            $text,
-            Option<$text>,
-            Option<$text>,
-            Option<$text>,
-            Option<$text>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
         );
         let action_states: HashMap<String, ActionStateRow> = if update.command_acks.is_empty() {
             HashMap::new()
@@ -3080,7 +3078,7 @@ impl Depot for $depot {
                    AND id IN ({})",
                 placeholders(update.command_acks.len())
             );
-            let mut query = sqlx::query_as::<_, ActionStateRow>(sqlx::AssertSqlSafe(sql.as_str()))
+            let mut query = mttx_sql::query_as::<ActionStateRow>(sql.as_str())
                 .bind(update.tenant_id.as_str())
                 .bind(update.device_id.as_str());
             for ack in &update.command_acks {
@@ -3091,7 +3089,7 @@ impl Depot for $depot {
                 .await
                 .db(OP)?
                 .into_iter()
-                .map(|row| (row.0.as_str().to_owned(), row))
+                .map(|row| (row.0.clone(), row))
                 .collect()
         };
         for ack in &update.command_acks {
@@ -3106,7 +3104,7 @@ impl Depot for $depot {
             }
             match ack.outcome {
                 CommandOutcome::Received => {
-                    sqlx::query(
+                    mttx_sql::query(
                         "UPDATE device_actions
                          SET acknowledged_at = COALESCE(acknowledged_at, ?)
                          WHERE id = ? AND tenant_id = ? AND device_id = ?",
@@ -3125,7 +3123,7 @@ impl Depot for $depot {
                     }
                 }
                 CommandOutcome::Completed => {
-                    sqlx::query(
+                    mttx_sql::query(
                         "UPDATE device_actions
                          SET acknowledged_at = COALESCE(acknowledged_at, ?),
                              completed_at = COALESCE(completed_at, ?)
@@ -3151,7 +3149,7 @@ impl Depot for $depot {
                             "failed"
                         },
                     );
-                    sqlx::query(
+                    mttx_sql::query(
                         "UPDATE device_actions
                          SET failed_at = COALESCE(failed_at, ?), error = COALESCE(?, error)
                          WHERE id = ? AND tenant_id = ? AND device_id = ?",
@@ -3175,7 +3173,7 @@ impl Depot for $depot {
 
         apply_sync_metadata(&mut device, &update);
 
-        let command_rows: Vec<($text, $text)> = sqlx::query_as(
+        let command_rows: Vec<(String, String)> = mttx_sql::query_as(
             "SELECT id, action_type FROM device_actions
              WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
                AND action_type IN ('sync', 'unenroll', 'wipe', 'restart', 'lock')
@@ -3188,7 +3186,7 @@ impl Depot for $depot {
         .fetch_all(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions
              SET delivered_at = COALESCE(delivered_at, ?)
              WHERE tenant_id = ? AND device_id = ? AND platform = 'android'
@@ -3204,7 +3202,7 @@ impl Depot for $depot {
         .db(OP)?;
         let mut commands = Vec::with_capacity(command_rows.len());
         for (action_id, action_type) in command_rows {
-            let id = CommandId::new(action_id.as_str().to_owned());
+            let id = CommandId::new(action_id);
             let command = match action_type.as_str() {
                 "sync" => Command::Sync { id },
                 "unenroll" => Command::Unenroll { id },
@@ -3235,7 +3233,7 @@ impl Depot for $depot {
             const OP: &str = "count active tenant devices";
             let start_text = encode_ts(start);
             let end_text = encode_ts(end);
-            let count: i64 = sqlx::query_scalar(
+            let count: i64 = mttx_sql::query_scalar(
                 "SELECT COUNT(*) FROM (
                     SELECT id FROM devices
                     WHERE tenant_id = ? AND last_check_in_at IS NOT NULL
@@ -3286,7 +3284,7 @@ impl Depot for $depot {
                 "SELECT 1 FROM apple_devices WHERE tenant_id = ? AND id = ?{lock}"
             ),
         };
-        let exists: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        let exists: Option<(i64,)> = mttx_sql::query_as(exists_sql.as_str())
             .bind(tenant_id.as_str())
             .bind(device_id.as_str())
             .fetch_optional(&mut *tx)
@@ -3302,7 +3300,7 @@ impl Depot for $depot {
                AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL
              ORDER BY requested_at, id LIMIT 1"
         );
-        let pending = sqlx::query(sqlx::AssertSqlSafe(pending_sql.as_str()))
+        let pending = mttx_sql::query(pending_sql.as_str())
             .bind(tenant_id.as_str())
             .bind(device_id.as_str())
             .bind(action_type.as_str())
@@ -3315,7 +3313,7 @@ impl Depot for $depot {
             return Ok(DeviceActionCreateOutcome::AlreadyPending(record));
         }
         let requested_by = serde_json::to_string(&requested_by).db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO device_actions
                 (id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret,
                  requested_at, requested_by, delivered_at, acknowledged_at, completed_at,
@@ -3373,7 +3371,7 @@ impl Depot for $depot {
              WHERE tenant_id = ? AND device_id = ?
              ORDER BY requested_at ASC, id ASC"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .bind(device_id)
             .fetch_all(&self.pool)
@@ -3407,7 +3405,7 @@ impl Depot for $depot {
             return Ok(DeviceActionCancelOutcome::InvalidState(record));
         }
         let now_text = encode_ts(now);
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE device_actions SET cancelled_at = ?
              WHERE tenant_id = ? AND device_id = ? AND id = ?
                AND delivered_at IS NULL AND acknowledged_at IS NULL
@@ -3425,7 +3423,7 @@ impl Depot for $depot {
             return Ok(DeviceActionCancelOutcome::InvalidState(record));
         }
         if record.platform == DevicePlatform::Apple {
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE apple_commands SET state = 'cancelled'
                  WHERE tenant_id = ? AND id = ? AND state = 'queued'",
             )
@@ -3458,7 +3456,7 @@ impl Depot for $depot {
              ORDER BY requested_at ASC, id ASC{}",
             row_lock_clause()
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .bind(device_id)
             .bind(platform.as_str())
@@ -3471,7 +3469,7 @@ impl Depot for $depot {
             .map(|row| device_action_from_row(row, OP))
             .collect::<Result<Vec<_>, _>>()?;
         let now_text = encode_ts(now);
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions
              SET delivered_at = COALESCE(delivered_at, ?),
                  acknowledged_at = COALESCE(acknowledged_at, ?),
@@ -3510,7 +3508,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         const OP: &str = "mark device action delivered";
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
              WHERE tenant_id = ? AND device_id = ? AND id = ?
                AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
@@ -3534,7 +3532,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<Option<DeviceActionRecord>, Error> {
         const OP: &str = "fail device action";
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions SET failed_at = ?, error = ?
              WHERE tenant_id = ? AND device_id = ? AND id = ?
                AND completed_at IS NULL AND cancelled_at IS NULL AND failed_at IS NULL",
@@ -3560,8 +3558,8 @@ impl Depot for $depot {
         let mut tx = begin_tx(&self.pool, OP).await?;
         match platform {
             DevicePlatform::Android => {
-                let row: Option<($text,)> =
-                    sqlx::query_as("SELECT state FROM devices WHERE tenant_id = ? AND id = ?")
+                let row: Option<(String,)> =
+                    mttx_sql::query_as("SELECT state FROM devices WHERE tenant_id = ? AND id = ?")
                         .bind(tenant.as_str())
                         .bind(device_id)
                         .fetch_optional(&mut *tx)
@@ -3581,7 +3579,7 @@ impl Depot for $depot {
                     tx.rollback().await.db(OP)?;
                     return Ok(DeviceDeleteOutcome::StillManaged);
                 }
-                sqlx::query(
+                mttx_sql::query(
                     "DELETE FROM device_actions
                      WHERE tenant_id = ? AND device_id = ? AND platform = 'android'",
                 )
@@ -3590,7 +3588,7 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                sqlx::query(
+                mttx_sql::query(
                     "DELETE FROM issued_certificates WHERE tenant_id = ? AND device_id = ?",
                 )
                 .bind(tenant.as_str())
@@ -3598,13 +3596,13 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                sqlx::query("DELETE FROM wake_rows WHERE tenant_id = ? AND device_id = ?")
+                mttx_sql::query("DELETE FROM wake_rows WHERE tenant_id = ? AND device_id = ?")
                     .bind(tenant.as_str())
                     .bind(device_id)
                     .execute(&mut *tx)
                     .await
                     .db(OP)?;
-                sqlx::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
+                mttx_sql::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
                     .bind(tenant.as_str())
                     .bind(device_id)
                     .execute(&mut *tx)
@@ -3612,7 +3610,7 @@ impl Depot for $depot {
                     .db(OP)?;
             }
             DevicePlatform::Apple => {
-                let row: Option<($text,)> = sqlx::query_as(
+                let row: Option<(String,)> = mttx_sql::query_as(
                     "SELECT state FROM apple_devices WHERE tenant_id = ? AND id = ?",
                 )
                 .bind(tenant.as_str())
@@ -3634,7 +3632,7 @@ impl Depot for $depot {
                     tx.rollback().await.db(OP)?;
                     return Ok(DeviceDeleteOutcome::StillManaged);
                 }
-                sqlx::query(
+                mttx_sql::query(
                     "DELETE FROM device_actions
                      WHERE tenant_id = ? AND device_id = ? AND platform = 'apple'",
                 )
@@ -3643,7 +3641,7 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                sqlx::query(
+                mttx_sql::query(
                     "DELETE FROM apple_user_channels WHERE tenant_id = ? AND device_id = ?",
                 )
                 .bind(tenant.as_str())
@@ -3651,13 +3649,13 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                sqlx::query("DELETE FROM apple_commands WHERE tenant_id = ? AND device_id = ?")
+                mttx_sql::query("DELETE FROM apple_commands WHERE tenant_id = ? AND device_id = ?")
                     .bind(tenant.as_str())
                     .bind(device_id)
                     .execute(&mut *tx)
                     .await
                     .db(OP)?;
-                sqlx::query(
+                mttx_sql::query(
                     "DELETE FROM apple_issued_certificates WHERE tenant_id = ? AND device_id = ?",
                 )
                 .bind(tenant.as_str())
@@ -3665,7 +3663,7 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                sqlx::query("DELETE FROM apple_devices WHERE tenant_id = ? AND id = ?")
+                mttx_sql::query("DELETE FROM apple_devices WHERE tenant_id = ? AND id = ?")
                     .bind(tenant.as_str())
                     .bind(device_id)
                     .execute(&mut *tx)
@@ -3692,7 +3690,7 @@ impl Depot for $depot {
             return Ok(None);
         };
         let now_text = encode_ts(now);
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE devices SET state = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -3702,7 +3700,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions
              SET delivered_at = COALESCE(delivered_at, ?),
                  acknowledged_at = COALESCE(acknowledged_at, ?),
@@ -3739,7 +3737,7 @@ impl Depot for $depot {
             return Ok(None);
         };
         let now_text = encode_ts(now);
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE devices SET state = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -3749,7 +3747,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE device_actions
              SET delivered_at = COALESCE(delivered_at, ?),
                  acknowledged_at = COALESCE(acknowledged_at, ?),
@@ -3778,7 +3776,7 @@ impl Depot for $depot {
         sequence: u64,
     ) -> Result<bool, Error> {
         const OP: &str = "advance device request sequence";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE devices SET request_sequence = ?
              WHERE tenant_id = ? AND id = ? AND request_sequence < ?",
         )
@@ -3802,7 +3800,7 @@ impl Depot for $depot {
             "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates
              WHERE issuer_id = ? AND serial = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(issuer_id)
             .bind(serial)
             .fetch_optional(&self.pool)
@@ -3843,7 +3841,7 @@ impl Depot for $depot {
             return Ok(CertificatePending::InvalidState);
         }
         let now_text = encode_ts(now);
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE issued_certificates SET retired_at = ?
              WHERE tenant_id = ? AND device_id = ? AND kind = 'pending_device'
                AND retired_at IS NULL AND revoked_at IS NULL",
@@ -3870,7 +3868,7 @@ impl Depot for $depot {
             revoked_at: None,
         };
         insert_certificate(&mut *tx, &record, OP).await?;
-        sqlx::query("UPDATE devices SET pending_certificate_id = ? WHERE tenant_id = ? AND id = ?")
+        mttx_sql::query("UPDATE devices SET pending_certificate_id = ? WHERE tenant_id = ? AND id = ?")
             .bind(record.id.as_str())
             .bind(tenant.as_str())
             .bind(device.id.as_str())
@@ -3908,7 +3906,7 @@ impl Depot for $depot {
         {
             let now_text = encode_ts(now);
             if let Some(old_id) = &device.current_certificate_id {
-                sqlx::query(
+                mttx_sql::query(
                     "UPDATE issued_certificates SET retired_at = ?
                      WHERE tenant_id = ? AND id = ? AND retired_at IS NULL",
                 )
@@ -3919,7 +3917,7 @@ impl Depot for $depot {
                 .await
                 .db(OP)?;
             }
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE issued_certificates SET kind = 'device', activated_at = ?
                  WHERE tenant_id = ? AND id = ?",
             )
@@ -3929,7 +3927,7 @@ impl Depot for $depot {
             .execute(&mut *tx)
             .await
             .db(OP)?;
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE devices
                  SET current_certificate_id = ?, pending_certificate_id = NULL
                  WHERE tenant_id = ? AND id = ?",
@@ -3967,7 +3965,7 @@ impl Depot for $depot {
     ) -> Result<Vec<WakeRow>, Error> {
         const OP: &str = "list wake rows";
         let limit = i64::from(limit.clamp(1, 200));
-        let rows: Vec<(i64, $text, $text, $text, $text)> = sqlx::query_as(
+        let rows: Vec<(i64, String, String, String, String)> = mttx_sql::query_as(
             "SELECT id, tenant_id, device_id, reason, created_at
              FROM wake_rows WHERE device_id = ? AND id > ?
              ORDER BY id ASC LIMIT ?",
@@ -3984,7 +3982,7 @@ impl Depot for $depot {
                     Ok(WakeRow {
                         id,
                         tenant_id: TenantId::parse(&tenant_id).db(OP)?,
-                        device_id: DeviceId::new(device_id.as_str().to_owned()),
+                        device_id: DeviceId::new(device_id),
                         reason: decode_wake_reason(&reason, OP)?,
                         created_at: decode_ts(&created_at, OP)?,
                     })
@@ -3996,7 +3994,7 @@ impl Depot for $depot {
         async fn wake_latest_id(&self) -> Result<i64, Error> {
         const OP: &str = "get latest wake row id";
         let latest: Option<i64> =
-            sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(id) FROM wake_rows")
+            mttx_sql::query_scalar::<Option<i64>>("SELECT MAX(id) FROM wake_rows")
                 .fetch_one(&self.pool)
                 .await
                 .db(OP)?;
@@ -4005,16 +4003,16 @@ impl Depot for $depot {
 
         async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
         const OP: &str = "get PKI state";
-        let row: Option<($text, $text, $text)> =
-            sqlx::query_as("SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?")
+        let row: Option<(String, String, String)> =
+            mttx_sql::query_as("SELECT `key`, value, updated_at FROM pki_state WHERE `key` = ?")
                 .bind(key)
                 .fetch_optional(&self.pool)
                 .await
                 .db(OP)?;
         match row {
             Some((key, value, updated_at)) => Ok(Some(PkiStateRecord {
-                key: key.as_str().to_owned(),
-                value: value.as_str().to_owned(),
+                key,
+                value,
                 updated_at: decode_ts(&updated_at, OP)?,
             })),
             None => Ok(None),
@@ -4023,7 +4021,7 @@ impl Depot for $depot {
 
         async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
         const OP: &str = "release depot lease";
-        let result = sqlx::query("DELETE FROM depot_leases WHERE name = ? AND holder = ?")
+        let result = mttx_sql::query("DELETE FROM depot_leases WHERE name = ? AND holder = ?")
             .bind(name)
             .bind(holder)
             .execute(&self.pool)
@@ -4043,7 +4041,7 @@ impl Depot for $depot {
         let cert_cutoff = encode_ts(pending_cert_cutoff);
         let window_cutoff = encode_ts(unenroll_window_cutoff);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let enrollment_sessions = sqlx::query(
+        let enrollment_sessions = mttx_sql::query(
             "DELETE FROM enrollment_sessions
              WHERE consumed_at IS NOT NULL OR expires_at <= ?",
         )
@@ -4052,7 +4050,7 @@ impl Depot for $depot {
         .await
         .db(OP)?
         .rows_affected();
-        let enrollment_tokens = sqlx::query(
+        let enrollment_tokens = mttx_sql::query(
             "DELETE FROM enrollment_tokens
              WHERE consumed_at IS NOT NULL OR expires_at <= ?",
         )
@@ -4062,7 +4060,7 @@ impl Depot for $depot {
         .db(OP)?
         .rows_affected();
 
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE devices SET pending_certificate_id = NULL
              WHERE pending_certificate_id IN (
                  SELECT id FROM issued_certificates
@@ -4074,7 +4072,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        let pending_certificates = sqlx::query(
+        let pending_certificates = mttx_sql::query(
             "UPDATE issued_certificates SET retired_at = ?
              WHERE kind = 'pending_device' AND retired_at IS NULL
                AND revoked_at IS NULL AND issued_at < ?",
@@ -4086,7 +4084,7 @@ impl Depot for $depot {
         .db(OP)?
         .rows_affected();
 
-        let manifests = sqlx::query(
+        let manifests = mttx_sql::query(
             "DELETE FROM android_manifests
              WHERE created_at < ?
                AND NOT EXISTS (
@@ -4106,7 +4104,7 @@ impl Depot for $depot {
         .db(OP)?
         .rows_affected();
 
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE devices SET state = 'unenroll_unconfirmed'
              WHERE state = 'unenrolling'
                AND EXISTS (
@@ -4288,7 +4286,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {APPLE_DEVICE_COLUMNS} FROM apple_devices WHERE certificate_id = ? LIMIT 1"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(certificate_id)
             .fetch_optional(&self.pool)
             .await
@@ -4323,7 +4321,7 @@ impl Depot for $depot {
             sql.push_str(" AND id > ?");
         }
         sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(tenant.as_str());
+        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
         if let Some(state) = filter.state {
             query = query.bind(state.as_str());
         }
@@ -4359,7 +4357,7 @@ impl Depot for $depot {
 
         async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
         const OP: &str = "count Apple devices";
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = mttx_sql::query_scalar(
             "SELECT COUNT(*) FROM apple_devices
              WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled')",
         )
@@ -4380,7 +4378,7 @@ impl Depot for $depot {
         let existing =
             load_apple_device_by_udid(&mut *tx, &input.tenant_id, &input.udid, OP).await?;
         let device_id = if let Some(existing) = existing {
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE apple_devices SET
                     enrollment_id = ?, serial_number = ?, device_name = ?, model = ?,
                     model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
@@ -4407,7 +4405,7 @@ impl Depot for $depot {
             .db(OP)?;
             existing.id
         } else {
-            sqlx::query(
+            mttx_sql::query(
                 "INSERT INTO apple_devices
                     (id, tenant_id, udid, enrollment_id, serial_number, device_name, model,
                      model_identifier, product_name, os_version, build_version, state,
@@ -4436,7 +4434,7 @@ impl Depot for $depot {
             .db(OP)?;
             input.new_device_id.clone()
         };
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE apple_issued_certificates SET device_id = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4463,7 +4461,7 @@ impl Depot for $depot {
         let _ = input.awaiting_configuration;
         let now_text = encode_ts(input.now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE apple_devices SET
                 topic = ?, push_token = ?, push_magic = ?,
                 unlock_token = COALESCE(?, unlock_token),
@@ -4498,7 +4496,7 @@ impl Depot for $depot {
         const OP: &str = "checkout Apple device";
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE apple_devices SET
                 state = 'unenrolled', unenrolled_at = ?, topic = NULL, push_token = NULL,
                 push_magic = NULL, unlock_token = NULL, last_check_in_at = ?
@@ -4524,7 +4522,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "set Apple bootstrap token";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET bootstrap_token = ?, last_check_in_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4547,7 +4545,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "set Apple device facts";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET facts = ?, manifest_token = ?, last_check_in_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4570,7 +4568,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "set Apple device manifest";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET manifest_token = ?, last_check_in_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4591,7 +4589,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "touch Apple device";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET last_check_in_at = ? WHERE tenant_id = ? AND id = ?",
         )
         .bind(encode_ts(now))
@@ -4609,7 +4607,7 @@ impl Depot for $depot {
         device_id: &str,
     ) -> Result<bool, Error> {
         const OP: &str = "clear Apple device push";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET topic = NULL, push_token = NULL, push_magic = NULL
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4629,7 +4627,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "set Apple device supervised";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_devices SET supervised = ?, last_check_in_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -4660,7 +4658,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(AppleDeviceStateUpdate::InvalidTransition(existing));
         }
-        let updated = sqlx::query(
+        let updated = mttx_sql::query(
             "UPDATE apple_devices SET
                 state = ?,
                 unenrolled_at = CASE WHEN ? = 'unenrolled' THEN ? ELSE unenrolled_at END
@@ -4701,7 +4699,7 @@ impl Depot for $depot {
             "SELECT {APPLE_USER_CHANNEL_COLUMNS} FROM apple_user_channels
              WHERE tenant_id = ? AND device_id = ? ORDER BY user_id ASC"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .bind(device_id)
             .fetch_all(&self.pool)
@@ -4729,7 +4727,7 @@ impl Depot for $depot {
         user_id: &str,
     ) -> Result<bool, Error> {
         const OP: &str = "clear Apple user channel push";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_user_channels SET topic = NULL, push_token = NULL, push_magic = NULL
              WHERE tenant_id = ? AND device_id = ? AND user_id = ?",
         )
@@ -4755,7 +4753,7 @@ impl Depot for $depot {
             max_devices: enrollment.max_devices,
             created_at: enrollment.created_at,
         };
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_enrollments
                 (id, tenant_id, token_sha256, expires_at, max_devices, created_at)
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -4780,7 +4778,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {APPLE_ENROLLMENT_COLUMNS} FROM apple_enrollments WHERE token_sha256 = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(token_sha256.as_slice())
             .fetch_optional(&self.pool)
             .await
@@ -4792,7 +4790,7 @@ impl Depot for $depot {
 
         async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
         const OP: &str = "delete Apple enrollment";
-        let result = sqlx::query("DELETE FROM apple_enrollments WHERE tenant_id = ? AND id = ?")
+        let result = mttx_sql::query("DELETE FROM apple_enrollments WHERE tenant_id = ? AND id = ?")
             .bind(tenant.as_str())
             .bind(id)
             .execute(&self.pool)
@@ -4806,7 +4804,7 @@ impl Depot for $depot {
         challenge: NewAppleScepChallenge,
     ) -> Result<(), Error> {
         const OP: &str = "create Apple SCEP challenge";
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_scep_challenges
                 (challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at,
                  created_at)
@@ -4831,7 +4829,7 @@ impl Depot for $depot {
         const OP: &str = "consume Apple SCEP challenge";
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_scep_challenges SET consumed_at = ?
              WHERE challenge_sha256 = ? AND consumed_at IS NULL AND expires_at > ?",
         )
@@ -4848,7 +4846,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {APPLE_SCEP_COLUMNS} FROM apple_scep_challenges WHERE challenge_sha256 = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(challenge_sha256.as_slice())
             .fetch_one(&mut *tx)
             .await
@@ -4865,7 +4863,7 @@ impl Depot for $depot {
              WHERE tenant_id = ? AND is_current = 1
              ORDER BY generation DESC LIMIT 1"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -4881,7 +4879,7 @@ impl Depot for $depot {
             "SELECT {APPLE_CA_COLUMNS} FROM apple_ca
              WHERE tenant_id = ? ORDER BY generation DESC, issuer_id ASC"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .fetch_all(&self.pool)
             .await
@@ -4894,7 +4892,7 @@ impl Depot for $depot {
         async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
         const OP: &str = "add Apple CA";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        sqlx::query(
+        mttx_sql::query(
             "UPDATE apple_ca SET is_current = 0, retired_at = COALESCE(retired_at, ?)
              WHERE tenant_id = ? AND is_current = 1",
         )
@@ -4903,7 +4901,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_ca
                 (tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at,
                  not_after, retired_at, is_current)
@@ -4949,7 +4947,7 @@ impl Depot for $depot {
             expires_at: cert.expires_at,
             revoked_at: None,
         };
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_issued_certificates
                 (id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem,
                  issued_at, expires_at, revoked_at)
@@ -4977,7 +4975,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {APPLE_CERTIFICATE_COLUMNS} FROM apple_issued_certificates WHERE serial = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(serial)
             .fetch_optional(&self.pool)
             .await
@@ -5003,7 +5001,7 @@ impl Depot for $depot {
         device_id: &str,
     ) -> Result<bool, Error> {
         const OP: &str = "bind Apple certificate to device";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_issued_certificates SET device_id = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -5023,7 +5021,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<u32, Error> {
         const OP: &str = "revoke Apple certificates for device";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_issued_certificates SET revoked_at = ?
              WHERE tenant_id = ? AND device_id = ? AND revoked_at IS NULL",
         )
@@ -5054,7 +5052,7 @@ impl Depot for $depot {
             acknowledged_at: None,
             result: None,
         };
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_commands
                 (id, tenant_id, device_id, user_id, command_type, payload, state, created_at,
                  delivered_at, acknowledged_at, result)
@@ -5086,7 +5084,7 @@ impl Depot for $depot {
         let now_text = encode_ts(now);
         let mut tx = begin_tx(&self.pool, OP).await?;
         if status.eq_ignore_ascii_case("notnow") {
-            let updated = sqlx::query(
+            let updated = mttx_sql::query(
                 "UPDATE apple_commands SET state = 'queued'
                  WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
             )
@@ -5102,7 +5100,7 @@ impl Depot for $depot {
             tx.commit().await.db(OP)?;
             return Ok(true);
         }
-        let updated = sqlx::query(
+        let updated = mttx_sql::query(
             "UPDATE apple_commands SET state = ?, acknowledged_at = ?, result = ?
              WHERE tenant_id = ? AND id = ? AND acknowledged_at IS NULL",
         )
@@ -5119,7 +5117,7 @@ impl Depot for $depot {
             return Ok(false);
         }
         if status.eq_ignore_ascii_case("acknowledged") {
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE device_actions
                  SET acknowledged_at = COALESCE(acknowledged_at, ?),
                      completed_at = COALESCE(completed_at, ?)
@@ -5135,7 +5133,7 @@ impl Depot for $depot {
             .db(OP)?;
         } else {
             let error = result.unwrap_or(status);
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE device_actions
                  SET acknowledged_at = COALESCE(acknowledged_at, ?),
                      failed_at = COALESCE(failed_at, ?), error = COALESCE(?, error)
@@ -5166,7 +5164,7 @@ impl Depot for $depot {
              WHERE tenant_id = ? AND device_id = ?
              ORDER BY created_at ASC, id ASC"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .bind(device_id)
             .fetch_all(&self.pool)
@@ -5202,7 +5200,7 @@ impl Depot for $depot {
             completed_at: None,
         };
         let created_by = serde_json::to_string(&record.created_by).db(OP)?;
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO apple_apns_requests
                 (id, tenant_id, apple_id, encrypted_key, csr_der, state, created_by, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -5240,7 +5238,7 @@ impl Depot for $depot {
             "SELECT {APPLE_APNS_COLUMNS} FROM apple_apns_requests
              WHERE tenant_id = ? ORDER BY created_at DESC, id DESC"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .fetch_all(&self.pool)
             .await
@@ -5259,7 +5257,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<bool, Error> {
         const OP: &str = "set Apple APNs request state";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_apns_requests SET state = ?, plist = ?, updated_at = ?
              WHERE tenant_id = ? AND id = ?",
         )
@@ -5283,7 +5281,7 @@ impl Depot for $depot {
         const OP: &str = "complete Apple APNs request";
         let imported_by = serde_json::to_string(&import.imported_by).db(OP)?;
         let now_text = encode_ts(import.imported_at);
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE apple_apns_requests SET
                 state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
                 not_before = ?, not_after = ?, imported_by = ?, completed_at = ?, updated_at = ?
@@ -5313,7 +5311,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links WHERE tenant_id = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -5328,7 +5326,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links ORDER BY created_at, tenant_id"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
@@ -5340,7 +5338,7 @@ impl Depot for $depot {
         async fn tenant_service_link_save(&self, link: &mttx_depot::services::TenantServiceLink) -> Result<(), Error> {
         const OP: &str = "save tenant service link";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let existing: Option<($text,)> = sqlx::query_as(
+        let existing: Option<(String,)> = mttx_sql::query_as(
             "SELECT tenant_id FROM tenant_service_links WHERE tenant_id = ?",
         )
         .bind(link.tenant_id.as_str())
@@ -5348,7 +5346,7 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         if existing.is_some() {
-            sqlx::query(
+            mttx_sql::query(
                 "UPDATE tenant_service_links SET
                     link_id = ?, status = ?, encrypted_private_key = ?, next_private_key = ?,
                     billing_status = ?, last_success_at = ?, last_error_code = ?, last_error_message = ?,
@@ -5371,7 +5369,7 @@ impl Depot for $depot {
             .await
             .db(OP)?;
         } else {
-            sqlx::query(
+            mttx_sql::query(
                 "INSERT INTO tenant_service_links
                     (tenant_id, link_id, status, encrypted_private_key, next_private_key,
                      billing_status, last_success_at, last_error_code, last_error_message,
@@ -5400,7 +5398,7 @@ impl Depot for $depot {
 
         async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
         const OP: &str = "delete tenant service link";
-        let result = sqlx::query("DELETE FROM tenant_service_links WHERE tenant_id = ?")
+        let result = mttx_sql::query("DELETE FROM tenant_service_links WHERE tenant_id = ?")
             .bind(tenant.as_str())
             .execute(&self.pool)
             .await
@@ -5410,7 +5408,7 @@ impl Depot for $depot {
 
         async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
         const OP: &str = "list tenant accounts";
-        let rows: Vec<($text,)> = sqlx::query_as(
+        let rows: Vec<(String,)> = mttx_sql::query_as(
             "SELECT email FROM tenant_accounts WHERE tenant_id = ? ORDER BY email",
         )
         .bind(tenant.as_str())
@@ -5442,7 +5440,7 @@ impl Depot for $depot {
             completed_at: None,
             created_at: row.created_at,
         };
-        sqlx::query(
+        mttx_sql::query(
             "INSERT INTO service_outbox
                 (id, tenant_id, kind, payload, state, attempts, next_attempt_at,
                  expires_at, created_at)
@@ -5472,7 +5470,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? AND id = ?"
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .bind(id)
             .fetch_optional(&self.pool)
@@ -5491,7 +5489,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? ORDER BY created_at, id"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(tenant.as_str())
             .fetch_all(&self.pool)
             .await
@@ -5518,7 +5516,7 @@ impl Depot for $depot {
                AND (locked_until IS NULL OR locked_until <= ?)
              ORDER BY next_attempt_at, id LIMIT ?{lock}"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(&now_text)
             .bind(&now_text)
             .bind(i64::from(limit))
@@ -5528,7 +5526,7 @@ impl Depot for $depot {
         let mut claimed = Vec::new();
         for row in &rows {
             let mut row = service_outbox_from_row(row, OP)?;
-            let result = sqlx::query(
+            let result = mttx_sql::query(
                 "UPDATE service_outbox SET locked_until = ?
                  WHERE id = ? AND state = 'pending'
                    AND (locked_until IS NULL OR locked_until <= ?)",
@@ -5553,7 +5551,7 @@ impl Depot for $depot {
         row: &mttx_depot::services::ServiceOutboxRow,
     ) -> Result<bool, Error> {
         const OP: &str = "save service outbox row";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE service_outbox SET
                 kind = ?, payload = ?, state = ?, attempts = ?, next_attempt_at = ?,
                 locked_until = ?, expires_at = ?, last_error = ?, result = ?, completed_at = ?
@@ -5583,7 +5581,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<u32, Error> {
         const OP: &str = "fail pending service outbox rows";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE service_outbox SET state = 'failed', last_error = ?, locked_until = NULL, completed_at = ?
              WHERE tenant_id = ? AND state = 'pending'",
         )
@@ -5602,7 +5600,7 @@ impl Depot for $depot {
         now: Timestamp,
     ) -> Result<u32, Error> {
         const OP: &str = "make service outbox rows due";
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "UPDATE service_outbox SET next_attempt_at = ?, locked_until = NULL
              WHERE tenant_id = ? AND state = 'pending' AND expires_at > ?",
         )
@@ -5627,7 +5625,7 @@ impl Depot for $depot {
             "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox
              WHERE state = 'pending' AND expires_at <= ? ORDER BY expires_at, id{lock}"
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let rows = mttx_sql::query(sql.as_str())
             .bind(&now_text)
             .fetch_all(&mut *tx)
             .await
@@ -5635,7 +5633,7 @@ impl Depot for $depot {
         let mut expired = Vec::new();
         for row in &rows {
             let mut row = service_outbox_from_row(row, OP)?;
-            let result = sqlx::query(
+            let result = mttx_sql::query(
                 "UPDATE service_outbox SET state = 'failed', last_error = 'expired',
                     locked_until = NULL, completed_at = ?
                  WHERE id = ? AND state = 'pending' AND expires_at <= ?",
@@ -5662,7 +5660,7 @@ impl Depot for $depot {
         const OP: &str = "prune service outbox rows";
         let cutoffs = now.add_days(-30);
         let done_cutoff = now.add_days(-7);
-        let result = sqlx::query(
+        let result = mttx_sql::query(
             "DELETE FROM service_outbox
              WHERE (state = 'done' AND COALESCE(completed_at, created_at) <= ?)
                 OR (state = 'failed' AND COALESCE(completed_at, created_at) <= ?)",

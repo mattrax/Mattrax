@@ -12,6 +12,7 @@ members = [
     "crates/depot",
     "crates/depot-mysql",
     "crates/depot-sqlite",
+    "crates/sql",
     "crates/domain",
     "crates/storage",
     "crates/storage-fs",
@@ -46,6 +47,7 @@ mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }
 mttx-depot-sqlite = { path = "crates/depot-sqlite" }
+mttx-sql = { path = "crates/sql" }
 mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
@@ -65,10 +67,10 @@ ruse-tracing = "0.2.11"
 specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
 reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
-# Upstream PR #4580 (base64 0.23, hashlink 0.12 / hashbrown 0.17) plus sqlx-sqlite
-# allowing libsqlite3-sys 0.41 for rusqlite 0.44; no upstream PR for the latter yet.
-sqlx-core = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
-sqlx-sqlite = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
+# Upstream master 8c40a10: mysql_common 0.38 (sha1/sha2 0.11) and the rustls skip-domain-validation fix, before zero-config TLS added sha2 0.10 and x509-parser.
+mysql_async = { git = "https://github.com/blackbeam/mysql_async", rev = "8c40a107b8371fe45d5cb1dfbe477d1ff1f91a71" }
+# Upstream mysql_common v0.38.2 with base64 0.23; no upstream PR yet.
+mysql_common = { git = "https://github.com/oscartbeaumont/rust_mysql_common", rev = "3f427913750a44e44524baf898911f0787cbe412" }
 # Upstream ring main 2fe4f13 (getrandom 0.4) with windows-link 0.101; no upstream PR yet.
 ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
 # Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43; no upstream PR yet.
@@ -99,8 +101,6 @@ nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
 # Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
-# Upstream parking_lot_core v0.9.12 with windows-link 0.101; upstream PR #553 only landed in 0.10, which parking_lot 0.12 can't use.
-parking_lot_core = { git = "https://github.com/oscartbeaumont/parking_lot", rev = "11c9eee34168f590fe0e1668b6a3ff4a3e898c04" }
 # Upstream rpassword v7.5.5 with windows-sys 0.101; no upstream PR yet.
 rpassword = { git = "https://github.com/oscartbeaumont/rpassword", rev = "6c65f32228ae79976c6c6b73ca7bd259513818dc" }
 # Upstream rtoolbox v0.0.6 with windows-sys 0.101; no upstream PR yet.

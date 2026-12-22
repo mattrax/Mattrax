@@ -1,7 +1,6 @@
 //! SQLite implementation of the Mattrax metadata depot.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,11 +43,7 @@ use mttx_domain::{
     SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
     Tenant, TenantId, Timestamp, TokenId, TokenInfo,
 };
-use sqlx::Row;
-use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow,
-    SqliteSynchronous,
-};
+use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
 const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
@@ -80,43 +75,37 @@ impl SqliteDepot {
 
     /// Connect using the supplied clock for all time-dependent operations.
     pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
-        let is_memory =
-            url == "sqlite::memory:" || url.contains(":memory:") || url.contains("mode=memory");
-        let mut options = SqliteConnectOptions::from_str(url)
-            .db("parse SQLite depot URL")?
+        let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
+        let is_memory = options.is_memory();
+        let options = options
             .create_if_missing(true)
-            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
             .statement_cache_capacity(256)
-            .analysis_limit(400)
+            .pragma(
+                "journal_mode",
+                if is_memory {
+                    "MEMORY"
+                } else {
+                    // WAL with NORMAL synchronous keeps transactions safe against process
+                    // crashes while avoiding an fsync on every commit.
+                    "WAL"
+                },
+            )
+            .pragma("foreign_keys", "ON")
+            .pragma("synchronous", if is_memory { "OFF" } else { "NORMAL" })
+            .pragma("analysis_limit", "400")
             .pragma("temp_store", "MEMORY")
             .pragma("journal_size_limit", "8388608")
-            .optimize_on_close(true, Some(400));
-        options = if is_memory {
-            options
-                .journal_mode(SqliteJournalMode::Memory)
-                .synchronous(SqliteSynchronous::Off)
-        } else {
-            // WAL with NORMAL synchronous keeps transactions safe against process
-            // crashes while avoiding an fsync on every commit.
-            options
-                .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Normal)
-        };
+            .optimize_on_close(true)
+            .max_connections(if is_memory { 1 } else { 5 });
 
-        if let Some(parent) = options.get_filename().parent()
+        if let Some(parent) = options.filename().and_then(std::path::Path::parent)
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent).db("create SQLite depot directory")?;
         }
 
-        let max_connections = if is_memory { 1 } else { 5 };
-        let pool = SqlitePoolOptions::new()
-            .max_connections(max_connections)
-            .test_before_acquire(false)
-            .max_lifetime(None::<Duration>)
-            .idle_timeout(Some(Duration::from_secs(300)))
-            .connect_with(options)
+        let pool = SqlitePool::connect(options)
             .await
             .db("connect to SQLite depot")?;
 
@@ -127,7 +116,7 @@ impl SqliteDepot {
 
     async fn migrate(&self) -> Result<(), Error> {
         const OP: &str = "migrate SQLite depot";
-        sqlx::query(
+        mttx_sql::query(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
                 applied_at TEXT NOT NULL
@@ -137,7 +126,7 @@ impl SqliteDepot {
         .await
         .db(OP)?;
 
-        let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM schema_migrations")
+        let applied: Vec<i64> = mttx_sql::query_scalar("SELECT version FROM schema_migrations")
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
@@ -147,9 +136,9 @@ impl SqliteDepot {
             if applied.contains(version) {
                 continue;
             }
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-            sqlx::raw_sql(*sql).execute(&mut *tx).await.db(OP)?;
-            sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+            let mut tx = self.pool.begin().await.db(OP)?;
+            mttx_sql::raw_sql(sql).execute(&mut *tx).await.db(OP)?;
+            mttx_sql::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
                 .bind(*version)
                 .bind(encode_ts(self.clock.now()))
                 .execute(&mut *tx)
@@ -157,7 +146,7 @@ impl SqliteDepot {
                 .db(OP)?;
             tx.commit().await.db(OP)?;
         }
-        sqlx::query("PRAGMA optimize")
+        mttx_sql::query("PRAGMA optimize")
             .execute(&self.pool)
             .await
             .db(OP)?;
@@ -165,11 +154,8 @@ impl SqliteDepot {
     }
 }
 
-async fn begin_tx<'a>(
-    pool: &'a SqlitePool,
-    operation: &'static str,
-) -> Result<sqlx::Transaction<'a, sqlx::Sqlite>, Error> {
-    pool.begin_with("BEGIN IMMEDIATE").await.db(operation)
+async fn begin_tx(pool: &SqlitePool, operation: &'static str) -> Result<SqliteTransaction, Error> {
+    pool.begin().await.db(operation)
 }
 
 fn row_lock_clause() -> &'static str {
@@ -185,8 +171,8 @@ async fn backend_tenant_claim_purge(
     let due_before = encode_ts(now.add_days(-30));
     let stale_before = encode_ts(now.add_seconds(-3600));
     let now_text = encode_ts(now);
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let mut tx = pool.begin().await.db(OP)?;
+    let rows: Vec<(String,)> = mttx_sql::query_as(
         "UPDATE tenants SET purge_started_at = ?
          WHERE id IN (
              SELECT id FROM tenants
@@ -226,16 +212,16 @@ async fn backend_lease_acquire(
     const OP: &str = "acquire depot lease";
     let now_text = encode_ts(now);
     let expires_text = encode_ts(expires_at);
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
+    let mut tx = pool.begin().await.db(OP)?;
     let row: Option<(String, String)> =
-        sqlx::query_as("SELECT holder, expires_at FROM depot_leases WHERE name = ?")
+        mttx_sql::query_as("SELECT holder, expires_at FROM depot_leases WHERE name = ?")
             .bind(name)
             .fetch_optional(&mut *tx)
             .await
             .db(OP)?;
     let acquired = match row {
         None => {
-            sqlx::query("INSERT INTO depot_leases (name, holder, expires_at) VALUES (?, ?, ?)")
+            mttx_sql::query("INSERT INTO depot_leases (name, holder, expires_at) VALUES (?, ?, ?)")
                 .bind(name)
                 .bind(holder)
                 .bind(&expires_text)
@@ -246,13 +232,15 @@ async fn backend_lease_acquire(
         }
         Some((existing_holder, existing_expires)) => {
             if existing_holder == holder || existing_expires <= now_text {
-                sqlx::query("UPDATE depot_leases SET holder = ?, expires_at = ? WHERE name = ?")
-                    .bind(holder)
-                    .bind(&expires_text)
-                    .bind(name)
-                    .execute(&mut *tx)
-                    .await
-                    .db(OP)?;
+                mttx_sql::query(
+                    "UPDATE depot_leases SET holder = ?, expires_at = ? WHERE name = ?",
+                )
+                .bind(holder)
+                .bind(&expires_text)
+                .bind(name)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
                 true
             } else {
                 false
@@ -277,11 +265,11 @@ async fn backend_secret_create(
     const OP: &str = "create secret";
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
+    let mut tx = pool.begin().await.db(OP)?;
     // Allocate from the high-water mark, not MAX(version): deleting a
     // secret can remove its version rows, and a version number must never
     // name two different values.
-    let version: i64 = sqlx::query_scalar(
+    let version: i64 = mttx_sql::query_scalar(
         "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)
          ON CONFLICT (tenant_id, name)
          DO UPDATE SET last_version = secret_names.last_version + 1
@@ -294,7 +282,7 @@ async fn backend_secret_create(
     .db(OP)?;
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
          VALUES (?, ?, ?, ?, ?, NULL)",
     )
@@ -321,8 +309,8 @@ async fn backend_apple_command_next(
     now: Timestamp,
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-    let row: Option<(String,)> = sqlx::query_as(
+    let mut tx = pool.begin().await.db(OP)?;
+    let row: Option<(String,)> = mttx_sql::query_as(
         "SELECT id FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
          ORDER BY created_at ASC, id ASC LIMIT 1",
@@ -337,7 +325,7 @@ async fn backend_apple_command_next(
         return Ok(None);
     };
     let now_text = encode_ts(now);
-    let result = sqlx::query(
+    let result = mttx_sql::query(
         "UPDATE apple_commands SET state = 'delivered', delivered_at = ?
          WHERE tenant_id = ? AND id = ? AND state = 'queued'",
     )
@@ -351,7 +339,7 @@ async fn backend_apple_command_next(
         tx.rollback().await.db(OP)?;
         return Ok(None);
     }
-    sqlx::query(
+    mttx_sql::query(
         "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
          WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
     )
@@ -375,7 +363,7 @@ async fn backend_file_record(
     const OP: &str = "record file";
     let size = i64::try_from(file.size)
         .map_err(|_| data_error(OP, format!("file size {} is too large", file.size)))?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO files (tenant_id, sha256, size, created_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT (tenant_id, sha256) DO NOTHING",
@@ -398,7 +386,7 @@ async fn backend_policy_mapping_put(
     revision: &str,
 ) -> Result<(), Error> {
     const OP: &str = "put Android policy mapping";
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO android_policies (tenant_id, source_key, policy_id, revision)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(tenant_id, source_key) DO UPDATE SET
@@ -423,7 +411,7 @@ async fn backend_declaration_put(
 ) -> Result<(), Error> {
     const OP: &str = "put Android declaration";
     let content = serde_json::to_string(declaration).db(OP)?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO android_declarations
             (tenant_id, declaration_id, token, content, created_at)
          VALUES (?, ?, ?, ?, ?)
@@ -448,7 +436,7 @@ async fn backend_manifest_put(
 ) -> Result<(), Error> {
     const OP: &str = "put Android manifest";
     let content = serde_json::to_string(manifest).db(OP)?;
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO android_manifests (tenant_id, token, manifest, created_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(tenant_id, token) DO NOTHING",
@@ -470,7 +458,7 @@ async fn backend_deployment_manifest_set(
     manifest_token: &Sha256,
 ) -> Result<(), Error> {
     const OP: &str = "set deployment Android manifest";
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO deployment_android (tenant_id, version, manifest_token)
          VALUES (?, ?, ?)
          ON CONFLICT(tenant_id, version) DO UPDATE SET
@@ -492,7 +480,7 @@ async fn backend_pki_state_put(
     now: Timestamp,
 ) -> Result<(), Error> {
     const OP: &str = "put PKI state";
-    sqlx::query(
+    mttx_sql::query(
         "INSERT INTO pki_state (\"key\", value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(\"key\") DO UPDATE SET
              value = excluded.value,
@@ -512,8 +500,8 @@ async fn backend_apple_user_channel_upsert(
     channel: NewAppleUserChannel,
 ) -> Result<AppleUserChannelRecord, Error> {
     const OP: &str = "upsert Apple user channel";
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.db(OP)?;
-    sqlx::query(
+    let mut tx = pool.begin().await.db(OP)?;
+    mttx_sql::query(
         "INSERT INTO apple_user_channels
             (tenant_id, device_id, user_id, enrollment_id, user_short_name,
              user_long_name, topic, push_token, push_magic, configured, updated_at,
@@ -560,14 +548,12 @@ async fn backend_apple_user_channel_upsert(
 mttx_depot::depot_sql_impl!(
     SqliteDepot,
     SqlitePool,
-    SqliteRow,
-    sqlx::Sqlite,
-    String,
+    SqliteTransaction,
     "sqlite",
     "check SQLite depot"
 );
 
-mttx_depot::oauth_depot_sql!(SqlitePool, SqliteRow);
+mttx_depot::oauth_depot_sql!(SqlitePool);
 
 #[cfg(test)]
 mod tests {
@@ -585,7 +571,7 @@ mod tests {
     /// Purging every tenant the suite created must leave no row behind in any
     /// table keyed by tenant, including tables added after the purge list.
     async fn purge_leaves_no_tenant_rows(depot: &SqliteDepot) {
-        let tenants: Vec<String> = sqlx::query_scalar("SELECT id FROM tenants")
+        let tenants: Vec<String> = mttx_sql::query_scalar("SELECT id FROM tenants")
             .fetch_all(&depot.pool)
             .await
             .expect("list tenants");
@@ -594,7 +580,7 @@ mod tests {
             let id = TenantId::parse(&id).expect("tenant id");
             assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
         }
-        let tables: Vec<String> = sqlx::query_scalar(
+        let tables: Vec<String> = mttx_sql::query_scalar(
             "SELECT m.name FROM sqlite_master m
              JOIN pragma_table_info(m.name) c
              WHERE m.type = 'table' AND c.name = 'tenant_id'",
@@ -604,12 +590,10 @@ mod tests {
         .expect("list tenant tables");
         assert!(tables.len() > 20, "found only {tables:?}");
         for table in tables {
-            let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM \"{table}\""
-            )))
-            .fetch_one(&depot.pool)
-            .await
-            .expect("count rows");
+            let rows: i64 = mttx_sql::query_scalar(format!("SELECT COUNT(*) FROM \"{table}\""))
+                .fetch_one(&depot.pool)
+                .await
+                .expect("count rows");
             assert_eq!(rows, 0, "purge left rows in {table}");
         }
     }
@@ -687,17 +671,17 @@ mod tests {
         let depot = SqliteDepot::connect(&url)
             .await
             .expect("connect file sqlite depot");
-        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        let journal_mode: String = mttx_sql::query_scalar("PRAGMA journal_mode")
             .fetch_one(&depot.pool)
             .await
             .expect("read journal_mode");
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+        let synchronous: i64 = mttx_sql::query_scalar("PRAGMA synchronous")
             .fetch_one(&depot.pool)
             .await
             .expect("read synchronous");
         assert_eq!(synchronous, 1);
-        let index: Option<String> = sqlx::query_scalar(
+        let index: Option<String> = mttx_sql::query_scalar(
             "SELECT name FROM sqlite_master
              WHERE type = 'index' AND name = 'idx_devices_tenant_id'",
         )
