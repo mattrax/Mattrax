@@ -727,17 +727,32 @@ async fn find_request(
     }
 }
 
+/// Load an authorization request that can still be decided, by its `oar_`
+/// id or a device's user code. User codes are short enough to guess, so
+/// lookups by code are rate limited and an unknown code is reported the
+/// same way as one that expired or was already used.
 async fn load_pending_request(
     state: &ApiState,
+    headers: &http::HeaderMap,
     id: &str,
 ) -> Result<OAuthRequestRecord, Errors<()>> {
+    let by_user_code = !id.starts_with("oar_");
+    if by_user_code {
+        check_rate(
+            state,
+            &format!("user-code:{}", client_ip(headers)),
+            30,
+            "too many device codes tried from this address",
+        )?;
+    }
+    let not_found = || not_found("request-not-found", "authorization request not found");
     let Some(request) = find_request(state, id).await? else {
-        return Err(not_found(
-            "request-not-found",
-            "authorization request not found",
-        ));
+        return Err(not_found());
     };
     if !request.status.can_be_approved() || request.expires_at <= state.now() {
+        if by_user_code {
+            return Err(not_found());
+        }
         return Err(gone(
             "request-expired",
             "this authorization request has expired or was already handled",
@@ -751,7 +766,7 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
-            let request = load_pending_request(&state, &req.path.id).await?;
+            let request = load_pending_request(&state, &headers, &req.path.id).await?;
             let snapshot: ClientSnapshot = serde_json::from_str(&request.client_snapshot)
                 .unwrap_or(ClientSnapshot {
                     client_id: request.client_id.clone(),
@@ -803,7 +818,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let session = require_session::<()>(&state, &headers).await?;
-            let request = load_pending_request(&state, &req.path.id).await?;
+            let request = load_pending_request(&state, &headers, &req.path.id).await?;
             let now = state.now();
             let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
             let decision = req.payload.decision;
