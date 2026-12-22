@@ -66,6 +66,9 @@ impl ServerLayer for SecurityHeaders {
                 .entry(http::HeaderName::from_static("x-frame-options"))
                 .or_insert_with(|| http::HeaderValue::from_static("DENY"));
             headers
+                .entry(http::HeaderName::from_static("x-robots-tag"))
+                .or_insert_with(|| http::HeaderValue::from_static("noindex"));
+            headers
                 .entry(http::header::CONTENT_SECURITY_POLICY)
                 .or_insert_with(|| {
                     http::HeaderValue::from_static(
@@ -493,7 +496,11 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         .layer(SecurityHeaders)
         .layer(Compression::new())
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
-        .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
+        .merge(
+            ruse_openapi::scalar::Docs::new("/api/docs", "/api/openapi.json")
+                .title("Mattrax API Reference")
+                .router(),
+        )
         .with(well_known(Arc::clone(&state)))
         .with(root());
     for endpoint in apple_device::routes(Arc::clone(&state)) {

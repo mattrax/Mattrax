@@ -1,7 +1,7 @@
 ---
 title: "Manage Windows devices"
 titleSuffix: "Mattrax Docs"
-description: "Windows device management in Mattrax is coming soon."
+description: "Windows device management in Mattrax is coming soon, using the built-in Windows management protocol with no extra agent. See what is planned."
 ---
 
 # Windows

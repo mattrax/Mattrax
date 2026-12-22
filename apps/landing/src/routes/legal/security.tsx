@@ -9,7 +9,7 @@ export default function SecurityPage() {
       metaTitle="Security Policy — Mattrax"
       title="Security Policy"
       eyebrow="Trust"
-      description="How to report a security vulnerability in Mattrax and how we handle coordinated disclosure."
+      description="How to report a security vulnerability in Mattrax, what to expect after you do, what is in scope, our safe harbor and how we handle coordinated disclosure."
       lastUpdated={LAST_UPDATED}
       backHref="/legal"
       backLabel="Back to legal"

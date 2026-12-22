@@ -8,7 +8,7 @@ export default function PrivacyPage() {
       path="/legal/privacy"
       metaTitle="Privacy Policy — Mattrax"
       title="Privacy Policy"
-      description="How Mattrax collects, uses and protects information when you use our service."
+      description="How Mattrax collects, uses, stores and protects your information, which third-party services we rely on, and the rights you have over your data."
       lastUpdated={LAST_UPDATED}
       backHref="/legal"
       backLabel="Back to legal"

@@ -1,7 +1,7 @@
 ---
-title: "Developer"
-titleSuffix: "Developer Docs"
-description: "How the Mattrax codebase is laid out, how to run it locally and how to contribute changes."
+title: "Developing Mattrax"
+titleSuffix: "Mattrax Docs"
+description: "How the Mattrax codebase is laid out, how to run the server, web UI, CLI and docs locally, and what to check before you contribute a change."
 ---
 
 # Developer

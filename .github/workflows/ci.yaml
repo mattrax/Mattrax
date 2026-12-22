@@ -195,11 +195,20 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --filter @mattrax/landing exec cf d1 migrations apply 989221c1-bf46-47f0-bf72-d05646773465
 
+      # Compared against the live site before it is replaced, so only pages
+      # this deploy changes are submitted to IndexNow afterwards.
+      - name: Find pages changed by this deploy
+        run: node apps/landing/scripts/indexnow.mjs changed
+
       - name: Deploy to Cloudflare Workers
         id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
+
+      - name: Submit changed pages to IndexNow
+        continue-on-error: true
+        run: node apps/landing/scripts/indexnow.mjs submit
 
   check:
     name: Check

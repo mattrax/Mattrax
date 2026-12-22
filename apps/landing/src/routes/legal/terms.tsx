@@ -8,7 +8,7 @@ export default function TermsPage() {
       path="/legal/terms"
       metaTitle="Terms of Service — Mattrax"
       title="Terms of Service"
-      description="The terms governing access to and use of the Mattrax service."
+      description="The terms governing access to and use of Mattrax: accounts and billing, acceptable use, intellectual property, liability, termination and governing law."
       lastUpdated={LAST_UPDATED}
       backHref="/legal"
       backLabel="Back to legal"
