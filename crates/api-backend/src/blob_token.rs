@@ -1,7 +1,5 @@
 //! Signed URLs for blob transfers and multipart uploads.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -59,35 +57,10 @@ impl TokenError {
     }
 }
 
-fn sign_json<T: Serialize>(crypto: &SecretCrypto, value: &T) -> Result<String, String> {
-    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let mac = crypto.hmac(BLOB_KEY_INFO, &payload);
-    Ok(format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(&payload),
-        URL_SAFE_NO_PAD.encode(mac)
-    ))
-}
-
-fn verify_json<T: for<'de> Deserialize<'de>>(
-    crypto: &SecretCrypto,
-    token: &str,
-) -> Result<T, TokenError> {
-    let (payload_b64, mac_b64) = token.split_once('.').ok_or(TokenError::Invalid)?;
-    let payload = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .map_err(|_| TokenError::Invalid)?;
-    let mac = URL_SAFE_NO_PAD
-        .decode(mac_b64)
-        .map_err(|_| TokenError::Invalid)?;
-    if !crypto.hmac_verify(BLOB_KEY_INFO, &payload, &mac) {
-        return Err(TokenError::Invalid);
-    }
-    serde_json::from_slice(&payload).map_err(|_| TokenError::Invalid)
-}
-
 pub fn sign_blob(crypto: &SecretCrypto, payload: &BlobPayload) -> Result<String, String> {
-    sign_json(crypto, payload)
+    crypto
+        .sign_envelope(BLOB_KEY_INFO, payload)
+        .map_err(|error| error.to_string())
 }
 
 /// Verify and decode a blob URL token.
@@ -96,7 +69,9 @@ pub fn verify_blob(
     token: &str,
     now: Timestamp,
 ) -> Result<BlobPayload, TokenError> {
-    let payload: BlobPayload = verify_json(crypto, token)?;
+    let payload: BlobPayload = crypto
+        .verify_envelope(BLOB_KEY_INFO, token)
+        .ok_or(TokenError::Invalid)?;
     if payload.kind != "blob" {
         return Err(TokenError::Invalid);
     }
@@ -107,7 +82,9 @@ pub fn verify_blob(
 }
 
 pub fn sign_upload(crypto: &SecretCrypto, payload: &UploadPayload) -> Result<String, String> {
-    sign_json(crypto, payload)
+    crypto
+        .sign_envelope(BLOB_KEY_INFO, payload)
+        .map_err(|error| error.to_string())
 }
 
 /// Verify and decode a multipart upload token.
@@ -116,7 +93,9 @@ pub fn verify_upload(
     token: &str,
     now: Timestamp,
 ) -> Result<UploadPayload, TokenError> {
-    let payload: UploadPayload = verify_json(crypto, token)?;
+    let payload: UploadPayload = crypto
+        .verify_envelope(BLOB_KEY_INFO, token)
+        .ok_or(TokenError::Invalid)?;
     if payload.kind != "upload" {
         return Err(TokenError::Invalid);
     }
@@ -129,6 +108,9 @@ pub fn verify_upload(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     use super::*;
 

@@ -109,27 +109,17 @@ fn attach_relay_state(dispatch: Dispatch, relay_state: &str) -> Result<Dispatch,
     }
 }
 
+const SSO_STATE_KEY_INFO: &[u8] = b"mattrax sso state v1";
+
 fn sign_state(state: &ApiState, value: &SsoState) -> Result<String, String> {
-    let payload = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let mac = state.crypto.hmac(b"mattrax sso state v1", &payload);
-    Ok(format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(payload),
-        URL_SAFE_NO_PAD.encode(mac)
-    ))
+    state
+        .crypto
+        .sign_envelope(SSO_STATE_KEY_INFO, value)
+        .map_err(|error| error.to_string())
 }
 
 fn verify_state(state: &ApiState, token: &str) -> Option<SsoState> {
-    let (payload, mac) = token.split_once('.')?;
-    let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
-    if !state
-        .crypto
-        .hmac_verify(b"mattrax sso state v1", &payload, &mac)
-    {
-        return None;
-    }
-    let value: SsoState = serde_json::from_slice(&payload).ok()?;
+    let value: SsoState = state.crypto.verify_envelope(SSO_STATE_KEY_INFO, token)?;
     if state.now().unix_timestamp() > value.exp {
         return None;
     }
