@@ -396,7 +396,14 @@ async fn email_enrollment_completes_after_an_account_of_the_tenant_approves() {
     assert!(session.code.is_none());
     assert_eq!(
         session.authorization_url.as_deref(),
-        Some(format!("http://mattrax.test/enroll/{}", session.session_id).as_str())
+        Some(
+            format!(
+                "http://mattrax.test/enroll/{}?login_hint=alice%40{}",
+                session.session_id,
+                android_domain(&tenant.id)
+            )
+            .as_str()
+        )
     );
     let code = enrollment_code(&server.state, &session.session_id);
 

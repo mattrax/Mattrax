@@ -115,6 +115,8 @@ To set this up:
 
 On the device, the person opens the Mattrax app, enters their work email, chooses **Company-owned device** or **Work profile**, checks that the organisation is right and signs in.
 
+The email typed on the device only fills in the sign-in screen. The device is assigned to whoever signs in and approves it. If a user signs in with a different email, the approval page says so before they approve. An administrator can also approve the enrollment. The device is then not assigned to a user, and the administrator is recorded as the approver.
+
 ## Policies
 
 An Android policy is a YAML or JSON file:

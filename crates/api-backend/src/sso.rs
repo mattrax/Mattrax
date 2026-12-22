@@ -752,19 +752,26 @@ async fn start_inner(
                 browser,
             };
             let signed = sign_state(state, &sso_state)?;
-            let url = crate::auth::append_query(
-                authorization_endpoint,
-                &[
-                    ("response_type", "code"),
-                    ("client_id", oidc.client_id.as_str()),
-                    ("redirect_uri", redirect_uri.as_str()),
-                    ("scope", &oidc.scopes.join(" ")),
-                    ("state", signed.as_str()),
-                    ("nonce", nonce.as_str()),
-                    ("code_challenge", challenge.as_str()),
-                    ("code_challenge_method", "S256"),
-                ],
-            );
+            let scope = oidc.scopes.join(" ");
+            let mut params = vec![
+                ("response_type", "code"),
+                ("client_id", oidc.client_id.as_str()),
+                ("redirect_uri", redirect_uri.as_str()),
+                ("scope", scope.as_str()),
+                ("state", signed.as_str()),
+                ("nonce", nonce.as_str()),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+            ];
+            if let Some(hint) = query
+                .login_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                params.push(("login_hint", hint));
+            }
+            let url = crate::auth::append_query(authorization_endpoint, &params);
             redirect_response(&url)
         }
     };

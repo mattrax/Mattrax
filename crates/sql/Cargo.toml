@@ -14,7 +14,7 @@ mysql = ["dep:mysql_async", "dep:url", "dep:tokio"]
 
 [dependencies]
 mysql_async = { version = "=0.37.0", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"], optional = true }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"], optional = true }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "functions"], optional = true }
 percent-encoding = { version = "2", optional = true }
 tokio = { version = "1", features = ["rt", "sync"], optional = true }
 url = { version = "2", optional = true }

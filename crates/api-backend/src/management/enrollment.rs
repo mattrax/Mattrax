@@ -189,8 +189,12 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                 .public_url
                 .clone()
                 .unwrap_or_else(|| state.mdm.server_url.clone());
-            let authorization_url =
-                format!("{}/enroll/{}", public.trim_end_matches('/'), session_id,);
+            let authorization_url = format!(
+                "{}/enroll/{}?login_hint={}",
+                public.trim_end_matches('/'),
+                session_id,
+                mttx_domain::percent_encode(email.as_str()),
+            );
             Ok(created(&EnrollmentStartResponse {
                 session_id,
                 state: request.state,

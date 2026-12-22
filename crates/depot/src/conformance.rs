@@ -3896,7 +3896,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
             enrollment_id: Some("enroll-2".to_owned()),
-            device_name: Some("Alice iPhone".to_owned()),
+            device_name: Some("Alice Café iPhone".to_owned()),
             model: Some("iPhone15,2".to_owned()),
             model_identifier: None,
             product_name: Some("iPhone".to_owned()),
@@ -3966,6 +3966,19 @@ async fn test_apple_devices(depot: &dyn Depot) {
         .await);
     assert_eq!(searched_serial.items.len(), 1);
     assert_eq!(searched_serial.items[0].id, "apple-dev-2");
+    let searched_unicode = ok(depot
+        .apple_device_list(
+            &tenant,
+            AppleDeviceFilter {
+                state: None,
+                search: Some("CAFÉ".to_owned()),
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await);
+    assert_eq!(searched_unicode.items.len(), 1);
+    assert_eq!(searched_unicode.items[0].id, "apple-dev-2");
     let enrolling = ok(depot
         .apple_device_list(
             &tenant,

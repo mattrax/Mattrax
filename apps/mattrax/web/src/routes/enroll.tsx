@@ -1,8 +1,8 @@
-import { useNavigate, useParams } from "@solidjs/router";
+import { useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { Button } from "@mattrax/ui";
 import { createSignal, onSettled, Show } from "solid-js";
 import AppShell from "~/components/app-shell";
-import { apiRequest, currentPathWithQuery, loadSession } from '~/lib/auth';
+import { apiRequest, currentPathWithQuery, firstSearchValue, loadSession } from '~/lib/auth';
 import type { Account, DecisionStatus } from '~/lib/auth';
 
 type EnrollmentContext = {
@@ -14,11 +14,13 @@ type EnrollmentContext = {
   expires_at: string;
   signed_in: Account;
   assigned_user_email: string | null;
+  requested_email: string | null;
 };
 
 export default function EnrollPage() {
   const navigate = useNavigate();
   const params = useParams<{ session?: string }>();
+  const [searchParams] = useSearchParams();
   const sessionId = () => params.session ?? "";
   const [context, setContext] = createSignal<EnrollmentContext | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -52,7 +54,10 @@ export default function EnrollPage() {
       } catch (error_) {
         const status = (error_ as { status?: number }).status;
         if (status === 401) {
-          navigate(`/login?next=${encodeURIComponent(currentPathWithQuery())}`, { replace: true });
+          const login = new URLSearchParams({ next: currentPathWithQuery() });
+          const hint = firstSearchValue(searchParams.login_hint);
+          if (hint) login.set("email", hint);
+          navigate(`/login?${login.toString()}`, { replace: true });
           return;
         }
         setError(error_ instanceof Error ? error_.message : "This enrollment request could not be loaded.");
@@ -90,13 +95,20 @@ export default function EnrollPage() {
                 <dt class="text-muted-foreground">Signed in as</dt>
                 <dd class="text-foreground">{info().signed_in.email}</dd>
               </div>
-              <Show when={info().assigned_user_email}>
-                <div class="flex justify-between gap-4">
-                  <dt class="text-muted-foreground">Assigned user</dt>
-                  <dd class="text-foreground">{info().assigned_user_email}</dd>
-                </div>
-              </Show>
+              <div class="flex justify-between gap-4">
+                <dt class="text-muted-foreground">Assigned user</dt>
+                <dd class="text-foreground">{info().assigned_user_email ?? "None"}</dd>
+              </div>
             </dl>
+            <Show when={
+              info().requested_email !== null &&
+              info().assigned_user_email !== null &&
+              info().requested_email?.toLowerCase() !== info().assigned_user_email?.toLowerCase()
+            }>
+              <p role="status" class="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground">
+                This device was set up for <strong class="text-foreground">{info().requested_email}</strong>, but you are signed in as <strong class="text-foreground">{info().assigned_user_email}</strong>. If you approve, the device will be assigned to you.
+              </p>
+            </Show>
             <Show when={error()}>
               <p role="alert" class="text-center text-sm text-destructive">{error()}</p>
             </Show>

@@ -10,8 +10,9 @@ use http::{Method, StatusCode};
 use mttx_api::Registration;
 use mttx_api_backend::enrollment;
 use mttx_api_backend::management::handle_request;
-use mttx_depot::NewEnrollmentToken;
-use mttx_domain::{Email, TenantId};
+use mttx_config_schema::{OidcConfig, SsoConfig, SsoProtocol, SsoProvider, Text};
+use mttx_depot::{NewEnrollmentToken, NewSession};
+use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId};
 use mttx_testkit::DeviceKey;
 use serde_json::{Value, json};
 use url::Url;
@@ -88,7 +89,10 @@ async fn start_email_enrollment(
     let session = response["session_id"].as_str().unwrap().to_owned();
     assert_eq!(
         response["authorization_url"],
-        format!("http://mattrax.test/enroll/{session}")
+        format!(
+            "http://mattrax.test/enroll/{session}?login_hint={}",
+            mttx_domain::percent_encode(email)
+        )
     );
     assert!(response["code"].is_null());
     (session, pin, key)
@@ -140,7 +144,8 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
         fixed_time().add_minutes(15).to_string()
     );
     assert_eq!(context["signed_in"]["email"], "owner@acme.example");
-    assert_eq!(context["assigned_user_email"], "alice@acme.example");
+    assert_eq!(context["assigned_user_email"], Value::Null);
+    assert_eq!(context["requested_email"], "alice@acme.example");
 
     let (status, _, body) =
         get_headers(&app, "/enroll/ens_missing/context", &[("cookie", &cookie)]).await;
@@ -347,4 +352,92 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
+}
+
+#[tokio::test]
+async fn user_approval_assigns_the_signed_in_user_not_the_requested_email() {
+    let app = setup(Registration::Disabled, None, true, fixed_time()).await;
+    let owner = Email::parse("owner@acme.example").unwrap();
+    let tenant = TenantId::generate();
+    let mut config = resolved_config(&tenant, "Acme");
+    config.tenant.sso = Some(SsoConfig {
+        providers: vec![SsoProvider {
+            id: "oidc".to_owned(),
+            name: None,
+            protocol: SsoProtocol::Oidc,
+            allowed_domains: vec!["acme.example".to_owned()],
+            saml: None,
+            oidc: Some(OidcConfig {
+                issuer: Text::Plain("https://idp.acme.example".to_owned()),
+                client_id: Text::Plain("client".to_owned()),
+                client_secret: None,
+                scopes: vec!["openid".to_owned(), "email".to_owned()],
+                email_claim: None,
+                name_claim: None,
+            }),
+        }],
+    });
+    create_tenant_with_config(&app, &tenant, "Acme", &owner, &config).await;
+    app.state
+        .depot
+        .tenant_domain_set(&tenant, Some("acme.example"))
+        .await
+        .unwrap();
+
+    let bob = Email::parse("bob@acme.example").unwrap();
+    let session_id = SessionId::generate();
+    app.state
+        .depot
+        .session_create(NewSession {
+            email: bob.clone(),
+            session_id: session_id.clone(),
+            kind: SessionKind::Browser,
+            principal: SessionPrincipal::User,
+            client_id: "mttx-web".to_owned(),
+            scopes: String::new(),
+            idp: Some(format!("{tenant}~oidc")),
+            refresh_id: None,
+            refresh_secret_sha256: None,
+            access_id: None,
+            access_secret_sha256: None,
+            created_at: fixed_time(),
+            session_expires_at: fixed_time().add_days(1),
+            access_expires_at: None,
+        })
+        .await
+        .unwrap();
+    let (csrf_pair, csrf) = csrf_headers(&app).await;
+    let cookie = format!("{csrf_pair}; mttx_session={}", session_id.as_str());
+
+    let (session, _, _) =
+        start_email_enrollment(&app, "alice@acme.example", "user-approval-verifier").await;
+
+    let (status, _, body) = get_headers(
+        &app,
+        &format!("/enroll/{session}/context"),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let context = json(&body);
+    assert_eq!(context["signed_in"]["email"], "bob@acme.example");
+    assert_eq!(context["assigned_user_email"], "bob@acme.example");
+    assert_eq!(context["requested_email"], "alice@acme.example");
+
+    let (status, _, body) = post_json(
+        &app,
+        &format!("/enroll/{session}"),
+        &session_csrf_headers(&cookie, &csrf),
+        json!({ "decision": "approve" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored = app
+        .state
+        .depot
+        .enrollment_session_get(&android_dm_protocol::EnrollmentSessionId::new(session))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.approver, Some(bob));
 }

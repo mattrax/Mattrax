@@ -350,10 +350,9 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                 signed_in: Account {
                     email: session.email.clone(),
                 },
-                assigned_user_email: enrollment.email.clone().or_else(|| {
-                    (session.principal == mttx_domain::SessionPrincipal::User)
-                        .then(|| session.email.clone())
-                }),
+                assigned_user_email: (session.principal == mttx_domain::SessionPrincipal::User)
+                    .then(|| session.email.clone()),
+                requested_email: enrollment.email.clone(),
             }))
         }
     })

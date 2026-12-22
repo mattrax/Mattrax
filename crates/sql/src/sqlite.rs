@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Assign, ToSql, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -149,6 +150,14 @@ impl SqliteOptions {
             Connection::open_with_flags(&self.filename, flags)?
         };
         connection.busy_timeout(self.busy_timeout)?;
+        connection.create_scalar_function(
+            "lower",
+            1,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            unicode_lower,
+        )?;
         connection.set_prepared_statement_cache_capacity(self.statement_cache_capacity);
         let mut pragmas = String::new();
         for (name, value) in &self.pragmas {
@@ -157,6 +166,17 @@ impl SqliteOptions {
         connection.execute_batch(&pragmas)?;
         Ok(connection)
     }
+}
+
+fn unicode_lower(context: &mut Context<'_>) -> Result<Option<String>, rusqlite::Error> {
+    Ok(match context.get_raw(0) {
+        ValueRef::Null => None,
+        ValueRef::Integer(value) => Some(value.to_string()),
+        ValueRef::Real(value) => Some(value.to_string()),
+        ValueRef::Text(text) | ValueRef::Blob(text) => {
+            Some(String::from_utf8_lossy(text).to_lowercase())
+        }
+    })
 }
 
 fn invalid_url(message: String) -> Error {
