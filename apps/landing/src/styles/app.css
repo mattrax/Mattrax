@@ -46,7 +46,10 @@
          its translucent bars. Keep the edge strips only for touch WebKit;
          elsewhere they would paint a visible band over scrolling content. */
       --edge-top-height: max(12px, env(safe-area-inset-top, 0px));
-      --edge-bottom-height: max(12px, env(safe-area-inset-bottom, 0px));
+      /* Safari only needs a strip more than 10px deep to tint the address bar
+         from its background colour. Growing it to the home-indicator inset
+         painted a tall opaque box over content while the bar was collapsed. */
+      --edge-bottom-height: 12px;
     }
   }
 }
