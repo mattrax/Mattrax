@@ -25,6 +25,7 @@ mod android;
 mod apple;
 mod auth;
 mod fake_http;
+mod github;
 mod response;
 mod server;
 mod util;
@@ -43,6 +44,7 @@ pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,
 };
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+pub use github::{GithubActions, GithubJob};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant, unique_email};
