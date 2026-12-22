@@ -2497,7 +2497,9 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c58488e1ee0e52c290de355deffa312e92cd549ed58252b83a6023f54dfab1a7"
 dependencies = [
  "base64",
  "brotli",
@@ -2517,7 +2519,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ac0935b103f1bcbbb286ea4fd834eeeb65820bc7b7995bfe640725cad3142a9"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -2532,7 +2536,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5aae3d5b44813dddb766cefefa740653f53885859064781c5d4c8b1ed0409e33"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2546,7 +2552,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-restart"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9c4670d572086696d99282ad7f3f2f6493f6124810fc5652174682cfa2f9ef0"
 dependencies = [
  "getrandom",
  "ruse-hyper",
@@ -2560,7 +2568,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-static"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83e85088c558714c779a6da43af0f55d7e2d88d123ccedcd01c6698813212fa"
 dependencies = [
  "brotli-decompressor",
  "futures-core",
@@ -2573,11 +2583,15 @@ dependencies = [
 
 [[package]]
 name = "ruse-static-build"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acbcbc3b60e1aba5dfcd8fee8368d3527a8dc02eacc69d67cc8fa0b2c745b1ec"
 
 [[package]]
 name = "ruse-tracing"
-version = "0.2.10"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa5fac6982ac9fdc1543650086186487f31bdc5ce77d050a5f27066bac2fd3ce"
 dependencies = [
  "http",
  "ruse",

@@ -52,13 +52,13 @@ mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
 mttx-version = { path = "crates/version" }
 
-ruse = { version = "0.2.10", default-features = false }
-ruse-hyper = { version = "0.2.10", default-features = false }
-ruse-openapi = { version = "0.2.10", features = ["scalar-bundled"] }
-ruse-restart = "0.2.10"
-ruse-static = "0.2.10"
-ruse-static-build = "0.2.10"
-ruse-tracing = "0.2.10"
+ruse = { version = "0.2.11", default-features = false }
+ruse-hyper = { version = "0.2.11", default-features = false }
+ruse-openapi = { version = "0.2.11", features = ["scalar-bundled"] }
+ruse-restart = "0.2.11"
+ruse-static = "0.2.11"
+ruse-static-build = "0.2.11"
+ruse-tracing = "0.2.11"
 
 [patch.crates-io]
 # Specta main + syn 3 update for specta-macros.
@@ -105,14 +105,6 @@ parking_lot_core = { git = "https://github.com/oscartbeaumont/parking_lot", rev 
 rpassword = { git = "https://github.com/oscartbeaumont/rpassword", rev = "6c65f32228ae79976c6c6b73ca7bd259513818dc" }
 # Upstream rtoolbox v0.0.6 with windows-sys 0.101; no upstream PR yet.
 rtoolbox = { git = "https://github.com/oscartbeaumont/rtoolbox", rev = "e455e522c7bb911cdcd0f9317379ff4373925389" }
-# Local Ruse main with getrandom 0.4 and windows-sys 0.101 (ruse-restart), waiting on a crates.io release.
-ruse = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse" }
-ruse-hyper = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-hyper" }
-ruse-openapi = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-openapi" }
-ruse-restart = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-restart" }
-ruse-static = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-static" }
-ruse-static-build = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-static-build" }
-ruse-tracing = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-tracing" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
