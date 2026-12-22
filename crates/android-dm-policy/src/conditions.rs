@@ -4,6 +4,7 @@
 //! device reports. There is no scripting. Unknown facts or operators make a
 //! predicate evaluate to `Unsupported` instead of quietly returning false.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -70,30 +71,30 @@ impl Version {
 
 impl PartialEq for Version {
     fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == std::cmp::Ordering::Equal
+        self.cmp(other) == Ordering::Equal
     }
 }
 
 impl Eq for Version {}
 
 impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Version {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         let len = self.0.len().max(other.0.len());
         for index in 0..len {
             let left = self.0.get(index).copied().unwrap_or(0);
             let right = other.0.get(index).copied().unwrap_or(0);
             match left.cmp(&right) {
-                std::cmp::Ordering::Equal => {}
+                Ordering::Equal => {}
                 ordering => return ordering,
             }
         }
-        std::cmp::Ordering::Equal
+        Ordering::Equal
     }
 }
 
@@ -124,23 +125,13 @@ impl VersionBound {
         }
     }
 
-    /// Whether `version` is on the allowed side of this bound when used as a
-    /// lower bound.
-    fn admits_from_below(&self, version: &Version) -> bool {
-        if self.inclusive {
-            *version >= self.version
-        } else {
-            *version > self.version
-        }
-    }
-
-    /// Whether `version` is on the allowed side of this bound when used as an
-    /// upper bound.
-    fn admits_from_above(&self, version: &Version) -> bool {
-        if self.inclusive {
-            *version <= self.version
-        } else {
-            *version < self.version
+    /// Whether `version` is on the allowed side of this bound, used as a
+    /// lower bound when `lower` is true and as an upper bound otherwise.
+    fn admits(&self, version: &Version, lower: bool) -> bool {
+        match version.cmp(&self.version) {
+            Ordering::Equal => self.inclusive,
+            Ordering::Greater => lower,
+            Ordering::Less => !lower,
         }
     }
 }
@@ -170,35 +161,31 @@ impl VersionConstraint {
                 constraint.apply_max(VersionBound::inclusive(end));
                 continue;
             }
-            let ops = [">=", "<=", "==", "!=", ">", "<", "="];
-            let mut matched = false;
-            for op in ops {
-                if let Some(rest) = clause.strip_prefix(op) {
-                    let version = Version::parse(rest)
-                        .ok_or_else(|| format!("invalid version '{}'", rest.trim()))?;
-                    match op {
-                        ">=" => constraint.apply_min(VersionBound::inclusive(version)),
-                        ">" => constraint.apply_min(VersionBound::exclusive(version)),
-                        "<=" => constraint.apply_max(VersionBound::inclusive(version)),
-                        "<" => constraint.apply_max(VersionBound::exclusive(version)),
-                        "=" | "==" => {
-                            constraint.apply_min(VersionBound::inclusive(version.clone()));
-                            constraint.apply_max(VersionBound::inclusive(version));
-                        }
-                        "!=" => constraint.excluded.push(version),
-                        _ => {}
-                    }
-                    matched = true;
-                    break;
+            // Two-character operators come first so `>=` is not read as `>`.
+            let operator = [">=", "<=", "==", "!=", ">", "<", "="]
+                .into_iter()
+                .find_map(|op| clause.strip_prefix(op).map(|rest| (op, rest)));
+            let Some((op, rest)) = operator else {
+                let version = Version::parse(clause)
+                    .ok_or_else(|| format!("invalid version constraint '{clause}'"))?;
+                constraint.apply_min(VersionBound::inclusive(version.clone()));
+                constraint.apply_max(VersionBound::inclusive(version));
+                continue;
+            };
+            let version =
+                Version::parse(rest).ok_or_else(|| format!("invalid version '{}'", rest.trim()))?;
+            match op {
+                ">=" => constraint.apply_min(VersionBound::inclusive(version)),
+                ">" => constraint.apply_min(VersionBound::exclusive(version)),
+                "<=" => constraint.apply_max(VersionBound::inclusive(version)),
+                "<" => constraint.apply_max(VersionBound::exclusive(version)),
+                "!=" => constraint.excluded.push(version),
+                // `=` and `==`.
+                _ => {
+                    constraint.apply_min(VersionBound::inclusive(version.clone()));
+                    constraint.apply_max(VersionBound::inclusive(version));
                 }
             }
-            if matched {
-                continue;
-            }
-            let version = Version::parse(clause)
-                .ok_or_else(|| format!("invalid version constraint '{clause}'"))?;
-            constraint.apply_min(VersionBound::inclusive(version.clone()));
-            constraint.apply_max(VersionBound::inclusive(version));
         }
         if constraint.bounds_empty() {
             return Err("version range is empty".to_owned());
@@ -248,12 +235,12 @@ impl VersionConstraint {
 
     pub fn matches(&self, version: &Version) -> bool {
         if let Some(min) = &self.min
-            && !min.admits_from_below(version)
+            && !min.admits(version, true)
         {
             return false;
         }
         if let Some(max) = &self.max
-            && !max.admits_from_above(version)
+            && !max.admits(version, false)
         {
             return false;
         }
@@ -311,6 +298,32 @@ pub enum FactConstraint {
     /// An unknown fact or operator. The declaration is reported unsupported
     /// rather than treated as false.
     Unsupported { fact: String, reason: String },
+}
+
+impl FactConstraint {
+    /// Whether no device can satisfy both constraints.
+    fn disjoint_from(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Version { fact, constraint },
+                Self::Version {
+                    fact: other_fact,
+                    constraint: other_constraint,
+                },
+            ) => fact == other_fact && constraint.is_disjoint(other_constraint),
+            (Self::ManagementMode { allowed }, Self::ManagementMode { allowed: other }) => {
+                !allowed.iter().any(|mode| other.contains(mode))
+            }
+            (
+                Self::Capability { name, expected },
+                Self::Capability {
+                    name: other_name,
+                    expected: other_expected,
+                },
+            ) => name == other_name && expected != other_expected,
+            _ => false,
+        }
+    }
 }
 
 /// A conjunction of constraints evaluated against device facts.
@@ -379,88 +392,11 @@ impl Conditions {
     pub fn compile_predicate(&self) -> Predicate {
         let mut constraints = Vec::new();
         for (fact, value) in &self.constraints {
-            match fact.as_str() {
-                "os_version" | "android_version" | "sdk_int" => {
-                    let text = value_to_text(value);
-                    match text.and_then(|text| VersionConstraint::parse(&text).ok()) {
-                        Some(constraint) => constraints.push(FactConstraint::Version {
-                            fact: fact.clone(),
-                            constraint,
-                        }),
-                        None => constraints.push(FactConstraint::Unsupported {
-                            fact: fact.clone(),
-                            reason: format!("invalid version constraint for '{fact}'"),
-                        }),
-                    }
-                }
-                "management_mode" => match parse_modes(value) {
-                    Some(allowed) if !allowed.is_empty() => {
-                        constraints.push(FactConstraint::ManagementMode { allowed })
-                    }
-                    _ => constraints.push(FactConstraint::Unsupported {
-                        fact: fact.clone(),
-                        reason:
-                            "management_mode must be work_profile, device_owner or a list of them"
-                                .to_owned(),
-                    }),
-                },
-                "capabilities" | "requires_capabilities" => match parse_capabilities(value) {
-                    Some(names) => {
-                        for name in names {
-                            constraints.push(FactConstraint::Capability {
-                                name,
-                                expected: true,
-                            });
-                        }
-                    }
-                    None => constraints.push(FactConstraint::Unsupported {
-                        fact: fact.clone(),
-                        reason: "capabilities must be a capability name or list of names"
-                            .to_owned(),
-                    }),
-                },
-                other if other.starts_with("has_") || other.starts_with("is_") => {
-                    let expected = match value {
-                        Value::Bool(value) => *value,
-                        _ => {
-                            constraints.push(FactConstraint::Unsupported {
-                                fact: other.to_owned(),
-                                reason: format!("capability fact '{other}' must be a boolean"),
-                            });
-                            continue;
-                        }
-                    };
-                    if let Some(name) = other.strip_prefix("has_") {
-                        constraints.push(FactConstraint::Capability {
-                            name: name.to_owned(),
-                            expected,
-                        });
-                    } else if other == "is_work_profile" {
-                        constraints.push(FactConstraint::ManagementMode {
-                            allowed: if expected {
-                                vec![ManagementMode::WorkProfile]
-                            } else {
-                                vec![ManagementMode::DeviceOwner]
-                            },
-                        });
-                    } else if other == "is_device_owner" {
-                        constraints.push(FactConstraint::ManagementMode {
-                            allowed: if expected {
-                                vec![ManagementMode::DeviceOwner]
-                            } else {
-                                vec![ManagementMode::WorkProfile]
-                            },
-                        });
-                    } else {
-                        constraints.push(FactConstraint::Unsupported {
-                            fact: other.to_owned(),
-                            reason: format!("unknown fact '{other}'"),
-                        });
-                    }
-                }
-                other => constraints.push(FactConstraint::Unsupported {
-                    fact: other.to_owned(),
-                    reason: format!("unknown fact '{other}'"),
+            match compile_fact(fact, value) {
+                Ok(compiled) => constraints.extend(compiled),
+                Err(reason) => constraints.push(FactConstraint::Unsupported {
+                    fact: fact.clone(),
+                    reason,
                 }),
             }
         }
@@ -499,6 +435,70 @@ impl Conditions {
     /// Evaluate the predicate against facts.
     pub fn evaluate(&self, facts: &DeviceFacts) -> ActivationResult {
         self.compile_predicate().evaluate(facts)
+    }
+}
+
+/// Compile one condition entry. An error is the reason the entry is
+/// unsupported.
+fn compile_fact(fact: &str, value: &Value) -> Result<Vec<FactConstraint>, String> {
+    match fact {
+        "os_version" | "android_version" | "sdk_int" => value_to_text(value)
+            .and_then(|text| VersionConstraint::parse(&text).ok())
+            .map(|constraint| {
+                vec![FactConstraint::Version {
+                    fact: fact.to_owned(),
+                    constraint,
+                }]
+            })
+            .ok_or_else(|| format!("invalid version constraint for '{fact}'")),
+        "management_mode" => parse_modes(value)
+            .filter(|allowed| !allowed.is_empty())
+            .map(|allowed| vec![FactConstraint::ManagementMode { allowed }])
+            .ok_or_else(|| {
+                "management_mode must be work_profile, device_owner or a list of them".to_owned()
+            }),
+        "capabilities" | "requires_capabilities" => parse_capabilities(value)
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| FactConstraint::Capability {
+                        name,
+                        expected: true,
+                    })
+                    .collect()
+            })
+            .ok_or_else(|| "capabilities must be a capability name or list of names".to_owned()),
+        _ if fact.starts_with("has_") || fact.starts_with("is_") => {
+            let expected = value
+                .as_bool()
+                .ok_or_else(|| format!("capability fact '{fact}' must be a boolean"))?;
+            let constraint = if let Some(name) = fact.strip_prefix("has_") {
+                FactConstraint::Capability {
+                    name: name.to_owned(),
+                    expected,
+                }
+            } else if fact == "is_work_profile" {
+                FactConstraint::ManagementMode {
+                    allowed: if expected {
+                        vec![ManagementMode::WorkProfile]
+                    } else {
+                        vec![ManagementMode::DeviceOwner]
+                    },
+                }
+            } else if fact == "is_device_owner" {
+                FactConstraint::ManagementMode {
+                    allowed: if expected {
+                        vec![ManagementMode::DeviceOwner]
+                    } else {
+                        vec![ManagementMode::WorkProfile]
+                    },
+                }
+            } else {
+                return Err(format!("unknown fact '{fact}'"));
+            };
+            Ok(vec![constraint])
+        }
+        _ => Err(format!("unknown fact '{fact}'")),
     }
 }
 
@@ -553,46 +553,9 @@ impl Predicate {
 
 /// Whether two predicates provably cannot both be active.
 pub fn predicates_disjoint(a: &Predicate, b: &Predicate) -> bool {
-    for left in &a.constraints {
-        for right in &b.constraints {
-            match (left, right) {
-                (
-                    FactConstraint::Version {
-                        fact: fa,
-                        constraint: ca,
-                    },
-                    FactConstraint::Version {
-                        fact: fb,
-                        constraint: cb,
-                    },
-                ) if fa == fb => {
-                    if ca.is_disjoint(cb) {
-                        return true;
-                    }
-                }
-                (
-                    FactConstraint::ManagementMode { allowed: a },
-                    FactConstraint::ManagementMode { allowed: b },
-                ) => {
-                    if !a.iter().any(|mode| b.contains(mode)) {
-                        return true;
-                    }
-                }
-                (
-                    FactConstraint::Capability {
-                        name: an,
-                        expected: ae,
-                    },
-                    FactConstraint::Capability {
-                        name: bn,
-                        expected: be,
-                    },
-                ) if an == bn && ae != be => return true,
-                _ => {}
-            }
-        }
-    }
-    false
+    a.constraints
+        .iter()
+        .any(|left| b.constraints.iter().any(|right| left.disjoint_from(right)))
 }
 
 fn value_to_text(value: &Value) -> Option<String> {
