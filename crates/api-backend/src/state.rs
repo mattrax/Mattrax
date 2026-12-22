@@ -4,21 +4,23 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use mttx_api::{LoginMode, Registration};
+use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_depot::Depot;
 use mttx_domain::{
-    Clock, Entropy, Identifier, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
+    Clock, DeploymentVersion, Entropy, Identifier, Sha256, SecretRef, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
+use std::collections::BTreeMap;
 
+use crate::access::{CompiledAccess, Identity, ServerSignIn, Who};
 use crate::apple_pki::ApplePki;
-use crate::config_cache::ConfigCache;
+use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::crypto::SecretCrypto;
-use crate::mail::{self, Mailer};
 use crate::management_key::ManagementKey;
-use crate::oidc::OidcVerifier;
+use crate::oidc::Issuers;
 use crate::settings::Settings;
+use crate::sso::{self, ProviderRuntime};
 
 /// Runs background work that a response started.
 ///
@@ -73,11 +75,13 @@ pub struct ApiState {
     pub egress: Arc<dyn Egress>,
     spawner: Arc<dyn Spawner>,
     pub crypto: SecretCrypto,
-    pub mailer: Option<Arc<dyn Mailer>>,
     public_url: String,
-    pub admin_token: Option<String>,
-    pub registration: Registration,
-    pub oidc: OidcVerifier,
+    /// The server's sign-in provider, ready to start sign-ins.
+    pub server_provider: ProviderRuntime,
+    /// The server's sign-in provider as access rules see it.
+    pub server_sign_in: ServerSignIn,
+    /// Discovery and JWKS documents, per issuer.
+    pub issuers: Issuers,
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
@@ -118,45 +122,14 @@ impl ApiState {
         crypto: SecretCrypto,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
-        let mailer = mail::from_settings(settings, Arc::clone(&seams.clock))
-            .map_err(|error| error.to_string())?;
-        let registration = match settings
-            .registration
-            .as_deref()
-            .unwrap_or("disabled")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "disabled" => Registration::Disabled,
-            "admin" => {
-                if settings.admin_token.is_none() {
-                    return Err(
-                        "MATTRAX_REGISTRATION=admin requires MATTRAX_ADMIN_TOKEN".to_owned()
-                    );
-                }
-                Registration::Admin
-            }
-            "open" => {
-                if mailer.is_none() {
-                    return Err(
-                        "MATTRAX_REGISTRATION=open requires email login (MATTRAX_SMTP_URL)"
-                            .to_owned(),
-                    );
-                }
-                Registration::Open
-            }
-            other => {
-                return Err(format!(
-                    "MATTRAX_REGISTRATION must be disabled, admin or open, found '{other}'"
-                ));
-            }
-        };
-        let cloud =
-            crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
+        let cloud = crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
+        if cloud.is_some() && (settings.sso_oidc_issuer.is_some() || settings.sso_saml_metadata_url.is_some() || settings.sso_saml_metadata.is_some()) {
+            return Err("cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned());
+        }
+        let (server_provider, server_sign_in) = sso::server_runtime(settings)?;
         let ses = if cloud.is_some() {
             let region = settings.aws_region.as_deref().ok_or_else(|| {
-                "AWS_REGION is required with MATTRAX_CLOUD_PLATFORM_KEY to send email through SES"
-                    .to_owned()
+                "AWS_REGION is required with MATTRAX_CLOUD_PLATFORM_KEY to send email through SES".to_owned()
             })?;
             Some(cloud_ses(region)?)
         } else {
@@ -175,7 +148,6 @@ impl ApiState {
             Arc::clone(&seams.clock),
             Arc::clone(&seams.entropy),
         );
-        let oidc = OidcVerifier::new(Arc::clone(&seams.clock), Arc::clone(&seams.egress));
         Ok(Arc::new(Self {
             settings: settings.clone(),
             storage,
@@ -185,11 +157,10 @@ impl ApiState {
             egress: seams.egress,
             spawner: seams.spawner,
             crypto,
-            mailer,
             public_url: settings.public_url.clone(),
-            admin_token: settings.admin_token.clone(),
-            registration,
-            oidc,
+            server_provider,
+            server_sign_in,
+            issuers: Issuers::default(),
             management_key,
             apple_pki,
             configs: ConfigCache::new(),
@@ -232,18 +203,85 @@ impl ApiState {
         self.spawner.spawn(Box::pin(task));
     }
 
-    /// Whether email sign-in is available.
-    pub fn login_mode(&self) -> LoginMode {
-        if self.mailer.is_some() {
-            LoginMode::Email
-        } else {
-            LoginMode::TokenOnly
-        }
-    }
-
     /// The server's public origin, the only base for signed and absolute URLs.
     pub fn base_url(&self) -> &str {
         &self.public_url
+    }
+
+    /// Compiles a tenant's access rules against this server's provider.
+    pub fn compile_access(
+        &self,
+        config: &ResolvedConfig,
+        secrets: &BTreeMap<SecretRef, String>,
+    ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
+        let public_url = self.public_url.clone();
+        CompiledAccess::compile(config, &self.server_sign_in, |provider| {
+            sso::tenant_identity(provider, &public_url, secrets)
+        })
+    }
+
+    /// The server as configuration validation sees it.
+    pub fn server_validation(&self) -> mttx_config_schema::ServerProvider {
+        mttx_config_schema::ServerProvider::Known {
+            kind: self.server_sign_in.kind.clone(),
+            public_url: self.public_url.clone(),
+        }
+    }
+
+    /// The access rules of a tenant with no active deployment: nobody has access.
+    pub fn no_access(&self) -> CompiledAccess {
+        CompiledAccess::empty(&self.server_sign_in)
+    }
+
+    /// Whether an identity satisfies `MATTRAX_LOGIN_CLAIM`. Cloud mode has no
+    /// claim: Cloud Services gates tenant creation.
+    pub fn login_allows(&self, identity: &Identity) -> bool {
+        identity.via_server
+            && match &self.server_sign_in.login_claim {
+                Some(claim) => claim.matches(identity),
+                None => true,
+            }
+    }
+
+    /// Whether a session may create tenants (part 02, `TenantCreator`).
+    pub fn can_create_tenants(&self, who: &Who) -> bool {
+        who.session.is_some() && self.login_allows(&who.identity)
+    }
+
+    /// Whether this server uses Mattrax Cloud Services.
+    pub fn services_enabled(&self) -> bool {
+        self.services_url != "off"
+    }
+
+    /// The configuration a deployment version resolves to, with its secrets.
+    pub async fn active_config(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<Arc<CachedConfig>>, String> {
+        self.configs.resolved(self, tenant, version).await
+    }
+
+    /// The active configuration of a tenant, with its secrets, and its deployment.
+    pub async fn active_config_and_version(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<(Arc<CachedConfig>, DeploymentVersion)>, String> {
+        let Some(record) = self
+            .depot
+            .tenant_get_any(tenant)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(version) = record.active_deployment else {
+            return Ok(None);
+        };
+        let Some(config) = self.configs.resolved(self, tenant, version).await? else {
+            return Ok(None);
+        };
+        Ok(Some((config, version)))
     }
 }
 

@@ -6,34 +6,18 @@ use std::collections::BTreeMap;
 
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::EnrollmentSessionId;
-use mttx_api::{
-    AndroidEnrollmentDetails, AppleEnrollmentDetails, AuthDecision, CREATE_ENROLLMENT,
-    DECIDE_ENROLL, DecisionStatus, DevicePlatform, Enroll, Enrollment, EnrollmentContext,
-    EnrollmentCreated, EnrollmentDecisionResponse, EnrollmentsCreate, GET_ENROLL_CONTEXT,
-};
+use mttx_api::access::DevicesManage;
+use mttx_api::{AndroidEnrollmentDetails, AppleEnrollmentDetails, CREATE_ENROLLMENT, DevicePlatform, Enrollment, EnrollmentCreated};
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{NewAppleEnrollment, NewEnrollmentToken};
-use mttx_domain::{Account, percent_encode};
-use ruse::{Errors, Group, Handled, Responses};
+use mttx_domain::percent_encode;
+use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{
-    TenantScopeLayer, bad_request, conflict, forbidden, gone, not_found, tenant_not_found,
-    unauthorized_code,
-};
-use crate::auth_ui::{browser_session_any, verify_csrf};
+use crate::auth::{TenantPermissionLayer, conflict, tenant_not_found};
 use crate::crypto;
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
-
-pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
-    Group::<Enroll>::new()
-        // Internal to the enrollment approval screen, not part of the public API.
-        .annotate_endpoints(OpenAPI::Exclude(true))
-        .annotate(OpenAPI::Description("Enroll devices into a tenant."))
-        .with(get_context(Arc::clone(&state)))
-        .with(decide(state))
-}
 
 pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
     Group::<Enrollment>::new()
@@ -42,7 +26,7 @@ pub fn admin_enrollment(state: Arc<ApiState>) -> Group<Enrollment> {
 }
 
 fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
-    let layer = TenantScopeLayer::<EnrollmentsCreate>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
     CREATE_ENROLLMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -229,178 +213,4 @@ pub fn verify_browser_code(
         }
     }
     Ok(())
-}
-
-fn list_to_redirect(
-    session: &mttx_depot::EnrollmentSessionRecord,
-    code: Option<&str>,
-    denied: bool,
-) -> String {
-    let mut url = format!(
-        "mattrax://enroll/callback?v=2&session={}&state={}",
-        percent_encode(session.id.as_str()),
-        percent_encode(&session.state)
-    );
-    if denied {
-        url.push_str("&error=access_denied");
-    } else if let Some(code) = code {
-        url.push_str("&code=");
-        url.push_str(&percent_encode(code));
-    }
-    url
-}
-
-async fn load_session(
-    state: &ApiState,
-    raw_id: &str,
-) -> Result<mttx_depot::EnrollmentSessionRecord, Errors<()>> {
-    let id: EnrollmentSessionId = raw_id
-        .parse()
-        .map_err(|error: String| bad_request("invalid-session", error))?;
-    let Some(session) = state
-        .depot
-        .enrollment_session_get(&id)
-        .await
-        .or_internal()?
-    else {
-        return Err(not_found(
-            "session-not-found",
-            "enrollment session not found",
-        ));
-    };
-    if session.token_sha256.is_some() {
-        return Err(bad_request(
-            "token-enrollment",
-            "this enrollment session does not require browser approval",
-        ));
-    }
-    if session.consumed_at.is_some() {
-        return Err(gone(
-            "session-consumed",
-            "this enrollment session has already been completed",
-        ));
-    }
-    if state.now() > session.expires_at {
-        return Err(gone(
-            "session-expired",
-            "this enrollment session has expired",
-        ));
-    }
-    Ok(session)
-}
-
-/// Whether the signed-in browser may approve devices into `tenant`: an account
-/// with access to the tenant, or a user who signed in through one of the
-/// tenant's identity providers.
-async fn may_approve<L: ruse::ResponseSet>(
-    state: &ApiState,
-    session: &mttx_depot::SessionRecord,
-    tenant: &mttx_domain::TenantId,
-) -> Result<(), Errors<L>> {
-    let idp_allowed = match session.idp.as_deref() {
-        Some(idp) => crate::sso::idp_allowed_for_tenant(state, tenant, idp).await,
-        None => false,
-    };
-    let allowed = match session.principal {
-        mttx_domain::SessionPrincipal::Account => {
-            state
-                .depot
-                .tenant_get_for(&session.email, tenant)
-                .await
-                .or_internal()?
-                .is_some()
-                && (session.idp.is_none() || idp_allowed)
-        }
-        mttx_domain::SessionPrincipal::User => idp_allowed,
-    };
-    if allowed {
-        Ok(())
-    } else {
-        Err(forbidden(
-            "enrollment-not-allowed",
-            "you cannot approve devices for this organisation",
-        ))
-    }
-}
-
-fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
-    GET_ENROLL_CONTEXT.handle(move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let headers = req.raw().headers.clone();
-            let session = browser_session_any(&state, &headers)
-                .await
-                .or_internal()?
-                .ok_or_else(|| {
-                    unauthorized_code("not-signed-in", "sign in to approve this enrollment")
-                })?;
-            let enrollment = load_session(&state, &req.path.session).await?;
-            may_approve(&state, &session, &enrollment.tenant_id).await?;
-            let tenant = state
-                .depot
-                .tenant_get(&enrollment.tenant_id)
-                .await
-                .or_internal()?
-                .ok_or_else(tenant_not_found)?;
-            Ok::<_, Errors<()>>(Responses::new(EnrollmentContext {
-                tenant_id: enrollment.tenant_id.clone(),
-                tenant_name: tenant.name,
-                platform: DevicePlatform::Android,
-                mode: crate::android_admin::mode_to_wire(enrollment.mode),
-                key_fingerprint: android_dm_protocol::envelope::spki_pin_b64(
-                    &enrollment.device_public_key_spki,
-                )
-                .unwrap_or_default(),
-                expires_at: enrollment.expires_at,
-                signed_in: Account {
-                    email: session.email.clone(),
-                },
-                assigned_user_email: (session.principal == mttx_domain::SessionPrincipal::User)
-                    .then(|| session.email.clone()),
-                requested_email: enrollment.email.clone(),
-            }))
-        }
-    })
-}
-
-fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
-    DECIDE_ENROLL.handle(move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let headers = req.raw().headers.clone();
-            verify_csrf::<()>(&headers)?;
-            let browser = browser_session_any(&state, &headers)
-                .await
-                .or_internal()?
-                .ok_or_else(|| {
-                    unauthorized_code("not-signed-in", "sign in to approve this enrollment")
-                })?;
-            let enrollment = load_session(&state, &req.path.session).await?;
-            may_approve(&state, &browser, &enrollment.tenant_id).await?;
-            if req.payload.decision == AuthDecision::Deny {
-                return Ok::<_, Errors<()>>(Responses::new(EnrollmentDecisionResponse {
-                    redirect_to: list_to_redirect(&enrollment, None, true),
-                    status: DecisionStatus::Denied,
-                }));
-            }
-            let now = state.now();
-            let code = enrollment_code(&state, &enrollment.id);
-            let hash = enrollment_code_hash(&code);
-            let Some(_) = state
-                .depot
-                .enrollment_session_authorize(&enrollment.id, hash, &browser.email, now)
-                .await
-                .or_internal()?
-            else {
-                return Err(conflict(
-                    "session-handled",
-                    "this enrollment session can no longer be approved",
-                ));
-            };
-            Ok(Responses::new(EnrollmentDecisionResponse {
-                redirect_to: list_to_redirect(&enrollment, Some(&code), false),
-                status: DecisionStatus::Approved,
-            }))
-        }
-    })
 }

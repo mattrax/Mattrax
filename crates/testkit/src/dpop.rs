@@ -10,6 +10,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{new_ulid, now};
 
 /// An ES256 key that signs DPoP proofs (RFC 9449).
+#[derive(Clone, Debug)]
 pub struct DpopKey {
     signing_key: SigningKey,
 }

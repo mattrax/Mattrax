@@ -1,6 +1,19 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The file names a configuration may have, in the order they are tried.
+pub const CONFIG_NAMES: &[&str] = &["mattrax.yaml", "mattrax.yml", "mattrax.json"];
+
+/// The nearest configuration file in `start` or one of its ancestors.
+pub fn discover(files: &dyn ConfigFiles, start: &Path) -> Option<PathBuf> {
+    start.ancestors().find_map(|directory| {
+        CONFIG_NAMES
+            .iter()
+            .map(|name| directory.join(name))
+            .find(|candidate| matches!(files.is_file(candidate), Ok(true)))
+    })
+}
+
 /// The files a configuration is resolved from. The CLI passes [`DiskFiles`].
 pub trait ConfigFiles {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;

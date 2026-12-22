@@ -1,46 +1,40 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentList, DeploymentPath, Deployments, DeploymentsApprove, DeploymentsPromote,
-    DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, PROMOTE_DEPLOYMENT, TenantCaller,
+    DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
+    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, GET_DEPLOYMENT_CONFIG_YAML, Issue,
+    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
-use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
-use mttx_domain::{
-    Actor, DeploymentStatus, Email, FileInfo, SecretName, SecretRef, Sha256, TenantId,
-};
-use ruse::{Group, Handled, Responses, StatusCode};
+use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
+use mttx_domain::{FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::android_deploy::{
-    prepare_android_compilation, store_android_compilation, sync_tenant_domain,
-};
+use crate::android_deploy::{normalize_domain, prepare_android_compilation, store_android_compilation};
 use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
-use crate::auth::{TenantScopeLayer, internal, invalid_config, problem, tenant_not_found};
+use crate::auth::{ApprovalLayer, TenantPermissionLayer, internal, invalid_config, problem, tenant_not_found};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
     Group::<Deployments>::new()
         .annotate(OpenAPI::Description(
-            "Create, approve and promote deployments: immutable snapshots of a tenant's configuration, files and secrets.",
+            "Create, list and approve deployments: immutable snapshots of a tenant's configuration, files and secrets. Approving one activates it.",
         ))
         .with(create_deployment(Arc::clone(&state)))
         .with(list_deployments(Arc::clone(&state)))
         .with(get_deployment(Arc::clone(&state)))
         .with(get_deployment_config(Arc::clone(&state)))
-        .with(approve_deployment(Arc::clone(&state)))
-        .with(promote_deployment(state))
+        .with(get_deployment_config_yaml(Arc::clone(&state)))
+        .with(approve_deployment(state))
 }
 
 struct Collected {
     secrets: Vec<(SecretRef, String)>,
     files: Vec<FileInfo>,
-    accounts: Vec<Email>,
     issues: Vec<Issue>,
 }
 
@@ -48,7 +42,6 @@ fn collect_config(config: &ResolvedConfig) -> Collected {
     let mut collected = Collected {
         secrets: Vec::new(),
         files: Vec::new(),
-        accounts: Vec::new(),
         issues: Vec::new(),
     };
     let Ok(value) = serde_json::to_value(config) else {
@@ -61,50 +54,6 @@ fn collect_config(config: &ResolvedConfig) -> Collected {
     };
 
     walk_value(&value, String::new(), &mut collected);
-
-    // Accounts must be literal emails because the server cannot decrypt secrets
-    // to populate tenant access.
-    if let Some(Value::Array(accounts)) = value.get("accounts") {
-        let mut seen = BTreeSet::new();
-        for (index, account) in accounts.iter().enumerate() {
-            let Some(object) = account.as_object() else {
-                collected.issues.push(Issue {
-                    code: "invalid-account".to_owned(),
-                    pointer: format!("/accounts/{index}"),
-                    message: "account entries must be objects".to_owned(),
-                });
-                continue;
-            };
-            match object.get("email") {
-                Some(Value::String(email)) => match Email::parse(email) {
-                    Ok(email) => {
-                        if seen.insert(email.clone()) {
-                            collected.accounts.push(email);
-                        }
-                    }
-                    Err(error) => collected.issues.push(Issue {
-                        code: "invalid-account".to_owned(),
-                        pointer: format!("/accounts/{index}/email"),
-                        message: error.to_string(),
-                    }),
-                },
-                Some(Value::Object(map)) if map.contains_key("$secret") => {
-                    collected.issues.push(Issue {
-                        code: "invalid-account".to_owned(),
-                        pointer: format!("/accounts/{index}/email"),
-                        message: "account emails must be literal values, not secret references"
-                            .to_owned(),
-                    })
-                }
-                _ => collected.issues.push(Issue {
-                    code: "invalid-account".to_owned(),
-                    pointer: format!("/accounts/{index}/email"),
-                    message: "each account needs an email address".to_owned(),
-                }),
-            }
-        }
-    }
-
     collected
 }
 
@@ -202,49 +151,6 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
     }
 }
 
-/// Warnings for changes an approver should look at closely: losing
-/// administrators, or changing what GitHub Actions may do.
-fn change_warnings(
-    active: &ResolvedConfig,
-    config: &ResolvedConfig,
-    accounts: &[Email],
-) -> Vec<Issue> {
-    let mut warnings = Vec::new();
-    let removed: Vec<String> = config_accounts(active)
-        .filter(|email| !accounts.contains(email))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|email| email.to_string())
-        .collect();
-    if !removed.is_empty() {
-        warnings.push(Issue {
-            code: "accounts-removed".to_owned(),
-            pointer: "/accounts".to_owned(),
-            message: format!(
-                "this deployment removes {} from accounts, so they lose access to the tenant",
-                removed.join(", ")
-            ),
-        });
-    }
-    if active.tenant.ci != config.tenant.ci {
-        warnings.push(Issue {
-            code: "ci-changed".to_owned(),
-            pointer: "/tenant/ci".to_owned(),
-            message: "this deployment changes which GitHub Actions workflows can use the tenant, or what they can do".to_owned(),
-        });
-    }
-    warnings
-}
-
-fn config_accounts(config: &ResolvedConfig) -> impl Iterator<Item = Email> {
-    config.accounts.iter().filter_map(|account| {
-        account
-            .email
-            .as_plain()
-            .and_then(|value| Email::parse(value).ok())
-    })
-}
-
 fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issue> {
     config.tenant.id.as_ref().and_then(|id| {
         (id != tenant).then(|| Issue {
@@ -259,7 +165,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
     files: &[FileInfo],
-) -> Result<Vec<FileInfo>, ruse::Errors<L>> {
+) -> Result<Vec<FileInfo>, Errors<L>> {
     let hashes: Vec<Sha256> = files.iter().map(|file| file.sha256.clone()).collect();
     let missing = state
         .depot
@@ -287,12 +193,12 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
 }
 
 fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
-            let actor = caller.actor();
+            let caller: &TenantCaller = req.provided.get();
+            let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
             let origin = state.base_url();
             let CreateDeploymentRequest { config, message } = req.payload;
@@ -301,32 +207,13 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
                 issues.push(issue);
             }
-            issues.extend(config.validate().into_iter().map(Issue::from));
+            issues.extend(config.validate(&state.server_validation()).into_iter().filter(|issue| !issue.warning).map(Issue::from));
             let collected = collect_config(&config);
             issues.extend(collected.issues);
             if !issues.is_empty() {
                 return Err(invalid_config(issues));
             }
 
-            if matches!(actor, Actor::Github { .. })
-                && !crate::oidc::github_can_create_deployments(&actor, &config)
-            {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "github-access-removed",
-                    format!(
-                        "this deployment changes `tenant.ci` so that {actor} could no longer create deployments; an administrator must create it instead"
-                    ),
-                ));
-            }
-
-            let active = state
-                .active_config_and_version(&tenant)
-                .await
-                .map_err(|error| internal(format!("load active configuration: {error}")))?;
-            let warnings = active
-                .map(|(active, _)| change_warnings(&active.config, &config, &collected.accounts))
-                .unwrap_or_default();
 
             // Check secrets: every reference must point at the latest live version.
             let existing_secrets = state
@@ -467,8 +354,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         message,
                         secrets,
                         files,
-                        accounts: collected.accounts,
-                        warnings,
+                        warnings: Vec::new(),
                     },
                     &actor,
                 )
@@ -551,7 +437,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
     LIST_DEPLOYMENTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -573,7 +459,7 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
     GET_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -596,7 +482,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
     GET_DEPLOYMENT_CONFIG.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -617,40 +503,139 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-async fn sync_discovery(
+/// Lists the deployment's configuration as YAML: defaults and empty values left out, and
+/// `tenant.id` and `tenant.server` removed, since the client writes those.
+pub fn render_yaml(config: &ResolvedConfig) -> Result<String, String> {
+    let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
+        tenant.remove("id");
+        tenant.remove("server");
+    }
+    prune(&mut value);
+    serde_norway::to_string(&value).map_err(|error| error.to_string())
+}
+
+fn prune(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for child in map.values_mut() {
+                prune(child);
+            }
+            map.retain(|_, child| !is_empty(child));
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                prune(item);
+            }
+            items.retain(|item| !is_empty(item));
+        }
+        _ => {}
+    }
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+fn get_deployment_config_yaml(state: Arc<ApiState>) -> Handled<Deployments> {
+    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
+    GET_DEPLOYMENT_CONFIG_YAML.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let DeploymentPath { tenant, version } = &req.path;
+            let config = state
+                .active_config(tenant, *version)
+                .await
+                .or_internal()?
+                .ok_or_else(|| {
+                    problem(
+                        StatusCode::NOT_FOUND,
+                        "deployment-not-found",
+                        "deployment configuration not found",
+                    )
+                })?;
+            let yaml = render_yaml(&config.config).map_err(internal)?;
+            Ok(Responses::new(yaml))
+        }
+    })
+}
+
+/// Whether the tenant's domain has a `_mattrax.<domain>` TXT record naming the tenant.
+async fn verify_domain(
     state: &ApiState,
     tenant: &TenantId,
-    config: &ResolvedConfig,
-) -> Result<(), ruse::Errors<()>> {
-    sync_tenant_domain(state, tenant, config)
-        .await
-        .map_err(|error| internal(format!("could not update the tenant domain: {error}")))?;
-    crate::sso::sync_sso_domains(state, tenant, config)
-        .await
-        .map_err(|error| internal(format!("could not update the tenant SSO domains: {error}")))?;
-    Ok(())
+    domain: &str,
+) -> Result<(), Errors<()>> {
+    let name = format!("_mattrax.{domain}");
+    let records = crate::dns::txt_records(state, &name).await.map_err(|error| {
+        problem(
+            StatusCode::CONFLICT,
+            "domain-unverified",
+            format!("could not read the TXT record at {name}: {error}"),
+        )
+    })?;
+    if records.iter().any(|record| record.contains(tenant.as_str())) {
+        return Ok(());
+    }
+    Err(problem(
+        StatusCode::CONFLICT,
+        "domain-unverified",
+        format!("add a TXT record at {name} containing the tenant ID {tenant}"),
+    ))
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsApprove>::new(&state);
+    let layer = ApprovalLayer::new(&state);
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &TenantCaller<DeploymentsApprove> = req.provided.get();
-            let actor = caller.actor();
+            let caller: &TenantCaller = req.provided.get();
+            let actor = caller.actor().clone();
             let DeploymentPath { tenant, version } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
-            let config =
-                ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Pending, &actor)
-                    .await?;
+            let current = state
+                .depot
+                .tenant_get(tenant)
+                .await
+                .or_internal()?
+                .ok_or_else(tenant_not_found)?;
+            let target = state
+                .active_config(tenant, *version)
+                .await
+                .or_internal()?
+                .ok_or_else(|| problem(StatusCode::NOT_FOUND, "deployment-not-found", "deployment not found"))?;
+            let domain = target
+                .config
+                .tenant
+                .domain
+                .as_ref()
+                .and_then(|text| text.as_plain())
+                .and_then(normalize_domain);
+            if let Some(domain) = &domain
+                && current.domain.as_deref() != Some(domain.as_str())
+            {
+                verify_domain(&state, tenant, domain).await?;
+            }
+            let access = state
+                .compile_access(&target.config, &target.secrets)
+                .map_err(|_| internal("the deployment's configuration does not compile"))?;
+            let plan = ActivationPlan {
+                force: force.unwrap_or(false),
+                grants: access.index_rows(),
+                domain,
+            };
             match state
                 .depot
-                .deployment_approve(tenant, *version, force.unwrap_or(false), &actor)
+                .deployment_approve(tenant, *version, &actor, plan)
                 .await
                 .or_internal()?
             {
                 DeploymentApprove::Approved(deployment) => {
-                    sync_discovery(&state, tenant, &config).await?;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     state.spawn(async move {
@@ -663,10 +648,10 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     "deployment-not-found",
                     "deployment not found",
                 )),
-                DeploymentApprove::NotPending => Err(problem(
+                DeploymentApprove::AlreadyActive => Err(problem(
                     StatusCode::CONFLICT,
-                    "not-pending",
-                    "the deployment has already been approved",
+                    "already-active",
+                    "this deployment is already the active version",
                 )),
                 DeploymentApprove::Warnings(warnings) => Err(crate::auth::problem_with(
                     mttx_api::Problem::new(
@@ -677,107 +662,15 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     .with_issues(warnings),
                     &[],
                 )),
-            }
-        }
-    })
-}
-
-/// Refuse to activate a deployment that would remove the account activating
-/// it, and return the configuration it activates. Anything unexpected, such as
-/// a configuration that can't be loaded, is refused too.
-async fn ensure_actor_kept(
-    state: &ApiState,
-    tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
-    activates_from: DeploymentStatus,
-    actor: &Actor,
-) -> Result<ResolvedConfig, ruse::Errors<()>> {
-    let Actor::Account { email } = actor else {
-        return Err(problem(
-            StatusCode::FORBIDDEN,
-            "account-required",
-            "only an account can approve or promote deployments",
-        ));
-    };
-    let detail = state
-        .depot
-        .deployment_get(tenant, version)
-        .await
-        .or_internal()?
-        .ok_or_else(|| {
-            problem(
-                StatusCode::NOT_FOUND,
-                "deployment-not-found",
-                "deployment not found",
-            )
-        })?;
-    if detail.deployment.status != activates_from {
-        return Err(match activates_from {
-            DeploymentStatus::Pending => problem(
-                StatusCode::CONFLICT,
-                "not-pending",
-                "the deployment has already been approved",
-            ),
-            DeploymentStatus::Approved => problem(
-                StatusCode::CONFLICT,
-                "not-approved",
-                "only approved deployments can be promoted",
-            ),
-        });
-    }
-    let config = state
-        .active_config(tenant, version)
-        .await
-        .or_internal()?
-        .ok_or_else(|| internal("the deployment's configuration could not be loaded"))?;
-    if config_accounts(&config.config).any(|account| &account == email) {
-        Ok(config.config.clone())
-    } else {
-        Err(problem(
-            StatusCode::CONFLICT,
-            "approver-removed",
-            format!(
-                "this deployment removes {email} from accounts, so it would remove your own access; add your account back, or ask another administrator to approve it"
-            ),
-        ))
-    }
-}
-
-fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
-    let layer = TenantScopeLayer::<DeploymentsPromote>::new(&state);
-    PROMOTE_DEPLOYMENT.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let caller: &TenantCaller<DeploymentsPromote> = req.provided.get();
-            let actor = caller.actor();
-            let DeploymentPath { tenant, version } = &req.path;
-            let config =
-                ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Approved, &actor)
-                    .await?;
-            match state
-                .depot
-                .deployment_promote(tenant, *version)
-                .await
-                .or_internal()?
-            {
-                DeploymentPromote::Promoted(deployment) => {
-                    sync_discovery(&state, tenant, &config).await?;
-                    let push_state = Arc::clone(&state);
-                    let push_tenant = tenant.clone();
-                    state.spawn(async move {
-                        crate::apple_push::push_all(push_state, push_tenant).await;
-                    });
-                    Ok(Responses::new(deployment))
-                }
-                DeploymentPromote::NotFound => Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "deployment-not-found",
-                    "deployment not found",
-                )),
-                DeploymentPromote::NotApproved => Err(problem(
+                DeploymentApprove::DomainTaken => Err(problem(
                     StatusCode::CONFLICT,
-                    "not-approved",
-                    "only approved deployments can be promoted",
+                    "domain-taken",
+                    "another tenant already uses this domain",
+                )),
+                DeploymentApprove::Conflict => Err(problem(
+                    StatusCode::CONFLICT,
+                    "active-changed",
+                    "the active version changed while this approval was running; try again",
                 )),
             }
         }

@@ -8,7 +8,7 @@ use mttx_depot::{
     NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxRow, ServiceOutboxState,
     TenantServiceLink, TenantServiceLinkStatus,
 };
-use mttx_domain::{Email, TenantId, Timestamp};
+use mttx_domain::{TenantId, Timestamp};
 use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, Transport, types};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -133,39 +133,6 @@ pub(crate) fn decrypt_payload<T: DeserializeOwned>(
         .decrypt_bytes(&outbox_payload_purpose(id), payload)
         .map_err(|error| format!("could not decrypt the outbox payload: {error}"))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid outbox payload: {error}"))
-}
-
-pub(crate) async fn enqueue_email(
-    state: &ApiState,
-    tenant: &TenantId,
-    to: &Email,
-    template_id: &str,
-    params: Value,
-    now: Timestamp,
-) -> Result<ServiceOutboxRow, String> {
-    let id = random_outbox_id(state);
-    let payload = encrypt_payload(
-        state,
-        &id,
-        &EmailPayload {
-            template_id: template_id.to_owned(),
-            to: to.as_str().to_owned(),
-            params,
-        },
-    )?;
-    state
-        .depot
-        .service_outbox_insert(NewServiceOutboxRow {
-            id,
-            tenant_id: tenant.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload,
-            next_attempt_at: now,
-            expires_at: now.add_seconds(OUTBOX_TTL_HOURS * 3600),
-            created_at: now,
-        })
-        .await
-        .map_err(|error| error.to_string())
 }
 
 pub(crate) async fn enqueue_apns_sign(
@@ -880,48 +847,6 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
         if link.apns_expiry_notice.as_deref() == Some(notice.as_str()) {
             continue;
         }
-        let accounts = state
-            .depot
-            .tenant_accounts_list(&link.tenant_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        if accounts.is_empty() {
-            continue;
-        }
-        if let Some(mailer) = state.mailer.clone() {
-            let tenant_name = state
-                .depot
-                .tenant_get(&link.tenant_id)
-                .await
-                .map_err(|error| error.to_string())?
-                .map(|tenant| tenant.name)
-                .unwrap_or_else(|| link.tenant_id.to_string());
-            let origin = state.base_url();
-            let expires_at = not_after.unix_timestamp();
-            let date = crate::mail::templates::iso_date(expires_at);
-            let subject = "Your Apple push certificate expires soon";
-            let body = format!(
-                "The Apple push (APNs) certificate for {tenant_name} expires on {date}.\n\nApple devices stop receiving management commands once it expires. Renew it from the same Apple ID that created it, using your Mattrax server at {origin}.\n"
-            );
-            let mut failed = None;
-            for account in accounts {
-                if let Err(error) = mailer.send_raw(&account, subject, &body).await {
-                    failed = Some(error.to_string());
-                    break;
-                }
-            }
-            if let Some(error) = failed {
-                tracing::error!(%error, "services: could not send APNs expiry email");
-                continue;
-            }
-        } else {
-            let template = crate::mail::templates::Template::ApnsCertificateExpiring {
-                expires_at: not_after.unix_timestamp(),
-            };
-            for account in accounts {
-                crate::mail::route::queue(state, &link.tenant_id, &account, &template, now).await?;
-            }
-        }
         link.apns_expiry_notice = Some(notice);
         state
             .depot
@@ -930,118 +855,6 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-pub(crate) async fn send_login_code_via_services(
-    state: &ApiState,
-    tenant: &TenantId,
-    link: &TenantServiceLink,
-    to: &Email,
-    code: &str,
-) -> Result<(), String> {
-    let now = state.now();
-    let mut link = link.clone();
-    let key = decrypt_link_key(state, &link)?;
-    let client = signer_for_link(state, &link, key);
-    let request = types::SendEmailRequest {
-        template_id: "login_code".to_owned(),
-        to: to.as_str().to_owned(),
-        params: serde_json::Map::from_iter([("code".to_owned(), Value::String(code.to_owned()))]),
-    };
-    match client.send_email(None, &request).await {
-        Ok(response) => {
-            set_billing_status(&mut link, response.billing_status.as_deref());
-            link.last_success_at = Some(now);
-            clear_link_error(&mut link);
-            state
-                .depot
-                .tenant_service_link_save(&link)
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok(())
-        }
-        Err(error) => {
-            let (code, message, billing) = error_details(&error);
-            set_billing_status(&mut link, billing.as_deref());
-            match error.code() {
-                Some(ErrorCode::LinkRevoked) => {
-                    link.status = TenantServiceLinkStatus::Revoked;
-                    record_link_error(&mut link, &code, &message, now);
-                    state
-                        .depot
-                        .tenant_service_link_save(&link)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let _ = fail_pending_outbox(state, tenant, &message, now).await;
-                }
-                Some(ErrorCode::LinkKeyReplaced) => {
-                    link.status = TenantServiceLinkStatus::Replaced;
-                    link.encrypted_private_key = None;
-                    link.next_private_key = None;
-                    record_link_error(&mut link, &code, &message, now);
-                    state
-                        .depot
-                        .tenant_service_link_save(&link)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let _ = fail_pending_outbox(state, tenant, &message, now).await;
-                }
-                Some(ErrorCode::RateLimited | ErrorCode::RequestInProgress) => {
-                    state
-                        .depot
-                        .tenant_service_link_save(&link)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                _ => {
-                    record_link_error(&mut link, &code, &message, now);
-                    state
-                        .depot
-                        .tenant_service_link_save(&link)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            Err(error.to_string())
-        }
-    }
-}
-
-/// Find an active linked tenant whose configuration lists this account email.
-pub(crate) async fn active_link_for_account(
-    state: &ApiState,
-    email: &Email,
-) -> Result<Option<(TenantId, TenantServiceLink)>, String> {
-    let tenants = state
-        .depot
-        .tenant_list_for(email, false)
-        .await
-        .map_err(|error| error.to_string())?;
-    for tenant in tenants {
-        if let Some(link) = state
-            .depot
-            .tenant_service_link_get(&tenant.id)
-            .await
-            .map_err(|error| error.to_string())?
-            && link.status == TenantServiceLinkStatus::Active
-            && link.encrypted_private_key.is_some()
-        {
-            return Ok(Some((tenant.id, link)));
-        }
-    }
-    Ok(None)
-}
-
-/// Whether any tenant has an active link that can carry login codes.
-pub(crate) async fn has_active_link(state: &ApiState) -> Result<bool, String> {
-    let links = state
-        .depot
-        .tenant_service_link_list()
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(links.iter().any(|link| {
-        link.status == TenantServiceLinkStatus::Active && link.encrypted_private_key.is_some()
-    }))
 }
 
 /// Runs the pending link polling, outbox draining and expiry notices every five seconds until the task is dropped.

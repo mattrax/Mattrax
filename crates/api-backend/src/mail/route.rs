@@ -1,7 +1,6 @@
 //! Where tenant email goes. Callers pick a template and a recipient; this
 //! module picks the transport:
 //!
-//! - an SMTP or log mailer from `MATTRAX_SMTP_URL`, for self-hosted servers;
 //! - Amazon SES directly, in Mattrax Cloud, with the EC2 instance role;
 //! - otherwise Mattrax Services, which sends for linked tenants.
 //!
@@ -9,96 +8,16 @@
 //! Worker sends for hosted tenants. It only skips the hop from EC2 through
 //! Cloudflare back to SES.
 
-use std::sync::Arc;
 
-use mttx_depot::{ServiceOutboxRow, ServiceOutboxState, TenantServiceLink};
-use mttx_domain::{Email, Tenant, TenantId, Timestamp};
+use mttx_depot::{ServiceOutboxRow, ServiceOutboxState};
+use mttx_domain::{Email, Tenant};
 
-use super::Mailer;
 use super::templates::Template;
 use crate::services::{self, EmailPayload};
 use crate::state::ApiState;
 
 /// Who Mattrax Cloud email is from, as the Worker's `MATTRAX_SENDER`.
 pub(crate) const CLOUD_SENDER: &str = "Mattrax <hello@mattrax.app>";
-
-/// How a sign-in code reaches someone.
-pub(crate) enum LoginCodeRoute {
-    Mailer(Arc<dyn Mailer>),
-    Ses(mttx_aws::Ses, Tenant),
-    Services(TenantId, TenantServiceLink),
-}
-
-/// Whether this server can send sign-in codes at all.
-pub(crate) async fn login_available(state: &ApiState) -> bool {
-    state.mailer.is_some()
-        || state.ses.is_some()
-        || services::has_active_link(state).await.unwrap_or(false)
-}
-
-/// How to send `email` a sign-in code, or `None` when it can't be sent.
-pub(crate) async fn login_code_route(
-    state: &ApiState,
-    email: &Email,
-) -> Result<Option<LoginCodeRoute>, String> {
-    if let Some(mailer) = &state.mailer {
-        return Ok(Some(LoginCodeRoute::Mailer(Arc::clone(mailer))));
-    }
-    if let Some(ses) = &state.ses {
-        let tenants = state
-            .depot
-            .tenant_list_for(email, false)
-            .await
-            .map_err(|error| error.to_string())?;
-        return Ok(tenants
-            .into_iter()
-            .next()
-            .map(|tenant| LoginCodeRoute::Ses(ses.clone(), tenant)));
-    }
-    Ok(services::active_link_for_account(state, email)
-        .await?
-        .map(|(tenant, link)| LoginCodeRoute::Services(tenant, link)))
-}
-
-pub(crate) async fn send_login_code(
-    state: &ApiState,
-    route: LoginCodeRoute,
-    to: &Email,
-    code: &str,
-) -> Result<(), String> {
-    match route {
-        LoginCodeRoute::Mailer(mailer) => mailer
-            .send_code(to, code)
-            .await
-            .map_err(|error| error.to_string()),
-        LoginCodeRoute::Ses(ses, tenant) => {
-            let template = Template::LoginCode {
-                code: code.to_owned(),
-            };
-            send_ses(state, &ses, &tenant, to, &template)
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        LoginCodeRoute::Services(tenant, link) => {
-            services::send_login_code_via_services(state, &tenant, &link, to, code).await
-        }
-    }
-}
-
-/// Queue an email to a tenant's account. The service outbox retries it until
-/// it is sent or expires.
-pub(crate) async fn queue(
-    state: &ApiState,
-    tenant: &TenantId,
-    to: &Email,
-    template: &Template,
-    now: Timestamp,
-) -> Result<(), String> {
-    services::enqueue_email(state, tenant, to, template.id(), template.params(), now)
-        .await
-        .map(|_| ())
-}
 
 /// Send a queued email row through SES.
 pub(crate) async fn deliver_queued(

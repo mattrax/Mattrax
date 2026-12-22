@@ -12,6 +12,7 @@ use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest, NewApp
 use mttx_domain::{Actor, TenantId};
 use ruse::test::TestResponse;
 
+use crate::auth::Credential;
 use crate::server::{PUBLIC_URL, TestServer, TestTenant};
 use crate::util::minimal_config;
 
@@ -43,7 +44,7 @@ impl AppleTenant {
         &self.tenant.id
     }
 
-    pub fn token(&self) -> &str {
+    pub fn token(&self) -> &Credential {
         &self.tenant.token
     }
 
@@ -136,8 +137,10 @@ impl TestServer {
         let identity = ApnsIdentity::generate(topic);
         let id = format!("aar_{}", crate::new_ulid());
         let now = crate::now();
-        let actor = Actor::Account {
-            email: tenant.owner.clone(),
+        let actor = Actor {
+            provider: "server".to_owned(),
+            subject: tenant.owner.as_str().to_owned(),
+            email: Some(tenant.owner.clone()),
         };
         let encrypted_key = self
             .state
@@ -181,8 +184,10 @@ impl TestServer {
     /// Create an Apple enrollment link and return its token.
     pub async fn apple_enrollment_link(&self, tenant: &TestTenant) -> String {
         let created = self
-            .post(format!("/api/v1/tenants/{}/enrollments", tenant.id))
-            .bearer(&tenant.token)
+            .post_as(
+                format!("/api/v1/tenants/{}/enrollments", tenant.id),
+                &tenant.token,
+            )
             .json(serde_json::json!({ "platform": "apple" }))
             .send()
             .await

@@ -406,7 +406,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let page = client
             .list_devices(tenant, platform, mode, state, search, limit, cursor)
             .await?;
@@ -619,7 +619,7 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
     let id = values
         .pop()
         .ok_or_else(|| Usage::new("a device id is required"))?;
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let device = client.get_device(tenant, &id).await?;
         print_detail(&device);
         Ok::<(), Error>(())
@@ -668,7 +668,7 @@ fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Res
             "stdin is not a terminal; pass --yes to skip confirmation",
         ));
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         execute_bulk(client, tenant, operation, device_ids, yes).await
     })
 }
@@ -1017,7 +1017,7 @@ fn action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let Some((id, action_id)) = device_and_action_ids(parser, action)? else {
         return Ok(());
     };
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let device_action = client.get_device_action(tenant, &id, &action_id).await?;
         print_action(&id, &device_action);
         Ok::<(), Error>(())
@@ -1028,7 +1028,7 @@ fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result
     let Some((id, action_id)) = device_and_action_ids(parser, action)? else {
         return Ok(());
     };
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let device_action = client.cancel_device_action(tenant, &id, &action_id).await?;
         println!(
             "Cancelled {} action {} for {id}.",

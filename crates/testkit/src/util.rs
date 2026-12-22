@@ -58,21 +58,15 @@ impl Drop for TestDir {
     }
 }
 
-/// Every grantable API scope, space separated, as stored on a session.
-pub fn all_scopes() -> String {
-    mttx_api::access::ALL_SCOPES
-        .iter()
-        .map(|scope| scope.name)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The smallest valid resolved configuration for `tenant`, with `owner` as its
-/// only account. Change fields on the result to build bigger configurations.
+/// The smallest valid resolved configuration for `tenant`, whose access grants
+/// `owner` the administrator role on the server's provider.
 pub fn minimal_config(tenant: &TenantId, owner: &Email) -> ResolvedConfig {
     serde_json::from_value(serde_json::json!({
-        "tenant": { "id": tenant.as_str(), "name": "Acme" },
-        "accounts": [{ "email": owner.as_str() }],
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": "Acme",
+            "access": [{ "provider": "server", "email": owner.as_str(), "role": "administrator" }],
+        },
     }))
     .expect("minimal config")
 }

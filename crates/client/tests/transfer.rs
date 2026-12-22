@@ -13,13 +13,14 @@ use mttx_client::{Context, Files, Mode};
 use mttx_domain::Sha256;
 use mttx_egress::ReqwestEgress;
 use mttx_testkit::{FakeHttp, FakeResponse, StatusCode};
-use support::{MemoryFiles, clock_at};
+use support::{FixedEntropy, MemoryFiles, clock_at};
 
 #[allow(deprecated)]
 fn context(files: Arc<MemoryFiles>) -> Context {
     let _ = rustls::crypto::ring::default_provider().install_default();
     Context {
         clock: clock_at(0),
+        entropy: Arc::new(FixedEntropy(7)),
         egress: Arc::new(ReqwestEgress::new().unwrap()),
         files,
         credentials_path: "/virtual/credentials.json".into(),

@@ -4,192 +4,158 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! What GitHub Actions can do with a tenant through OIDC.
-
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::Deployment;
-use mttx_testkit::{
-    GithubActions, GithubJob, StatusCode, TestResponse, TestResponseExt as _, TestServer,
-    TestTenant, config_json,
-};
+use mttx_config_schema::ResolvedConfig;
+use http::StatusCode;
+use mttx_domain::TenantId;
+use mttx_testkit::{OidcIssuer, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
 
-const REPOSITORY: &str = "acme/fleet";
-const MAIN: &str = "refs/heads/main";
-
-fn config_with_ci(tenant: &TestTenant, rules: Value) -> Value {
-    let mut config = config_json(tenant);
-    config["tenant"]["ci"] = json!({ "github": rules });
-    config
+fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<&'static str>> {
+    server
+        .state
+        .compile_access(config, &Default::default())
+        .map(|_| ())
+        .map_err(|issues| issues.iter().map(|issue| issue.code).collect())
 }
 
-struct Ci {
-    server: TestServer,
-    tenant: TestTenant,
-    token: String,
-    _github: GithubActions,
+fn ci_config(tenant: &TenantId, owner: &str, providers: Value, access: Value) -> ResolvedConfig {
+    let mut entries = vec![json!({ "provider": "server", "email": owner, "role": "administrator" })];
+    entries.extend(access.as_array().cloned().unwrap_or_default());
+    serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": "Acme",
+            "providers": providers,
+            "roles": { "ci": ["deployments:write", "secrets:read"] },
+            "access": entries,
+        },
+    }))
+    .expect("configuration")
 }
 
-impl Ci {
-    /// A tenant whose active deployment has `rules`, and a token for a job on
-    /// `main` of the trusted repository.
-    async fn start(rules: Value) -> Self {
-        let github = GithubActions::start().await;
-        let server = TestServer::builder().github(&github).build().await;
-        let tenant = server.tenant().await;
-        server
-            .deploy(&tenant, &config_with_ci(&tenant, rules))
-            .await;
-        let token = github.token(&GithubJob::new(REPOSITORY, MAIN));
-        Self {
-            server,
-            tenant,
-            token,
-            _github: github,
-        }
-    }
+fn github_provider(issuer: &str) -> Value {
+    json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": issuer } }])
+}
 
-    fn path(&self, path: &str) -> String {
-        format!("/api/v1/tenants/{}{path}", self.tenant.id)
-    }
-
-    async fn get(&self, path: &str) -> TestResponse {
-        self.server
-            .get(self.path(path))
-            .bearer(&self.token)
-            .send()
-            .await
-    }
-
-    async fn create_deployment(&self, config: &Value) -> TestResponse {
-        self.server
-            .post(self.path("/deployments"))
-            .bearer(&self.token)
-            .json(json!({ "config": config }))
-            .send()
-            .await
-    }
+fn sign(issuer: &OidcIssuer, iss: &str, aud: &str, sub: &str) -> String {
+    issuer.sign(&json!({
+        "iss": iss,
+        "aud": aud,
+        "sub": sub,
+        "iat": mttx_testkit::now().unix_timestamp(),
+        "exp": mttx_testkit::now().unix_timestamp() + 300,
+    }))
 }
 
 #[tokio::test]
-async fn github_actions_can_create_a_deployment_by_default_and_nothing_else() {
-    let rules = json!([{ "repository": REPOSITORY, "ref": MAIN }]);
-    let ci = Ci::start(rules.clone()).await;
+async fn token_provider_entries_pin_a_subject_and_may_match_nested_claims() {
+    let server = TestServer::builder().build().await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner").to_string();
+    let providers = github_provider("https://token.actions.githubusercontent.com");
 
-    ci.get("/secrets").await.assert_status(StatusCode::OK);
-    let created: Deployment = ci
-        .create_deployment(&config_with_ci(&ci.tenant, rules))
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json();
-    assert!(created.warnings.is_empty(), "{:?}", created.warnings);
-
-    for (method, path, body) in [
-        ("PUT", "/secrets/api-key", json!({ "value": "stolen" })),
-        ("GET", "/devices", Value::Null),
-        (
-            "DELETE",
-            "/devices/dev_01J00000000000000000000000",
-            Value::Null,
-        ),
-        ("GET", "/deployments", Value::Null),
-        ("GET", "/apple/apns", Value::Null),
-        ("POST", "/deployments/2/approve", json!({ "force": true })),
-        ("POST", "/deployments/2/promote", json!({})),
-    ] {
-        let request = ci
-            .server
-            .request(method.parse().unwrap(), ci.path(path))
-            .bearer(&ci.token);
-        let request = if body.is_null() {
-            request
-        } else {
-            request.json(body)
-        };
-        request
-            .send()
-            .await
-            .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    }
-}
-
-#[tokio::test]
-async fn a_ci_rule_can_grant_more_scopes() {
-    let ci = Ci::start(json!([{
-        "repository": REPOSITORY,
-        "scopes": ["deployments:write", "secrets:read", "devices:read"],
-    }]))
-    .await;
-
-    ci.get("/devices").await.assert_status(StatusCode::OK);
-    ci.get("/deployments")
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-}
-
-#[tokio::test]
-async fn github_actions_cannot_create_a_deployment_that_removes_its_own_access() {
-    let rules = json!([{ "repository": REPOSITORY, "ref": MAIN }]);
-    let ci = Ci::start(rules).await;
-
-    for rules in [
-        json!([]),
-        json!([{ "repository": REPOSITORY, "ref": "refs/heads/release" }]),
-        json!([{ "repository": REPOSITORY, "environment": "production" }]),
-        json!([{ "repository": REPOSITORY, "scopes": ["secrets:read"] }]),
-    ] {
-        ci.create_deployment(&config_with_ci(&ci.tenant, rules.clone()))
-            .await
-            .assert_error(StatusCode::CONFLICT, "github-access-removed");
-    }
-
-    let widened = json!([{ "repository": REPOSITORY }]);
-    let created: Deployment = ci
-        .create_deployment(&config_with_ci(&ci.tenant, widened))
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json();
-    assert_eq!(created.warnings.len(), 1, "{:?}", created.warnings);
-    assert_eq!(created.warnings[0].code, "ci-changed");
-}
-
-#[tokio::test]
-async fn approve_promote_and_tenant_writes_cannot_be_granted_to_ci() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let config = config_with_ci(
+    let without_subject = ci_config(
         &tenant,
+        &owner,
+        providers.clone(),
+        json!([{ "provider": "github", "claims": { "ref": "refs/heads/main" }, "role": "ci" }]),
+    );
+    let issues = compile_codes(&server, &without_subject).expect_err("no subject");
+    assert!(issues.contains(&"token-provider-needs-subject"), "{issues:?}");
+
+    let nested = ci_config(
+        &tenant,
+        &owner,
+        json!([{ "id": "aws", "name": "AWS", "oidc": { "issuer": "https://abc.tokens.sts.global.api.aws" } }]),
         json!([{
-            "repository": REPOSITORY,
-            "scopes": ["deployments:write", "deployments:approve", "deployments:promote", "tenants:write"],
+            "provider": "aws",
+            "subject": "arn:aws:iam::123456789012:role/deploy",
+            "claims": { "https://sts.amazonaws.com/": { "account": "123456789012" } },
+            "role": "ci",
         }]),
     );
-    let body = server
-        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-        .bearer(&tenant.token)
-        .json(json!({ "config": config }))
+    assert_eq!(compile_codes(&server, &nested), Ok(()));
+}
+
+#[tokio::test]
+async fn a_bearer_token_from_an_issuer_no_token_provider_declares_is_refused() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let issuer = OidcIssuer::start().await;
+    let token = sign(&issuer, "https://other.test", PUBLIC_URL, "repo:acme/fleet:ref:refs/heads/main");
+    server
+        .get(format!("/api/v1/tenants/{}/devices", tenant.id))
+        .bearer(&token)
         .send()
         .await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
-        .json_value();
-    let pointers: Vec<(&str, &str)> = body["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|issue| {
-            (
-                issue["code"].as_str().unwrap(),
-                issue["pointer"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        pointers,
-        [
-            ("ci-forbidden-scope", "/tenant/ci/github/0/scopes/1"),
-            ("ci-forbidden-scope", "/tenant/ci/github/0/scopes/2"),
-            ("ci-forbidden-scope", "/tenant/ci/github/0/scopes/3"),
-        ]
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn an_id_token_from_a_sign_in_provider_is_not_a_bearer_credential() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let issuer = OidcIssuer::start().await;
+    let alice = unique_email("alice").to_string();
+    let config: ResolvedConfig = serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "providers": [{ "id": "entra", "name": "Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }],
+            "roles": { "helpdesk": ["devices:read"] },
+            "access": [
+                { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+                { "provider": "entra", "email": alice, "role": "helpdesk" },
+            ],
+        },
+    }))
+    .expect("configuration");
+    server.activate_config(&tenant.id, &config).await;
+    let id_token = sign(&issuer, "https://login.acme.test", "acme-app", &alice);
+    server
+        .get(format!("/api/v1/tenants/{}/devices", tenant.id))
+        .bearer(&id_token)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn a_token_provider_on_a_private_address_is_never_fetched() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let issuer = OidcIssuer::start().await;
+    let owner = tenant.owner.to_string();
+    let config = ci_config(
+        &tenant.id,
+        &owner,
+        github_provider(issuer.issuer()),
+        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
     );
+    server.activate_config(&tenant.id, &config).await;
+    let token = sign(&issuer, issuer.issuer(), PUBLIC_URL, "repo:acme/fleet:ref:refs/heads/main");
+    server
+        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .bearer(&token)
+        .json(json!({}))
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+}
+
+#[tokio::test]
+async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
+    let server = TestServer::builder().server_oidc("https://idp.test", PUBLIC_URL).build().await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner").to_string();
+    let config = ci_config(
+        &tenant,
+        &owner,
+        github_provider("https://idp.test"),
+        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
+    );
+    let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
+    assert!(issues.contains(&"token-provider-overlaps-sign-in"), "{issues:?}");
 }

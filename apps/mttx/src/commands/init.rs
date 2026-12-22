@@ -1,16 +1,14 @@
-//! `mttx init`: create a tenant and initial configuration.
+//! `mttx init`: create a tenant and its initial configuration.
 
 use std::path::Path;
 
 use lexopt::prelude::*;
-use mttx_api::Registration;
 
-use super::{Action, Command};
-use crate::error::{Error, Reported, Usage};
+use super::{Action, Command, print_action_help};
+use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
-use mttx_client::config::CONFIG_NAMES;
-use mttx_client::{CLOUD_URL, Client, Credentials, auth};
+use mttx_client::{CLOUD_URL, Client, Credentials, auth, normalise_server};
 
 /// Guidance for coding agents working in a tenant's configuration repository.
 const AGENTS_MD: &str = include_str!("../../templates/AGENTS.md");
@@ -24,8 +22,8 @@ pub const COMMAND: Command = Command {
 
 pub const ACTION: Action = Action {
     name: "init",
-    about: "Create a tenant and initial configuration",
-    usage: "mttx init [path]",
+    about: "Create a tenant and initial configuration at --config (default ./mattrax.yaml)",
+    usage: "mttx init [--config <path>] [--server <url>]",
     run: run_action,
 };
 
@@ -34,135 +32,66 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 }
 
 fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut path = None;
+    let mut server = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                super::print_action_help(action);
+                print_action_help(action);
                 return Ok(());
             }
-            Value(value) => {
-                let value = value.into_string().map_err(|value| {
-                    Usage::new(format!("path is not UTF-8: {}", value.to_string_lossy()))
-                })?;
-                if path.is_some() {
-                    return Err(Usage::new(format!("unexpected argument '{value}'")).into());
-                }
-                path = Some(value);
-            }
+            Long("server") => server = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
 
-    let directory = path.unwrap_or_else(|| ".".to_owned());
-    let directory = Path::new(&directory);
-    if crate::host::is_file(directory)? {
-        return Err(format!("'{}' is not a directory", directory.display()).into());
-    }
-    if crate::host::is_dir(directory)? {
-        for name in CONFIG_NAMES {
-            let candidate = directory.join(name);
-            if crate::host::is_file(&candidate)? {
-                return Err(format!(
-                    "a configuration already exists at '{}'; run `mttx auth login` to use it",
-                    candidate.display()
-                )
-                .into());
-            }
-        }
-    }
-
-    super::block_on(init(directory))
-}
-
-async fn init(directory: &Path) -> Result<(), Error> {
-    let answer = prompt::ask("Server URL (leave empty for Mattrax Cloud): ")?;
-    let (server, cloud) = if answer.trim().is_empty() {
-        (CLOUD_URL.to_owned(), true)
-    } else {
-        (answer.trim().trim_end_matches('/').to_owned(), false)
-    };
-
-    let mut probe = Client::new(&server, crate::host::context()?)?;
-    let health = probe.health().await.map_err(|error| {
-        crate::error::msg(format!("server '{}' is not usable: {error}", server))
-    })?;
-    if let Some(error) = &health.error {
-        return Err(format!("server '{server}' reported unhealthy: {error}").into());
-    }
-
-    if health.registration == Registration::Disabled {
+    let config_path = crate::host::init_config_path()?;
+    if crate::host::is_file(&config_path)? {
         return Err(format!(
-            "server '{}' does not allow creating tenants (registration is disabled)",
-            server
+            "a configuration already exists at '{}'; run `mttx validate` to check it",
+            config_path.display()
         )
         .into());
     }
 
-    let (tenant, owner_email, owner_name) = match health.registration {
-        Registration::Admin => {
-            let admin_token = match crate::host::admin_token()? {
-                Some(token) => token,
-                None => prompt::ask_hidden("Admin token: ")?,
-            };
-            let suggested = prompt::git_config("user.email");
-            let owner_text = match &suggested {
-                Some(email) => prompt::ask(&format!("Owner email [{email}]: "))?,
-                None => prompt::ask("Owner email: ")?,
-            };
-            let owner_text = if owner_text.is_empty() {
-                suggested.ok_or_else(|| "an owner email is required".to_owned())?
-            } else {
-                owner_text
-            };
-            let owner_email =
-                mttx_domain::Email::parse(&owner_text).map_err(|error| error.to_string())?;
-            let name = ask_tenant_name()?;
+    super::block_on(init(server, &config_path))
+}
 
-            let mut client = Client::with_token(&server, admin_token, crate::host::context()?)?;
-            let response = client
-                .create_tenant(name, Some(owner_email.clone()))
-                .await?;
-            let grant = response.owner_grant.ok_or_else(|| {
-                crate::error::msg("server did not return an owner OAuth grant".to_owned())
-            })?;
-            auth::save_credential(
-                &crate::host::context()?,
-                &server,
-                signin::credential_from_grant(owner_email.clone(), grant)?,
-            )?;
-            (
-                response.tenant,
-                owner_email,
-                prompt::git_config("user.name"),
-            )
-        }
-        Registration::Open => {
-            let credentials =
-                Credentials::load(&crate::host::context()?).map_err(crate::error::msg)?;
-            let has_stored = credentials
-                .get(&mttx_client::normalise_server(&server))
-                .is_some();
-            let has_env = crate::host::context()?.env_token.is_some();
-            if !has_stored && !has_env {
-                let credential = signin::sign_in(&server, false).await?;
-                auth::save_credential(&crate::host::context()?, &server, credential)?;
-            }
-            let mut client = Client::new(&server, crate::host::context()?)?;
-            let me = client.get_me().await?;
-            let owner_email = me.account.email;
-            let name = ask_tenant_name()?;
-            let response = client.create_tenant(name, None).await?;
-            (
-                response.tenant,
-                owner_email,
-                prompt::git_config("user.name"),
-            )
-        }
-        Registration::Disabled => unreachable!(),
-    };
+async fn init(server: Option<String>, config_path: &Path) -> Result<(), Error> {
+    let server = server
+        .map(|server| normalise_server(&server))
+        .unwrap_or_else(|| CLOUD_URL.to_owned());
+    let cloud = server == CLOUD_URL;
 
-    let config_path = directory.join("mattrax.yaml");
+    let mut probe = Client::new(&server, crate::host::context()?)?;
+    let health = probe
+        .health()
+        .await
+        .map_err(|error| crate::error::msg(format!("server '{server}' is not usable: {error}")))?;
+    if let Some(error) = &health.error {
+        return Err(format!("server '{server}' reported unhealthy: {error}").into());
+    }
+
+    let context = crate::host::context()?;
+    let stored = Credentials::load(&context)
+        .map_err(crate::error::msg)?
+        .get(&server)
+        .is_some();
+    if !stored {
+        let credential = signin::sign_in(&server).await?;
+        auth::save_credential(&context, &server, credential)?;
+    }
+
+    let mut client = Client::new(&server, context)?;
+    let session = client.session().await?;
+    println!(
+        "Signed in as {}",
+        session.email.as_deref().unwrap_or(&session.subject)
+    );
+
+    let name = ask_tenant_name()?;
+    let response = client.create_tenant(name, None).await?;
+    let tenant = response.tenant;
+
     let mut yaml = String::new();
     yaml.push_str("tenant:\n");
     yaml.push_str(&format!("  id: {}\n", tenant.id));
@@ -170,24 +99,12 @@ async fn init(directory: &Path) -> Result<(), Error> {
         yaml.push_str(&format!("  server: {}\n", yaml_string(&server)));
     }
     yaml.push_str(&format!("  name: {}\n", yaml_string(&tenant.name)));
-    yaml.push_str("accounts:\n");
-    if let Some(owner_name) = &owner_name {
-        yaml.push_str(&format!("  - name: {}\n", yaml_string(owner_name)));
-        yaml.push_str(&format!(
-            "    email: {}\n",
-            yaml_string(owner_email.as_str())
-        ));
-    } else {
-        yaml.push_str(&format!(
-            "  - email: {}\n",
-            yaml_string(owner_email.as_str())
-        ));
-    }
-    crate::host::write_file(&config_path, yaml.as_bytes())?;
+    crate::host::write_file(config_path, yaml.as_bytes())?;
 
     println!("Created tenant {}", tenant.id);
     println!("Wrote {}", config_path.display());
 
+    let directory = config_path.parent().unwrap_or_else(|| Path::new("."));
     let agents_path = directory.join("AGENTS.md");
     if crate::host::is_file(&agents_path)? {
         println!(
@@ -198,25 +115,17 @@ async fn init(directory: &Path) -> Result<(), Error> {
         crate::host::write_file(&agents_path, AGENTS_MD.as_bytes())?;
         println!("Wrote {}", agents_path.display());
     }
+
     if prompt::stdin_is_terminal()
         && prompt::confirm(
             "Link this tenant to Mattrax Services for APNs signing and email?",
             false,
         )?
+        && let Err(error) =
+            super::services::link_tenant(&mut client, &tenant.id, None, None, true).await
     {
-        match Client::new(&server, crate::host::context()?) {
-            Ok(mut client) => {
-                if let Err(error) =
-                    super::services::link_tenant(&mut client, &tenant.id, None, None, true).await
-                {
-                    eprintln!("warning: could not link the tenant: {error}");
-                    eprintln!("Run `mttx services link` to try again later.");
-                }
-            }
-            Err(error) => {
-                eprintln!("warning: could not link the tenant: {error}");
-            }
-        }
+        eprintln!("warning: could not link the tenant: {error}");
+        eprintln!("Run `mttx services link` to try again later.");
     }
     println!();
     println!("Next steps:");
@@ -238,6 +147,3 @@ fn ask_tenant_name() -> Result<String, Error> {
 fn yaml_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| format!("\"{}\"", value.replace('"', "\\\"")))
 }
-
-#[allow(unused_imports)]
-use Reported as _Reported;

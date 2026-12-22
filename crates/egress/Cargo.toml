@@ -12,4 +12,5 @@ workspace = true
 bytes = "1"
 http = "1"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider", "http2"] }
+tokio = { version = "1", features = ["net"] }
 url = "2"

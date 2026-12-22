@@ -1,148 +1,68 @@
 -- Mattrax metadata schema (SQLite).
 -- Squashed initial schema; existing databases must be deleted before upgrading.
 
--- Tenants, accounts and domains
+-- Tenants
 CREATE TABLE tenants (
-  id                TEXT PRIMARY KEY,
-  name              TEXT NOT NULL,
-  latest_version    INTEGER NOT NULL DEFAULT 0,
-  active_version    INTEGER NULL,
-  created_at        TEXT NOT NULL,
-  deleted_at        TEXT NULL,
-  purge_started_at  TEXT NULL
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  enrollment_token TEXT NOT NULL UNIQUE,
+  domain           TEXT NULL UNIQUE,
+  created_by       TEXT NOT NULL,
+  latest_version   INTEGER NOT NULL DEFAULT 0,
+  active_version   INTEGER NULL,
+  created_at       TEXT NOT NULL,
+  deleted_at       TEXT NULL,
+  purge_started_at TEXT NULL
 );
 
-CREATE TABLE tenant_accounts (
-  tenant_id TEXT NOT NULL REFERENCES tenants(id),
-  email     TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, email)
-);
-CREATE INDEX idx_tenant_accounts_email ON tenant_accounts(email);
-
-CREATE TABLE tenant_domains (
-  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
-  domain    TEXT NULL UNIQUE
-);
-
--- Logins, sessions and OAuth
-CREATE TABLE logins (
-  id         TEXT PRIMARY KEY,
-  email      TEXT NOT NULL,
-  code_hmac  BLOB NOT NULL,
-  attempts   INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  used_at    TEXT NULL
-);
-
+-- Sessions and the tenant access index
 CREATE TABLE sessions (
-  id         TEXT PRIMARY KEY,
-  email      TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  revoked_at TEXT NULL,
-  kind       TEXT NOT NULL DEFAULT 'oauth' CHECK (kind IN ('browser', 'oauth')),
-  principal  TEXT NOT NULL DEFAULT 'account' CHECK (principal IN ('account', 'user')),
-  client_id  TEXT NOT NULL DEFAULT 'mttx-cli',
-  scopes     TEXT NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write offline_access',
-  idp        TEXT NULL
+  id                TEXT PRIMARY KEY,
+  secret_sha256     BLOB NOT NULL UNIQUE,
+  jkt               TEXT NULL,
+  provider          TEXT NOT NULL,
+  origin            TEXT NOT NULL,
+  subject           TEXT NOT NULL,
+  email             TEXT NULL,
+  claims            TEXT NOT NULL,
+  claims_checked_at TEXT NOT NULL,
+  idp_refresh_token BLOB NULL,
+  created_at        TEXT NOT NULL,
+  revoked_at        TEXT NULL
 );
+CREATE INDEX sessions_claims_checked ON sessions (claims_checked_at);
 
-CREATE TABLE refresh_tokens (
-  id            TEXT PRIMARY KEY,
-  session_id    TEXT NOT NULL REFERENCES sessions(id),
-  secret_sha256 BLOB NOT NULL,
-  created_at    TEXT NOT NULL,
-  expires_at    TEXT NOT NULL,
-  used_at       TEXT NULL
+CREATE TABLE tenant_grants (
+  tenant_id   TEXT NOT NULL REFERENCES tenants(id),
+  lookup_hash BLOB NOT NULL,
+  PRIMARY KEY (tenant_id, lookup_hash)
 );
-CREATE INDEX idx_refresh_tokens_session_id ON refresh_tokens(session_id);
-
-CREATE TABLE api_tokens (
-  id            TEXT PRIMARY KEY,
-  email         TEXT NOT NULL,
-  session_id    TEXT NOT NULL REFERENCES sessions(id),
-  secret_sha256 BLOB NOT NULL,
-  created_at    TEXT NOT NULL,
-  expires_at    TEXT NOT NULL,
-  last_used_at  TEXT NULL
-);
-CREATE INDEX idx_api_tokens_email ON api_tokens(email);
-CREATE INDEX idx_api_tokens_session_id ON api_tokens(session_id);
-
-CREATE TABLE passkeys (
-  credential_id TEXT PRIMARY KEY,
-  email         TEXT NOT NULL,
-  public_key    BLOB NOT NULL,
-  sign_count    INTEGER NOT NULL DEFAULT 0,
-  transports    TEXT NULL,
-  aaguid        TEXT NULL,
-  name          TEXT NOT NULL,
-  created_at    TEXT NOT NULL,
-  last_used_at  TEXT NULL
-);
-CREATE INDEX idx_passkeys_email ON passkeys(email);
-
-CREATE TABLE oauth_clients (
-  client_id     TEXT PRIMARY KEY,
-  metadata      TEXT NOT NULL,
-  redirect_uris TEXT NOT NULL,
-  registered_ip TEXT NULL,
-  created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL
-);
-
-CREATE TABLE oauth_requests (
-  id                 TEXT PRIMARY KEY,
-  client_id          TEXT NOT NULL,
-  client_source      TEXT NOT NULL,
-  client_snapshot    TEXT NOT NULL,
-  redirect_uri       TEXT NULL,
-  scopes             TEXT NOT NULL,
-  pkce_challenge     TEXT NULL,
-  state              TEXT NULL,
-  session_id         TEXT NULL REFERENCES sessions(id),
-  approved_by        TEXT NULL,
-  status             TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'code_issued', 'consumed')),
-  code_hash          BLOB NULL,
-  code_expires_at    TEXT NULL,
-  device_code_hash   BLOB NULL,
-  user_code          TEXT NULL,
-  poll_interval      INTEGER NULL,
-  last_polled_at     TEXT NULL,
-  issued_session_id  TEXT NULL REFERENCES sessions(id),
-  expires_at         TEXT NOT NULL,
-  created_at         TEXT NOT NULL,
-  approved_at        TEXT NULL,
-  consumed_at        TEXT NULL
-);
-CREATE INDEX idx_oauth_requests_code_hash ON oauth_requests(code_hash);
-CREATE INDEX idx_oauth_requests_device_code_hash ON oauth_requests(device_code_hash);
-CREATE UNIQUE INDEX idx_oauth_requests_user_code ON oauth_requests(user_code) WHERE user_code IS NOT NULL;
+CREATE INDEX tenant_grants_lookup ON tenant_grants (lookup_hash);
 
 -- Deployments, secrets and files
 CREATE TABLE deployments (
   tenant_id     TEXT NOT NULL REFERENCES tenants(id),
   version       INTEGER NOT NULL,
   base_version  INTEGER NULL,
-  status        TEXT NOT NULL CHECK (status IN ('pending', 'approved')),
   config_sha256 TEXT NOT NULL,
   message       TEXT NULL,
   created_at    TEXT NOT NULL,
   created_by    TEXT NOT NULL,
-  approved_at   TEXT NULL,
-  approved_by   TEXT NULL,
   warnings      TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (tenant_id, version)
 );
 
-CREATE TABLE deployment_accounts (
-  tenant_id TEXT NOT NULL,
-  version   INTEGER NOT NULL,
-  email     TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, version, email),
-  FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
+-- Append-only log of every activation. A deployment with no rows is pending.
+CREATE TABLE deployment_activations (
+  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
+  seq          INTEGER NOT NULL,
+  version      INTEGER NOT NULL,
+  actor        TEXT NOT NULL,
+  activated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, seq),
+  FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 );
+CREATE INDEX deployment_activations_version ON deployment_activations (tenant_id, version);
 
 CREATE TABLE secret_versions (
   tenant_id  TEXT NOT NULL REFERENCES tenants(id),
@@ -506,13 +426,6 @@ CREATE TABLE service_outbox (
 );
 CREATE INDEX service_outbox_due ON service_outbox (state, next_attempt_at);
 CREATE INDEX service_outbox_tenant ON service_outbox (tenant_id, state);
-
-CREATE TABLE tenant_sso_domains (
-  tenant_id TEXT NOT NULL REFERENCES tenants(id),
-  domain    TEXT NOT NULL,
-  PRIMARY KEY (tenant_id, domain)
-);
-CREATE INDEX idx_tenant_sso_domains_domain ON tenant_sso_domains(domain);
 
 CREATE TABLE ephemeral_values (
   kind       TEXT NOT NULL,

@@ -20,7 +20,7 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
-use crate::auth::{TenantScopeLayer, internal, problem};
+use crate::auth::{TenantPermissionLayer, internal, problem};
 use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::state::ApiState;
@@ -55,12 +55,12 @@ fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummar
 }
 
 fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
     START_APPLE_APNS_REQUEST.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
+            let caller: &mttx_api::TenantCaller = req.provided.get();
             let linked = state
                 .depot
                 .tenant_service_link_get(&tenant)
@@ -107,7 +107,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     apple_id: req.payload.apple_id.clone(),
                     encrypted_key,
                     csr_der: Some(csr_der.clone()),
-                    created_by: caller.actor(),
+                    created_by: caller.actor().clone(),
                     created_at: now,
                 })
                 .await
@@ -126,12 +126,12 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
     })
 }
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<ApnsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
     IMPORT_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let caller: &mttx_api::TenantCaller<ApnsWrite> = req.provided.get();
+            let caller: &mttx_api::TenantCaller = req.provided.get();
             let now = state.now();
             let records = state
                 .depot
@@ -249,7 +249,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                             apple_id: apple_id.to_owned(),
                             encrypted_key,
                             csr_der: None,
-                            created_by: caller.actor(),
+                            created_by: caller.actor().clone(),
                             created_at: now,
                         })
                         .await
@@ -273,7 +273,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         fingerprint: info.fingerprint_sha256,
                         not_before,
                         not_after,
-                        imported_by: caller.actor(),
+                        imported_by: caller.actor().clone(),
                         imported_at: now,
                     },
                 )
@@ -293,12 +293,12 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
 }
 
 fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
-    let layer = TenantScopeLayer::<ApnsRead>::new(&state);
+    let layer = TenantPermissionLayer::<ApnsRead>::new(&state);
     GET_APPLE_APNS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let _caller: &mttx_api::TenantCaller<ApnsRead> = req.provided.get();
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let now = state.now();
             let records = state
                 .depot

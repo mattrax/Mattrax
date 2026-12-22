@@ -16,9 +16,15 @@ use mttx_testkit::{
     eventually,
 };
 
+const LOGIN_CLAIM: &str = "groups=mattrax-users";
+
 async fn server() -> (TestServer, FakeHttp) {
     let apns = FakeHttp::start().await;
-    let server = TestServer::builder().apns_url(apns.url()).build().await;
+    let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
+        .apns_url(apns.url())
+        .build()
+        .await;
     (server, apns)
 }
 
@@ -29,8 +35,7 @@ async fn queue_action(
     body: serde_json::Value,
 ) -> DeviceAction {
     server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(&body)
         .send()
         .await
@@ -45,11 +50,10 @@ async fn get_action(
     action_id: &str,
 ) -> DeviceAction {
     server
-        .get(format!(
-            "{}/{action_id}",
-            apple.actions_path(&device.id().await)
-        ))
-        .bearer(apple.token())
+        .get_as(
+            format!("{}/{action_id}", apple.actions_path(&device.id().await)),
+            apple.token(),
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -62,8 +66,7 @@ async fn detail(
     device: &AppleDevice<'_>,
 ) -> DeviceDetail {
     server
-        .get(apple.device_path(&device.id().await))
-        .bearer(apple.token())
+        .get_as(apple.device_path(&device.id().await), apple.token())
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -374,12 +377,10 @@ async fn cancelling_an_unenroll_before_delivery_keeps_the_device_and_drops_the_c
     .await;
 
     server
-        .delete(format!(
-            "{}/{}",
-            apple.actions_path(&device.id().await),
-            unenroll.id
-        ))
-        .bearer(apple.token())
+        .delete_as(
+            format!("{}/{}", apple.actions_path(&device.id().await), unenroll.id),
+            apple.token(),
+        )
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -408,12 +409,10 @@ async fn a_delivered_action_cannot_be_cancelled() {
     device.next_command().await;
 
     server
-        .delete(format!(
-            "{}/{}",
-            apple.actions_path(&device.id().await),
-            lock.id
-        ))
-        .bearer(apple.token())
+        .delete_as(
+            format!("{}/{}", apple.actions_path(&device.id().await), lock.id),
+            apple.token(),
+        )
         .send()
         .await
         .assert_error(StatusCode::CONFLICT, "action-already-delivered");
@@ -435,8 +434,7 @@ async fn a_second_pending_action_of_the_same_type_is_rejected() {
     .await;
 
     server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(serde_json::json!({"type": "restart"}))
         .send()
         .await
@@ -561,8 +559,7 @@ async fn clear_passcode_is_unavailable_without_an_unlock_token() {
         .await;
 
     let problem = server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(serde_json::json!({"type": "clear_passcode"}))
         .send()
         .await
@@ -612,8 +609,7 @@ async fn iphone_actions_follow_reported_supervision() {
     assert!(actions.contains(&DeviceActionKind::Sync));
     assert!(!actions.contains(&DeviceActionKind::Restart));
     let problem = server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(serde_json::json!({"type": "restart"}))
         .send()
         .await
@@ -686,8 +682,7 @@ async fn an_enrolling_device_can_only_be_unenrolled() {
         vec![DeviceActionKind::Unenroll]
     );
     server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(serde_json::json!({"type": "wipe"}))
         .send()
         .await
@@ -761,8 +756,7 @@ async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
         .await;
     let path = apple.device_path(&device.id().await);
     server
-        .delete(&path)
-        .bearer(apple.token())
+        .delete_as(&path, apple.token())
         .send()
         .await
         .assert_error(StatusCode::CONFLICT, "device-still-managed");
@@ -781,14 +775,12 @@ async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
         .assert_status(StatusCode::OK);
 
     server
-        .delete(&path)
-        .bearer(apple.token())
+        .delete_as(&path, apple.token())
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
     server
-        .get(&path)
-        .bearer(apple.token())
+        .get_as(&path, apple.token())
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
@@ -805,8 +797,7 @@ async fn a_device_that_never_finished_enrolling_can_be_deleted() {
         .assert_status(StatusCode::OK);
 
     server
-        .delete(apple.device_path(&device.id().await))
-        .bearer(apple.token())
+        .delete_as(apple.device_path(&device.id().await), apple.token())
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
@@ -827,14 +818,12 @@ async fn actions_on_another_tenants_device_are_not_found() {
     );
 
     server
-        .get(&foreign_path)
-        .bearer(apple.token())
+        .get_as(&foreign_path, apple.token())
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
     server
-        .post(format!("{foreign_path}/actions"))
-        .bearer(apple.token())
+        .post_as(format!("{foreign_path}/actions"), apple.token())
         .json(serde_json::json!({"type": "wipe"}))
         .send()
         .await

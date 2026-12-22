@@ -5,7 +5,8 @@ use mttx_api::{DeviceMode, DevicePlatform};
 use mttx_config::AndroidEnrollmentMode;
 
 use super::{
-    Action, Command, no_args, parse_u32, print_action_help, resolve_config, server_url, with_tenant,
+    Action, Command, no_args, parse_u32, print_action_help, selected_config, server_url,
+    with_tenant,
 };
 use crate::error::{Error, Usage};
 
@@ -34,8 +35,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     if !no_args(parser, action)? {
         return Ok(());
     }
-    let metadata = crate::host::load_metadata()?;
-    let resolved = resolve_config(&metadata.path)?;
+    let (_, resolved) = selected_config()?;
     let server = server_url(&resolved);
     println!("Tenant: {}", resolved.config.tenant.name);
     if let Some(id) = &resolved.config.tenant.id {
@@ -177,7 +177,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     let platform = parse_platform(&platform)?;
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let created = client.create_enrollment(tenant, platform, expires).await?;
         println!(
             "Platform: {}",

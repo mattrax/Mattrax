@@ -23,24 +23,28 @@ pub struct Settings {
     pub secret_key: Option<String>,
     pub services_url: String,
     pub apns_url: String,
+    /// DNS-over-HTTPS endpoint used to verify `_mattrax.<domain>` TXT records.
+    pub dns_url: String,
     pub cloud_platform_key: Option<String>,
     pub aws_region: Option<String>,
-    pub admin_token: Option<String>,
-    pub registration: Option<String>,
-    pub smtp_url: Option<String>,
-    pub email_from: Option<String>,
-    pub oidc_issuer: Option<String>,
-    pub oidc_client_id: Option<String>,
-    pub oidc_name: Option<String>,
-    pub oidc_client_secret: Option<String>,
-    pub oidc_allowed_domains: Option<String>,
-    pub saml_name: Option<String>,
-    pub saml_metadata: Option<String>,
-    pub saml_metadata_url: Option<String>,
-    pub saml_issuer: Option<String>,
-    pub saml_sso_url: Option<String>,
-    pub saml_certificate: Option<String>,
-    pub saml_allowed_domains: Option<String>,
+    /// Display name of the server's sign-in provider, `MATTRAX_SSO_NAME`.
+    pub sso_name: Option<String>,
+    /// SAML metadata URL of the server's provider, `MATTRAX_SSO_SAML_METADATA_URL`.
+    pub sso_saml_metadata_url: Option<String>,
+    /// SAML metadata XML of the server's provider, `MATTRAX_SSO_SAML_METADATA` (or `@/path`).
+    pub sso_saml_metadata: Option<String>,
+    /// OIDC issuer of the server's provider, `MATTRAX_SSO_OIDC_ISSUER`.
+    pub sso_oidc_issuer: Option<String>,
+    /// OIDC client ID of the server's provider, `MATTRAX_SSO_OIDC_CLIENT_ID`.
+    pub sso_oidc_client_id: Option<String>,
+    /// OIDC client secret of the server's provider, `MATTRAX_SSO_OIDC_CLIENT_SECRET` (or `@/path`).
+    pub sso_oidc_client_secret: Option<String>,
+    /// Extra authorization parameters as a query string, `MATTRAX_SSO_OIDC_AUTHORIZATION_PARAMS`.
+    pub sso_oidc_authorization_params: Option<String>,
+    /// How long a session through the server's provider lasts without a fresh check, `MATTRAX_SSO_MAX_SESSION_AGE`.
+    pub sso_max_session_age: Option<String>,
+    /// Who may use `/login` and create tenants, `MATTRAX_LOGIN_CLAIM`: `name=value`, `email=…` or `email_domain=…`.
+    pub login_claim: Option<String>,
 }
 
 /// The error for a setting that is missing or invalid.
@@ -138,24 +142,19 @@ impl Settings {
                 .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
                 .trim_end_matches('/')
                 .to_owned(),
+            dns_url: var("MATTRAX_DNS_URL")
+                .unwrap_or_else(|| "https://cloudflare-dns.com/dns-query".to_owned()),
             cloud_platform_key: file_or_value("MATTRAX_CLOUD_PLATFORM_KEY")?,
             aws_region: var("AWS_REGION").or_else(|| var("AWS_DEFAULT_REGION")),
-            admin_token: var("MATTRAX_ADMIN_TOKEN"),
-            registration: var("MATTRAX_REGISTRATION"),
-            smtp_url: var("MATTRAX_SMTP_URL"),
-            email_from: var("MATTRAX_EMAIL_FROM"),
-            oidc_issuer: var("MATTRAX_OIDC_ISSUER"),
-            oidc_client_id: var("MATTRAX_OIDC_CLIENT_ID"),
-            oidc_name: var("MATTRAX_OIDC_NAME"),
-            oidc_client_secret: file_or_value("MATTRAX_OIDC_CLIENT_SECRET")?,
-            oidc_allowed_domains: var("MATTRAX_OIDC_ALLOWED_DOMAINS"),
-            saml_name: var("MATTRAX_SAML_NAME"),
-            saml_metadata: file_or_value("MATTRAX_SAML_METADATA")?,
-            saml_metadata_url: var("MATTRAX_SAML_METADATA_URL"),
-            saml_issuer: var("MATTRAX_SAML_ISSUER"),
-            saml_sso_url: var("MATTRAX_SAML_SSO_URL"),
-            saml_certificate: var("MATTRAX_SAML_CERTIFICATE"),
-            saml_allowed_domains: var("MATTRAX_SAML_ALLOWED_DOMAINS"),
+            sso_name: var("MATTRAX_SSO_NAME"),
+            sso_saml_metadata_url: var("MATTRAX_SSO_SAML_METADATA_URL"),
+            sso_saml_metadata: file_or_value("MATTRAX_SSO_SAML_METADATA")?,
+            sso_oidc_issuer: var("MATTRAX_SSO_OIDC_ISSUER"),
+            sso_oidc_client_id: var("MATTRAX_SSO_OIDC_CLIENT_ID"),
+            sso_oidc_client_secret: file_or_value("MATTRAX_SSO_OIDC_CLIENT_SECRET")?,
+            sso_oidc_authorization_params: var("MATTRAX_SSO_OIDC_AUTHORIZATION_PARAMS"),
+            sso_max_session_age: var("MATTRAX_SSO_MAX_SESSION_AGE"),
+            login_claim: var("MATTRAX_LOGIN_CLAIM"),
         })
     }
 
@@ -172,24 +171,18 @@ impl Settings {
             secret_key: None,
             services_url: "https://mattrax.app".to_owned(),
             apns_url: "https://api.push.apple.com".to_owned(),
+            dns_url: "https://cloudflare-dns.com/dns-query".to_owned(),
             cloud_platform_key: None,
             aws_region: None,
-            admin_token: None,
-            registration: None,
-            smtp_url: None,
-            email_from: None,
-            oidc_issuer: None,
-            oidc_client_id: None,
-            oidc_name: None,
-            oidc_client_secret: None,
-            oidc_allowed_domains: None,
-            saml_name: None,
-            saml_metadata: None,
-            saml_metadata_url: None,
-            saml_issuer: None,
-            saml_sso_url: None,
-            saml_certificate: None,
-            saml_allowed_domains: None,
+            sso_name: None,
+            sso_saml_metadata_url: None,
+            sso_saml_metadata: None,
+            sso_oidc_issuer: None,
+            sso_oidc_client_id: None,
+            sso_oidc_client_secret: None,
+            sso_oidc_authorization_params: None,
+            sso_max_session_age: None,
+            login_claim: None,
         }
     }
 }

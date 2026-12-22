@@ -17,6 +17,8 @@ use mttx_testkit::{
     StatusCode, TestResponseExt, TestServer,
 };
 
+const LOGIN_CLAIM: &str = "groups=mattrax-users";
+
 async fn tenant_ca(server: &TestServer, apple: &AppleTenant) -> apple_certs::Certificate {
     server.apple_ca(apple.id()).await
 }
@@ -57,7 +59,7 @@ async fn enrollment_link(
 
 #[tokio::test]
 async fn enrollment_links_report_the_configured_settings() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server
         .apple_tenant_with(|config| {
             let enrollment = config
@@ -72,16 +74,11 @@ async fn enrollment_links_report_the_configured_settings() {
             enrollment.max_devices = Some(5);
         })
         .await;
-    let token = server
-        .token_for(
-            &apple.tenant.owner,
-            <mttx_api::EnrollmentsCreate as mttx_api::Scope>::NAME,
-        )
-        .await;
-
     let created: mttx_api::EnrollmentCreated = server
-        .post(format!("/api/v1/tenants/{}/enrollments", apple.id()))
-        .bearer(&token)
+        .post_as(
+            format!("/api/v1/tenants/{}/enrollments", apple.id()),
+            apple.token(),
+        )
         .json(serde_json::json!({"platform": "apple", "expires_in_seconds": 600}))
         .send()
         .await
@@ -109,7 +106,7 @@ async fn enrollment_links_report_the_configured_settings() {
 
 #[tokio::test]
 async fn enroll_page_links_to_the_profile() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let page = server
@@ -125,7 +122,7 @@ async fn enroll_page_links_to_the_profile() {
 
 #[tokio::test]
 async fn unknown_enrollment_links_are_not_found() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     server.apple_tenant().await;
 
     for path in [
@@ -143,7 +140,7 @@ async fn unknown_enrollment_links_are_not_found() {
 
 #[tokio::test]
 async fn expired_enrollment_links_are_gone() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let token = enrollment_link(&server, &apple, mttx_testkit::now().add_seconds(-1)).await;
 
@@ -161,7 +158,7 @@ async fn expired_enrollment_links_are_gone() {
 
 #[tokio::test]
 async fn the_link_serves_a_profile_service_that_asks_for_the_device_identity() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let response = server
@@ -186,7 +183,7 @@ async fn the_link_serves_a_profile_service_that_asks_for_the_device_identity() {
 
 #[tokio::test]
 async fn signed_device_attributes_get_an_enrollment_profile_for_this_server() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let profile = server
@@ -204,7 +201,7 @@ async fn signed_device_attributes_get_an_enrollment_profile_for_this_server() {
 
 #[tokio::test]
 async fn each_profile_download_gets_a_new_scep_challenge() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let first = server
@@ -219,7 +216,7 @@ async fn each_profile_download_gets_a_new_scep_challenge() {
 
 #[tokio::test]
 async fn unenroll_removes_the_profile_the_device_installed() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile(&apple.enrollment_token)
@@ -228,8 +225,7 @@ async fn unenroll_removes_the_profile_the_device_installed() {
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
         .await;
     server
-        .post(apple.actions_path(&device.id().await))
-        .bearer(apple.token())
+        .post_as(apple.actions_path(&device.id().await), apple.token())
         .json(serde_json::json!({"type": "unenroll"}))
         .send()
         .await
@@ -246,7 +242,7 @@ async fn unenroll_removes_the_profile_the_device_installed() {
 
 #[tokio::test]
 async fn enrollment_code_gates_the_profile() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let code = "p@ss w+rd&x";
     let apple = server
         .apple_tenant_with(|config| {
@@ -290,7 +286,7 @@ async fn enrollment_code_gates_the_profile() {
 
 #[tokio::test]
 async fn new_devices_are_refused_a_profile_once_the_device_limit_is_reached() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server
         .apple_tenant_with(|config| {
             config
@@ -334,7 +330,7 @@ async fn new_devices_are_refused_a_profile_once_the_device_limit_is_reached() {
 
 #[tokio::test]
 async fn scep_serves_the_tenant_ca_and_capabilities() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let ca = server
@@ -361,7 +357,7 @@ async fn scep_serves_the_tenant_ca_and_capabilities() {
 
 #[tokio::test]
 async fn scep_issues_a_certificate_the_device_can_check_in_with() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple.enrollment_token, &AppleDeviceIdentity::new("UDID-1"))
@@ -391,7 +387,7 @@ async fn scep_issues_a_certificate_the_device_can_check_in_with() {
 
 #[tokio::test]
 async fn a_scep_challenge_can_only_be_used_once() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile(&apple.enrollment_token)
@@ -410,7 +406,7 @@ async fn a_scep_challenge_can_only_be_used_once() {
 
 #[tokio::test]
 async fn scep_refuses_missing_or_unknown_challenges() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let ca = tenant_ca(&server, &apple).await;
     let client = ScepClient::new();
@@ -428,7 +424,7 @@ async fn scep_refuses_missing_or_unknown_challenges() {
 
 #[tokio::test]
 async fn scep_refuses_an_expired_challenge() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let ca = tenant_ca(&server, &apple).await;
     let enrollment = server
@@ -462,7 +458,7 @@ async fn scep_refuses_an_expired_challenge() {
 
 #[tokio::test]
 async fn a_challenge_only_works_at_the_enrollment_link_that_issued_it() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let other = server.apple_tenant().await;
     let other_profile = server
@@ -487,7 +483,7 @@ async fn a_challenge_only_works_at_the_enrollment_link_that_issued_it() {
 async fn a_scep_challenge_still_works_after_the_link_expires() {
     // The enrollment link only gates downloading the profile. A device that
     // downloaded it in time can finish SCEP within the challenge's lifetime.
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let token = enrollment_link(&server, &apple, mttx_testkit::now().add_seconds(2)).await;
     let profile = server.apple_enrollment_profile(&token).await;
@@ -515,7 +511,7 @@ async fn a_scep_challenge_still_works_after_the_link_expires() {
 
 #[tokio::test]
 async fn renewal_requires_a_live_certificate_from_this_tenant() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let ca = tenant_ca(&server, &apple).await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
@@ -553,7 +549,7 @@ async fn renewal_requires_a_live_certificate_from_this_tenant() {
 
 #[tokio::test]
 async fn renewal_with_another_tenants_certificate_is_refused() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let other = server.apple_tenant().await;
     let ca = tenant_ca(&server, &apple).await;

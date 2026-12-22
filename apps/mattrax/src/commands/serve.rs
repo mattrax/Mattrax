@@ -10,8 +10,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, android_admin, apple_device, auth_ui, enrollment, management, oauth, purge, router,
-    sso, validate_access_control, worker,
+    ApiState, android_admin, apple_device, management, purge, router, validate_access_control, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -412,10 +411,6 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     validate_access_control(&api)
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = Router::new()
-        .group(auth_ui::auth_ui(Arc::clone(&state)))
-        .group(enrollment::enrollment(Arc::clone(&state)))
-        .group(sso::sso(Arc::clone(&state)))
-        .group(oauth::oauth(Arc::clone(&state)))
         .nest("/api/v1", api)
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",

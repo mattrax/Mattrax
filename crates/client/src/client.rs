@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderValue, Method, StatusCode};
+use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mttx_api::{
     AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest, CloudRedirectResponse,
     CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
@@ -10,10 +10,9 @@ use mttx_api::{
     CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
     CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
     DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
-    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
-    Problem, PutSecretRequest, SecretList, ServiceOutboxItem, StartAppleApnsRequest,
-    StartAppleApnsResponse, StartTenantLinkRequest, StartTenantLinkResponse, TenantList,
-    TenantServices, UploadedPartInput,
+    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, Problem, PutSecretRequest,
+    SecretList, ServiceOutboxItem, StartAppleApnsRequest, StartAppleApnsResponse,
+    StartTenantLinkRequest, StartTenantLinkResponse, TenantList, TenantServices, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -27,22 +26,30 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::context::Context;
-use crate::credentials::{Credentials, LockGuard, StoredCredential};
+use crate::credentials::Credentials;
+use crate::dpop::{self, DpopKey};
 use crate::error::{ApiError, Error};
 
-/// Default server URL used when a config omits `tenant.server` (Mattrax Cloud).
+/// Default server URL used when no server is configured (Mattrax Cloud).
 pub const CLOUD_URL: &str = "https://manage.mattrax.app";
+
+const DPOP: HeaderName = HeaderName::from_static("dpop");
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
     /// Normalised server base URL, without a trailing slash.
     server: String,
-    /// An explicit bearer token (from --token, or admin auth) that bypasses the
-    /// stored credential.
-    explicit_token: Option<String>,
     credentials: Credentials,
     oidc_token: Option<(String, Timestamp)>,
     context: Context,
+}
+
+/// How a request proves who is calling.
+enum Auth {
+    /// A bearer token from `MTTX_TOKEN` or a CI provider.
+    Bearer(String),
+    /// A stored session: the token, presented with a proof made by its key.
+    Dpop { token: String, key: DpopKey },
 }
 
 impl Client {
@@ -51,22 +58,10 @@ impl Client {
         let credentials = Credentials::load(&context).map_err(Error::Credentials)?;
         Ok(Self {
             server,
-            explicit_token: None,
             credentials,
             oidc_token: None,
             context,
         })
-    }
-
-    /// Create a client using an explicit token instead of stored credentials.
-    pub fn with_token(
-        server: impl Into<String>,
-        token: impl Into<String>,
-        context: Context,
-    ) -> Result<Self, Error> {
-        let mut client = Self::new(server, context)?;
-        client.explicit_token = Some(token.into());
-        Ok(client)
     }
 
     pub fn server(&self) -> &str {
@@ -82,20 +77,6 @@ impl Client {
         format!("{}/api/v1{path}", self.server)
     }
 
-    pub fn explicit_token(&self) -> Option<&str> {
-        self.explicit_token.as_deref()
-    }
-
-    /// The stored credentials as last loaded or refreshed.
-    pub fn credentials(&self) -> &Credentials {
-        &self.credentials
-    }
-
-    pub fn reload_credentials(&mut self) -> Result<(), Error> {
-        self.credentials = Credentials::load(&self.context).map_err(Error::Credentials)?;
-        Ok(())
-    }
-
     async fn send(&self, request: Request) -> Result<Response, Error> {
         self.context
             .egress
@@ -104,41 +85,68 @@ impl Client {
             .map_err(Error::Http)
     }
 
-    fn stored_token(&self) -> Option<String> {
-        self.credentials
-            .get(&self.server)
-            .map(|credential| match credential {
-                StoredCredential::Session { access_token, .. } => access_token.clone(),
-            })
-    }
-
-    async fn current_token(&mut self) -> Result<String, Error> {
-        if let Some(token) = &self.explicit_token {
-            return Ok(token.clone());
-        }
+    /// Who the next request is sent as: `MTTX_TOKEN`, else the stored session,
+    /// else the GitHub Actions identity.
+    async fn current_auth(&mut self) -> Result<Auth, Error> {
         if let Some(token) = &self.context.env_token {
-            return Ok(token.clone());
+            return Ok(Auth::Bearer(token.clone()));
         }
-
-        if let Some(stored) = self.credentials.get(&self.server).cloned() {
-            match stored {
-                StoredCredential::Session { .. } => {
-                    self.ensure_session_fresh(false).await?;
-                    if let Some(token) = self.stored_token() {
-                        return Ok(token);
-                    }
-                }
-            }
+        if let Some(credential) = self.credentials.get(&self.server) {
+            let key = credential.key.load().map_err(Error::Credentials)?;
+            return Ok(Auth::Dpop {
+                token: credential.token.clone(),
+                key,
+            });
         }
-
         if self.context.github_oidc.is_some() {
-            return self.github_oidc_token().await;
+            return Ok(Auth::Bearer(self.github_oidc_token().await?));
         }
-
         Err(Error::NotLoggedIn(format!(
             "not signed in to {}; run `mttx auth login`",
             self.server
         )))
+    }
+
+    fn authorise(
+        &self,
+        request: &mut Request,
+        auth: &Auth,
+        method: &Method,
+        url: &str,
+    ) -> Result<(), Error> {
+        match auth {
+            Auth::Bearer(token) => {
+                request
+                    .headers
+                    .insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
+            }
+            Auth::Dpop { token, key } => {
+                let proof = self.proof(key, method, &parse_url(url)?, Some(token.as_str()))?;
+                request
+                    .headers
+                    .insert(AUTHORIZATION, header_value(&format!("DPoP {token}"))?);
+                request.headers.insert(DPOP, header_value(&proof)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn proof(
+        &self,
+        key: &DpopKey,
+        method: &Method,
+        url: &Url,
+        access_token: Option<&str>,
+    ) -> Result<String, Error> {
+        dpop::proof(
+            key,
+            self.context.entropy.as_ref(),
+            self.context.clock.now().unix_millis(),
+            method.as_str(),
+            url,
+            access_token,
+        )
+        .map_err(Error::Other)
     }
 
     async fn github_oidc_token(&mut self) -> Result<String, Error> {
@@ -183,87 +191,6 @@ impl Client {
         Ok(token)
     }
 
-    async fn ensure_session_fresh(&mut self, force: bool) -> Result<(), Error> {
-        let Some(StoredCredential::Session {
-            access_expires_at, ..
-        }) = self.credentials.get(&self.server).cloned()
-        else {
-            return Ok(());
-        };
-        if !force && access_expires_at > self.context.clock.now().add_seconds(60) {
-            return Ok(());
-        }
-
-        let _guard = LockGuard::acquire(&self.context, &self.server)
-            .await
-            .map_err(Error::Credentials)?;
-        let mut disk = Credentials::load(&self.context).map_err(Error::Credentials)?;
-        let Some(StoredCredential::Session {
-            refresh_token,
-            access_expires_at,
-            ..
-        }) = disk.get(&self.server).cloned()
-        else {
-            self.credentials = disk;
-            return Ok(());
-        };
-        if !force && access_expires_at > self.context.clock.now().add_seconds(60) {
-            self.credentials = disk;
-            return Ok(());
-        }
-        if refresh_token.is_empty() {
-            return Err(Error::Credentials(
-                "stored session has no refresh token".to_owned(),
-            ));
-        }
-
-        let response = self
-            .oauth_post(
-                "/oauth/token",
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token.as_str()),
-                    ("client_id", "mttx-cli"),
-                ],
-            )
-            .await?;
-        if !response.status.is_success() {
-            let error = parse_oauth_error(&response);
-            if error.contains("invalid_grant") {
-                disk.remove(&self.server);
-                let _ = disk.save(&self.context);
-                self.credentials = disk;
-                return Err(Error::NotLoggedIn(format!(
-                    "your session was revoked; sign in again with `mttx auth login --server {}`",
-                    self.server
-                )));
-            }
-            return Err(Error::Other(error));
-        }
-        let tokens: OAuthTokenGrant = parse_json(&response)?;
-        let refresh_token = tokens
-            .refresh_token
-            .ok_or_else(|| Error::Other("the server did not return a refresh token".to_owned()))?;
-        let email = match disk.get(&self.server) {
-            Some(credential) => credential.email().clone(),
-            None => Email::parse("unknown@invalid").map_err(|e| Error::Other(e.to_string()))?,
-        };
-        let now = self.context.clock.now();
-        disk.insert(
-            self.server.clone(),
-            StoredCredential::Session {
-                email,
-                access_token: tokens.access_token,
-                refresh_token,
-                access_expires_at: now.add_seconds(i64::try_from(tokens.expires_in).unwrap_or(900)),
-                refresh_expires_at: now.add_days(30),
-            },
-        );
-        disk.save(&self.context).map_err(Error::Credentials)?;
-        self.credentials = disk;
-        Ok(())
-    }
-
     async fn send_json<T: DeserializeOwned, B: Serialize + ?Sized>(
         &mut self,
         method: Method,
@@ -283,40 +210,33 @@ impl Client {
         path: &str,
         body: Option<&B>,
     ) -> Result<Response, Error> {
-        let mut retried = false;
-        loop {
-            let token = self.current_token().await?;
-            let mut request = json_request(method.clone(), &self.api_url(path))?;
+        let auth = self.current_auth().await?;
+        let url = self.api_url(path);
+        self.send_authorised(&auth, method, &url, body).await
+    }
+
+    async fn send_authorised<B: Serialize + ?Sized>(
+        &self,
+        auth: &Auth,
+        method: Method,
+        url: &str,
+        body: Option<&B>,
+    ) -> Result<Response, Error> {
+        let mut request = json_request(method.clone(), url)?;
+        self.authorise(&mut request, auth, &method, url)?;
+        if let Some(body) = body {
             request
                 .headers
-                .insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
-            if let Some(body) = body {
-                request
-                    .headers
-                    .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                request.body = Bytes::from(serde_json::to_vec(body)?);
-            }
-            let response = self.send(request).await?;
-            if response.status == StatusCode::UNAUTHORIZED
-                && !retried
-                && self.explicit_token.is_none()
-                && self.context.env_token.is_none()
-                && matches!(
-                    self.credentials.get(&self.server),
-                    Some(StoredCredential::Session { .. })
-                )
-            {
-                retried = true;
-                self.ensure_session_fresh(true).await?;
-                continue;
-            }
-            if response.status.is_success() {
-                return Ok(response);
-            }
-            let status = response.status;
-            let problem = parse_problem_bytes(status, &response.body)?;
-            return Err(Error::Api(Box::new(ApiError { status, problem })));
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            request.body = Bytes::from(serde_json::to_vec(body)?);
         }
+        let response = self.send(request).await?;
+        if response.status.is_success() {
+            return Ok(response);
+        }
+        let status = response.status;
+        let problem = parse_problem_bytes(status, &response.body)?;
+        Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
     async fn send_empty<B: Serialize + ?Sized>(
@@ -350,7 +270,12 @@ impl Client {
         Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
-    async fn oauth_post(&self, path: &str, form: &[(&str, &str)]) -> Result<Response, Error> {
+    async fn oauth_post(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+        proof: Option<String>,
+    ) -> Result<Response, Error> {
         let mut request = json_request(Method::POST, &format!("{}{path}", self.server))?;
         request.headers.insert(
             CONTENT_TYPE,
@@ -361,44 +286,40 @@ impl Client {
                 .extend_pairs(form.iter().copied())
                 .finish(),
         );
+        if let Some(proof) = proof {
+            request.headers.insert(DPOP, header_value(&proof)?);
+        }
         self.send(request).await
     }
 
-    async fn oauth_post_ok(&self, path: &str, form: &[(&str, &str)]) -> Result<Response, Error> {
-        let response = self.oauth_post(path, form).await?;
+    /// Start a device sign-in. The approval page is opened with `user_code`.
+    pub async fn device_authorize(&self) -> Result<DeviceAuthorization, Error> {
+        let response = self
+            .oauth_post("/oauth/device_authorization", &[], None)
+            .await?;
         if !response.status.is_success() {
             return Err(Error::Other(parse_oauth_error(&response)));
         }
-        Ok(response)
-    }
-
-    pub async fn oauth_device_authorize(
-        &mut self,
-        client_id: &str,
-        scope: &str,
-    ) -> Result<DeviceAuthorization, Error> {
-        let response = self
-            .oauth_post_ok(
-                "/oauth/device_authorization",
-                &[("client_id", client_id), ("scope", scope)],
-            )
-            .await?;
         parse_json(&response)
     }
 
-    pub async fn oauth_device_token(
-        &mut self,
-        client_id: &str,
+    /// Poll for the device sign-in. The proof is made with the key the session
+    /// will be bound to.
+    pub async fn device_token(
+        &self,
+        key: &DpopKey,
         device_code: &str,
     ) -> Result<DeviceTokenOutcome, Error> {
+        let url = format!("{}/oauth/token", self.server);
+        let proof = self.proof(key, &Method::POST, &parse_url(&url)?, None)?;
         let response = self
             .oauth_post(
                 "/oauth/token",
                 &[
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("device_code", device_code),
-                    ("client_id", client_id),
                 ],
+                Some(proof),
             )
             .await?;
         if response.status.is_success() {
@@ -422,39 +343,29 @@ impl Client {
         }
     }
 
-    pub async fn oauth_exchange_code(
-        &mut self,
-        client_id: &str,
-        code: &str,
-        redirect_uri: &str,
-        code_verifier: &str,
-    ) -> Result<OAuthTokenGrant, Error> {
+    /// The signed-in session, as the stored credential presents it.
+    pub async fn session(&mut self) -> Result<SessionInfo, Error> {
+        self.send_json::<SessionInfo, ()>(Method::GET, "/auth/session", None)
+            .await
+    }
+
+    /// The session a token and key would present, before it is stored.
+    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<SessionInfo, Error> {
+        let auth = Auth::Dpop {
+            token: token.to_owned(),
+            key: key.clone(),
+        };
+        let url = self.api_url("/auth/session");
         let response = self
-            .oauth_post_ok(
-                "/oauth/token",
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("code", code),
-                    ("redirect_uri", redirect_uri),
-                    ("client_id", client_id),
-                    ("code_verifier", code_verifier),
-                ],
-            )
+            .send_authorised::<()>(&auth, Method::GET, &url, None)
             .await?;
         parse_json(&response)
     }
 
-    pub async fn oauth_revoke(&mut self, client_id: &str, token: &str) -> Result<(), Error> {
-        self.oauth_post_ok(
-            "/oauth/revoke",
-            &[("token", token), ("client_id", client_id)],
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn get_me(&mut self) -> Result<MeInfo, Error> {
-        self.send_json::<MeInfo, ()>(Method::GET, "/me", None).await
+    /// End the stored session on the server.
+    pub async fn delete_session(&mut self) -> Result<(), Error> {
+        self.send_empty::<()>(Method::DELETE, "/auth/session", None)
+            .await
     }
 
     pub async fn list_tenants(&mut self, include_deleted: bool) -> Result<TenantList, Error> {
@@ -977,20 +888,44 @@ fn url_escape(input: &str) -> String {
 pub struct DeviceAuthorization {
     pub device_code: String,
     pub user_code: String,
+    #[serde(default)]
     pub verification_uri: String,
     #[serde(default)]
     pub verification_uri_complete: Option<String>,
     pub expires_in: u64,
+    #[serde(default = "default_interval")]
     pub interval: u64,
+}
+
+fn default_interval() -> u64 {
+    5
+}
+
+/// The token a granted device sign-in returns. It is bound to the proof's key.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeviceGrant {
+    pub access_token: String,
+    #[serde(default)]
+    pub token_type: String,
 }
 
 #[derive(Debug)]
 pub enum DeviceTokenOutcome {
-    Granted(OAuthTokenGrant),
+    Granted(DeviceGrant),
     Pending,
     SlowDown,
     Denied,
     Expired,
+}
+
+/// The signed-in identity, from `GET /auth/session`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionInfo {
+    pub subject: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub provider_name: Option<String>,
 }
 
 fn json_request(method: Method, url: &str) -> Result<Request, Error> {

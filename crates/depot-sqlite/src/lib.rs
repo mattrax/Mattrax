@@ -28,20 +28,22 @@ use mttx_depot::apple::{
 use mttx_depot::lifecycle::{
     EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
 };
+use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::{
-    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    DeploymentApprove, DeploymentCreate, DeploymentPage, ActivationPlan, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
-    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
+    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
+    NewTenant, Page, SessionRecord, TenantCreate,
     TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
+    Activation,
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
-    OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
-    SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    FileInfo, 
+    SecretInfo,
+    SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp, 
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
@@ -552,7 +554,6 @@ mttx_depot::depot_sql_impl!(
     "check SQLite depot"
 );
 
-mttx_depot::oauth_depot_sql!(SqlitePool);
 
 #[cfg(test)]
 mod tests {
@@ -620,6 +621,16 @@ mod tests {
         }
     }
 
+    fn genesis_for_test() -> NewDeployment {
+        NewDeployment {
+            config: Sha256::from_bytes(b"clock-genesis"),
+            message: None,
+            secrets: Vec::new(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
     #[tokio::test]
     async fn time_dependent_operations_use_the_injected_clock() {
         let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
@@ -633,14 +644,21 @@ mod tests {
                 NewTenant {
                     id: tenant.clone(),
                     name: "Clock".to_owned(),
+                    enrollment_token: "clock-token".to_owned(),
                     created_at: now,
                 },
-                &owner,
+                genesis_for_test(),
+                &Actor {
+                    provider: "oidc:https://idp.example.test#clock".to_owned(),
+                    subject: owner.as_str().to_owned(),
+                    email: Some(owner.clone()),
+                },
+                &[],
             )
             .await
             .expect("create tenant");
         let deleted = depot
-            .tenant_delete(&tenant, &owner)
+            .tenant_delete(&tenant)
             .await
             .expect("delete tenant");
         match deleted {

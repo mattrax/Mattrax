@@ -9,7 +9,7 @@ use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
-use mttx_domain::{Entropy, Envelope, LoginId, SecretName, TenantId, TokenId};
+use mttx_domain::{Entropy, Envelope, SecretName, TenantId};
 use sha2::{Digest, Sha256};
 
 use crate::settings::Settings;
@@ -229,15 +229,6 @@ impl SecretCrypto {
             .map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
     }
 
-    /// Compute the HMAC stored for a login code.
-    pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
-        let mut mac = self.mac(b"mattrax login code v1");
-        mac.update(login_id.as_str().as_bytes());
-        mac.update(&[0]);
-        mac.update(code.as_bytes());
-        mac.finalize().into_bytes().into()
-    }
-
     /// Encode bytes as unpadded URL-safe base64.
     pub fn base64url(bytes: &[u8]) -> String {
         URL_SAFE_NO_PAD.encode(bytes)
@@ -297,73 +288,16 @@ impl SecretCrypto {
     }
 }
 
-/// A generated bearer token split into its id and secret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedToken {
-    pub kind: TokenPrefix,
-    pub id: TokenId,
-    pub secret: String,
-}
-
-/// The token prefix carrying a bearer credential.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenPrefix {
-    Access,
-    Refresh,
-}
-
-impl TokenPrefix {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Access => "at",
-            Self::Refresh => "rt",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "at" => Some(Self::Access),
-            "rt" => Some(Self::Refresh),
-            _ => None,
-        }
-    }
-}
-
-/// Generate `N` random bytes from the injected entropy source.
 pub(crate) fn random_bytes<const N: usize>(entropy: &dyn Entropy) -> [u8; N] {
     let mut bytes = [0u8; N];
     entropy.fill_bytes(&mut bytes);
     bytes
 }
 
-/// Generate a random 32-byte secret encoded as lowercase base32.
 pub fn generate_secret(entropy: &dyn Entropy) -> String {
     base32_encode(&random_bytes::<32>(entropy))
 }
 
-/// Build a bearer token string.
-pub fn format_token(kind: TokenPrefix, id: &TokenId, secret: &str) -> String {
-    format!("mttx_{}_{}_{}", kind.as_str(), id.as_str(), secret)
-}
-
-/// Parse a `mttx_...` bearer token.
-pub fn parse_token(token: &str) -> Option<ParsedToken> {
-    let rest = token.strip_prefix("mttx_")?;
-    let (kind, rest) = rest.split_once('_')?;
-    let kind = TokenPrefix::parse(kind)?;
-    let (id, secret) = rest.rsplit_once('_')?;
-    let id = TokenId::parse(id).ok()?;
-    if secret.is_empty() {
-        return None;
-    }
-    Some(ParsedToken {
-        kind,
-        id,
-        secret: secret.to_owned(),
-    })
-}
-
-/// Hash a token secret for storage.
 pub fn hash_secret(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
@@ -433,41 +367,6 @@ mod tests {
 
     fn name(value: &str) -> SecretName {
         SecretName::parse(value).unwrap()
-    }
-
-    #[test]
-    fn tokens_parse_back_into_kind_id_and_secret() {
-        let id = new_id::<TokenId>();
-        let secret = generate_secret(&SystemEntropy);
-        for kind in [TokenPrefix::Access, TokenPrefix::Refresh] {
-            let parsed = parse_token(&format_token(kind, &id, &secret)).unwrap();
-            assert_eq!(
-                parsed,
-                ParsedToken {
-                    kind,
-                    id: id.clone(),
-                    secret: secret.clone()
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn malformed_tokens_do_not_parse() {
-        let id = new_id::<TokenId>();
-        for token in [
-            String::new(),
-            "mttx_".to_owned(),
-            format!("mttx_at_{id}"),
-            format!("mttx_at_{id}_"),
-            format!("mttx_xt_{id}_secret"),
-            format!("mttx_AT_{id}_secret"),
-            format!("other_at_{id}_secret"),
-            format!("at_{id}_secret"),
-            "mttx_at_not-an-id_secret".to_owned(),
-        ] {
-            assert_eq!(parse_token(&token), None, "{token}");
-        }
     }
 
     #[test]
@@ -559,17 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn login_code_mac_depends_on_login_code_and_key() {
-        let crypto = test_crypto([1; 32]);
-        let login = new_id::<LoginId>();
-        let mac = crypto.login_code_hmac(&login, "123456");
-        assert_eq!(mac, crypto.login_code_hmac(&login, "123456"));
-        assert_ne!(mac, crypto.login_code_hmac(&new_id::<LoginId>(), "123456"));
-        assert_ne!(mac, crypto.login_code_hmac(&login, "123457"));
-        assert_ne!(mac, test_crypto([2; 32]).login_code_hmac(&login, "123456"));
-    }
-
-    #[test]
     fn hmac_verify_rejects_other_purposes_and_truncated_macs() {
         let crypto = test_crypto([1; 32]);
         let mac = crypto.hmac(b"purpose", b"message");
@@ -589,3 +477,4 @@ mod tests {
         assert!(!constant_time_eq(b"", b"a"));
     }
 }
+

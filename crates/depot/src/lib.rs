@@ -10,9 +10,8 @@ use std::fmt;
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
-    LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
-    PasskeyRecord, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind,
-    SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant, TenantId,
+    Timestamp,
 };
 
 pub mod actions;
@@ -20,7 +19,6 @@ pub mod android;
 pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
-mod oauth_sql;
 pub mod services;
 pub mod sql;
 mod sql_impl;
@@ -63,108 +61,55 @@ pub trait Depot: Send + Sync {
     /// Check that the backend is reachable and usable.
     async fn health(&self) -> Result<(), Error>;
 
-    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error>;
-    /// Active tenants only unless `include_deleted` is set.
-    async fn tenant_list_for(
+    /// Create a tenant with its genesis deployment, activated, and its access
+    /// index, in one transaction. Returns `Exists` when the ID is already taken.
+    async fn tenant_create(
         &self,
-        email: &Email,
-        include_deleted: bool,
-    ) -> Result<Vec<Tenant>, Error>;
-    /// Active tenants only. A deleted tenant returns `None`, same as a missing
-    /// or unauthorised one.
-    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
-    /// Active tenant by id, regardless of account membership.
+        tenant: NewTenant,
+        genesis: NewDeployment,
+        created_by: &Actor,
+        grants: &[[u8; 32]],
+    ) -> Result<TenantCreate, Error>;
+    /// Active tenant by id. A soft-deleted tenant returns `None`.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Any tenant by id, including soft-deleted ones that purge hasn't removed.
+    async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Who created a tenant, including soft-deleted ones.
+    async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error>;
+    /// A tenant's enrollment token, including soft-deleted tenants.
+    async fn tenant_enrollment_token(&self, id: &TenantId) -> Result<Option<String>, Error>;
     /// Every active tenant, for background PKI and maintenance workers.
     async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list active"))
     }
-    async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
-    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
+    /// Soft-delete a tenant. Its grants and link are kept until purge.
+    async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error>;
+    /// Restore a soft-deleted tenant within its 30-day window.
+    async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
     async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
 
-    async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
-    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
+    /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
-    async fn session_refresh(
-        &self,
-        proof: RefreshProof,
-        next: NextSessionTokens,
-    ) -> Result<SessionRefresh, Error>;
-    async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
+    /// The session whose secret hashes to `secret_sha256`, revoked or not.
+    async fn session_by_secret(&self, secret_sha256: &[u8; 32]) -> Result<Option<SessionRecord>, Error>;
     async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
-    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
-    async fn access_token_session(
+    /// Replace a session's claims if `claims_checked_at` still equals `expected`. Returns whether it did.
+    async fn session_refresh_claims(
         &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
-    async fn refresh_token_session(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
-
-    async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error>;
-    async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_user_code(
-        &self,
-        user_code: &str,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_device_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_approve(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        email: &Email,
-        code_hash: Option<&[u8; 32]>,
-        code_expires_at: Option<Timestamp>,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_deny(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_consume(
-        &self,
-        id: &str,
-        issued_session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error>;
-    async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error>;
-    async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error>;
-    async fn oauth_client_count(&self) -> Result<u64, Error>;
-
-    async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error>;
-    async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error>;
-    async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error>;
-    async fn passkey_update_use(
-        &self,
-        credential_id: &str,
-        sign_count: u64,
-        now: Timestamp,
+        id: &SessionId,
+        expected: Timestamp,
+        update: SessionClaimsUpdate,
     ) -> Result<bool, Error>;
+    /// Revoke a session. Returns whether it was live.
+    async fn session_revoke(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
+    /// Delete revoked sessions and sessions whose claims were checked before `claims_checked_before`.
+    async fn session_purge(&self, claims_checked_before: Timestamp) -> Result<u64, Error>;
 
-    async fn token_authenticate(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<Caller>, Error>;
-    /// Token metadata, regardless of expiry or revocation.
-    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
+    /// The tenants whose access index holds any of `lookup_hashes`. Candidates only: callers evaluate each one in full.
+    async fn tenant_grants_lookup(&self, lookup_hashes: &[[u8; 32]]) -> Result<Vec<TenantId>, Error>;
 
     /// List secrets, newest version metadata per name. Deleted secrets are
     /// hidden unless `include_deleted` is set.
@@ -219,18 +164,15 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error>;
+    /// Activate a deployment: append an activation, move the tenant's active
+    /// version, replace its access index and set its domain, in one transaction.
     async fn deployment_approve(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-        force: bool,
         approved_by: &Actor,
+        plan: ActivationPlan,
     ) -> Result<DeploymentApprove, Error>;
-    async fn deployment_promote(
-        &self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-    ) -> Result<DeploymentPromote, Error>;
     /// Hashes not present in the tenant's `files` table.
     async fn missing_files(
         &self,
@@ -319,36 +261,10 @@ pub trait Depot: Send + Sync {
         Err(unsupported("deployment manifest get"))
     }
 
-    /// Set or clear the tenant's discovery domain.
-    async fn tenant_domain_set(
-        &self,
-        tenant: &TenantId,
-        domain: Option<&str>,
-    ) -> Result<(), Error> {
-        let _ = (tenant, domain);
-        Err(unsupported("tenant domain set"))
-    }
-
     /// Find an active tenant configured for a discovery domain.
     async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         let _ = domain;
         Err(unsupported("tenant find by domain"))
-    }
-
-    /// Replace the email domains the tenant's SSO providers are offered for.
-    async fn tenant_sso_domains_set(
-        &self,
-        tenant: &TenantId,
-        domains: &[String],
-    ) -> Result<(), Error> {
-        let _ = (tenant, domains);
-        Err(unsupported("tenant SSO domains set"))
-    }
-
-    /// Active tenants with an SSO provider offered for an email domain.
-    async fn tenant_list_by_sso_domain(&self, domain: &str) -> Result<Vec<TenantId>, Error> {
-        let _ = domain;
-        Err(unsupported("tenant list by SSO domain"))
     }
 
     async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
@@ -1051,10 +967,6 @@ pub trait Depot: Send + Sync {
         let _ = tenant;
         Err(unsupported("delete tenant service link"))
     }
-    async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
-        let _ = tenant;
-        Err(unsupported("list tenant accounts"))
-    }
     async fn service_outbox_insert(
         &self,
         row: NewServiceOutboxRow,
@@ -1181,23 +1093,28 @@ fn unsupported(operation: &'static str) -> Error {
 /// A tenant to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewTenant {
+    /// Chosen by the client, a ULID.
     pub id: TenantId,
     pub name: String,
+    /// The enrollment URL's token, random and unique.
+    pub enrollment_token: String,
     pub created_at: Timestamp,
 }
 
 /// The outcome of creating a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum TenantCreate {
-    Created { tenant: Tenant },
-    EmailLimitReached { max: u32 },
+    Created(Tenant),
+    /// The ID is taken. Carries who created the tenant, so the caller can tell a retry from a clash.
+    Exists { created_by: Actor },
 }
 
 /// The outcome of deleting a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenantDelete {
     Deleted(Tenant),
-    /// Missing, not an account, or already deleted.
+    /// Missing or already deleted.
     NotFound,
 }
 
@@ -1205,7 +1122,7 @@ pub enum TenantDelete {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenantRestore {
     Restored(Tenant),
-    /// Missing, not an account, or purged.
+    /// Missing or purged.
     NotFound,
     /// The tenant is active already.
     NotDeleted,
@@ -1213,112 +1130,53 @@ pub enum TenantRestore {
     Expired,
 }
 
-/// A login challenge to create.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewLogin {
-    pub id: LoginId,
-    pub email: Email,
-    pub code_hmac: [u8; 32],
-    pub created_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-
-/// The outcome of verifying a login code.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LoginVerify {
-    Verified {
-        email: Email,
-    },
-    WrongCode {
-        attempts_left: u8,
-    },
-    /// Expired, already used, out of attempts or unknown. Deliberately
-    /// indistinguishable.
-    Gone,
-}
-
-/// A new session with its initial access and refresh tokens.
+/// A new session. Lifetime comes from `claims_checked_at`, not an expiry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSession {
-    pub email: Email,
-    pub session_id: SessionId,
-    pub kind: SessionKind,
-    pub principal: SessionPrincipal,
-    pub client_id: String,
-    pub scopes: String,
-    pub idp: Option<String>,
-    pub refresh_id: Option<TokenId>,
-    pub refresh_secret_sha256: Option<[u8; 32]>,
-    pub access_id: Option<TokenId>,
-    pub access_secret_sha256: Option<[u8; 32]>,
+    pub id: SessionId,
+    /// SHA-256 of the session's secret: a browser cookie or a DPoP-bound token.
+    pub secret_sha256: [u8; 32],
+    /// The DPoP key thumbprint. `None` for a browser cookie.
+    pub jkt: Option<String>,
+    /// The identity key of the provider the session came through.
+    pub provider: String,
+    /// `server`, `server@<tenant_id>` or `<tenant_id>/<provider_id>`.
+    pub origin: String,
+    pub subject: String,
+    pub email: Option<Email>,
+    /// JSON snapshot of the verified claims.
+    pub claims: String,
+    pub claims_checked_at: Timestamp,
+    /// The IdP's refresh token, encrypted. OIDC only.
+    pub idp_refresh_token: Option<Vec<u8>>,
     pub created_at: Timestamp,
-    pub session_expires_at: Timestamp,
-    pub access_expires_at: Option<Timestamp>,
 }
 
+/// A session as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRecord {
     pub id: SessionId,
-    pub email: Email,
-    pub kind: SessionKind,
-    pub principal: SessionPrincipal,
-    pub client_id: String,
-    pub scopes: String,
-    pub idp: Option<String>,
+    pub jkt: Option<String>,
+    pub provider: String,
+    pub origin: String,
+    pub subject: String,
+    pub email: Option<Email>,
+    pub claims: String,
+    pub claims_checked_at: Timestamp,
+    pub idp_refresh_token: Option<Vec<u8>>,
     pub created_at: Timestamp,
-    pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
 }
 
-impl SessionRecord {
-    pub fn scope_list(&self) -> Vec<String> {
-        self.scopes.split_whitespace().map(str::to_owned).collect()
-    }
-}
-
-/// The refresh token presented to refresh or log out.
+/// New claims after a successful refresh with the IdP.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefreshProof {
-    pub refresh_id: TokenId,
-    pub secret_sha256: [u8; 32],
-    pub now: Timestamp,
+pub struct SessionClaimsUpdate {
+    pub claims: String,
+    pub claims_checked_at: Timestamp,
+    /// The rotated refresh token, encrypted, if the IdP issued one.
+    pub idp_refresh_token: Option<Vec<u8>>,
 }
 
-/// The replacement token pair issued by a refresh.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NextSessionTokens {
-    pub next_refresh_id: TokenId,
-    pub next_refresh_secret_sha256: [u8; 32],
-    pub next_refresh_expires_at: Timestamp,
-    pub next_access_id: TokenId,
-    pub next_access_secret_sha256: [u8; 32],
-    pub next_access_expires_at: Timestamp,
-    pub now: Timestamp,
-}
-
-/// The outcome of refreshing a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionRefresh {
-    Rotated {
-        email: Email,
-        session_id: SessionId,
-    },
-    /// The token matched a row that was already used. The session is now
-    /// revoked.
-    Reused,
-    /// Unknown, expired, revoked or a bad secret.
-    Invalid,
-}
-
-/// An authenticated token's owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub email: Email,
-    pub session: SessionId,
-    pub scopes: Vec<String>,
-}
-
-/// A deployment to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeployment {
     /// Content hash of the resolved config, already written to storage.
@@ -1327,8 +1185,6 @@ pub struct NewDeployment {
     /// The exact secret versions the deployment references.
     pub secrets: Vec<SecretRef>,
     pub files: Vec<Sha256>,
-    /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
-    pub accounts: Vec<Email>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
 }
@@ -1361,25 +1217,33 @@ pub enum DeploymentCreate {
     MissingFiles(Vec<Sha256>),
 }
 
+/// What an activation changes, computed by the caller before the transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivationPlan {
+    /// Activate even with warnings.
+    pub force: bool,
+    /// Access index rows of the deployment's configuration (part 03).
+    pub grants: Vec<[u8; 32]>,
+    /// The configuration's `tenant.domain`, or `None` to clear it.
+    pub domain: Option<String>,
+}
+
 /// The outcome of approving a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum DeploymentApprove {
     Approved(Deployment),
     NotFound,
-    NotPending,
-    /// The deployment has warnings, including a stale base, that must be
-    /// acknowledged before it can be approved.
+    /// The deployment is the tenant's active version already.
+    AlreadyActive,
+    /// The deployment has warnings, including a stale base for a pending
+    /// deployment, that must be acknowledged with `force`.
     Warnings(Vec<Issue>),
-}
-
-/// The outcome of promoting a deployment.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
-pub enum DeploymentPromote {
-    Promoted(Deployment),
-    NotFound,
-    NotApproved,
+    /// Another tenant already uses this domain.
+    DomainTaken,
+    /// The tenant's active version changed while this approval was being
+    /// prepared. Nothing was activated; retry.
+    Conflict,
 }
 
 /// Anything that can go wrong talking to a depot.

@@ -21,8 +21,8 @@ use android_dm_protocol::{
 };
 use mttx_domain::{
     Actor, Clock, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo,
-    Identifier, Issue, LoginId, SecretName, SecretRef, SessionId, SessionKind, SessionPrincipal,
-    Sha256, SystemClock, SystemEntropy, TenantId, Timestamp, TokenId,
+    Identifier, Issue, SecretName, SecretRef, SessionId,
+    Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
 };
 
 use crate::apple::{
@@ -36,12 +36,12 @@ use crate::services::{
     TenantServiceLinkStatus,
 };
 use crate::{
-    Caller, CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
-    DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceActionCancelOutcome,
+    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
+    DeploymentApprove, DeploymentCreate, ActivationPlan, Depot, DeviceActionCancelOutcome,
     DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceFilter, DevicePlatform, DeviceRecord,
-    DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, LoginVerify,
+    DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
     NewDeployment, NewDeviceAction, NewEnrollmentSession, NewEnrollmentToken, NewIssuedCertificate,
-    NewLogin, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof, SessionRefresh,
+    NewSession, NewTenant, Page,
     TenantCreate, TenantDelete, TenantRestore,
 };
 
@@ -103,8 +103,14 @@ fn envelope(ciphertext: &str) -> Envelope {
 }
 
 fn account(email: &Email) -> Actor {
-    Actor::Account {
-        email: email.clone(),
+    actor_for(email.clone())
+}
+
+pub(super) fn actor_for(email: Email) -> Actor {
+    Actor {
+        provider: "oidc:https://idp.example.test#depot".to_owned(),
+        subject: email.as_str().to_owned(),
+        email: Some(email),
     }
 }
 
@@ -116,13 +122,9 @@ pub async fn run(depot: &dyn Depot) {
     test_tenants(depot).await;
     test_tenant_list_active(depot).await;
     test_tenant_lifecycle(depot).await;
-    test_tenant_email_limit(depot).await;
-    test_login(depot).await;
-    test_sessions(depot).await;
     test_deployments(depot).await;
     test_secret_versions_are_never_reused(depot).await;
     test_android_policies_and_domains(depot).await;
-    test_tenant_sso_domains(depot).await;
     test_android_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
@@ -140,605 +142,152 @@ pub async fn run(depot: &dyn Depot) {
     concurrency::run(depot).await;
 }
 
+/// A genesis configuration for a test tenant, tagged so its hash is unique.
+fn genesis(tag: &str) -> NewDeployment {
+    NewDeployment {
+        config: sha(tag),
+        message: Some("genesis".to_owned()),
+        secrets: Vec::new(),
+        files: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+/// Creates a tenant the way the API does: genesis activated, with its access index.
+pub(super) async fn create_tenant(
+    depot: &dyn Depot,
+    id: &TenantId,
+    name: &str,
+    owner: &Email,
+    grants: &[[u8; 32]],
+) -> TenantCreate {
+    ok(depot
+        .tenant_create(
+            NewTenant {
+                id: id.clone(),
+                name: name.to_owned(),
+                enrollment_token: format!("token-{id}"),
+                created_at: test_now(),
+            },
+            genesis(&format!("config-genesis-{id}")),
+            &actor_for(owner.clone()),
+            grants,
+        )
+        .await)
+}
+
+fn plan(force: bool, grants: Vec<[u8; 32]>, domain: Option<&str>) -> ActivationPlan {
+    ActivationPlan {
+        force,
+        grants,
+        domain: domain.map(str::to_owned),
+    }
+}
+
 async fn test_tenants(depot: &dyn Depot) {
     let owner = email("tenant-owner");
     let other = email("tenant-other");
     let id = new_id::<TenantId>();
-    let created_at = match Timestamp::parse("2026-01-02T03:04:05Z") {
-        Ok(timestamp) => timestamp,
-        Err(error) => panic!("invalid test timestamp: {error}"),
-    };
-
-    let created = ok(depot
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: "Acme".to_owned(),
-                created_at,
-            },
-            &owner,
-        )
-        .await);
-    let tenant = match created {
-        TenantCreate::Created { tenant } => tenant,
-        TenantCreate::EmailLimitReached { max } => panic!("unexpected limit: {max}"),
+    let grant_hash = unique_bytes();
+    let tenant = match create_tenant(depot, &id, "Acme", &owner, &[grant_hash]).await {
+        TenantCreate::Created(tenant) => tenant,
+        TenantCreate::Exists { created_by } => panic!("a fresh id exists, created by {created_by}"),
     };
     assert_eq!(tenant.id, id);
     assert_eq!(tenant.name, "Acme");
-    assert_eq!(tenant.created_at, created_at);
-    assert_eq!(tenant.active_deployment, None);
+    assert_eq!(tenant.active_deployment, Some(version(1)));
+    assert_eq!(tenant.domain, None);
     assert_eq!(tenant.deleted_at, None);
-    assert_eq!(tenant.restore_by, None);
-
     assert_eq!(ok(depot.tenant_get(&id).await), Some(tenant.clone()));
-    assert_eq!(ok(depot.tenant_get_for(&owner, &id).await), Some(tenant));
-    assert_eq!(ok(depot.tenant_get_for(&other, &id).await), None);
-    let listed = ok(depot.tenant_list_for(&owner, false).await);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, id);
-    assert!(ok(depot.tenant_list_for(&other, false).await).is_empty());
+    assert!(ok(depot.tenant_grants_lookup(&[grant_hash]).await).contains(&id));
+
+    match create_tenant(depot, &id, "Acme again", &owner, &[]).await {
+        TenantCreate::Exists { created_by } => assert_eq!(created_by, actor_for(owner.clone())),
+        TenantCreate::Created(_) => panic!("the same id was created twice"),
+    }
+    match create_tenant(depot, &id, "Intruder", &other, &[]).await {
+        TenantCreate::Exists { created_by } => assert_eq!(created_by, actor_for(owner.clone())),
+        TenantCreate::Created(_) => panic!("another requester took the id"),
+    }
+    assert_eq!(ok(depot.tenant_get(&id).await).map(|tenant| tenant.name), Some("Acme".to_owned()));
+
+    let genesis = some(ok(depot.deployment_get(&id, version(1)).await), "genesis deployment");
+    assert_eq!(genesis.deployment.status, DeploymentStatus::Active);
+    assert_eq!(genesis.deployment.base, None);
+    assert_eq!(genesis.deployment.created_by, actor_for(owner.clone()));
+    assert_eq!(genesis.deployment.activations.len(), 1);
+    assert_eq!(genesis.deployment.activations[0].seq, 1);
+    assert_eq!(genesis.deployment.activations[0].actor, actor_for(owner));
 }
 
 async fn test_tenant_list_active(depot: &dyn Depot) {
     let owner = email("active-list-owner");
     let id = new_id::<TenantId>();
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: "Active List".to_owned(),
-                created_at: test_now(),
-            },
-            &owner,
-        )
-        .await);
+    create_tenant(depot, &id, "Active List", &owner, &[]).await;
     let listed = ok(depot.tenant_list_active().await);
     assert!(listed.iter().any(|tenant| tenant.id == id));
-    ok(depot.tenant_delete(&id, &owner).await);
+    ok(depot.tenant_delete(&id).await);
     let listed = ok(depot.tenant_list_active().await);
     assert!(!listed.iter().any(|tenant| tenant.id == id));
 }
 
 async fn test_tenant_lifecycle(depot: &dyn Depot) {
     let owner = email("lifecycle-owner");
-    let other = email("lifecycle-other");
     let id = new_id::<TenantId>();
-    let now = test_now();
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: "Lifecycle".to_owned(),
-                created_at: now,
-            },
-            &owner,
-        )
-        .await);
+    create_tenant(depot, &id, "Lifecycle", &owner, &[]).await;
 
-    assert_eq!(
-        ok(depot.tenant_delete(&id, &other).await),
-        TenantDelete::NotFound
-    );
-
-    let deleted = match ok(depot.tenant_delete(&id, &owner).await) {
+    let deleted = match ok(depot.tenant_delete(&id).await) {
         TenantDelete::Deleted(tenant) => tenant,
-        TenantDelete::NotFound => panic!("tenant should have been deleted"),
+        TenantDelete::NotFound => panic!("the tenant exists"),
     };
     let deleted_at = some(deleted.deleted_at, "deleted_at");
     assert_eq!(deleted.restore_by, Some(deleted_at.add_days(30)));
-    assert_eq!(deleted.id, id);
-
     assert_eq!(ok(depot.tenant_get(&id).await), None);
-    assert_eq!(ok(depot.tenant_get_for(&owner, &id).await), None);
-    assert!(ok(depot.tenant_list_for(&owner, false).await).is_empty());
-    let with_deleted = ok(depot.tenant_list_for(&owner, true).await);
-    assert_eq!(with_deleted.len(), 1);
-    assert_eq!(with_deleted[0].id, id);
-    assert_eq!(with_deleted[0].deleted_at, Some(deleted_at));
-    assert_eq!(with_deleted[0].restore_by, Some(deleted_at.add_days(30)));
+    assert_eq!(ok(depot.tenant_get_any(&id).await), Some(deleted.clone()));
+    assert_eq!(ok(depot.tenant_delete(&id).await), TenantDelete::NotFound);
 
-    assert_eq!(
-        ok(depot.tenant_delete(&id, &owner).await),
-        TenantDelete::NotFound
-    );
-    assert_eq!(
-        ok(depot.tenant_restore(&id, &other).await),
-        TenantRestore::NotFound
-    );
-
-    let restored = match ok(depot.tenant_restore(&id, &owner).await) {
+    let restored = match ok(depot.tenant_restore(&id).await) {
         TenantRestore::Restored(tenant) => tenant,
         other => panic!("unexpected restore outcome: {other:?}"),
     };
     assert_eq!(restored.deleted_at, None);
-    assert_eq!(restored.restore_by, None);
-    assert_eq!(ok(depot.tenant_get(&id).await), Some(restored.clone()));
-    assert_eq!(ok(depot.tenant_get_for(&owner, &id).await), Some(restored));
-    assert_eq!(
-        ok(depot.tenant_restore(&id, &owner).await),
-        TenantRestore::NotDeleted
-    );
+    assert_eq!(restored.active_deployment, Some(version(1)));
+    assert_eq!(ok(depot.tenant_get(&id).await), Some(restored));
+    assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotDeleted);
 
-    let purged = match ok(depot.tenant_delete(&id, &owner).await) {
-        TenantDelete::Deleted(tenant) => tenant,
-        TenantDelete::NotFound => panic!("tenant should have been deleted again"),
-    };
-    assert!(purged.deleted_at.is_some());
-    let future = test_now().add_days(31);
-    let claimed = ok(depot.tenant_claim_purge(future, 10_000).await);
-    assert!(claimed.contains(&id));
-    assert_eq!(
-        ok(depot.tenant_restore(&id, &owner).await),
-        TenantRestore::Expired
-    );
-    let claimed_again = ok(depot.tenant_claim_purge(future, 10_000).await);
-    assert!(!claimed_again.contains(&id));
+    ok(depot.tenant_delete(&id).await);
     assert!(ok(depot.tenant_purge_finish(&id).await));
-    assert!(!ok(depot.tenant_purge_finish(&id).await));
-    assert_eq!(ok(depot.tenant_get(&id).await), None);
-    assert_eq!(ok(depot.tenant_get_for(&owner, &id).await), None);
-    assert_eq!(
-        ok(depot.tenant_restore(&id, &owner).await),
-        TenantRestore::NotFound
-    );
-    assert!(
-        ok(depot.tenant_list_for(&owner, true).await)
-            .iter()
-            .all(|tenant| tenant.id != id)
-    );
-}
-
-async fn test_tenant_email_limit(depot: &dyn Depot) {
-    let owner = email("limit-owner");
-    let now = test_now();
-    let mut created_ids = Vec::new();
-    for index in 0..5 {
-        let id = new_id::<TenantId>();
-        let outcome = ok(depot
-            .tenant_create(
-                NewTenant {
-                    id: id.clone(),
-                    name: format!("Limit {index}"),
-                    created_at: now,
-                },
-                &owner,
-            )
-            .await);
-        assert!(matches!(outcome, TenantCreate::Created { .. }));
-        created_ids.push(id);
-    }
-    let sixth = new_id::<TenantId>();
-    assert_eq!(
-        ok(depot
-            .tenant_create(
-                NewTenant {
-                    id: sixth,
-                    name: "Limit 5".to_owned(),
-                    created_at: now,
-                },
-                &owner
-            )
-            .await),
-        TenantCreate::EmailLimitReached { max: 5 }
-    );
-
-    assert!(matches!(
-        ok(depot.tenant_delete(&created_ids[0], &owner).await),
-        TenantDelete::Deleted(_)
-    ));
-    let seventh = new_id::<TenantId>();
-    assert!(matches!(
-        ok(depot
-            .tenant_create(
-                NewTenant {
-                    id: seventh.clone(),
-                    name: "Limit 6".to_owned(),
-                    created_at: now,
-                },
-                &owner
-            )
-            .await),
-        TenantCreate::Created { .. }
-    ));
-    assert_eq!(ok(depot.tenant_list_for(&owner, false).await).len(), 5);
-    assert_eq!(ok(depot.tenant_list_for(&owner, true).await).len(), 6);
-}
-
-async fn test_login(depot: &dyn Depot) {
-    let now = test_now();
-    let address = email("login");
-    let id = new_id::<LoginId>();
-    ok(depot
-        .login_create(NewLogin {
-            id: id.clone(),
-            email: address.clone(),
-            code_hmac: [1; 32],
-            created_at: now,
-            expires_at: now.add_minutes(10),
-        })
-        .await);
-    assert_eq!(
-        ok(depot.login_verify(&id, &[2; 32]).await),
-        LoginVerify::WrongCode { attempts_left: 4 }
-    );
-    assert_eq!(
-        ok(depot.login_verify(&id, &[1; 32]).await),
-        LoginVerify::Verified {
-            email: address.clone(),
-        }
-    );
-    assert_eq!(
-        ok(depot.login_verify(&id, &[1; 32]).await),
-        LoginVerify::Gone
-    );
-
-    let attempts_id = new_id::<LoginId>();
-    ok(depot
-        .login_create(NewLogin {
-            id: attempts_id.clone(),
-            email: email("login-attempts"),
-            code_hmac: [3; 32],
-            created_at: now,
-            expires_at: now.add_minutes(10),
-        })
-        .await);
-    for expected in [4u8, 3, 2, 1, 0] {
-        assert_eq!(
-            ok(depot.login_verify(&attempts_id, &[4; 32]).await),
-            LoginVerify::WrongCode {
-                attempts_left: expected,
-            }
-        );
-    }
-    assert_eq!(
-        ok(depot.login_verify(&attempts_id, &[3; 32]).await),
-        LoginVerify::Gone
-    );
-
-    let expired_id = new_id::<LoginId>();
-    ok(depot
-        .login_create(NewLogin {
-            id: expired_id.clone(),
-            email: email("login-expired"),
-            code_hmac: [5; 32],
-            created_at: now.add_minutes(-11),
-            expires_at: now.add_minutes(-1),
-        })
-        .await);
-    assert_eq!(
-        ok(depot.login_verify(&expired_id, &[5; 32]).await),
-        LoginVerify::Gone
-    );
-    assert_eq!(
-        ok(depot.login_verify(&new_id::<LoginId>(), &[5; 32]).await),
-        LoginVerify::Gone
-    );
-}
-
-async fn test_sessions(depot: &dyn Depot) {
-    let now = test_now();
-    let address = email("session");
-    let session_id = new_id::<SessionId>();
-    let refresh_id = new_id::<TokenId>();
-    let access_id = new_id::<TokenId>();
-    let refresh_secret = [10u8; 32];
-    let access_secret = [11u8; 32];
-    let session_expires = now.add_days(30);
-    ok(depot
-        .session_create(NewSession {
-            email: address.clone(),
-            kind: SessionKind::OAuth,
-            principal: SessionPrincipal::Account,
-            client_id: "mttx-cli".to_owned(),
-            scopes: String::new(),
-            idp: None,
-            session_id: session_id.clone(),
-            refresh_id: Some(refresh_id.clone()),
-            refresh_secret_sha256: Some(refresh_secret),
-            access_id: Some(access_id.clone()),
-            access_secret_sha256: Some(access_secret),
-            created_at: now,
-            session_expires_at: session_expires,
-            access_expires_at: Some(now.add_minutes(15)),
-        })
-        .await);
-    let access_info = some(ok(depot.token_get(&access_id).await), "access token info");
-    assert_eq!(access_info.id, access_id);
-    assert_eq!(
-        some(
-            ok(depot.token_authenticate(&access_id, &access_secret).await),
-            "access token"
-        ),
-        Caller {
-            email: address.clone(),
-            session: session_id.clone(),
-            scopes: Vec::new(),
-        }
-    );
-    assert_eq!(
-        ok(depot.token_authenticate(&access_id, &[99; 32]).await),
-        None
-    );
-
-    let refresh_time = now.add_seconds(1);
-    let next_refresh_id = new_id::<TokenId>();
-    let next_refresh_secret = [12u8; 32];
-    let next_access_id = new_id::<TokenId>();
-    let next_access_secret = [13u8; 32];
-    let proof = RefreshProof {
-        refresh_id: refresh_id.clone(),
-        secret_sha256: refresh_secret,
-        now: refresh_time,
-    };
-    let next = NextSessionTokens {
-        next_refresh_id: next_refresh_id.clone(),
-        next_refresh_secret_sha256: next_refresh_secret,
-        next_refresh_expires_at: session_expires,
-        next_access_id: next_access_id.clone(),
-        next_access_secret_sha256: next_access_secret,
-        next_access_expires_at: refresh_time.add_minutes(15),
-        now: refresh_time,
-    };
-    assert_eq!(
-        ok(depot.session_refresh(proof.clone(), next).await),
-        SessionRefresh::Rotated {
-            email: address.clone(),
-            session_id: session_id.clone(),
-        }
-    );
-    assert_eq!(
-        some(
-            ok(depot
-                .token_authenticate(&next_access_id, &next_access_secret)
-                .await),
-            "refreshed access token"
-        ),
-        Caller {
-            email: address.clone(),
-            session: session_id.clone(),
-            scopes: Vec::new(),
-        }
-    );
-
-    let reuse_proof = RefreshProof {
-        refresh_id: refresh_id.clone(),
-        secret_sha256: refresh_secret,
-        now: refresh_time,
-    };
-    let dummy_next = NextSessionTokens {
-        next_refresh_id: new_id::<TokenId>(),
-        next_refresh_secret_sha256: [14; 32],
-        next_refresh_expires_at: session_expires,
-        next_access_id: new_id::<TokenId>(),
-        next_access_secret_sha256: [15; 32],
-        next_access_expires_at: refresh_time.add_minutes(15),
-        now: refresh_time,
-    };
-    assert_eq!(
-        ok(depot
-            .session_refresh(reuse_proof.clone(), dummy_next.clone())
-            .await),
-        SessionRefresh::Reused
-    );
-    assert_eq!(
-        ok(depot
-            .token_authenticate(&next_access_id, &next_access_secret)
-            .await),
-        None
-    );
-    assert_eq!(
-        ok(depot.token_authenticate(&access_id, &access_secret).await),
-        None
-    );
-    assert_eq!(
-        ok(depot
-            .session_refresh(
-                RefreshProof {
-                    refresh_id: next_refresh_id,
-                    secret_sha256: next_refresh_secret,
-                    now: refresh_time,
-                },
-                dummy_next.clone(),
-            )
-            .await),
-        SessionRefresh::Invalid
-    );
-
-    let revoke_session = new_id::<SessionId>();
-    let revoke_refresh = new_id::<TokenId>();
-    let revoke_access = new_id::<TokenId>();
-    ok(depot
-        .session_create(NewSession {
-            email: address.clone(),
-            kind: SessionKind::OAuth,
-            principal: SessionPrincipal::Account,
-            client_id: "mttx-cli".to_owned(),
-            scopes: String::new(),
-            idp: None,
-            session_id: revoke_session.clone(),
-            refresh_id: Some(revoke_refresh.clone()),
-            refresh_secret_sha256: Some([20; 32]),
-            access_id: Some(revoke_access.clone()),
-            access_secret_sha256: Some([21; 32]),
-            created_at: now,
-            session_expires_at: session_expires,
-            access_expires_at: Some(now.add_minutes(15)),
-        })
-        .await);
-    assert!(!ok(depot
-        .session_revoke(RefreshProof {
-            refresh_id: revoke_refresh.clone(),
-            secret_sha256: [22; 32],
-            now,
-        })
-        .await));
-    assert!(ok(depot.token_authenticate(&revoke_access, &[21; 32]).await).is_some());
-    assert!(ok(depot
-        .session_revoke(RefreshProof {
-            refresh_id: revoke_refresh.clone(),
-            secret_sha256: [20; 32],
-            now,
-        })
-        .await));
-    assert!(ok(depot
-        .session_revoke(RefreshProof {
-            refresh_id: revoke_refresh,
-            secret_sha256: [20; 32],
-            now,
-        })
-        .await));
-    assert_eq!(
-        ok(depot.token_authenticate(&revoke_access, &[21; 32]).await),
-        None
-    );
-
-    let bad_secret_id = new_id::<TokenId>();
-    let bad_secret_session = new_id::<SessionId>();
-    ok(depot
-        .session_create(NewSession {
-            email: address.clone(),
-            kind: SessionKind::OAuth,
-            principal: SessionPrincipal::Account,
-            client_id: "mttx-cli".to_owned(),
-            scopes: String::new(),
-            idp: None,
-            session_id: bad_secret_session,
-            refresh_id: Some(bad_secret_id.clone()),
-            refresh_secret_sha256: Some([30; 32]),
-            access_id: Some(new_id::<TokenId>()),
-            access_secret_sha256: Some([31; 32]),
-            created_at: now,
-            session_expires_at: session_expires,
-            access_expires_at: Some(now.add_minutes(15)),
-        })
-        .await);
-    assert_eq!(
-        ok(depot
-            .session_refresh(
-                RefreshProof {
-                    refresh_id: bad_secret_id,
-                    secret_sha256: [32; 32],
-                    now,
-                },
-                dummy_next.clone(),
-            )
-            .await),
-        SessionRefresh::Invalid
-    );
-    let expired_id = new_id::<TokenId>();
-    ok(depot
-        .session_create(NewSession {
-            email: address.clone(),
-            kind: SessionKind::OAuth,
-            principal: SessionPrincipal::Account,
-            client_id: "mttx-cli".to_owned(),
-            scopes: String::new(),
-            idp: None,
-            session_id: new_id::<SessionId>(),
-            refresh_id: Some(expired_id.clone()),
-            refresh_secret_sha256: Some([33; 32]),
-            access_id: Some(new_id::<TokenId>()),
-            access_secret_sha256: Some([34; 32]),
-            created_at: now.add_days(-31),
-            session_expires_at: now.add_days(-1),
-            access_expires_at: Some(now.add_days(-31)),
-        })
-        .await);
-    assert_eq!(
-        ok(depot
-            .session_refresh(
-                RefreshProof {
-                    refresh_id: expired_id,
-                    secret_sha256: [33; 32],
-                    now,
-                },
-                dummy_next,
-            )
-            .await),
-        SessionRefresh::Invalid
-    );
+    assert_eq!(ok(depot.tenant_get_any(&id).await), None);
+    assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotFound);
 }
 
 async fn test_deployments(depot: &dyn Depot) {
     let owner = email("deploy-owner");
     let other = email("deploy-other");
     let tenant_id = new_id::<TenantId>();
-    let now = test_now();
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: tenant_id.clone(),
-                name: "Deployments".to_owned(),
-                created_at: now,
-            },
-            &owner,
-        )
-        .await);
+    let genesis_grant = unique_bytes();
+    create_tenant(depot, &tenant_id, "Deployments", &owner, &[genesis_grant]).await;
+    let actor_owner = actor_for(owner.clone());
+    let actor_other = actor_for(other.clone());
 
     let file1 = sha("file-1");
     let file2 = sha("file-2");
-    ok(depot
-        .file_record(
-            &tenant_id,
-            &FileInfo {
-                sha256: file1.clone(),
-                size: 10,
-            },
-        )
-        .await);
-    ok(depot
-        .file_record(
-            &tenant_id,
-            &FileInfo {
-                sha256: file2.clone(),
-                size: 20,
-            },
-        )
-        .await);
+    for (hash, size) in [(&file1, 10), (&file2, 20)] {
+        ok(depot.file_record(&tenant_id, &FileInfo { sha256: hash.clone(), size }).await);
+    }
     let missing_file = sha("missing-file");
     assert_eq!(
-        ok(depot
-            .missing_files(&tenant_id, &[file1.clone(), missing_file.clone()])
-            .await),
+        ok(depot.missing_files(&tenant_id, &[file1.clone(), missing_file.clone()]).await),
         vec![missing_file.clone()]
     );
-    assert!(ok(depot.missing_files(&tenant_id, &[]).await).is_empty());
 
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
-    let envelope1 = envelope("cipher-1");
-    let envelope2 = envelope("cipher-2");
-    let envelope3 = envelope("cipher-3");
-    let ref1 = SecretRef {
-        name: secret1.clone(),
-        version: 1,
-    };
-    let ref2 = SecretRef {
-        name: secret2.clone(),
-        version: 1,
-    };
-    let info1 = ok(depot.secret_create(&tenant_id, &secret1, &envelope1).await);
-    assert_eq!(info1.name, secret1);
-    assert_eq!(info1.version, 1);
-    let info2 = ok(depot.secret_create(&tenant_id, &secret2, &envelope2).await);
-    assert_eq!(info2.name, secret2);
-    assert_eq!(info2.version, 1);
-    let listed = ok(depot.secret_list(&tenant_id, false).await);
-    assert_eq!(listed.len(), 2);
-    assert!(
-        listed
-            .iter()
-            .all(|info| info.latest_version == 1 && info.deleted_at.is_none())
-    );
-
-    let actor_owner = account(&owner);
-    let actor_other = account(&other);
-
-    let missing_secret = secret("missing-secret");
-    let missing_ref = SecretRef {
-        name: missing_secret,
-        version: 1,
-    };
+    let info1 = ok(depot.secret_create(&tenant_id, &secret1, &envelope("cipher-1")).await);
+    assert_eq!((info1.name.clone(), info1.version), (secret1.clone(), 1));
+    ok(depot.secret_create(&tenant_id, &secret2, &envelope("cipher-2")).await);
+    let ref1 = SecretRef { name: secret1.clone(), version: 1 };
+    let missing_ref = SecretRef { name: secret("missing-secret"), version: 1 };
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -748,7 +297,6 @@ async fn test_deployments(depot: &dyn Depot) {
                     message: Some("bad".to_owned()),
                     secrets: vec![ref1.clone(), missing_ref.clone()],
                     files: vec![file1.clone()],
-                    accounts: vec![owner.clone()],
                     warnings: vec![],
                 },
                 &actor_owner,
@@ -756,7 +304,6 @@ async fn test_deployments(depot: &dyn Depot) {
             .await),
         DeploymentCreate::MissingSecrets(vec![missing_ref])
     );
-
     let missing_a = sha("missing-a");
     let missing_b = sha("missing-b");
     assert_eq!(
@@ -768,7 +315,6 @@ async fn test_deployments(depot: &dyn Depot) {
                     message: None,
                     secrets: vec![ref1.clone()],
                     files: vec![missing_b.clone(), file1.clone(), missing_a.clone()],
-                    accounts: vec![owner.clone()],
                     warnings: vec![],
                 },
                 &actor_owner,
@@ -777,385 +323,16 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
-    let dep1 = match ok(depot
-        .deployment_create(
-            &tenant_id,
-            NewDeployment {
-                config: sha("config-1"),
-                message: Some("one".to_owned()),
-                secrets: vec![ref1.clone()],
-                files: vec![file1.clone()],
-                accounts: vec![owner.clone(), other.clone()],
-                warnings: vec![],
-            },
-            &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
-    assert_eq!(
-        dep1,
-        Deployment {
-            version: version(1),
-            status: DeploymentStatus::Pending,
-            active: false,
-            base: None,
-            message: Some("one".to_owned()),
-            created_at: dep1.created_at,
-            created_by: actor_owner.clone(),
-            approved_at: None,
-            approved_by: None,
-            warnings: Vec::new(),
-        }
-    );
-
-    let detail = some(
-        ok(depot.deployment_get(&tenant_id, version(1)).await),
-        "deployment 1",
-    );
-    assert_eq!(detail.deployment, dep1);
-    assert_eq!(detail.secrets, vec![ref1.clone()]);
-    assert_eq!(
-        detail.files,
-        vec![FileInfo {
-            sha256: file1.clone(),
-            size: 10,
-        }]
-    );
-    assert_eq!(
-        ok(depot.deployment_secrets(&tenant_id, version(1)).await),
-        vec![(ref1.clone(), envelope1.clone())]
-    );
-    assert_eq!(
-        ok(depot.deployment_config(&tenant_id, version(1)).await),
-        Some(sha("config-1"))
-    );
-    assert_eq!(
-        ok(depot.deployment_config(&tenant_id, version(99)).await),
-        None
-    );
-    assert_eq!(
-        ok(depot.deployment_get(&tenant_id, version(99)).await),
-        None
-    );
-    assert!(ok(depot.deployment_secrets(&tenant_id, version(99)).await).is_empty());
-
-    let info3 = ok(depot.secret_create(&tenant_id, &secret1, &envelope3).await);
-    assert_eq!(info3.name, secret1);
-    assert_eq!(info3.version, 2);
-    assert_eq!(
-        ok(depot.secret_version_get(&tenant_id, &secret1, 1).await),
-        Some(envelope1.clone())
-    );
-    assert_eq!(
-        ok(depot.secret_version_get(&tenant_id, &secret1, 2).await),
-        Some(envelope3.clone())
-    );
-    assert_eq!(
-        ok(depot.secret_version_get(&tenant_id, &secret1, 99).await),
-        None
-    );
-    assert_eq!(
-        ok(depot.deployment_secrets(&tenant_id, version(1)).await),
-        vec![(ref1.clone(), envelope1.clone())]
-    );
-    let ref1_v2 = SecretRef {
-        name: secret1.clone(),
-        version: 2,
-    };
-    assert_eq!(
-        ok(depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-stale"),
-                    message: None,
-                    secrets: vec![ref1.clone()],
-                    files: Vec::new(),
-                    accounts: vec![owner.clone()],
-                    warnings: vec![],
-                },
-                &actor_owner,
-            )
-            .await),
-        DeploymentCreate::StaleSecrets(vec![ref1.clone()])
-    );
-    assert_eq!(
-        ok(depot.secret_list(&tenant_id, false).await)
-            .into_iter()
-            .find(|info| info.name == secret1)
-            .map(|info| info.latest_version),
-        Some(2)
-    );
-
-    let stored_warning = Issue {
-        code: "apns-topic-change".to_owned(),
-        pointer: "/tenant/apple/apns/certificate".to_owned(),
-        message: "the APNs topic changed".to_owned(),
-    };
-    match ok(depot
+    // Version 2: pending, based on the genesis deployment.
+    let dep2 = match ok(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
                 config: sha("config-2"),
                 message: Some("two".to_owned()),
-                secrets: vec![ref1_v2.clone(), ref2.clone()],
-                files: vec![file1.clone(), file2.clone()],
-                accounts: vec![owner.clone()],
-                warnings: vec![stored_warning.clone()],
-            },
-            &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => {
-            assert_eq!(deployment.version, version(2));
-            assert_eq!(deployment.warnings, vec![stored_warning.clone()]);
-        }
-        other => panic!("unexpected create outcome: {other:?}"),
-    }
-    match ok(depot
-        .deployment_create(
-            &tenant_id,
-            NewDeployment {
-                config: sha("config-3"),
-                message: None,
-                secrets: Vec::new(),
-                files: Vec::new(),
-                accounts: vec![other.clone()],
+                secrets: vec![ref1.clone()],
+                files: vec![file1.clone()],
                 warnings: vec![],
-            },
-            &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => assert_eq!(deployment.version, version(3)),
-        other => panic!("unexpected create outcome: {other:?}"),
-    }
-
-    let page1 = ok(depot
-        .deployment_list(
-            &tenant_id,
-            Page {
-                limit: 2,
-                cursor: None,
-            },
-        )
-        .await);
-    assert_eq!(page1.active, None);
-    assert_eq!(
-        page1
-            .items
-            .iter()
-            .map(|deployment| deployment.version)
-            .collect::<Vec<_>>(),
-        vec![version(3), version(2)]
-    );
-    assert_eq!(page1.next_cursor, Some(version(2)));
-    let page2 = ok(depot
-        .deployment_list(
-            &tenant_id,
-            Page {
-                limit: 2,
-                cursor: Some(version(2)),
-            },
-        )
-        .await);
-    assert_eq!(page2.active, None);
-    assert_eq!(
-        page2
-            .items
-            .iter()
-            .map(|deployment| deployment.version)
-            .collect::<Vec<_>>(),
-        vec![version(1)]
-    );
-    assert_eq!(page2.next_cursor, None);
-
-    let approved1 = match ok(depot
-        .deployment_approve(&tenant_id, version(1), false, &actor_owner)
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected approve outcome: {other:?}"),
-    };
-    assert_eq!(approved1.version, version(1));
-    assert_eq!(approved1.status, DeploymentStatus::Approved);
-    assert!(approved1.active);
-    assert!(approved1.approved_at.is_some());
-    assert_eq!(approved1.approved_by, Some(actor_owner.clone()));
-    let tenant = some(
-        ok(depot.tenant_get_for(&owner, &tenant_id).await),
-        "owner tenant",
-    );
-    assert_eq!(tenant.active_deployment, Some(version(1)));
-    assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
-
-    match ok(depot
-        .deployment_approve(&tenant_id, version(2), false, &actor_owner)
-        .await)
-    {
-        DeploymentApprove::Warnings(warnings) => {
-            assert_eq!(warnings.len(), 2);
-            assert_eq!(warnings[0], stored_warning);
-            assert_eq!(warnings[1].code, "stale-base");
-        }
-        other => panic!("unexpected approve outcome: {other:?}"),
-    }
-    let still_pending = some(
-        ok(depot.deployment_get(&tenant_id, version(2)).await),
-        "deployment 2",
-    );
-    assert_eq!(still_pending.deployment.status, DeploymentStatus::Pending);
-    assert!(!still_pending.deployment.active);
-    assert_eq!(
-        some(
-            ok(depot.tenant_get_for(&other, &tenant_id).await),
-            "other still has access"
-        )
-        .active_deployment,
-        Some(version(1))
-    );
-
-    let approved2 = match ok(depot
-        .deployment_approve(&tenant_id, version(2), true, &actor_owner)
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected force approve outcome: {other:?}"),
-    };
-    assert_eq!(approved2.version, version(2));
-    assert!(approved2.active);
-    assert_eq!(approved2.base, None);
-    assert_eq!(approved2.warnings.len(), 2);
-    assert_eq!(approved2.warnings[0], stored_warning);
-    assert_eq!(approved2.warnings[1].code, "stale-base");
-    assert_eq!(ok(depot.tenant_get_for(&other, &tenant_id).await), None);
-    assert_eq!(
-        some(
-            ok(depot.tenant_get_for(&owner, &tenant_id).await),
-            "owner tenant"
-        )
-        .active_deployment,
-        Some(version(2))
-    );
-
-    assert_eq!(
-        ok(depot
-            .deployment_approve(&tenant_id, version(2), false, &actor_owner)
-            .await),
-        DeploymentApprove::NotPending
-    );
-    assert_eq!(
-        ok(depot
-            .deployment_approve(&tenant_id, version(99), false, &actor_owner)
-            .await),
-        DeploymentApprove::NotFound
-    );
-
-    assert_eq!(
-        ok(depot.deployment_promote(&tenant_id, version(3)).await),
-        DeploymentPromote::NotApproved
-    );
-    let promoted1 = match ok(depot.deployment_promote(&tenant_id, version(1)).await) {
-        DeploymentPromote::Promoted(deployment) => deployment,
-        other => panic!("unexpected promote outcome: {other:?}"),
-    };
-    assert_eq!(promoted1.version, version(1));
-    assert!(promoted1.active);
-    assert_eq!(promoted1.status, DeploymentStatus::Approved);
-    assert!(ok(depot.tenant_get_for(&other, &tenant_id).await).is_some());
-    let dep2_after = some(
-        ok(depot.deployment_get(&tenant_id, version(2)).await),
-        "deployment 2",
-    );
-    assert!(!dep2_after.deployment.active);
-    assert_eq!(dep2_after.deployment.warnings.len(), 2);
-    assert_eq!(dep2_after.deployment.warnings[1].code, "stale-base");
-    assert_eq!(
-        ok(depot.deployment_promote(&tenant_id, version(99)).await),
-        DeploymentPromote::NotFound
-    );
-
-    let page = ok(depot
-        .deployment_list(
-            &tenant_id,
-            Page {
-                limit: 10,
-                cursor: None,
-            },
-        )
-        .await);
-    assert_eq!(page.active, Some(version(1)));
-    assert_eq!(page.items.len(), 3);
-    assert_eq!(
-        page.items
-            .iter()
-            .find(|deployment| deployment.version == version(1))
-            .map(|deployment| deployment.active),
-        Some(true)
-    );
-    assert_eq!(
-        page.items
-            .iter()
-            .find(|deployment| deployment.version == version(2))
-            .map(|deployment| deployment.active),
-        Some(false)
-    );
-
-    let info2_v2 = ok(depot.secret_create(&tenant_id, &secret2, &envelope3).await);
-    assert_eq!(info2_v2.version, 2);
-    assert!(ok(depot.secret_delete(&tenant_id, &secret2).await));
-    assert!(!ok(depot.secret_delete(&tenant_id, &secret2).await));
-    assert_eq!(
-        ok(depot.secret_version_get(&tenant_id, &secret2, 1).await),
-        Some(envelope2.clone())
-    );
-    let live = ok(depot.secret_list(&tenant_id, false).await);
-    assert!(live.iter().all(|info| info.name != secret2));
-    let all = ok(depot.secret_list(&tenant_id, true).await);
-    let deleted = all
-        .iter()
-        .find(|info| info.name == secret2)
-        .expect("deleted secret is listed when include_deleted is set");
-    assert!(deleted.deleted_at.is_some());
-    assert_eq!(
-        ok(depot.deployment_secrets(&tenant_id, version(2)).await),
-        vec![
-            (ref1_v2.clone(), envelope3.clone()),
-            (ref2.clone(), envelope2.clone())
-        ]
-    );
-    assert_eq!(
-        ok(depot
-            .deployment_create(
-                &tenant_id,
-                NewDeployment {
-                    config: sha("config-4"),
-                    message: None,
-                    secrets: vec![ref2.clone()],
-                    files: Vec::new(),
-                    accounts: vec![owner.clone()],
-                    warnings: vec![],
-                },
-                &actor_owner,
-            )
-            .await),
-        DeploymentCreate::MissingSecrets(vec![ref2])
-    );
-
-    let dep4 = match ok(depot
-        .deployment_create(
-            &tenant_id,
-            NewDeployment {
-                config: sha("config-warning"),
-                message: Some("warning only".to_owned()),
-                secrets: Vec::new(),
-                files: Vec::new(),
-                accounts: vec![owner.clone()],
-                warnings: vec![stored_warning.clone()],
             },
             &actor_owner,
         )
@@ -1164,41 +341,196 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::Created(deployment) => deployment,
         other => panic!("unexpected create outcome: {other:?}"),
     };
-    assert_eq!(dep4.version, version(4));
-    assert_eq!(dep4.base, Some(version(1)));
     assert_eq!(
-        ok(depot
-            .deployment_approve(&tenant_id, version(4), false, &actor_owner)
-            .await),
-        DeploymentApprove::Warnings(vec![stored_warning.clone()])
+        dep2,
+        Deployment {
+            version: version(2),
+            status: DeploymentStatus::Pending,
+            base: Some(version(1)),
+            message: Some("two".to_owned()),
+            created_at: dep2.created_at,
+            created_by: actor_owner.clone(),
+            activations: Vec::new(),
+            warnings: Vec::new(),
+        }
     );
-    match ok(depot
-        .deployment_approve(&tenant_id, version(4), true, &actor_owner)
+    let detail2 = some(ok(depot.deployment_get(&tenant_id, version(2)).await), "version 2");
+    assert_eq!(detail2.secrets, vec![ref1.clone()]);
+    assert_eq!(detail2.files.len(), 1);
+
+    // Activating it logs who did it, moves the index and the active version.
+    let grant2 = unique_bytes();
+    let approved2 = match ok(depot
+        .deployment_approve(&tenant_id, version(2), &actor_other, plan(false, vec![grant2], None))
         .await)
     {
-        DeploymentApprove::Approved(deployment) => {
-            assert_eq!(deployment.warnings, vec![stored_warning]);
-        }
-        other => panic!("unexpected force approve outcome: {other:?}"),
-    }
-
+        DeploymentApprove::Approved(deployment) => deployment,
+        other => panic!("unexpected approve outcome: {other:?}"),
+    };
+    assert_eq!(approved2.status, DeploymentStatus::Active);
+    assert_eq!(approved2.activations.len(), 1);
+    assert_eq!(approved2.activations[0].seq, 2);
+    assert_eq!(approved2.activations[0].actor, actor_other);
+    assert_eq!(some(ok(depot.tenant_get(&tenant_id).await), "tenant").active_deployment, Some(version(2)));
+    assert!(ok(depot.tenant_grants_lookup(&[grant2]).await).contains(&tenant_id));
+    assert!(!ok(depot.tenant_grants_lookup(&[genesis_grant]).await).contains(&tenant_id));
     assert_eq!(
-        ok(depot
-            .deployment_create(
-                &new_id::<TenantId>(),
-                NewDeployment {
-                    config: sha("config-missing-tenant"),
-                    message: None,
-                    secrets: Vec::new(),
-                    files: Vec::new(),
-                    accounts: vec![owner.clone()],
-                    warnings: vec![],
-                },
-                &actor_other,
-            )
-            .await),
-        DeploymentCreate::TenantNotFound
+        ok(depot.deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None)).await),
+        DeploymentApprove::AlreadyActive
     );
+    assert_eq!(
+        ok(depot.deployment_approve(&tenant_id, version(99), &actor_owner, plan(false, vec![], None)).await),
+        DeploymentApprove::NotFound
+    );
+
+    // Version 3 and 4 both branch from version 2. Approving 4 makes 3 stale.
+    let dep3 = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment { config: sha("config-3"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            &actor_owner,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    assert_eq!(dep3.base, Some(version(2)));
+    ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment { config: sha("config-4"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            &actor_owner,
+        )
+        .await);
+    let approved4 = match ok(depot
+        .deployment_approve(&tenant_id, version(4), &actor_owner, plan(false, vec![], None))
+        .await)
+    {
+        DeploymentApprove::Approved(deployment) => deployment,
+        other => panic!("unexpected approve outcome: {other:?}"),
+    };
+    assert_eq!(approved4.status, DeploymentStatus::Active);
+    match ok(depot
+        .deployment_approve(&tenant_id, version(3), &actor_owner, plan(false, vec![], None))
+        .await)
+    {
+        DeploymentApprove::Warnings(warnings) => {
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].code, "stale-base");
+        }
+        other => panic!("a stale pending deployment needs force: {other:?}"),
+    }
+    let approved3 = match ok(depot
+        .deployment_approve(&tenant_id, version(3), &actor_owner, plan(true, vec![], None))
+        .await)
+    {
+        DeploymentApprove::Approved(deployment) => deployment,
+        other => panic!("unexpected forced approve outcome: {other:?}"),
+    };
+    assert_eq!(approved3.status, DeploymentStatus::Active);
+
+    // Rolling back to version 2 needs no force: it was activated before, so it is not stale.
+    let rolled_back = match ok(depot
+        .deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None))
+        .await)
+    {
+        DeploymentApprove::Approved(deployment) => deployment,
+        other => panic!("a rollback needs no force: {other:?}"),
+    };
+    assert_eq!(rolled_back.status, DeploymentStatus::Active);
+    assert_eq!(rolled_back.activations.len(), 2);
+    let page = ok(depot.deployment_list(&tenant_id, Page { limit: 20, cursor: None }).await);
+    assert_eq!(page.active, Some(version(2)));
+    let statuses: Vec<(u32, DeploymentStatus)> = page
+        .items
+        .iter()
+        .map(|deployment| (deployment.version.get(), deployment.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (4, DeploymentStatus::Superseded),
+            (3, DeploymentStatus::Superseded),
+            (2, DeploymentStatus::Active),
+            (1, DeploymentStatus::Superseded),
+        ]
+    );
+
+    // Stored warnings need force, even without a stale base.
+    let warned = Issue {
+        code: "risky-change".to_owned(),
+        pointer: "/tenant/access".to_owned(),
+        message: "stored warning".to_owned(),
+    };
+    let dep5 = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-5"),
+                message: None,
+                secrets: vec![],
+                files: vec![],
+                warnings: vec![warned.clone()],
+            },
+            &actor_owner,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    assert_eq!(
+        ok(depot.deployment_approve(&tenant_id, dep5.version, &actor_owner, plan(false, vec![], None)).await),
+        DeploymentApprove::Warnings(vec![warned.clone()])
+    );
+    let forced = match ok(depot
+        .deployment_approve(&tenant_id, dep5.version, &actor_owner, plan(true, vec![], None))
+        .await)
+    {
+        DeploymentApprove::Approved(deployment) => deployment,
+        other => panic!("unexpected forced approve outcome: {other:?}"),
+    };
+    assert_eq!(forced.warnings, vec![warned]);
+
+    // Domains: a tenant claims a domain on activation, and another tenant cannot take it.
+    let domain = "acme.example.test";
+    let dep6 = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment { config: sha("config-6"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            &actor_owner,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    ok(depot.deployment_approve(&tenant_id, dep6.version, &actor_owner, plan(false, vec![], Some(domain))).await);
+    assert_eq!(
+        some(ok(depot.tenant_find_by_domain(domain).await), "domain holder").id,
+        tenant_id
+    );
+    let rival = new_id::<TenantId>();
+    create_tenant(depot, &rival, "Rival", &other, &[]).await;
+    let rival_deployment = match ok(depot
+        .deployment_create(
+            &rival,
+            NewDeployment { config: sha("config-rival"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            &actor_other,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    assert_eq!(
+        ok(depot.deployment_approve(&rival, rival_deployment.version, &actor_other, plan(false, vec![], Some(domain))).await),
+        DeploymentApprove::DomainTaken
+    );
+    assert_eq!(some(ok(depot.tenant_get(&rival).await), "rival").active_deployment, Some(version(1)));
+    ok(depot.deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None)).await);
+    assert_eq!(ok(depot.tenant_find_by_domain(domain).await), None);
 }
 
 async fn test_ephemeral_values(depot: &dyn Depot) {
@@ -1380,16 +712,7 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
 async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
     let owner = email("android-owner");
     let id = new_id::<TenantId>();
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: name.to_owned(),
-                created_at: test_now(),
-            },
-            &owner,
-        )
-        .await);
+    create_tenant(depot, &id, name, &owner, &[]).await;
     id
 }
 
@@ -1468,6 +791,40 @@ async fn create_enrolled_device(
     create_enrolled_device_with_token(depot, tenant, mode, None).await
 }
 
+/// Creates a deployment and activates it, setting the tenant's domain.
+async fn activate_with_domain(
+    depot: &dyn Depot,
+    tenant: &TenantId,
+    owner: &Email,
+    tag: &str,
+    domain: Option<&str>,
+) {
+    let created = match ok(depot
+        .deployment_create(
+            tenant,
+            NewDeployment {
+                config: sha(tag),
+                message: None,
+                secrets: Vec::new(),
+                files: Vec::new(),
+                warnings: Vec::new(),
+            },
+            &account(owner),
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    match ok(depot
+        .deployment_approve(tenant, created.version, &account(owner), plan(false, Vec::new(), domain))
+        .await)
+    {
+        DeploymentApprove::Approved(_) => {}
+        other => panic!("unexpected approve outcome: {other:?}"),
+    }
+}
+
 async fn test_android_policies_and_domains(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Policies").await;
     let source_key = format!("mdm/policies/{}.yaml", new_id::<TenantId>());
@@ -1536,7 +893,6 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
                 message: Some("android".to_owned()),
                 secrets: Vec::new(),
                 files: Vec::new(),
-                accounts: vec![owner.clone()],
                 warnings: vec![],
             },
             &account(&owner),
@@ -1567,7 +923,7 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
         new_id::<TenantId>().as_str().to_lowercase()
     );
     assert_eq!(ok(depot.tenant_find_by_domain(&domain).await), None);
-    ok(depot.tenant_domain_set(&tenant, Some(&domain)).await);
+    activate_with_domain(depot, &tenant, &owner, "android-domain-1", Some(&domain)).await;
     let found = some(
         ok(depot.tenant_find_by_domain(&domain).await),
         "tenant by domain",
@@ -1577,55 +933,11 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
         "{}.android.example.test",
         new_id::<TenantId>().as_str().to_lowercase()
     );
-    ok(depot.tenant_domain_set(&tenant, Some(&domain2)).await);
+    activate_with_domain(depot, &tenant, &owner, "android-domain-2", Some(&domain2)).await;
     assert_eq!(ok(depot.tenant_find_by_domain(&domain).await), None);
     assert!(ok(depot.tenant_find_by_domain(&domain2).await).is_some());
-    ok(depot.tenant_domain_set(&tenant, None).await);
+    activate_with_domain(depot, &tenant, &owner, "android-domain-3", None).await;
     assert_eq!(ok(depot.tenant_find_by_domain(&domain2).await), None);
-}
-
-async fn test_tenant_sso_domains(depot: &dyn Depot) {
-    let acme = create_test_tenant(depot, "SSO Acme").await;
-    let globex = create_test_tenant(depot, "SSO Globex").await;
-    let shared = format!(
-        "{}.sso.example.test",
-        new_id::<TenantId>().as_str().to_lowercase()
-    );
-    let only_acme = format!(
-        "{}.sso.example.test",
-        new_id::<TenantId>().as_str().to_lowercase()
-    );
-
-    assert!(ok(depot.tenant_list_by_sso_domain(&shared).await).is_empty());
-    ok(depot
-        .tenant_sso_domains_set(&acme, &[shared.clone(), only_acme.clone(), shared.clone()])
-        .await);
-    ok(depot
-        .tenant_sso_domains_set(&globex, std::slice::from_ref(&shared))
-        .await);
-    let both = ok(depot.tenant_list_by_sso_domain(&shared).await);
-    assert_eq!(both.len(), 2);
-    assert!(both.contains(&acme) && both.contains(&globex));
-    assert_eq!(
-        ok(depot.tenant_list_by_sso_domain(&only_acme).await),
-        vec![acme.clone()]
-    );
-
-    ok(depot.tenant_sso_domains_set(&acme, &[]).await);
-    assert!(ok(depot.tenant_list_by_sso_domain(&only_acme).await).is_empty());
-    assert_eq!(
-        ok(depot.tenant_list_by_sso_domain(&shared).await),
-        vec![globex.clone()]
-    );
-
-    let owner = some(
-        ok(depot.tenant_accounts_list(&globex).await)
-            .into_iter()
-            .next(),
-        "globex owner",
-    );
-    ok(depot.tenant_delete(&globex, &owner).await);
-    assert!(ok(depot.tenant_list_by_sso_domain(&shared).await).is_empty());
 }
 
 async fn test_android_enrollment(depot: &dyn Depot) {
@@ -2120,9 +1432,7 @@ fn action_request(
 
 async fn test_device_actions(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Device Actions").await;
-    let actor = Actor::Account {
-        email: email("actions-actor"),
-    };
+    let actor = actor_for(email("actions-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();
     let now = test_now();
@@ -2979,9 +2289,7 @@ async fn test_device_actions(depot: &dyn Depot) {
 
 async fn test_device_delete(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Device Delete").await;
-    let actor = Actor::Account {
-        email: email("delete-actor"),
-    };
+    let actor = actor_for(email("delete-actor"));
     let android = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     assert_eq!(
         ok(depot
@@ -3345,9 +2653,7 @@ async fn test_android_pki_and_leases(depot: &dyn Depot) {
 
 async fn test_android_wake_rows(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Wake Rows").await;
-    let actor = Actor::Account {
-        email: email("wake-actor"),
-    };
+    let actor = actor_for(email("wake-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let before = ok(depot.wake_latest_id().await);
     let now = test_now();
@@ -3518,7 +2824,6 @@ async fn test_android_cleanup(depot: &dyn Depot) {
                 message: None,
                 secrets: Vec::new(),
                 files: Vec::new(),
-                accounts: vec![owner.clone()],
                 warnings: vec![],
             },
             &account(&owner),
@@ -3601,7 +2906,6 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
         message: None,
         secrets: Vec::new(),
         files: Vec::new(),
-        accounts: vec![owner.clone()],
         warnings: vec![],
     };
     let dep1 = match ok(depot
@@ -3621,7 +2925,7 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
 
     let base = ok(depot.wake_latest_id().await);
     match ok(depot
-        .deployment_approve(&tenant, dep1.version, false, &actor)
+        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
         .await)
     {
         DeploymentApprove::Approved(_) => {}
@@ -3637,7 +2941,7 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
     let after_approve_b = wakes_b[0].id;
 
     match ok(depot
-        .deployment_approve(&tenant, dep2.version, true, &actor)
+        .deployment_approve(&tenant, dep2.version, &actor, plan(true, Vec::new(), None))
         .await)
     {
         DeploymentApprove::Approved(_) => {}
@@ -3656,9 +2960,12 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
     let after_force_a = wakes_a2[0].id;
     let after_force_b = wakes_b2[0].id;
 
-    match ok(depot.deployment_promote(&tenant, dep1.version).await) {
-        DeploymentPromote::Promoted(_) => {}
-        other => panic!("unexpected promote outcome: {other:?}"),
+    match ok(depot
+        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
+        .await)
+    {
+        DeploymentApprove::Approved(_) => {}
+        other => panic!("unexpected rollback outcome: {other:?}"),
     }
     let wakes_a3 = ok(depot
         .wake_list_after(&device_a.id, after_force_a, 200)
@@ -3672,10 +2979,12 @@ async fn test_android_deployment_wakes(depot: &dyn Depot) {
     assert_eq!(wakes_b3[0].reason, WakeReason::DesiredStateChanged);
     let after_promote_a = wakes_a3[0].id;
 
-    match ok(depot.deployment_promote(&tenant, dep1.version).await) {
-        DeploymentPromote::Promoted(_) => {}
-        other => panic!("unexpected second promote outcome: {other:?}"),
-    }
+    assert_eq!(
+        ok(depot
+            .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
+            .await),
+        DeploymentApprove::AlreadyActive
+    );
     assert!(
         ok(depot
             .wake_list_after(&device_a.id, after_promote_a, 200)
@@ -4773,9 +4082,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
 
 async fn test_apple_command_not_now(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Apple Command NotNow").await;
-    let actor = Actor::Account {
-        email: email("notnow-actor"),
-    };
+    let actor = actor_for(email("notnow-actor"));
     let now = test_now();
     let device = apple_authenticated(
         depot,
@@ -5000,17 +4307,7 @@ async fn test_tenant_services(depot: &dyn Depot) {
     let owner = email("services-owner");
     let tenant = new_id::<TenantId>();
     let now = ok(Timestamp::parse("2026-06-01T00:00:00Z"));
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: tenant.clone(),
-                name: "Services".to_owned(),
-                created_at: now,
-            },
-            &owner,
-        )
-        .await);
-    assert_eq!(ok(depot.tenant_accounts_list(&tenant).await), vec![owner]);
+    create_tenant(depot, &tenant, &"Services".to_owned(), &owner, &[]).await;
 
     let link = TenantServiceLink {
         tenant_id: tenant.clone(),
@@ -5249,16 +4546,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
     let owner = email("apple-purge-owner");
     let tenant = new_id::<TenantId>();
     let now = test_now();
-    ok(depot
-        .tenant_create(
-            NewTenant {
-                id: tenant.clone(),
-                name: "Apple Purge".to_owned(),
-                created_at: now,
-            },
-            &owner,
-        )
-        .await);
+    create_tenant(depot, &tenant, &"Apple Purge".to_owned(), &owner, &[]).await;
 
     let token_sha256 = unique_bytes();
     let challenge = unique_bytes();
@@ -5367,7 +4655,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
         .await);
 
     assert!(matches!(
-        ok(depot.tenant_delete(&tenant, &owner).await),
+        ok(depot.tenant_delete(&tenant).await),
         TenantDelete::Deleted(_)
     ));
     let future = test_now().add_days(31);

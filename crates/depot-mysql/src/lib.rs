@@ -27,20 +27,22 @@ use mttx_depot::apple::{
 use mttx_depot::lifecycle::{
     EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
 };
+use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::{
-    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    DeploymentApprove, DeploymentCreate, DeploymentPage, ActivationPlan, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
-    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
+    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
+    NewTenant, Page, SessionRecord, TenantCreate,
     TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
+    Activation,
     Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
-    OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
-    SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    FileInfo, 
+    SecretInfo,
+    SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp, 
 };
 use mttx_sql::mysql::{MysqlPool, MysqlTransaction};
 
@@ -530,7 +532,6 @@ mttx_depot::depot_sql_impl!(
     "check MySQL depot"
 );
 
-mttx_depot::oauth_depot_sql!(MysqlPool);
 
 #[cfg(test)]
 mod tests {

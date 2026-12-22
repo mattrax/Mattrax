@@ -15,6 +15,8 @@ members = [
     "crates/sql",
     "crates/domain",
     "crates/egress",
+    "crates/machine",
+    "crates/machine-derive",
     "crates/storage",
     "crates/storage-fs",
     "crates/storage-s3",
@@ -49,6 +51,7 @@ mttx-config-schema = { path = "crates/config-schema" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-egress = { path = "crates/egress" }
+mttx-machine = { path = "crates/machine" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }
 mttx-depot-sqlite = { path = "crates/depot-sqlite" }
 mttx-sql = { path = "crates/sql" }

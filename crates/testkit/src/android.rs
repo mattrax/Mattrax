@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    DeviceId, EncryptedResponse, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
-    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX, SyncRequest,
+    DeviceId, EncryptedResponse, EnrollmentCompleteResponse,
+    EnrollmentSessionId, MDM_PREFIX, SyncRequest,
     pem_b64,
 };
 use base64::Engine as _;
@@ -68,8 +68,8 @@ pub fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<V
             "name": "Acme",
             "domain": android_domain(&tenant.id),
             "android": { "enrollment": { "mode": mode.as_str(), "token_ttl_minutes": 30 } },
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
-        "accounts": [{ "email": tenant.owner.as_str() }],
         "policies": policies,
     })
 }
@@ -117,51 +117,24 @@ pub fn pkce_challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier))
 }
 
-/// Everything a device holds while it enrolls.
+/// What a device holds while it enrolls. Enrollment is rebuilt on the bound
+/// device key in part 05; until then these fixtures don't speak the retired
+/// PKCE protocol, so enrolling a device panics.
 #[derive(Clone, Debug)]
 pub struct EnrollmentStart {
     pub key: DeviceKey,
-    pub verifier: String,
-    pub state: String,
     pub mode: ManagementMode,
-    pub pkce_challenge: String,
     pub token: Option<String>,
     pub email: Option<Email>,
-    pub request: EnrollmentStartRequest,
 }
 
 impl EnrollmentStart {
     fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
-        let key = DeviceKey::generate();
-        let verifier = format!("verifier-{}", crate::new_ulid());
-        let state = format!("state-{}", crate::new_ulid());
-        let challenge = pkce_challenge(&verifier);
-        let transcript = envelope::enrollment_start_transcript(
-            mode,
-            &key.spki_b64,
-            &challenge,
-            &state,
-            token.as_deref(),
-            email.as_ref().map(|email| email.as_str()),
-        );
-        let request = EnrollmentStartRequest {
-            mode,
-            device_public_key_spki_b64: key.spki_b64.clone(),
-            proof: key.sign(&transcript),
-            pkce_challenge: challenge.clone(),
-            state: state.clone(),
-            token: token.clone(),
-            email: email.clone(),
-        };
         Self {
-            key,
-            verifier,
-            state,
+            key: DeviceKey::generate(),
             mode,
-            pkce_challenge: challenge,
             token,
             email,
-            request,
         }
     }
 
@@ -173,32 +146,6 @@ impl EnrollmentStart {
     /// Start with email discovery and browser approval.
     pub fn email(email: &str, mode: ManagementMode) -> Self {
         Self::new(mode, None, Some(Email::parse(email).expect("email")))
-    }
-
-    pub fn complete_request(
-        &self,
-        session: &EnrollmentSessionId,
-        code: &str,
-    ) -> EnrollmentCompleteRequest {
-        let transcript = envelope::enrollment_complete_transcript(session, code, &self.verifier);
-        EnrollmentCompleteRequest {
-            code: code.to_owned(),
-            pkce_verifier: self.verifier.clone(),
-            proof: self.key.sign(&transcript),
-        }
-    }
-
-    pub fn resign_complete(
-        &self,
-        session: &EnrollmentSessionId,
-        request: &mut EnrollmentCompleteRequest,
-    ) {
-        let transcript = envelope::enrollment_complete_transcript(
-            session,
-            &request.code,
-            &request.pkce_verifier,
-        );
-        request.proof = self.key.sign(&transcript);
     }
 }
 
@@ -460,57 +407,21 @@ impl TestServer {
         token
     }
 
-    pub async fn start_enrollment(&self, start: &EnrollmentStart) -> MdmResponse {
-        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
-            .json(&start.request)
-            .send()
-            .await
-    }
-
-    pub async fn complete_enrollment(
-        &self,
-        session: &EnrollmentSessionId,
-        request: &EnrollmentCompleteRequest,
-    ) -> MdmResponse {
-        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions/{session}/complete"))
-            .json(request)
-            .send()
-            .await
+    pub async fn start_enrollment(&self, _start: &EnrollmentStart) -> MdmResponse {
+        unimplemented!("Android enrollment is rebuilt in part 05")
     }
 
     pub async fn finish_enrollment(
         &self,
-        start: &EnrollmentStart,
-        session: &EnrollmentSessionId,
-        code: &str,
+        _start: &EnrollmentStart,
+        _session: &EnrollmentSessionId,
+        _code: &str,
     ) -> AndroidDevice {
-        let request = start.complete_request(session, code);
-        let enrolled: EnrollmentCompleteResponse = self
-            .complete_enrollment(session, &request)
-            .await
-            .assert_status(StatusCode::OK)
-            .json();
-        AndroidDevice {
-            id: enrolled.device_id.clone(),
-            tenant: enrolled.tenant_id.clone(),
-            mode: enrolled.mode,
-            key: start.key.clone(),
-            enrolled,
-            sequence: Arc::new(AtomicU64::new(0)),
-        }
+        unimplemented!("Android enrollment is rebuilt in part 05")
     }
 
-    pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
-        let token = self.enrollment_token(&tenant.id, Some(mode)).await;
-        let start = EnrollmentStart::token(&token, mode);
-        let started: EnrollmentStartResponse = self
-            .start_enrollment(&start)
-            .await
-            .assert_status(StatusCode::CREATED)
-            .json();
-        let code = started.code.expect("token enrollment returns a code");
-        self.finish_enrollment(&start, &started.session_id, &code)
-            .await
+    pub async fn enroll_android(&self, _tenant: &TestTenant, _mode: ManagementMode) -> AndroidDevice {
+        unimplemented!("Android enrollment is rebuilt in part 05")
     }
 
     pub async fn sync(&self, device: &AndroidDevice, request: &SyncRequest) -> MdmResponse {

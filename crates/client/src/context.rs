@@ -1,11 +1,11 @@
-//! What the client needs from its host: time, outbound HTTP, files and the few
-//! environment values it may use. The application builds one `Context` at
-//! startup; the client never reads the process environment itself.
+//! What the client needs from its host: time, randomness, outbound HTTP, files
+//! and the few environment values it may use. The application builds one
+//! `Context` at startup; the client never reads the process environment itself.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mttx_domain::Clock;
+use mttx_domain::{Clock, Entropy};
 use mttx_egress::Egress;
 
 use crate::files::Files;
@@ -13,9 +13,10 @@ use crate::files::Files;
 #[derive(Clone)]
 pub struct Context {
     pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
     pub egress: Arc<dyn Egress>,
     pub files: Arc<dyn Files>,
-    /// The credentials file. Refresh locks sit beside it.
+    /// The credentials file.
     pub credentials_path: PathBuf,
     /// `MTTX_TOKEN`, when set and not blank.
     pub env_token: Option<String>,

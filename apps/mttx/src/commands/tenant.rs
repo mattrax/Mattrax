@@ -1,9 +1,8 @@
 //! `mttx tenant ...`: list, delete and restore tenants.
 
 use lexopt::prelude::*;
-use mttx_domain::TenantId;
 
-use super::{Action, Command, parse_tenant, print_action_help, with_client, with_tenant};
+use super::{Action, Command, print_action_help, with_server, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
@@ -17,30 +16,31 @@ pub const COMMAND: Command = Command {
 const LIST: Action = Action {
     name: "list",
     about: "List tenants",
-    usage: "mttx tenant list [--deleted]",
+    usage: "mttx tenant list [--deleted] [--server <url>]",
     run: list,
 };
 const LS: Action = Action {
     name: "ls",
     about: "List tenants",
-    usage: "mttx tenant ls [--deleted]",
+    usage: "mttx tenant ls [--deleted] [--server <url>]",
     run: list,
 };
 const DELETE: Action = Action {
     name: "delete",
     about: "Delete a tenant (recoverable for 30 days)",
-    usage: "mttx tenant delete [--tenant <id>] [--yes]",
+    usage: "mttx tenant delete [--yes]",
     run: delete,
 };
 const RESTORE: Action = Action {
     name: "restore",
     about: "Restore a deleted tenant",
-    usage: "mttx tenant restore <id>",
+    usage: "mttx tenant restore",
     run: restore,
 };
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut deleted = false;
+    let mut server = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -48,10 +48,11 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 return Ok(());
             }
             Long("deleted") => deleted = true,
+            Long("server") => server = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_client(async |client| {
+    with_server(server, async |client| {
         let list = client.list_tenants(deleted).await?;
         if list.items.is_empty() {
             println!("No tenants.");
@@ -83,7 +84,6 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 }
 
 fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg: Option<TenantId> = None;
     let mut yes = false;
     while let Some(arg) = parser.next()? {
         match arg {
@@ -91,12 +91,11 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Short('y') | Long("yes") => yes = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(tenant_arg, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         if !yes {
             let record = client.get_tenant(tenant).await?;
             let typed = prompt::ask(&format!(
@@ -122,21 +121,11 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 }
 
 fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => tenant_arg = Some(value.string()?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+    if !super::no_args(parser, action)? {
+        return Ok(());
     }
-    let text = tenant_arg.ok_or_else(|| Usage::new("a tenant id is required"))?;
-    let tenant = parse_tenant(&text)?;
-    with_client(async |client| {
-        let restored = client.restore_tenant(&tenant).await?;
+    with_tenant(async |client, tenant| {
+        let restored = client.restore_tenant(tenant).await?;
         println!("Restored tenant {} ({})", restored.id, restored.name);
         Ok::<(), Error>(())
     })

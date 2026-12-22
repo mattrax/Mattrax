@@ -1,15 +1,15 @@
-//! `mttx auth ...`: store, remove or inspect credentials.
+//! `mttx auth ...`: sign in, sign out and inspect the session for a server.
 
 use lexopt::prelude::*;
 
-use super::{Action, Command, block_on, print_action_help};
+use super::{Action, Command, block_on, print_action_help, target_server};
 use crate::error::{Error, Usage};
 use crate::signin;
 use mttx_client::{Client, auth};
 
 pub const COMMAND: Command = Command {
     name: "auth",
-    about: "Store, remove or inspect the token and server",
+    about: "Sign in, sign out and inspect the session for a server",
     actions: &[LOGIN, LOGOUT, STATUS],
     run: None,
 };
@@ -17,89 +17,63 @@ pub const COMMAND: Command = Command {
 const LOGIN: Action = Action {
     name: "login",
     about: "Sign in to a Mattrax server",
-    usage: "mttx auth login [--server <url>] [--device]",
+    usage: "mttx auth login [--server <url>]",
     run: login,
 };
 
 const LOGOUT: Action = Action {
     name: "logout",
-    about: "Remove stored credentials for a server",
+    about: "End the session and remove its credentials for a server",
     usage: "mttx auth logout [--server <url>]",
     run: logout,
 };
 
 const STATUS: Action = Action {
     name: "status",
-    about: "Show the signed-in account and accessible tenants",
+    about: "Show the signed-in account for a server",
     usage: "mttx auth status [--server <url>]",
     run: status,
 };
 
-fn server_from(args: Option<String>) -> Result<String, Error> {
-    if let Some(server) = args {
-        return Ok(server);
-    }
-    let metadata = crate::host::load_metadata()?;
-    Ok(metadata.server_url())
-}
-
-fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+/// Parses the `--server` option every `auth` action takes. `None` after `--help`.
+fn parse_server(
+    parser: &mut lexopt::Parser,
+    action: &'static Action,
+) -> Result<Option<Option<String>>, Error> {
     let mut server = None;
-    let mut device = false;
-
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
-                return Ok(());
+                return Ok(None);
             }
-            Long("server") | Long("url") => server = Some(parser.value()?.string()?),
-            Long("device") => device = true,
+            Long("server") => server = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
+    Ok(Some(server))
+}
 
-    let server = server_from(server)?;
+fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let Some(server) = parse_server(parser, action)? else {
+        return Ok(());
+    };
+    let server = target_server(server)?;
     block_on(async {
-        let credential = signin::sign_in(&server, device).await?;
-        let email = credential.email().clone();
-        let key = auth::save_credential(&crate::host::context()?, &server, credential)?;
-        println!("Signed in to {key} as {email}");
-
-        if let Ok(metadata) = crate::host::load_metadata()
-            && let Some(tenant_id) = metadata.tenant_id
-        {
-            let mut client = Client::new(&key, crate::host::context()?)?;
-            match client.list_tenants(false).await {
-                Ok(list) => {
-                    if !list.items.iter().any(|tenant| tenant.id == tenant_id) {
-                        eprintln!(
-                            "warning: tenant {tenant_id} from the configuration is not accessible with this account"
-                        );
-                    }
-                }
-                Err(error) => {
-                    eprintln!("warning: could not check accessible tenants: {error}");
-                }
-            }
-        }
+        let context = crate::host::context()?;
+        let credential = signin::sign_in(&server).await?;
+        let account = credential.account().to_owned();
+        let key = auth::save_credential(&context, &server, credential)?;
+        println!("Signed in to {key} as {account}");
         Ok::<(), Error>(())
     })
 }
 
 fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut server_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Long("server") | Long("url") => server_arg = Some(parser.value()?.string()?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let server = server_from(server_arg)?;
+    let Some(server) = parse_server(parser, action)? else {
+        return Ok(());
+    };
+    let server = target_server(server)?;
     block_on(async {
         let outcome = auth::sign_out(&crate::host::context()?, &server).await?;
         if !outcome.was_signed_in {
@@ -107,7 +81,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             return Ok::<(), Error>(());
         }
         if let Some(error) = outcome.logout_error {
-            eprintln!("warning: server logout failed: {error}");
+            eprintln!("warning: could not end the session on the server: {error}");
         }
         println!("Signed out of {}", outcome.server);
         Ok::<(), Error>(())
@@ -115,35 +89,20 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 }
 
 fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut server_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Long("server") | Long("url") => server_arg = Some(parser.value()?.string()?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let server = server_from(server_arg)?;
+    let Some(server) = parse_server(parser, action)? else {
+        return Ok(());
+    };
+    let server = target_server(server)?;
     block_on(async {
         let mut client = Client::new(&server, crate::host::context()?)?;
-        let me = client.get_me().await?;
-        let tenants = client.list_tenants(false).await?;
+        let session = client.session().await?;
         println!("Server: {}", client.server());
-        println!("Account: {}", me.account.email);
-        println!("Token: {} ({})", me.token.id, me.token.expires_at);
-        if let Some(client_id) = &me.client_id {
-            println!("Client: {client_id}");
+        match &session.email {
+            Some(email) => println!("Account: {email}"),
+            None => println!("Account: {}", session.subject),
         }
-        println!("Tenants ({}):", tenants.items.len());
-        for tenant in tenants.items {
-            let active = tenant
-                .active_deployment
-                .map(|version| format!("active v{version}"))
-                .unwrap_or_else(|| "no active deployment".to_owned());
-            println!("  {}  {}  ({active})", tenant.id, tenant.name);
+        if let Some(provider) = &session.provider_name {
+            println!("Provider: {provider}");
         }
         Ok::<(), Error>(())
     })

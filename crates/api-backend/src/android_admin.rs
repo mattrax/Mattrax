@@ -22,7 +22,7 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_device::ensure_device_information_queued;
-use crate::auth::{TenantScopeLayer, problem};
+use crate::auth::{TenantPermissionLayer, problem};
 use crate::device_actions::{
     AppleCommandKind, action_parameters, android_capabilities, apple_capabilities,
     available_actions, pin_purpose, record_to_api, unsupported_message,
@@ -311,7 +311,7 @@ async fn load_apple_detail<L: ruse::ResponseSet>(
 }
 
 fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesRead>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesRead>::new(&state);
     LIST_DEVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -403,7 +403,7 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesRead>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesRead>::new(&state);
     GET_DEVICE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -481,12 +481,12 @@ fn action_pending<L: ruse::ResponseSet>(record: &DeviceActionRecord) -> ruse::Er
 }
 
 fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
     CREATE_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &mttx_api::TenantCaller<DevicesManage> = req.provided.get();
-            let actor = caller.actor();
+            let caller: &mttx_api::TenantCaller = req.provided.get();
+            let actor = caller.actor().clone();
             let tenant = req.path.tenant.clone();
             let device_id = req.path.device.clone();
             let action_type = req.payload;
@@ -713,7 +713,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
     GET_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -753,7 +753,7 @@ fn action_already_delivered<L: ruse::ResponseSet>() -> ruse::Errors<L> {
 }
 
 fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
     CANCEL_DEVICE_ACTION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -844,7 +844,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
 }
 
 fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
-    let layer = TenantScopeLayer::<DevicesManage>::new(&state);
+    let layer = TenantPermissionLayer::<DevicesManage>::new(&state);
     DELETE_DEVICE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

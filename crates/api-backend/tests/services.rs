@@ -4,10 +4,9 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
+#![allow(clippy::unwrap_used)]
 //! Tenant Services linking, outbox reactions and email transport choice,
 //! driven through the API against a fake Services HTTP server.
-
-#![allow(clippy::unwrap_used)]
 
 use base64::Engine as _;
 use mttx_api::{StartAppleApnsResponse, StartTenantLinkResponse, TenantLinkStatus};
@@ -21,7 +20,7 @@ use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_6
 use mttx_testkit::{
     FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn unique_link_id() -> String {
     format!("tl_{}", mttx_testkit::new_ulid())
@@ -61,8 +60,7 @@ fn error_response(status: StatusCode, code: &str) -> FakeResponse {
 
 async fn start_link(server: &TestServer, tenant: &TestTenant) -> StartTenantLinkResponse {
     server
-        .post(format!("/api/v1/tenants/{}/services/link", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
         .json(json!({}))
         .send()
         .await
@@ -147,7 +145,6 @@ async fn insert_email_row(server: &TestServer, tenant: &TestTenant) -> String {
 async fn services_outbox_success_signs_the_request_and_clears_errors() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -209,7 +206,6 @@ async fn services_outbox_success_signs_the_request_and_clears_errors() {
 async fn billing_required_keeps_the_row_and_warns() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -247,8 +243,7 @@ async fn billing_required_keeps_the_row_and_warns() {
     assert_eq!(link.billing_status.as_deref(), Some("unpaid"));
 
     let services = server
-        .get(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -267,7 +262,6 @@ async fn billing_required_keeps_the_row_and_warns() {
 async fn rate_limited_waits_for_retry_after() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -306,7 +300,6 @@ async fn link_revoked_and_key_replaced_fail_pending_rows() {
     ] {
         let fake = FakeHttp::start().await;
         let server = TestServer::builder()
-            .without_mail()
             .services_url(fake.url())
             .build()
             .await;
@@ -332,8 +325,7 @@ async fn link_revoked_and_key_replaced_fail_pending_rows() {
         assert_eq!(link.status, expected);
         assert_eq!(link.encrypted_private_key.is_none(), clears_key);
         let services = server
-            .get(format!("/api/v1/tenants/{}/services", tenant.id))
-            .bearer(&tenant.token)
+            .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
             .send()
             .await
             .assert_status(StatusCode::OK)
@@ -357,7 +349,6 @@ async fn link_revoked_and_key_replaced_fail_pending_rows() {
 async fn signature_invalid_and_bug_codes_fail_without_retrying() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -385,8 +376,7 @@ async fn signature_invalid_and_bug_codes_fail_without_retrying() {
         .unwrap();
     assert_eq!(link.last_error_code.as_deref(), Some("signature_invalid"));
     let services = server
-        .get(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -421,7 +411,6 @@ async fn signature_invalid_and_bug_codes_fail_without_retrying() {
 async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -431,7 +420,6 @@ async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
     let first = start_link(&server, &tenant).await;
     assert_eq!(first.link_id, first_id);
 
-    // link_not_active: the server makes one signed GET with the old key, then replaces.
     let second_id = unique_link_id();
     fake.enqueue(error_response(StatusCode::FORBIDDEN, "link_not_active"));
     fake.enqueue(create_link_response(&second_id));
@@ -454,7 +442,6 @@ async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
             .starts_with("sha256:")
     );
 
-    // Active on the Worker: the server adopts the link without calling create again.
     fake.enqueue(tenant_response(&tenant, &second_id, "active"));
     let before = fake.requests().len();
     let adopted = start_link(&server, &tenant).await;
@@ -476,7 +463,6 @@ async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
         TenantServiceLinkStatus::Active
     );
 
-    // link_not_found on a pending row deletes it and starts over.
     let other = server.tenant().await;
     let stale_id = unique_link_id();
     fake.enqueue(create_link_response(&stale_id));
@@ -500,107 +486,15 @@ async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
 }
 
 #[tokio::test]
-async fn login_code_uses_smtp_when_configured_and_services_otherwise() {
-    // SMTP (the capture mailer) is preferred when configured.
-    let smtp_server = TestServer::new().await;
-    let smtp_fake = FakeHttp::start().await;
-    let smtp_tenant = smtp_server.tenant().await;
-    let smtp_browser = smtp_server.browser().await;
-    smtp_browser
-        .start_email_login(smtp_tenant.owner.as_str())
-        .await;
-    let code = smtp_server.wait_for_code(smtp_tenant.owner.as_str()).await;
-    assert_eq!(code.len(), 6);
-    assert!(smtp_fake.requests().is_empty());
-
-    // Without SMTP, an active linked tenant that lists the address sends via Services.
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .without_mail()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, link_id, _key) = linked_tenant(&server, &fake).await;
-    let before = fake.requests().len();
-    fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "message_id": "msg_login" }))
-            .header("Mattrax-Billing-Status", "trialing"),
-    );
-    let browser = server.browser().await;
-    let login_id = browser.start_email_login(tenant.owner.as_str()).await;
-    assert!(!login_id.is_empty());
-    let request = fake.requests().last().unwrap().clone();
-    assert_eq!(request.path, "/services/api/v1/tenants/me/email");
-    assert_eq!(request.header("x-mattrax-key-id"), Some(link_id.as_str()));
-    assert_eq!(fake.requests().len(), before + 1);
-    let body: Value = request.json();
-    assert_eq!(body["template_id"], "login_code");
-    assert_eq!(body["to"], tenant.owner.as_str());
-    assert!(body["params"]["code"].as_str().unwrap().len() == 6);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.billing_status.as_deref(), Some("trialing"));
-
-    // A Services failure is returned to the person signing in, not hidden.
-    fake.enqueue(error_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "services_unavailable",
-    ));
-    let response = server
-        .browser()
-        .await
-        .post("/auth/email/start")
-        .json(json!({ "email": tenant.owner.as_str() }))
-        .send()
-        .await;
-    response.assert_error(StatusCode::SERVICE_UNAVAILABLE, "email-send-failed");
-}
-
-#[tokio::test]
-async fn ses_sends_login_codes_and_queued_email_without_services() {
+async fn queued_email_is_sent_through_ses_without_services() {
     let services = FakeHttp::start().await;
     let ses = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(services.url())
         .ses_url(ses.url())
         .build()
         .await;
     let tenant = server.tenant().await;
-
-    ses.enqueue(FakeResponse::json(
-        StatusCode::OK,
-        &json!({ "MessageId": "ses-login" }),
-    ));
-    server
-        .browser()
-        .await
-        .start_email_login(tenant.owner.as_str())
-        .await;
-    let request = ses.requests().last().unwrap().clone();
-    assert_eq!(request.path, "/v2/email/outbound-emails");
-    assert!(
-        request
-            .header("authorization")
-            .unwrap()
-            .starts_with("AWS4-HMAC-SHA256 Credential=AKIDTEST/")
-    );
-    assert_eq!(request.header("x-amz-security-token"), Some("test-token"));
-    let body = request.json();
-    assert_eq!(body["FromEmailAddress"], "Mattrax <hello@mattrax.app>");
-    assert_eq!(body["Destination"]["ToAddresses"][0], tenant.owner.as_str());
-    let content = &body["Content"]["Simple"];
-    assert_eq!(content["Subject"]["Data"], "Your Mattrax sign-in code");
-    assert!(
-        content["Body"]["Html"]["Data"]
-            .as_str()
-            .unwrap()
-            .contains("Use this code to sign in to Acme at mattrax.test.")
-    );
 
     let row_id = insert_email_row(&server, &tenant).await;
     ses.enqueue(FakeResponse::json(
@@ -618,6 +512,15 @@ async fn ses_sends_login_codes_and_queued_email_without_services() {
         .unwrap();
     assert_eq!(row.state, OutboxState::Done);
     assert_eq!(row.result.as_deref(), Some("ses-queued"));
+    let request = ses.requests().last().unwrap().clone();
+    assert_eq!(request.path, "/v2/email/outbound-emails");
+    assert!(
+        request
+            .header("authorization")
+            .unwrap()
+            .starts_with("AWS4-HMAC-SHA256 Credential=AKIDTEST/")
+    );
+    assert_eq!(request.header("x-amz-security-token"), Some("test-token"));
 
     let rejected = insert_email_row(&server, &tenant).await;
     ses.enqueue(
@@ -645,15 +548,13 @@ async fn ses_sends_login_codes_and_queued_email_without_services() {
 async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
     let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
     let before = fake.requests().len();
     let created: StartAppleApnsResponse = server
-        .post(format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id), &tenant.token)
         .json(json!({ "apple_id": "it@example.test" }))
         .send()
         .await
@@ -670,11 +571,10 @@ async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
         .await
         .unwrap();
     let item = server
-        .get(format!(
-            "/api/v1/tenants/{}/services/outbox/{outbox_id}",
-            tenant.id
-        ))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("/api/v1/tenants/{}/services/outbox/{outbox_id}", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -689,8 +589,7 @@ async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
         Some(outbox_id.as_str())
     );
     let status = server
-        .get(format!("/api/v1/tenants/{}/apple/apns", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/apple/apns", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -702,7 +601,6 @@ async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
 async fn apns_expiry_emails_are_queued_once_per_threshold_and_account() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -717,8 +615,10 @@ async fn apns_expiry_emails_are_queued_once_per_threshold_and_account() {
         .unwrap();
     let id = records[0].id.clone();
     let now = server.state.now();
-    let actor = Actor::Account {
-        email: tenant.owner.clone(),
+    let actor = Actor {
+        provider: "test".to_owned(),
+        subject: tenant.owner.as_str().to_owned(),
+        email: Some(tenant.owner.clone()),
     };
     let complete = |not_after: Timestamp| AppleApnsImport {
         certificate_pem: identity.certificate_pem.clone(),
@@ -756,7 +656,6 @@ async fn apns_expiry_emails_are_queued_once_per_threshold_and_account() {
         .unwrap();
     assert!(link.apns_expiry_notice.as_deref().unwrap().ends_with(":30"));
 
-    // Crossing the 7-day threshold queues a second email, once.
     server
         .depot()
         .apple_apns_request_complete(&tenant.id, &id, complete(now.add_days(5)))
@@ -787,7 +686,6 @@ async fn apns_expiry_emails_are_queued_once_per_threshold_and_account() {
 async fn retry_refreshes_the_link_and_drains_the_outbox_now() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -828,8 +726,7 @@ async fn retry_refreshes_the_link_and_drains_the_outbox_now() {
     );
     let before = fake.requests().len();
     let response = server
-        .post(format!("/api/v1/tenants/{}/services/retry", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(format!("/api/v1/tenants/{}/services/retry", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -857,15 +754,13 @@ async fn retry_refreshes_the_link_and_drains_the_outbox_now() {
 async fn unlink_revokes_locally_even_when_services_is_unreachable() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
     let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
     fake.enqueue(FakeResponse::status(StatusCode::NO_CONTENT));
     let response = server
-        .delete(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .delete_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -882,15 +777,13 @@ async fn unlink_revokes_locally_even_when_services_is_unreachable() {
 
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
     let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
     drop(fake);
     let response = server
-        .delete(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .delete_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -917,7 +810,6 @@ async fn unlink_revokes_locally_even_when_services_is_unreachable() {
 async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -928,8 +820,7 @@ async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
             .header("Mattrax-Billing-Status", "active"),
     );
     let started = server
-        .post(format!("/api/v1/tenants/{}/services/link", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
         .json(json!({ "rekey_of": link_id, "code": "CODE-1234" }))
         .send()
         .await
@@ -972,8 +863,7 @@ async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
 
     fake.enqueue(error_response(StatusCode::FORBIDDEN, "code_invalid"));
     server
-        .post(format!("/api/v1/tenants/{}/services/link", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
         .json(json!({ "rekey_of": link_id, "code": "WRONG" }))
         .send()
         .await
@@ -1007,11 +897,10 @@ async fn cloud_billing_endpoints_are_not_enabled_without_a_platform_key() {
     let tenant = server.tenant().await;
     for path in ["checkout", "portal"] {
         server
-            .post(format!(
-                "/api/v1/tenants/{}/services/cloud/{path}",
-                tenant.id
-            ))
-            .bearer(&tenant.token)
+            .post_as(
+                format!("/api/v1/tenants/{}/services/cloud/{path}", tenant.id),
+                &tenant.token,
+            )
             .send()
             .await
             .assert_error(StatusCode::NOT_IMPLEMENTED, "cloud-not-enabled");
@@ -1022,7 +911,6 @@ async fn cloud_billing_endpoints_are_not_enabled_without_a_platform_key() {
 async fn outbox_rows_expire_and_are_pruned_by_age() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()
-        .without_mail()
         .services_url(fake.url())
         .build()
         .await;
@@ -1062,7 +950,6 @@ async fn outbox_rows_expire_and_are_pruned_by_age() {
     assert_eq!(expired.state, OutboxState::Failed);
     assert_eq!(expired.last_error.as_deref(), Some("expired"));
 
-    // Done rows are removed eight days after completion; failed rows only after thirty.
     let done_id = insert_email_row(&server, &tenant).await;
     fake.enqueue(
         FakeResponse::json(StatusCode::OK, &json!({ "message_id": "done" }))

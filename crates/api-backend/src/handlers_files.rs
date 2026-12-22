@@ -21,7 +21,7 @@ use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{PublicLayer, TenantScopeLayer, internal, problem, tenant_not_found};
+use crate::auth::{PublicLayer, TenantPermissionLayer, internal, problem, tenant_not_found};
 use crate::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, file_key};
@@ -127,7 +127,7 @@ fn storage_failure<L: ruse::ResponseSet>(
 }
 
 fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_FILE_UPLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -288,7 +288,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     CREATE_FILE_UPLOAD_PARTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -342,7 +342,7 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     COMPLETE_FILE_UPLOAD.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -377,7 +377,7 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsWrite>::new(&state);
     ABORT_FILE_UPLOAD.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -389,7 +389,7 @@ fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
 }
 
 fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
-    let layer = TenantScopeLayer::<DeploymentsRead>::new(&state);
+    let layer = TenantPermissionLayer::<DeploymentsRead>::new(&state);
     CREATE_FILE_DOWNLOADS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

@@ -1,6 +1,4 @@
-//! High-level authentication and credential management.
-
-use std::time::Duration;
+//! Stored sign-in and sign-out.
 
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
@@ -14,7 +12,7 @@ pub struct SignOut {
     pub server: String,
     /// Whether a credential was stored and has been removed.
     pub was_signed_in: bool,
-    /// An error from revoking the session on the server, if any.
+    /// An error from ending the session on the server, if any.
     pub logout_error: Option<Error>,
 }
 
@@ -31,25 +29,22 @@ pub fn save_credential(
     Ok(key)
 }
 
-/// Remove the stored credential for a server and revoke its session if it is
-/// a session credential.
+/// End the stored session on the server, then remove its credential. The local
+/// credential is removed even when the server call fails.
 pub async fn sign_out(context: &Context, server: &str) -> Result<SignOut, Error> {
     let server = normalise_server(server);
     let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let Some(credential) = credentials.remove(&server) else {
+    if credentials.get(&server).is_none() {
         return Ok(SignOut {
             server,
             was_signed_in: false,
             logout_error: None,
         });
-    };
-
-    let mut logout_error = None;
-    let StoredCredential::Session { refresh_token, .. } = &credential;
-    let mut client = Client::new(&server, context.clone())?;
-    if let Err(error) = client.oauth_revoke("mttx-cli", refresh_token).await {
-        logout_error = Some(error);
     }
+
+    let mut client = Client::new(&server, context.clone())?;
+    let logout_error = client.delete_session().await.err();
+    credentials.remove(&server);
     credentials.save(context).map_err(Error::Credentials)?;
     Ok(SignOut {
         server,
@@ -59,7 +54,7 @@ pub async fn sign_out(context: &Context, server: &str) -> Result<SignOut, Error>
 }
 
 /// Parse a human-readable duration such as `7d`, `12h` or `30m`.
-pub fn parse_duration(value: &str) -> Result<Duration, String> {
+pub fn parse_duration(value: &str) -> Result<std::time::Duration, String> {
     let value = value.trim();
     if value.is_empty() {
         return Err("duration is empty".to_owned());
@@ -84,5 +79,5 @@ pub fn parse_duration(value: &str) -> Result<Duration, String> {
     if seconds == 0 {
         return Err("duration must be positive".to_owned());
     }
-    Ok(Duration::from_secs(seconds))
+    Ok(std::time::Duration::from_secs(seconds))
 }

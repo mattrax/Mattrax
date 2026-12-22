@@ -4,8 +4,8 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Android enrollment: discovery, token and email enrollment, browser
-//! approval and the admin enrollment API.
+//! Android enrollment start and completion: discovery, token enrollment and
+//! the email start check.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,12 +17,37 @@ use android_dm_protocol::{
 };
 use mttx_api_backend::enrollment::enrollment_code;
 use mttx_depot::NewEnrollmentSession;
-use mttx_domain::{SessionPrincipal, Timestamp};
 use mttx_testkit::{
-    EnrollmentStart, StatusCode, TestResponseExt, TestServer, TestTenant, android_config,
-    android_domain, unique_email,
+    EnrollmentStart, StatusCode, TestServer, TestTenant, android_domain, camera_policy,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value>) -> Value {
+    json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "domain": android_domain(&tenant.id),
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "android": { "enrollment": { "mode": mode.as_str() } },
+        },
+        "policies": policies,
+    })
+}
+
+async fn android_tenant(server: &TestServer) -> TestTenant {
+    let tenant = server.tenant().await;
+    let config = android_config(&tenant, ManagementMode::DeviceOwner, vec![camera_policy()]);
+    server.deploy(&tenant, &config).await;
+    tenant
+}
+
+async fn new_server() -> TestServer {
+    TestServer::builder()
+        .login_claim("groups=mattrax-admins")
+        .build()
+        .await
+}
 
 fn discovery_path(domain: &str) -> String {
     format!("{WELL_KNOWN_ENROLLMENT}?domain={domain}")
@@ -36,23 +61,10 @@ async fn started(server: &TestServer, start: &EnrollmentStart) -> EnrollmentStar
         .json()
 }
 
-/// Start an email enrollment for a user of `tenant`'s domain.
-async fn start_email_enrollment(
-    server: &TestServer,
-    tenant: &TestTenant,
-) -> (EnrollmentStart, EnrollmentStartResponse) {
-    let start = EnrollmentStart::email(
-        &format!("alice@{}", android_domain(&tenant.id)),
-        ManagementMode::WorkProfile,
-    );
-    let response = started(server, &start).await;
-    (start, response)
-}
-
 #[tokio::test]
 async fn discovery_finds_the_tenant_by_domain_case_insensitively() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let domain = android_domain(&tenant.id);
 
     let document: DiscoveryDocument = server
@@ -75,8 +87,8 @@ async fn discovery_finds_the_tenant_by_domain_case_insensitively() {
 
 #[tokio::test]
 async fn discovery_rejects_missing_invalid_and_unknown_domains() {
-    let server = TestServer::new().await;
-    server.android_tenant().await;
+    let server = new_server().await;
+    android_tenant(&server).await;
 
     server
         .mdm_get(WELL_KNOWN_ENROLLMENT)
@@ -97,8 +109,8 @@ async fn discovery_rejects_missing_invalid_and_unknown_domains() {
 
 #[tokio::test]
 async fn token_enrollment_registers_the_enrolling_key() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
 
     let device = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -121,8 +133,8 @@ async fn token_enrollment_registers_the_enrolling_key() {
 
 #[tokio::test]
 async fn repeating_start_with_the_same_token_and_key_returns_the_same_session() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
 
@@ -135,8 +147,8 @@ async fn repeating_start_with_the_same_token_and_key_returns_the_same_session() 
 
 #[tokio::test]
 async fn repeating_completion_returns_the_same_device() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
@@ -154,8 +166,8 @@ async fn repeating_completion_returns_the_same_device() {
 
 #[tokio::test]
 async fn a_token_enrolls_only_one_device_even_with_sessions_started_in_parallel() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let first = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     let second = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
@@ -185,8 +197,8 @@ async fn a_token_enrolls_only_one_device_even_with_sessions_started_in_parallel(
 
 #[tokio::test]
 async fn unknown_and_expired_tokens_are_rejected() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let expired = server
         .enrollment_token_expiring(&tenant.id, None, mttx_testkit::now().add_seconds(-1))
         .await;
@@ -209,8 +221,8 @@ async fn unknown_and_expired_tokens_are_rejected() {
 
 #[tokio::test]
 async fn a_token_restricted_to_a_mode_rejects_the_other_mode() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let device_owner_only = server
         .enrollment_token(&tenant.id, Some(ManagementMode::DeviceOwner))
         .await;
@@ -232,8 +244,8 @@ async fn a_token_restricted_to_a_mode_rejects_the_other_mode() {
 
 #[tokio::test]
 async fn repeating_start_cannot_switch_the_session_to_another_mode() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let mut start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     started(&server, &start).await;
@@ -256,8 +268,8 @@ async fn repeating_start_cannot_switch_the_session_to_another_mode() {
 
 #[tokio::test]
 async fn start_rejects_malformed_requests() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let valid = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     let other_key = mttx_testkit::DeviceKey::generate();
@@ -321,8 +333,8 @@ async fn start_rejects_malformed_requests() {
 
 #[tokio::test]
 async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let token = server.enrollment_token(&tenant.id, None).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
@@ -365,8 +377,8 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
 
 #[tokio::test]
 async fn an_expired_session_cannot_be_completed() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let start = EnrollmentStart::token("unused", ManagementMode::DeviceOwner);
     let session_id = mttx_testkit::new_id::<EnrollmentSessionId>();
     let now = mttx_testkit::now();
@@ -395,237 +407,9 @@ async fn an_expired_session_cannot_be_completed() {
 }
 
 #[tokio::test]
-async fn email_enrollment_completes_after_an_account_of_the_tenant_approves() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let (start, session) = start_email_enrollment(&server, &tenant).await;
-    assert!(session.code.is_none());
-    assert_eq!(
-        session.authorization_url.as_deref(),
-        Some(
-            format!(
-                "http://mattrax.test/enroll/{}?login_hint=alice%40{}",
-                session.session_id,
-                android_domain(&tenant.id)
-            )
-            .as_str()
-        )
-    );
-    let code = enrollment_code(&server.state, &session.session_id);
-
-    server
-        .complete_enrollment(
-            &session.session_id,
-            &start.complete_request(&session.session_id, &code),
-        )
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-grant");
-
-    let owner = server
-        .browser_with_session(&tenant.owner, SessionPrincipal::Account, None)
-        .await;
-    let context = owner
-        .get(format!("/enroll/{}/context", session.session_id))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(context["tenant_id"], tenant.id.as_str());
-    assert_eq!(context["key_fingerprint"], start.key.pin.as_str());
-
-    let decision = owner
-        .post(format!("/enroll/{}", session.session_id))
-        .json(json!({ "decision": "approve" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(decision["status"], "approved");
-    let redirect = decision["redirect_to"].as_str().unwrap();
-    assert!(redirect.starts_with("mattrax://enroll/callback?v=2&session="));
-    assert!(redirect.contains(&format!("&code={code}")));
-
-    let device = server
-        .finish_enrollment(&start, &session.session_id, &code)
-        .await;
-    assert_eq!(device.tenant, tenant.id);
-    assert_eq!(device.mode, ManagementMode::WorkProfile);
-    let record = server
-        .depot()
-        .device_get(&tenant.id, &device.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.approved_by, Some(tenant.owner.clone()));
-}
-
-#[tokio::test]
-async fn only_people_of_the_tenant_can_approve_an_enrollment() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let other_tenant = server.tenant_named("Other").await;
-    let (_, session) = start_email_enrollment(&server, &tenant).await;
-
-    let outsiders = [
-        server
-            .browser_with_session(&other_tenant.owner, SessionPrincipal::Account, None)
-            .await,
-        server
-            .browser_with_session(&unique_email("nobody"), SessionPrincipal::Account, None)
-            .await,
-        // A user signed in without any of the tenant's identity providers.
-        server
-            .browser_with_session(&unique_email("user"), SessionPrincipal::User, None)
-            .await,
-        server
-            .browser_with_session(
-                &unique_email("user"),
-                SessionPrincipal::User,
-                Some(&format!("{}~okta", other_tenant.id)),
-            )
-            .await,
-    ];
-    for outsider in &outsiders {
-        outsider
-            .get(format!("/enroll/{}/context", session.session_id))
-            .send()
-            .await
-            .assert_error(StatusCode::FORBIDDEN, "enrollment-not-allowed");
-        outsider
-            .post(format!("/enroll/{}", session.session_id))
-            .json(json!({ "decision": "approve" }))
-            .send()
-            .await
-            .assert_error(StatusCode::FORBIDDEN, "enrollment-not-allowed");
-    }
-    let stored = server
-        .depot()
-        .enrollment_session_get(&session.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.approved_at, None);
-}
-
-#[tokio::test]
-async fn a_denied_enrollment_cannot_be_completed() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let (start, session) = start_email_enrollment(&server, &tenant).await;
-    let owner = server
-        .browser_with_session(&tenant.owner, SessionPrincipal::Account, None)
-        .await;
-
-    let decision = owner
-        .post(format!("/enroll/{}", session.session_id))
-        .json(json!({ "decision": "deny" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-
-    assert_eq!(decision["status"], "denied");
-    assert!(
-        decision["redirect_to"]
-            .as_str()
-            .unwrap()
-            .ends_with("&error=access_denied")
-    );
-    let code = enrollment_code(&server.state, &session.session_id);
-    server
-        .complete_enrollment(
-            &session.session_id,
-            &start.complete_request(&session.session_id, &code),
-        )
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "invalid-grant");
-}
-
-#[tokio::test]
-async fn an_enrollment_is_approved_once() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let (start, session) = start_email_enrollment(&server, &tenant).await;
-    let owner = server
-        .browser_with_session(&tenant.owner, SessionPrincipal::Account, None)
-        .await;
-    let approve = || {
-        owner
-            .post(format!("/enroll/{}", session.session_id))
-            .json(json!({ "decision": "approve" }))
-    };
-
-    approve().send().await.assert_status(StatusCode::OK);
-    approve()
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "session-handled");
-
-    let code = enrollment_code(&server.state, &session.session_id);
-    server
-        .finish_enrollment(&start, &session.session_id, &code)
-        .await;
-    approve()
-        .send()
-        .await
-        .assert_error(StatusCode::GONE, "session-consumed");
-}
-
-#[tokio::test]
-async fn approval_needs_a_signed_in_browser_and_csrf_token() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let (_, session) = start_email_enrollment(&server, &tenant).await;
-    let owner = server
-        .browser_with_session(&tenant.owner, SessionPrincipal::Account, None)
-        .await;
-
-    server
-        .post(format!("/enroll/{}", session.session_id))
-        .header("cookie", "mttx_csrf=a")
-        .header("x-csrf-token", "a")
-        .json(json!({ "decision": "approve" }))
-        .send()
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
-    server
-        .post(format!("/enroll/{}", session.session_id))
-        .header(
-            "cookie",
-            format!("mttx_session={}", owner.session.as_deref().unwrap()),
-        )
-        .json(json!({ "decision": "approve" }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
-}
-
-#[tokio::test]
-async fn token_sessions_are_not_approved_in_the_browser() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let token = server.enrollment_token(&tenant.id, None).await;
-    let session = started(
-        &server,
-        &EnrollmentStart::token(&token, ManagementMode::DeviceOwner),
-    )
-    .await;
-    let owner = server
-        .browser_with_session(&tenant.owner, SessionPrincipal::Account, None)
-        .await;
-
-    owner
-        .post(format!("/enroll/{}", session.session_id))
-        .json(json!({ "decision": "approve" }))
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "token-enrollment");
-}
-
-#[tokio::test]
 async fn email_enrollment_needs_a_tenant_for_the_email_domain() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
 
     server
         .start_enrollment(&EnrollmentStart::email(
@@ -642,158 +426,4 @@ async fn email_enrollment_needs_a_tenant_for_the_email_domain() {
         ),
     )
     .await;
-}
-
-#[tokio::test]
-async fn admin_enrollment_returns_a_token_that_enrolls_a_device() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-
-    let created = server
-        .post(format!("/api/v1/tenants/{}/enrollments", tenant.id))
-        .bearer(&tenant.token)
-        .json(json!({ "platform": "android" }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-
-    let token = created["token"].as_str().unwrap();
-    assert!(token.starts_with("mtenr_"));
-    assert!(
-        created["url"]
-            .as_str()
-            .unwrap()
-            .contains("&mode=device_owner")
-    );
-    assert_eq!(
-        created["android"]["provisioning_extras"]["token"],
-        created["token"]
-    );
-    let url = created["url"].as_str().unwrap();
-    assert!(url.starts_with("mattrax://enroll?v=2&"));
-    assert!(url.contains("&key="));
-    assert!(url.contains("&mode=device_owner"));
-    let start = EnrollmentStart::token(token, ManagementMode::DeviceOwner);
-    let session = started(&server, &start).await;
-    server
-        .finish_enrollment(&start, &session.session_id, &session.code.unwrap())
-        .await;
-}
-
-#[tokio::test]
-async fn admin_enrollment_tokens_only_enroll_the_configured_mode() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    server
-        .deploy(
-            &tenant,
-            &android_config(&tenant, ManagementMode::WorkProfile, vec![]),
-        )
-        .await;
-
-    let created = server
-        .post(format!("/api/v1/tenants/{}/enrollments", tenant.id))
-        .bearer(&tenant.token)
-        .json(json!({ "platform": "android" }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-
-    assert_eq!(created["android"]["mode"], "work_profile");
-    server
-        .start_enrollment(&EnrollmentStart::token(
-            created["token"].as_str().unwrap(),
-            ManagementMode::DeviceOwner,
-        ))
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "mode-mismatch");
-}
-
-#[tokio::test]
-async fn admin_enrollment_expiry_is_clamped_to_between_a_minute_and_a_day() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let create = |seconds: u64| {
-        server
-            .post(format!("/api/v1/tenants/{}/enrollments", tenant.id))
-            .bearer(&tenant.token)
-            .json(json!({ "platform": "android", "expires_in_seconds": seconds }))
-    };
-
-    let before = mttx_testkit::now();
-    let short = create(1)
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-    let long = create(10 * 24 * 3600)
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-
-    let expires = |value: &serde_json::Value| -> Timestamp {
-        serde_json::from_value(value["expires_at"].clone()).unwrap()
-    };
-    assert!(expires(&short) >= before.add_seconds(60));
-    assert!(expires(&short) <= mttx_testkit::now().add_seconds(60));
-    assert!(expires(&long) <= mttx_testkit::now().add_days(1));
-    assert!(expires(&long) >= before.add_days(1));
-}
-
-#[tokio::test]
-async fn admin_enrollment_needs_enrollment_configured_in_the_active_deployment() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let create = |platform: &str| {
-        server
-            .post(format!("/api/v1/tenants/{}/enrollments", tenant.id))
-            .bearer(&tenant.token)
-            .json(json!({ "platform": platform }))
-    };
-
-    create("android")
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "enrollment-disabled");
-
-    server
-        .deploy(&tenant, &mttx_testkit::config_json(&tenant))
-        .await;
-    create("android")
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "android-enrollment-disabled");
-    create("apple")
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "apple-enrollment-disabled");
-}
-
-#[tokio::test]
-async fn admin_enrollment_needs_the_enrollments_scope_and_tenant_access() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-    let other = server.tenant_named("Other").await;
-    let read_only = server
-        .token_for(&tenant.owner, "devices:read devices:manage")
-        .await;
-    let path = format!("/api/v1/tenants/{}/enrollments", tenant.id);
-
-    server
-        .post(&path)
-        .bearer(&read_only)
-        .json(json!({ "platform": "android" }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    server
-        .post(&path)
-        .bearer(&other.token)
-        .json(json!({ "platform": "android" }))
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
 }

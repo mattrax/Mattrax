@@ -7,8 +7,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-pub mod oauth;
-pub use oauth::*;
+pub mod permissions;
+pub use permissions::{Permission, PermissionSet, built_in_role, is_administrator};
 mod fixed_hash;
 pub use fixed_hash::{FixedHashMap, FixedHashSet, FixedHasher};
 mod seams;
@@ -133,19 +133,9 @@ id_type!(
     "A tenant identifier: `tnt_` followed by a ULID."
 );
 id_type!(
-    TokenId,
-    "tok_",
-    "An API token identifier: `tok_` followed by a ULID."
-);
-id_type!(
     SessionId,
     "ses_",
     "A session identifier: `ses_` followed by a ULID."
-);
-id_type!(
-    LoginId,
-    "lgn_",
-    "A login identifier: `lgn_` followed by a ULID."
 );
 
 /// A deployment version number, starting at 1.
@@ -683,6 +673,8 @@ impl Clock for SystemClock {
 pub struct Tenant {
     pub id: TenantId,
     pub name: String,
+    /// The domain whose `_mattrax.<domain>` TXT record names this tenant. Set by an activation.
+    pub domain: Option<String>,
     pub created_at: Timestamp,
     /// Version of the deployment rolled out to devices.
     pub active_deployment: Option<DeploymentVersion>,
@@ -703,69 +695,47 @@ pub struct Issue {
     pub message: String,
 }
 
-/// Where a deployment is in the approval flow.
+/// Where a deployment is, derived from its activations and the tenant's active version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DeploymentStatus {
-    /// Waiting for approval.
+    /// Never activated.
     Pending,
-    /// Approved and ready to promote.
-    Approved,
+    /// Rolled out to devices now.
+    Active,
+    /// Activated before, and no longer the active version.
+    Superseded,
 }
 
-/// Who performed an action.
+/// Who performed an action: the identity a session or bearer token came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind")]
-pub enum Actor {
-    /// An account.
-    Account { email: Email },
-    /// A GitHub Actions workflow.
-    Github {
-        /// Repository in `owner/name` form.
-        repository: String,
-        /// Git ref the workflow ran on.
-        #[serde(rename = "ref")]
-        git_ref: String,
-        /// GitHub environment the job ran in.
-        environment: Option<String>,
-        /// Workflow that ran.
-        workflow: Option<String>,
-        /// Workflow run identifier.
-        run_id: Option<String>,
-        /// Commit the workflow ran on.
-        sha: Option<String>,
-    },
+pub struct Actor {
+    /// The identity key of the provider the caller signed in through, or presented a token from.
+    pub provider: String,
+    /// The provider's subject: `sub` for OIDC, the NameID for SAML.
+    pub subject: String,
+    /// The verified email address, when the provider asserted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<Email>,
 }
 
 impl fmt::Display for Actor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Actor::Account { email } => write!(f, "{email}"),
-            Actor::Github {
-                repository,
-                git_ref,
-                environment,
-                workflow,
-                run_id,
-                sha,
-            } => {
-                write!(f, "GitHub {repository}@{git_ref}")?;
-                if let Some(environment) = environment {
-                    write!(f, " ({environment})")?;
-                }
-                if let Some(workflow) = workflow {
-                    write!(f, " in {workflow}")?;
-                }
-                if let Some(run_id) = run_id {
-                    write!(f, " run {run_id}")?;
-                }
-                if let Some(sha) = sha {
-                    write!(f, " [{sha}]")?;
-                }
-                Ok(())
-            }
+        match &self.email {
+            Some(email) => write!(f, "{email} ({})", self.provider),
+            None => write!(f, "{} ({})", self.subject, self.provider),
         }
     }
+}
+
+/// One activation of a deployment: an approval that made it the active version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct Activation {
+    /// Position in the tenant's activation log, starting at 1.
+    pub seq: u32,
+    /// Who approved the activation.
+    pub actor: Actor,
+    pub activated_at: Timestamp,
 }
 
 /// A snapshot of a tenant's configuration, files and secrets.
@@ -773,20 +743,19 @@ impl fmt::Display for Actor {
 pub struct Deployment {
     /// The deployment's version number, unique within the tenant.
     pub version: DeploymentVersion,
-    /// Where the deployment is in the approval flow.
+    /// Pending, active or superseded.
     pub status: DeploymentStatus,
-    /// Whether this deployment is rolled out to devices.
-    pub active: bool,
     /// Version that was active when this deployment was created.
     pub base: Option<DeploymentVersion>,
     /// Note describing the change.
     pub message: Option<String>,
     pub created_at: Timestamp,
     pub created_by: Actor,
-    pub approved_at: Option<Timestamp>,
-    pub approved_by: Option<Actor>,
-    /// Risky changes and problems recorded for this deployment. Approving a
-    /// deployment that has warnings requires acknowledging them.
+    /// Every activation of this deployment, oldest first. Empty while pending.
+    #[serde(default)]
+    pub activations: Vec<Activation>,
+    /// Problems recorded for this deployment. Approving a deployment that has
+    /// warnings requires acknowledging them with `force`.
     #[serde(default)]
     pub warnings: Vec<Issue>,
 }
@@ -838,22 +807,6 @@ pub struct FileInfo {
     pub sha256: Sha256,
     /// Size of the file in bytes.
     pub size: u64,
-}
-
-/// A person who administers tenants.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct Account {
-    pub email: Email,
-}
-
-/// An API token. The token itself is never returned.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TokenInfo {
-    pub id: TokenId,
-    /// When the token expires.
-    pub expires_at: Timestamp,
-    /// When the token was last used.
-    pub last_used_at: Option<Timestamp>,
 }
 
 /// An encrypted secret envelope.

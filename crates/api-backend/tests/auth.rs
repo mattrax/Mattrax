@@ -4,283 +4,263 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Bearer token authentication on the admin API: token lifetime, revocation
-//! and identity provider restrictions.
-
 #![allow(clippy::unwrap_used)]
 
-use mttx_api_backend::crypto::{TokenPrefix, format_token, hash_secret};
-use mttx_depot::{NewSession, NewTenant};
-use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, Timestamp, TokenId};
-use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, all_scopes, config_json};
+use std::sync::{Arc, Mutex};
+
+use http::StatusCode;
+use mttx_api_backend::sessions;
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::{Clock, Email, TenantId, Timestamp};
+use mttx_testkit::{DpopKey, PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use serde_json::json;
 
-/// An access token on a session created directly in the depot.
-struct TokenSpec<'a> {
-    email: &'a Email,
-    idp: Option<&'a str>,
-    access_expires_at: Timestamp,
-    session_expires_at: Timestamp,
-}
+struct TestClock(Mutex<i64>);
 
-impl<'a> TokenSpec<'a> {
-    fn new(email: &'a Email) -> Self {
-        let now = mttx_testkit::now();
-        Self {
-            email,
-            idp: None,
-            access_expires_at: now.add_minutes(15),
-            session_expires_at: now.add_days(1),
-        }
+impl TestClock {
+    fn start() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
     }
 
-    async fn create(self, server: &TestServer) -> (String, SessionId) {
-        let token_id = mttx_testkit::new_id::<TokenId>();
-        let session_id = mttx_testkit::new_id::<SessionId>();
-        server
-            .depot()
-            .session_create(NewSession {
-                email: self.email.clone(),
-                session_id: session_id.clone(),
-                kind: SessionKind::OAuth,
-                principal: SessionPrincipal::Account,
-                client_id: "mttx-cli".to_owned(),
-                scopes: all_scopes(),
-                idp: self.idp.map(str::to_owned),
-                refresh_id: None,
-                refresh_secret_sha256: None,
-                access_id: Some(token_id.clone()),
-                access_secret_sha256: Some(hash_secret("secret")),
-                created_at: mttx_testkit::now().add_minutes(-30),
-                session_expires_at: self.session_expires_at,
-                access_expires_at: Some(self.access_expires_at),
-            })
-            .await
-            .unwrap();
-        (
-            format_token(TokenPrefix::Access, &token_id, "secret"),
-            session_id,
-        )
+    fn advance(&self, seconds: i64) {
+        *self.0.lock().unwrap() += seconds;
     }
 }
 
-async fn me(server: &TestServer, authorization: &str) -> StatusCode {
-    server
-        .get("/api/v1/me")
-        .header("authorization", authorization)
-        .send()
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
+    }
+}
+
+async fn cookie_session_through(server: &TestServer, provider: &str, origin: &str, subject: &str, email: &str) -> String {
+    let claims = json!({ "sub": subject, "email": email, "email_verified": true });
+    let identity = sessions::identity_from_claims(provider, subject, &claims, provider == server.state.server_provider.identity);
+    sessions::create(&server.state, &identity, origin, None, None)
         .await
-        .status
+        .expect("session")
+}
+
+fn cookie(secret: &str) -> String {
+    format!("__Host-mattrax_session={secret}")
+}
+
+fn entra_config(tenant: &TenantId, owner: &Email, alice: &Email, max_session_age: Option<&str>) -> ResolvedConfig {
+    let mut provider = json!({ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } });
+    if let Some(age) = max_session_age {
+        provider["max_session_age"] = json!(age);
+    }
+    serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": "Acme",
+            "providers": [provider],
+            "roles": { "helpdesk": ["devices:read"] },
+            "access": [
+                { "provider": "server", "email": owner.as_str(), "role": "administrator" },
+                { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
+            ],
+        },
+    }))
+    .expect("configuration")
+}
+
+fn entra_identity(config: &ResolvedConfig) -> String {
+    config.tenant.providers[0].identity_key(Some(PUBLIC_URL)).expect("identity")
 }
 
 #[tokio::test]
-async fn bearer_scheme_is_case_insensitive() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let token = &tenant.token;
+async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
+    let server = TestServer::builder().login_claim("email_domain=example.test").build().await;
+    let alice = unique_email("alice");
+    let outsider = Email::parse("outsider@elsewhere.test").expect("email");
 
-    for header in [
-        format!("Bearer {token}"),
-        format!("bearer {token}"),
-        format!("BEARER  {token} "),
-    ] {
-        assert_eq!(me(&server, &header).await, StatusCode::OK, "{header}");
-    }
-    for header in [
-        format!("Basic {token}"),
-        format!("Bearer{token}"),
-        token.clone(),
-        "Bearer".to_owned(),
-    ] {
-        assert_eq!(
-            me(&server, &header).await,
-            StatusCode::UNAUTHORIZED,
-            "{header}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn unauthorized_responses_point_to_the_protected_resource_metadata() {
-    let server = TestServer::new().await;
-    let response = server
-        .get("/api/v1/me")
-        .send()
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
-    assert_eq!(
-        response.header("www-authenticate"),
-        Some(
-            "Bearer resource_metadata=\"http://mattrax.test/.well-known/oauth-protected-resource\""
-        )
-    );
-
-    let metadata = server
-        .get("/.well-known/oauth-protected-resource")
+    let session = server.session_for(&alice).await;
+    let body = server
+        .get_as("/api/v1/auth/session", &session)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(metadata["resource"], "http://mattrax.test/api/v1");
-    assert_eq!(
-        metadata["authorization_servers"],
-        json!(["http://mattrax.test"])
-    );
-}
+    assert_eq!(body["provider"], json!(server.state.server_provider.identity));
+    assert_eq!(body["subject"], json!(alice.as_str()));
+    assert_eq!(body["email"], json!(alice.as_str()));
+    assert_eq!(body["via_server"], json!(true));
+    assert_eq!(body["server_provider"], json!("mattrax-sso"));
+    assert_eq!(body["can_create_tenants"], json!(true));
 
-#[tokio::test]
-async fn expired_access_token_is_unauthorized() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let (token, _) = TokenSpec {
-        access_expires_at: mttx_testkit::now().add_seconds(-1),
-        ..TokenSpec::new(&tenant.owner)
-    }
-    .create(&server)
-    .await;
-
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::UNAUTHORIZED
-    );
-}
-
-#[tokio::test]
-async fn access_token_of_an_expired_session_is_unauthorized() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let (token, _) = TokenSpec {
-        session_expires_at: mttx_testkit::now().add_seconds(-1),
-        ..TokenSpec::new(&tenant.owner)
-    }
-    .create(&server)
-    .await;
-
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::UNAUTHORIZED
-    );
-}
-
-#[tokio::test]
-async fn access_token_of_a_revoked_session_is_unauthorized() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let (token, session) = TokenSpec::new(&tenant.owner).create(&server).await;
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::OK
-    );
-
-    server
-        .depot()
-        .session_revoke_by_id(&session, mttx_testkit::now())
+    let stale = server.session_for(&outsider).await;
+    let body = server
+        .get_as("/api/v1/auth/session", &stale)
+        .send()
         .await
-        .unwrap();
-    assert_eq!(
-        me(&server, &format!("Bearer {token}")).await,
-        StatusCode::UNAUTHORIZED
-    );
-}
-
-/// Adds a second tenant that `owner` administers, without SSO.
-async fn second_tenant(server: &TestServer, owner: &Email) -> TenantId {
-    let id = mttx_testkit::new_id::<TenantId>();
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(body["can_create_tenants"], json!(false));
     server
-        .depot()
-        .tenant_create(
-            NewTenant {
-                id: id.clone(),
-                name: "Globex".to_owned(),
-                created_at: mttx_testkit::now(),
-            },
-            owner,
-        )
+        .post_as("/api/v1/tenants", &stale)
+        .json(json!({ "name": "Nope", "owner_email": null }))
+        .send()
         .await
-        .unwrap();
-    id
+        .assert_error(StatusCode::FORBIDDEN, "tenant-creation-denied");
 }
 
 #[tokio::test]
-async fn tenant_sso_tokens_only_reach_the_tenant_whose_provider_signed_them_in() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
-    let globex = second_tenant(&server, &acme.owner).await;
-    let mut config = config_json(&acme);
-    config["tenant"]["sso"] = json!({
-        "providers": [{
-            "id": "okta",
-            "protocol": "oidc",
-            "oidc": { "issuer": "https://okta.example", "client_id": "mattrax" },
-        }],
-    });
-    server.deploy(&acme, &config).await;
+async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
+    let server = TestServer::builder().build().await;
+    let alice = unique_email("alice");
+    let session = server.session_for(&alice).await;
+    let url = format!("{PUBLIC_URL}/api/v1/auth/session");
+    let authorization = format!("DPoP {}", session.secret);
 
-    let idp = format!("{}~okta", acme.id);
-    let (token, _) = TokenSpec {
-        idp: Some(&idp),
-        ..TokenSpec::new(&acme.owner)
-    }
-    .create(&server)
-    .await;
+    server.get_as("/api/v1/auth/session", &session).send().await.assert_status(StatusCode::OK);
+    server
+        .get("/api/v1/auth/session")
+        .header("authorization", &authorization)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get("/api/v1/auth/session")
+        .header("authorization", &authorization)
+        .header("dpop", session.key.proof("GET", &format!("{PUBLIC_URL}/api/v1/tenants"), Some(&session.secret)))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get("/api/v1/auth/session")
+        .header("authorization", &authorization)
+        .header("dpop", DpopKey::generate().proof("GET", &url, Some(&session.secret)))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get("/api/v1/auth/session")
+        .header("authorization", &authorization)
+        .header("dpop", session.key.proof("POST", &url, Some(&session.secret)))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+
+    let browser_secret = cookie_session_through(&server, &server.state.server_provider.identity, "server", alice.as_str(), alice.as_str()).await;
+    server
+        .get("/api/v1/auth/session")
+        .header("authorization", format!("DPoP {browser_secret}"))
+        .header("dpop", session.key.proof("GET", &url, Some(&browser_secret)))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 
     server
-        .get(format!("/api/v1/tenants/{}", acme.id))
-        .bearer(&token)
+        .get("/api/v1/auth/session")
+        .header("authorization", format!("dpop {}", session.secret))
+        .header("dpop", session.key.proof("GET", &url, Some(&session.secret)))
         .send()
         .await
         .assert_status(StatusCode::OK);
-    server
-        .get(format!("/api/v1/tenants/{globex}"))
-        .bearer(&token)
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
-    server
-        .get(format!("/api/v1/tenants/{globex}"))
-        .bearer(&acme.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
-
-    server.deploy(&acme, &config_json(&acme)).await;
-    server
-        .get(format!("/api/v1/tenants/{}", acme.id))
-        .bearer(&token)
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
 }
 
 #[tokio::test]
-async fn a_provider_key_naming_another_tenant_is_not_accepted() {
-    let server = TestServer::new().await;
-    let acme = server.tenant().await;
-    let globex = second_tenant(&server, &acme.owner).await;
-    let mut config = config_json(&acme);
-    config["tenant"]["sso"] = json!({
-        "providers": [{
-            "id": "okta",
-            "protocol": "oidc",
-            "oidc": { "issuer": "https://okta.example", "client_id": "mattrax" },
-        }],
-    });
-    server.deploy(&acme, &config).await;
+async fn signing_out_revokes_the_session_for_every_later_request() {
+    let server = TestServer::builder().build().await;
+    let owner = server.tenant().await;
+    server
+        .delete_as("/api/v1/auth/session", &owner.token)
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    server
+        .get_as("/api/v1/auth/session", &owner.token)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+    server
+        .get_as(format!("/api/v1/tenants/{}/devices", owner.id), &owner.token)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
 
-    // Same provider id, but claiming to be Globex's provider.
-    let idp = format!("{globex}~okta");
-    let (token, _) = TokenSpec {
-        idp: Some(&idp),
-        ..TokenSpec::new(&acme.owner)
-    }
-    .create(&server)
-    .await;
-    for tenant in [acme.id.as_str(), globex.as_str()] {
-        server
-            .get(format!("/api/v1/tenants/{tenant}"))
-            .bearer(&token)
-            .send()
-            .await
-            .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
-    }
+#[tokio::test]
+async fn a_server_session_lasts_exactly_the_server_max_session_age() {
+    let clock = TestClock::start();
+    let server = TestServer::builder().max_session_age("1h").clock(clock.clone()).build().await;
+    let alice = unique_email("alice");
+    let secret = cookie_session_through(&server, &server.state.server_provider.identity, "server", alice.as_str(), alice.as_str()).await;
+
+    clock.advance(3600);
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", cookie(&secret))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    clock.advance(1);
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", cookie(&secret))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+}
+
+#[tokio::test]
+async fn each_tenant_enforces_its_own_provider_session_age() {
+    let clock = TestClock::start();
+    let server = TestServer::builder().clock(clock.clone()).build().await;
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let config = entra_config(&tenant.id, &tenant.owner, &alice, Some("1h"));
+    server.activate_config(&tenant.id, &config).await;
+    let origin = format!("{}/entra", tenant.id);
+    let entra = cookie_session_through(&server, &entra_identity(&config), &origin, alice.as_str(), alice.as_str()).await;
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+
+    clock.advance(3600);
+    server.get(devices.clone()).header("cookie", cookie(&entra)).send().await.assert_status(StatusCode::OK);
+    clock.advance(1);
+    server
+        .get(devices)
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+
+    let owner = cookie_session_through(&server, &server.state.server_provider.identity, "server", tenant.owner.as_str(), tenant.owner.as_str()).await;
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", cookie(&owner))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn removing_a_provider_ends_the_sessions_through_it() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let config = entra_config(&tenant.id, &tenant.owner, &alice, None);
+    server.activate_config(&tenant.id, &config).await;
+    let origin = format!("{}/entra", tenant.id);
+    let entra = cookie_session_through(&server, &entra_identity(&config), &origin, alice.as_str(), alice.as_str()).await;
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+    server.get(devices.clone()).header("cookie", cookie(&entra)).send().await.assert_status(StatusCode::OK);
+
+    let without_entra: ResolvedConfig = serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+        },
+    }))
+    .expect("configuration");
+    server.activate_config(&tenant.id, &without_entra).await;
+
+    server
+        .get(devices)
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
 }

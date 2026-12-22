@@ -14,20 +14,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use mttx_client::config as config_file;
 use mttx_client::{Context, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
-use mttx_domain::SystemClock;
+use mttx_domain::{SystemClock, SystemEntropy};
 use mttx_egress::ReqwestEgress;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 static HOST: OnceLock<Result<Host, String>> = OnceLock::new();
 
+/// The `--config` path given on the command line, if any.
+static CONFIG_OVERRIDE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 struct Host {
     context: Context,
-    admin_token: Option<String>,
     upload_jobs: Option<usize>,
+}
+
+/// Records the `--config` path for this invocation. Called once, before any command runs.
+pub fn select_config(path: Option<PathBuf>) {
+    let _ = CONFIG_OVERRIDE.set(path);
 }
 
 fn host() -> Result<&'static Host, String> {
@@ -45,6 +51,7 @@ impl Host {
         Ok(Self {
             context: Context {
                 clock: Arc::new(SystemClock),
+                entropy: Arc::new(SystemEntropy),
                 egress: Arc::new(egress),
                 files: Arc::new(FsFiles),
                 credentials_path: credentials_path()?,
@@ -57,7 +64,6 @@ impl Host {
                     }
                 }),
             },
-            admin_token: env_value("MATTRAX_ADMIN_TOKEN"),
             upload_jobs: env_value("MTTX_UPLOAD_JOBS").and_then(|value| value.parse().ok()),
         })
     }
@@ -68,24 +74,27 @@ pub fn context() -> Result<Context, String> {
     Ok(host()?.context.clone())
 }
 
-/// `MATTRAX_ADMIN_TOKEN`, used by `mttx init` against a server that needs one.
-pub fn admin_token() -> Result<Option<String>, String> {
-    Ok(host()?.admin_token.clone())
-}
-
 /// `MTTX_UPLOAD_JOBS`, when it is set to a number.
 pub fn upload_jobs() -> Result<Option<usize>, String> {
     Ok(host()?.upload_jobs)
 }
 
-pub fn load_metadata() -> Result<config_file::Metadata, String> {
-    let context = context()?;
-    config_file::load_metadata(context.files.as_ref(), &cwd()?)
+/// The configuration file the command acts on: `--config`, else the nearest
+/// `mattrax.yaml` (or `.yml`/`.json`) in the current directory or a parent.
+pub fn config_path() -> Result<Option<PathBuf>, String> {
+    if let Some(path) = CONFIG_OVERRIDE.get().and_then(Option::clone) {
+        return Ok(Some(path));
+    }
+    Ok(mttx_config::discover(&config_files()?, &cwd()?))
 }
 
-pub fn load_path() -> Result<PathBuf, String> {
-    let context = context()?;
-    config_file::load_path(context.files.as_ref(), &cwd()?)
+/// Where `mttx init` writes a new configuration: `--config`, else `mattrax.yaml`
+/// in the current directory.
+pub fn init_config_path() -> Result<PathBuf, String> {
+    match CONFIG_OVERRIDE.get().and_then(Option::clone) {
+        Some(path) => Ok(path),
+        None => Ok(cwd()?.join("mattrax.yaml")),
+    }
 }
 
 /// Read a file the command was given, through the same seam the client uses.
@@ -105,10 +114,6 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn is_file(path: &Path) -> Result<bool, String> {
     Ok(context()?.files.is_file(path))
-}
-
-pub fn is_dir(path: &Path) -> Result<bool, String> {
-    Ok(context()?.files.is_dir(path))
 }
 
 fn cwd() -> Result<PathBuf, String> {

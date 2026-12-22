@@ -7,7 +7,7 @@ use mttx_api::{StartTenantLinkRequest, TenantLinkStatus, TenantServices};
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
-use super::{Action, Command, parse_tenant, print_action_help, with_tenant};
+use super::{Action, Command, no_args, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::signin::open_browser;
 
@@ -21,54 +21,44 @@ pub const COMMAND: Command = Command {
 const LINK: Action = Action {
     name: "link",
     about: "Link the tenant to Mattrax Services, or re-key an existing link",
-    usage: "mttx services link [--rekey <tl_id> --code <code>] [--no-open] [--tenant <id>]",
+    usage: "mttx services link [--rekey <tl_id> --code <code>] [--no-open]",
     run: link,
 };
 
 const STATUS: Action = Action {
     name: "status",
     about: "Show the tenant's Mattrax Services link and any warnings",
-    usage: "mttx services status [--tenant <id>]",
+    usage: "mttx services status",
     run: status,
 };
 
 const RETRY: Action = Action {
     name: "retry",
     about: "Retry queued Services requests and refresh the link state now",
-    usage: "mttx services retry [--tenant <id>]",
+    usage: "mttx services retry",
     run: retry,
 };
 
 const UNLINK: Action = Action {
     name: "unlink",
     about: "Unlink the tenant from Mattrax Services",
-    usage: "mttx services unlink [--tenant <id>]",
+    usage: "mttx services unlink",
     run: unlink,
 };
 
-/// Parse the `--tenant` option the status, retry and unlink actions share,
-/// then run with that tenant.
+/// Parse the (argument-less) action, then run with the configuration's tenant.
 fn run_for_tenant(
     parser: &mut lexopt::Parser,
     action: &'static Action,
     run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut tenant_arg: Option<TenantId> = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+    if !no_args(parser, action)? {
+        return Ok(());
     }
-    with_tenant(tenant_arg, run)
+    with_tenant(run)
 }
 
 fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg: Option<TenantId> = None;
     let mut rekey_of: Option<String> = None;
     let mut code: Option<String> = None;
     let mut no_open = false;
@@ -78,7 +68,6 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Long("rekey") => rekey_of = Some(parser.value()?.string()?),
             Long("code") => code = Some(parser.value()?.string()?),
             Long("no-open") => no_open = true,
@@ -88,9 +77,7 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     if rekey_of.is_some() != code.is_some() {
         return Err(Usage::new("--rekey and --code must be given together").into());
     }
-    with_tenant(tenant_arg, async |client, tenant| {
-        link_tenant(client, tenant, rekey_of, code, !no_open).await
-    })
+    with_tenant(async |client, tenant| link_tenant(client, tenant, rekey_of, code, !no_open).await)
 }
 
 /// Run the linking (or re-keying) flow and wait for the link to become active.

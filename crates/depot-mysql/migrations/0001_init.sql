@@ -1,139 +1,48 @@
 -- Mattrax metadata schema (MySQL 8).
 -- Squashed initial schema; existing databases must be deleted before upgrading.
 
--- Tenants, accounts and domains
+-- Tenants
 CREATE TABLE tenants (
-  id                VARCHAR(64) NOT NULL,
-  name              VARCHAR(255) NOT NULL,
-  latest_version    INT NOT NULL DEFAULT 0,
-  active_version    INT NULL,
-  created_at        VARCHAR(40) NOT NULL,
-  deleted_at        VARCHAR(40) NULL,
-  purge_started_at  VARCHAR(40) NULL,
-  PRIMARY KEY (id)
+  id               VARCHAR(64) NOT NULL,
+  name             VARCHAR(255) NOT NULL,
+  enrollment_token VARCHAR(64) NOT NULL,
+  domain           VARCHAR(255) NULL,
+  created_by       TEXT NOT NULL,
+  latest_version   INT NOT NULL DEFAULT 0,
+  active_version   INT NULL,
+  created_at       VARCHAR(40) NOT NULL,
+  deleted_at       VARCHAR(40) NULL,
+  purge_started_at VARCHAR(40) NULL,
+  PRIMARY KEY (id),
+  CONSTRAINT uq_tenants_enrollment_token UNIQUE (enrollment_token),
+  CONSTRAINT uq_tenants_domain UNIQUE (domain)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE tenant_accounts (
-  tenant_id VARCHAR(64) NOT NULL,
-  email     VARCHAR(320) NOT NULL,
-  PRIMARY KEY (tenant_id, email),
-  CONSTRAINT fk_tenant_accounts_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX idx_tenant_accounts_email (email)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE tenant_domains (
-  tenant_id VARCHAR(64) NOT NULL,
-  domain    VARCHAR(255) NULL,
-  PRIMARY KEY (tenant_id),
-  CONSTRAINT uq_tenant_domains_domain UNIQUE (domain),
-  CONSTRAINT fk_tenant_domains_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
--- Logins, sessions and OAuth
-CREATE TABLE logins (
-  id         VARCHAR(64) NOT NULL,
-  email      VARCHAR(320) NOT NULL,
-  code_hmac  BLOB NOT NULL,
-  attempts   INT NOT NULL DEFAULT 0,
-  created_at VARCHAR(40) NOT NULL,
-  expires_at VARCHAR(40) NOT NULL,
-  used_at    VARCHAR(40) NULL,
-  PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
+-- Sessions and the tenant access index
 CREATE TABLE sessions (
-  id         VARCHAR(64) NOT NULL,
-  email      VARCHAR(320) NOT NULL,
-  created_at VARCHAR(40) NOT NULL,
-  expires_at VARCHAR(40) NOT NULL,
-  revoked_at VARCHAR(40) NULL,
-  kind       VARCHAR(16) NOT NULL DEFAULT 'oauth',
-  principal  VARCHAR(16) NOT NULL DEFAULT 'account',
-  client_id  VARCHAR(512) NOT NULL DEFAULT 'mttx-cli',
-  scopes     VARCHAR(1024) NOT NULL DEFAULT 'account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write offline_access',
-  idp        VARCHAR(512) NULL,
-  PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE refresh_tokens (
-  id            VARCHAR(64) NOT NULL,
-  session_id    VARCHAR(64) NOT NULL,
-  secret_sha256 BLOB NOT NULL,
-  created_at    VARCHAR(40) NOT NULL,
-  expires_at    VARCHAR(40) NOT NULL,
-  used_at       VARCHAR(40) NULL,
+  id                VARCHAR(64) NOT NULL,
+  secret_sha256     BINARY(32) NOT NULL,
+  jkt               VARCHAR(128) NULL,
+  provider          VARCHAR(1024) NOT NULL,
+  origin            VARCHAR(1024) NOT NULL,
+  subject           VARCHAR(1024) NOT NULL,
+  email             VARCHAR(320) NULL,
+  claims            LONGTEXT NOT NULL,
+  claims_checked_at VARCHAR(40) NOT NULL,
+  idp_refresh_token VARBINARY(4096) NULL,
+  created_at        VARCHAR(40) NOT NULL,
+  revoked_at        VARCHAR(40) NULL,
   PRIMARY KEY (id),
-  CONSTRAINT fk_refresh_tokens_session FOREIGN KEY (session_id) REFERENCES sessions (id),
-  INDEX idx_refresh_tokens_session_id (session_id)
+  UNIQUE KEY sessions_secret (secret_sha256),
+  INDEX sessions_claims_checked (claims_checked_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE api_tokens (
-  id            VARCHAR(64) NOT NULL,
-  email         VARCHAR(320) NOT NULL,
-  session_id    VARCHAR(64) NOT NULL,
-  secret_sha256 BLOB NOT NULL,
-  created_at    VARCHAR(40) NOT NULL,
-  expires_at    VARCHAR(40) NOT NULL,
-  last_used_at  VARCHAR(40) NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_api_tokens_session FOREIGN KEY (session_id) REFERENCES sessions (id),
-  INDEX idx_api_tokens_email (email),
-  INDEX idx_api_tokens_session_id (session_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE passkeys (
-  credential_id VARCHAR(512) NOT NULL,
-  email         VARCHAR(320) NOT NULL,
-  public_key    BLOB NOT NULL,
-  sign_count    BIGINT NOT NULL DEFAULT 0,
-  transports    TEXT NULL,
-  aaguid        VARCHAR(64) NULL,
-  name          VARCHAR(255) NOT NULL,
-  created_at    VARCHAR(40) NOT NULL,
-  last_used_at  VARCHAR(40) NULL,
-  PRIMARY KEY (credential_id),
-  INDEX idx_passkeys_email (email)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE oauth_clients (
-  client_id     VARCHAR(512) NOT NULL,
-  metadata      TEXT NOT NULL,
-  redirect_uris TEXT NOT NULL,
-  registered_ip VARCHAR(128) NULL,
-  created_at    VARCHAR(40) NOT NULL,
-  updated_at    VARCHAR(40) NOT NULL,
-  PRIMARY KEY (client_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE oauth_requests (
-  id                 VARCHAR(64) NOT NULL,
-  client_id          VARCHAR(512) NOT NULL,
-  client_source      VARCHAR(16) NOT NULL,
-  client_snapshot    TEXT NOT NULL,
-  redirect_uri       TEXT NULL,
-  scopes             VARCHAR(1024) NOT NULL,
-  pkce_challenge     VARCHAR(256) NULL,
-  state              TEXT NULL,
-  session_id         VARCHAR(64) NULL,
-  approved_by        VARCHAR(320) NULL,
-  status             VARCHAR(16) NOT NULL,
-  code_hash          BLOB NULL,
-  code_expires_at    VARCHAR(40) NULL,
-  device_code_hash   BLOB NULL,
-  user_code          VARCHAR(32) NULL,
-  poll_interval      INT NULL,
-  last_polled_at     VARCHAR(40) NULL,
-  issued_session_id  VARCHAR(64) NULL,
-  expires_at         VARCHAR(40) NOT NULL,
-  created_at         VARCHAR(40) NOT NULL,
-  approved_at        VARCHAR(40) NULL,
-  consumed_at        VARCHAR(40) NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_oauth_requests_session FOREIGN KEY (session_id) REFERENCES sessions (id),
-  CONSTRAINT fk_oauth_requests_issued_session FOREIGN KEY (issued_session_id) REFERENCES sessions (id),
-  UNIQUE KEY idx_oauth_requests_user_code (user_code),
-  INDEX idx_oauth_requests_code_hash (code_hash(32)),
-  INDEX idx_oauth_requests_device_code_hash (device_code_hash(32))
+CREATE TABLE tenant_grants (
+  tenant_id   VARCHAR(64) NOT NULL,
+  lookup_hash BINARY(32) NOT NULL,
+  PRIMARY KEY (tenant_id, lookup_hash),
+  INDEX tenant_grants_lookup (lookup_hash),
+  CONSTRAINT fk_tenant_grants_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Deployments, secrets and files
@@ -141,25 +50,25 @@ CREATE TABLE deployments (
   tenant_id     VARCHAR(64) NOT NULL,
   version       INT NOT NULL,
   base_version  INT NULL,
-  status        VARCHAR(16) NOT NULL,
   config_sha256 VARCHAR(64) NOT NULL,
   message       TEXT NULL,
   created_at    VARCHAR(40) NOT NULL,
   created_by    TEXT NOT NULL,
-  approved_at   VARCHAR(40) NULL,
-  approved_by   TEXT NULL,
   warnings      LONGTEXT NULL,
   PRIMARY KEY (tenant_id, version),
-  CONSTRAINT chk_deployments_status CHECK (status IN ('pending', 'approved')),
   CONSTRAINT fk_deployments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE deployment_accounts (
-  tenant_id VARCHAR(64) NOT NULL,
-  version   INT NOT NULL,
-  email     VARCHAR(320) NOT NULL,
-  PRIMARY KEY (tenant_id, version, email),
-  CONSTRAINT fk_deployment_accounts_deployment
+-- Append-only log of every activation. A deployment with no rows is pending.
+CREATE TABLE deployment_activations (
+  tenant_id    VARCHAR(64) NOT NULL,
+  seq          INT NOT NULL,
+  version      INT NOT NULL,
+  actor        TEXT NOT NULL,
+  activated_at VARCHAR(40) NOT NULL,
+  PRIMARY KEY (tenant_id, seq),
+  INDEX deployment_activations_version (tenant_id, version),
+  CONSTRAINT fk_deployment_activations_deployment
     FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -561,13 +470,6 @@ CREATE TABLE service_outbox (
   INDEX service_outbox_tenant (tenant_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE tenant_sso_domains (
-  tenant_id VARCHAR(64) NOT NULL,
-  domain    VARCHAR(255) NOT NULL,
-  PRIMARY KEY (tenant_id, domain),
-  INDEX idx_tenant_sso_domains_domain (domain),
-  CONSTRAINT fk_tenant_sso_domains_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE ephemeral_values (
   kind       VARCHAR(64) NOT NULL,

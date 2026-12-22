@@ -170,40 +170,6 @@ async fn save_billing_status(
     Ok(())
 }
 
-/// Provision a hosted link for a freshly created Cloud tenant.
-pub(crate) async fn provision_tenant(
-    state: &ApiState,
-    tenant: &Tenant,
-    server_origin: String,
-) -> Result<(), String> {
-    let Some(cloud) = state.cloud.clone() else {
-        return Ok(());
-    };
-    let key = SigningKey::generate(&*state.entropy);
-    let placeholder = format!("{PENDING_PREFIX}{}", key.fingerprint());
-    let encrypted = services::encrypt_link_key(state, &tenant.id, &placeholder, &key)?;
-    let now = state.now();
-    let link = TenantServiceLink {
-        tenant_id: tenant.id.clone(),
-        link_id: placeholder,
-        status: TenantServiceLinkStatus::Pending,
-        encrypted_private_key: Some(encrypted),
-        next_private_key: None,
-        billing_status: None,
-        last_success_at: None,
-        last_error_code: None,
-        last_error_message: None,
-        last_error_at: None,
-        apns_expiry_notice: None,
-        created_at: now,
-    };
-    state
-        .depot
-        .tenant_service_link_save(&link)
-        .await
-        .map_err(|error| error.to_string())?;
-    create_hosted_link(state, &cloud, tenant, &link, &key, &server_origin).await
-}
 
 async fn create_hosted_link(
     state: &ApiState,
@@ -549,20 +515,6 @@ async fn maybe_queue_device_limit_email(
     }
     if runtime(cloud).await.limit_notified.contains(&link.link_id) {
         return Ok(());
-    }
-    let accounts = state
-        .depot
-        .tenant_accounts_list(&link.tenant_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    if accounts.is_empty() {
-        return Ok(());
-    }
-    let template = crate::mail::templates::Template::CloudDeviceLimit {
-        active_devices: count,
-    };
-    for account in &accounts {
-        crate::mail::route::queue(state, &link.tenant_id, account, &template, now).await?;
     }
     runtime(cloud)
         .await

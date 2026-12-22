@@ -80,7 +80,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
     let output_path = PathBuf::from("apple-apns-csr.plist");
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let active = client.get_apple_apns(tenant).await?.active;
         if let Some(active) = &active {
             println!(
@@ -240,7 +240,7 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         apple_id,
         force,
     };
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let imported = match client.import_apple_apns(tenant, &request).await {
             Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
                 eprintln!("warning: {}", api.problem.detail);
@@ -280,7 +280,7 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let status = client.get_apple_apns(tenant).await?;
         match &status.active {
             Some(active) => {

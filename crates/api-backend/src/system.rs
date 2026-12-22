@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
+use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, ServicesMode, System, Version};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -20,41 +20,37 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
         let state = Arc::clone(&state);
         async move {
             let version = Version::parse(mttx_version::version!()).unwrap_or_default();
-            let mut errors = Vec::new();
-
-            let storage_status = match state.storage.health().await {
+            let storage = match state.storage.health().await {
                 Ok(()) => HealthStatus::Ok,
                 Err(error) => {
-                    errors.push(format!("storage: {error}"));
+                    tracing::error!(%error, "health: storage is unavailable");
                     HealthStatus::Unavailable
                 }
             };
-            let depot_status = match state.depot.health().await {
+            let depot = match state.depot.health().await {
                 Ok(()) => HealthStatus::Ok,
                 Err(error) => {
-                    errors.push(format!("depot: {error}"));
+                    tracing::error!(%error, "health: the depot is unavailable");
                     HealthStatus::Unavailable
                 }
             };
-
-            let error = (!errors.is_empty()).then(|| errors.join("; "));
-            let login = if crate::mail::route::login_available(&state).await {
-                mttx_api::LoginMode::Email
+            let services = if !state.services_enabled() {
+                ServicesMode::Off
+            } else if state.cloud.is_some() {
+                ServicesMode::Cloud
             } else {
-                mttx_api::LoginMode::TokenOnly
+                ServicesMode::SelfHosted
             };
             let health = Health {
                 version,
-                storage: storage_status,
-                depot: depot_status,
-                registration: state.registration,
-                login,
-                error,
+                storage,
+                depot,
+                services,
             };
-            if health.error.is_some() {
-                Err(Errors::new(HealthUnavailable(health)))
-            } else {
+            if storage == HealthStatus::Ok && depot == HealthStatus::Ok {
                 Ok(Responses::new(health))
+            } else {
+                Err(Errors::new(HealthUnavailable(health)))
             }
         }
     })

@@ -1,0 +1,17 @@
+[package]
+name = "mttx-machine-derive"
+description = "Derives for mttx-machine: Kind names and the StoredState encoding of unit-variant enums"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro", "clone-impls"] }

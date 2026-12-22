@@ -1,415 +1,358 @@
-//! GitHub Actions OIDC token verification and CI rule matching.
+//! OpenID Connect: discovery and JWKS per issuer, bearer tokens from token
+//! providers, and the `openidconnect` client used for sign-in.
+//!
+//! Every request goes through `Egress`. Tenant-driven requests use
+//! `Policy::Safe` and the trusted server provider uses `Policy::Trusted`, so
+//! a tenant naming the server's issuer can't reuse its permissive fetches.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http::Method;
-use jsonwebtoken::jwk::JwkSet;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use mttx_config_schema::{CI_DEFAULT_SCOPES, GithubRule, ResolvedConfig};
-use mttx_domain::{Actor, Clock, Email, Timestamp};
+use bytes::Bytes;
+use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use mttx_domain::Timestamp;
 use mttx_egress::{Egress, Policy, Request};
-use serde::Deserialize;
+use openidconnect::core::CoreProviderMetadata;
+use openidconnect::{AsyncHttpClient, IssuerUrl};
+use base64::Engine as _;
+use serde_json::Value;
 use tokio::sync::RwLock;
 use url::Url;
 
-const JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
-const ISSUER: &str = "https://token.actions.githubusercontent.com";
-const CACHE_TTL: Duration = Duration::from_secs(600);
+/// How long discovery and JWKS documents are reused.
+pub const DOCUMENT_TTL_SECONDS: i64 = 600;
+/// The shortest gap between refetches for an unknown `kid`.
+pub const REFETCH_SECONDS: i64 = 60;
 
-/// Why a GitHub OIDC token was rejected.
-#[derive(Debug)]
-pub enum OidcError {
-    Malformed(String),
-    Invalid(String),
-    Unavailable(String),
-}
-
-impl fmt::Display for OidcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed(reason) => write!(f, "malformed GitHub OIDC token: {reason}"),
-            Self::Invalid(reason) => write!(f, "invalid GitHub OIDC token: {reason}"),
-            Self::Unavailable(reason) => write!(f, "could not verify GitHub OIDC token: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for OidcError {}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Claims {
-    #[serde(default)]
-    repository: Option<String>,
-    #[serde(rename = "ref", default)]
-    git_ref: Option<String>,
-    #[serde(default)]
-    environment: Option<String>,
-    #[serde(default)]
-    workflow: Option<String>,
-    #[serde(default)]
-    run_id: Option<serde_json::Value>,
-    #[serde(default)]
-    sha: Option<String>,
-}
-
-/// Identifies a person or CI context.
+/// The outcome of checking a bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VerifiedIdentity {
-    Account(Email),
-    Github(Actor),
+pub enum BearerError {
+    /// The token is malformed, or its header names an unsupported algorithm.
+    Malformed,
+    /// No key in the issuer's JWKS verifies the token.
+    NoKey,
+    /// The token's signature, issuer, audience or times don't verify.
+    Invalid,
+    /// The issuer couldn't be reached.
+    Unreachable(String),
 }
 
-impl VerifiedIdentity {
-    pub fn actor(&self) -> Actor {
-        match self {
-            Self::Account(email) => Actor::Account {
-                email: email.clone(),
-            },
-            Self::Github(actor) => actor.clone(),
-        }
+/// A cached discovery document and JWKS, as the issuer served them.
+#[derive(Clone, Debug)]
+struct Documents {
+    fetched_at: Timestamp,
+    discovery: Value,
+    jwks: Value,
+    last_refetch: Timestamp,
+}
+
+/// The per-issuer cache, keyed by issuer and whether it was fetched with the
+/// trusted policy (the server's own provider) or the safe one (tenants).
+#[derive(Debug, Default)]
+pub struct Issuers {
+    entries: RwLock<BTreeMap<(String, bool), Documents>>,
+}
+
+fn cache_key(issuer: &str, policy: Policy) -> (String, bool) {
+    (issuer.trim_end_matches('/').to_owned(), policy == Policy::Trusted)
+}
+
+/// An HTTP error from `Egress`, as `openidconnect` sees it.
+#[derive(Debug)]
+pub struct HttpError(pub String);
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-/// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.
-pub struct OidcVerifier {
+impl std::error::Error for HttpError {}
+
+/// The HTTP client `openidconnect` uses, sending every request through `Egress`
+/// with `policy`.
+pub struct SafeHttp {
+    pub egress: Arc<dyn Egress>,
+    pub policy: Policy,
+}
+
+impl<'c> AsyncHttpClient<'c> for SafeHttp {
+    type Error = HttpError;
+    type Future = std::pin::Pin<Box<dyn Future<Output = Result<http::Response<Vec<u8>>, HttpError>> + Send + 'c>>;
+
+    fn call(&'c self, request: http::Request<Vec<u8>>) -> Self::Future {
+        let egress = Arc::clone(&self.egress);
+        let policy = self.policy;
+        Box::pin(async move { send_http(egress, policy, request).await })
+    }
+}
+
+/// Sends an `http` request through `Egress`, for `openidconnect`'s async client.
+pub async fn send_http(
     egress: Arc<dyn Egress>,
-    jwks_url: String,
-    keys: RwLock<Option<(Timestamp, BTreeMap<String, DecodingKey>)>>,
-    clock: Arc<dyn Clock>,
+    policy: Policy,
+    request: http::Request<Vec<u8>>,
+) -> Result<http::Response<Vec<u8>>, HttpError> {
+    let (parts, body) = request.into_parts();
+    let url = Url::parse(&parts.uri.to_string()).map_err(|error| HttpError(error.to_string()))?;
+    let mut outgoing = Request::new(parts.method, url);
+    outgoing.headers = parts.headers;
+    outgoing.body = Bytes::from(body);
+    let response = egress
+        .send(policy, outgoing)
+        .await
+        .map_err(|error| HttpError(error.to_string()))?;
+    let mut out = http::Response::new(response.body.to_vec());
+    *out.status_mut() = response.status;
+    *out.headers_mut() = response.headers;
+    Ok(out)
 }
 
-impl OidcVerifier {
-    pub fn new(clock: Arc<dyn Clock>, egress: Arc<dyn Egress>) -> Self {
-        Self::with_jwks_url(clock, egress, JWKS_URL)
-    }
-
-    /// Fetch signing keys from `jwks_url` instead of GitHub, for tests.
-    pub fn with_jwks_url(
-        clock: Arc<dyn Clock>,
-        egress: Arc<dyn Egress>,
-        jwks_url: impl Into<String>,
-    ) -> Self {
-        Self {
-            egress,
-            jwks_url: jwks_url.into(),
-            keys: RwLock::new(None),
-            clock,
-        }
-    }
-
-    async fn keys(&self) -> Result<BTreeMap<String, DecodingKey>, OidcError> {
+impl Issuers {
+    /// The discovery document for `issuer`, cached for `DOCUMENT_TTL_SECONDS`.
+    async fn documents(
+        &self,
+        egress: &dyn Egress,
+        now: Timestamp,
+        issuer: &str,
+        policy: Policy,
+    ) -> Result<Documents, BearerError> {
+        let key = cache_key(issuer, policy);
+        if let Some(found) = self.entries.read().await.get(&key)
+            && now.unix_timestamp() - found.fetched_at.unix_timestamp() < DOCUMENT_TTL_SECONDS
         {
-            let cache = self.keys.read().await;
-            if let Some((expires_at, keys)) = cache.as_ref()
-                && *expires_at > self.clock.now()
-            {
-                return Ok(keys.clone());
-            }
+            return Ok(found.clone());
         }
-
-        let url = Url::parse(&self.jwks_url)
-            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
-        let response = self
-            .egress
-            .send(Policy::Trusted, Request::new(Method::GET, url))
+        let discovery = fetch_json(egress, policy, &discovery_url(issuer))
             .await
-            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
-        if !response.status.is_success() {
-            return Err(OidcError::Unavailable(format!(
-                "GitHub JWKS returned {}",
-                response.status
-            )));
+            .map_err(BearerError::Unreachable)?;
+        if discovery.get("issuer").and_then(Value::as_str) != Some(issuer.trim_end_matches('/')) {
+            return Err(BearerError::Invalid);
         }
-        let jwks: JwkSet = serde_json::from_slice(&response.body)
-            .map_err(|error| OidcError::Unavailable(format!("invalid JWKS: {error}")))?;
-
-        let mut keys = BTreeMap::new();
-        for jwk in jwks.keys {
-            if let Some(kid) = jwk.common.key_id.clone()
-                && let Ok(key) = DecodingKey::from_jwk(&jwk)
-            {
-                keys.insert(kid, key);
-            }
-        }
-
-        let mut cache = self.keys.write().await;
-        let expires_at = self
-            .clock
-            .now()
-            .add_seconds(i64::try_from(CACHE_TTL.as_secs()).unwrap_or(600));
-        *cache = Some((expires_at, keys.clone()));
-        Ok(keys)
+        let jwks_uri = discovery
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .ok_or(BearerError::Invalid)?
+            .to_owned();
+        let jwks = fetch_json(egress, policy, &jwks_uri)
+            .await
+            .map_err(BearerError::Unreachable)?;
+        let documents = Documents {
+            fetched_at: now,
+            discovery,
+            jwks,
+            last_refetch: now,
+        };
+        self.entries.write().await.insert(key, documents.clone());
+        Ok(documents)
     }
 
-    /// Verify a GitHub Actions OIDC JWT for the given server audience.
-    pub async fn verify(&self, token: &str, audience: &str) -> Result<Actor, OidcError> {
-        let header =
-            decode_header(token).map_err(|error| OidcError::Malformed(error.to_string()))?;
-        if header.alg != Algorithm::RS256 {
-            return Err(OidcError::Invalid("expected RS256".to_owned()));
+    /// Refetches the JWKS for an unknown `kid`, at most once a minute.
+    async fn refresh_jwks(
+        &self,
+        egress: &dyn Egress,
+        now: Timestamp,
+        issuer: &str,
+        policy: Policy,
+    ) -> Result<Option<Value>, BearerError> {
+        let key = cache_key(issuer, policy);
+        let jwks_uri = {
+            let entries = self.entries.read().await;
+            let Some(found) = entries.get(&key) else {
+                return Ok(None);
+            };
+            if now.unix_timestamp() - found.last_refetch.unix_timestamp() < REFETCH_SECONDS {
+                return Ok(None);
+            }
+            found
+                .discovery
+                .get("jwks_uri")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let Some(jwks_uri) = jwks_uri else {
+            return Ok(None);
+        };
+        let jwks = fetch_json(egress, policy, &jwks_uri)
+            .await
+            .map_err(BearerError::Unreachable)?;
+        let mut entries = self.entries.write().await;
+        if let Some(found) = entries.get_mut(&key) {
+            found.jwks = jwks.clone();
+            found.last_refetch = now;
+            found.fetched_at = now;
         }
-        let kid = header
-            .kid
-            .ok_or_else(|| OidcError::Malformed("missing kid".to_owned()))?;
-        let keys = self.keys().await?;
-        let key = keys
-            .get(&kid)
-            .ok_or_else(|| OidcError::Invalid("unknown signing key".to_owned()))?;
-
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_audience(&[audience]);
-        validation.set_issuer(&[ISSUER]);
-        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
-
-        let data = decode::<Claims>(token, key, &validation)
-            .map_err(|error| OidcError::Invalid(error.to_string()))?;
-        let claims = data.claims;
-        let repository = claims
-            .repository
-            .ok_or_else(|| OidcError::Invalid("missing repository claim".to_owned()))?;
-        let git_ref = claims
-            .git_ref
-            .ok_or_else(|| OidcError::Invalid("missing ref claim".to_owned()))?;
-
-        Ok(Actor::Github {
-            repository,
-            git_ref,
-            environment: claims.environment,
-            workflow: claims.workflow,
-            run_id: claims.run_id.map(|value| match value {
-                serde_json::Value::String(text) => text,
-                other => other.to_string(),
-            }),
-            sha: claims.sha,
-        })
+        Ok(Some(jwks))
     }
 }
 
-/// The tenant's CI rules that match a GitHub actor.
-fn matching_rules<'a>(
-    actor: &'a Actor,
-    config: &'a ResolvedConfig,
-) -> impl Iterator<Item = &'a GithubRule> {
-    let (rules, claims) = match actor {
-        Actor::Github {
-            repository,
-            git_ref,
-            environment,
-            ..
-        } => (
-            config
-                .tenant
-                .ci
-                .as_ref()
-                .map(|ci| ci.github.as_slice())
-                .unwrap_or_default(),
-            Some((repository, git_ref, environment.as_deref())),
-        ),
-        Actor::Account { .. } => (&[][..], None),
-    };
-    rules.iter().filter(move |rule| {
-        claims.is_some_and(|(repository, git_ref, environment)| {
-            rule.repository.eq_ignore_ascii_case(repository)
-                && rule.git_ref.as_deref().is_none_or(|r| r == git_ref)
-                && rule
-                    .environment
-                    .as_deref()
-                    .is_none_or(|e| environment == Some(e))
-        })
+fn discovery_url(issuer: &str) -> String {
+    format!(
+        "{}/.well-known/openid-configuration",
+        issuer.trim_end_matches('/')
+    )
+}
+
+async fn fetch_json(egress: &dyn Egress, policy: Policy, url: &str) -> Result<Value, String> {
+    let url = Url::parse(url).map_err(|error| error.to_string())?;
+    let response = egress
+        .send(policy, Request::new(http::Method::GET, url))
+        .await
+        .map_err(|error| error.to_string())?;
+    if !response.status.is_success() {
+        return Err(format!("the issuer answered {}", response.status));
+    }
+    serde_json::from_slice(&response.body).map_err(|error| error.to_string())
+}
+
+/// Verifies a bearer token against an issuer's keys, for `audience`.
+///
+/// Accepts RS256, ES256 and ES384. The key is chosen by `kid`, and its type
+/// must match the token's algorithm family, so an RSA key can't verify an EC
+/// token or the reverse.
+pub async fn verify_bearer(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    issuer: &str,
+    audience: &str,
+    token: &str,
+) -> Result<Value, BearerError> {
+    let header = jsonwebtoken::decode_header(token).map_err(|_| BearerError::Malformed)?;
+    if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256 | Algorithm::ES384) {
+        return Err(BearerError::Malformed);
+    }
+    let documents = issuers.documents(egress, now, issuer, policy).await?;
+    let mut key = find_key(&documents.jwks, header.kid.as_deref(), header.alg);
+    if key.is_none()
+        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
+    {
+        key = find_key(&refreshed, header.kid.as_deref(), header.alg);
+    }
+    let jwk = key.ok_or(BearerError::NoKey)?;
+    let decoding = DecodingKey::from_jwk(&jwk).map_err(|_| BearerError::NoKey)?;
+
+    let mut validation = Validation::new(header.alg);
+    validation.set_issuer(&[issuer.trim_end_matches('/')]);
+    validation.set_audience(&[audience]);
+    validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+    validation.leeway = 0;
+    jsonwebtoken::decode::<Value>(token, &decoding, &validation)
+        .map(|data| data.claims)
+        .map_err(|_| BearerError::Invalid)
+}
+
+/// The key a token names, if the JWKS has one of the algorithm's type.
+fn find_key(jwks: &Value, kid: Option<&str>, alg: Algorithm) -> Option<jsonwebtoken::jwk::Jwk> {
+    let set: JwkSet = serde_json::from_value(jwks.clone()).ok()?;
+    set.keys.into_iter().find(|jwk| {
+        let kid_matches = match kid {
+            Some(kid) => jwk.common.key_id.as_deref() == Some(kid),
+            None => set_len_is_one(jwks),
+        };
+        kid_matches && family_matches(&jwk.algorithm, alg)
     })
 }
 
-/// Whether a GitHub actor matches one of the tenant's CI rules.
-pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
-    matching_rules(actor, config).next().is_some()
+fn set_len_is_one(jwks: &Value) -> bool {
+    jwks.get("keys").and_then(Value::as_array).is_some_and(|keys| keys.len() == 1)
 }
 
-/// Whether a rule matching a GitHub actor grants `scope`.
-pub fn github_grants(actor: &Actor, config: &ResolvedConfig, scope: &str) -> bool {
-    matching_rules(actor, config).any(|rule| rule.grants(scope))
+fn family_matches(parameters: &AlgorithmParameters, alg: Algorithm) -> bool {
+    match (parameters, alg) {
+        (AlgorithmParameters::RSA(_), Algorithm::RS256) => true,
+        (AlgorithmParameters::EllipticCurve(curve), Algorithm::ES256) => {
+            matches!(curve.curve, jsonwebtoken::jwk::EllipticCurve::P256)
+        }
+        (AlgorithmParameters::EllipticCurve(curve), Algorithm::ES384) => {
+            matches!(curve.curve, jsonwebtoken::jwk::EllipticCurve::P384)
+        }
+        _ => false,
+    }
 }
 
-/// Whether a GitHub actor could still create deployments under `config`.
-pub fn github_can_create_deployments(actor: &Actor, config: &ResolvedConfig) -> bool {
-    CI_DEFAULT_SCOPES
-        .iter()
-        .all(|scope| github_grants(actor, config, scope))
+/// Discovers an issuer for sign-in, through `openidconnect`, with every
+/// request sent through `egress`.
+pub async fn discover(
+    egress: Arc<dyn Egress>,
+    policy: Policy,
+    issuer: &str,
+) -> Result<CoreProviderMetadata, String> {
+    let issuer = IssuerUrl::new(issuer.to_owned()).map_err(|error| error.to_string())?;
+    CoreProviderMetadata::discover_async(issuer, &SafeHttp { egress, policy })
+    .await
+    .map_err(|error| error.to_string())
 }
+
+/// The token endpoint of a provider, which sign-in and refresh need set on the client.
+pub fn token_endpoint(metadata: &CoreProviderMetadata) -> Result<openidconnect::TokenUrl, String> {
+    metadata
+        .token_endpoint()
+        .cloned()
+        .ok_or_else(|| "the identity provider has no token endpoint".to_owned())
+}
+
+/// The client authentication methods the provider supports.
+pub fn auth_methods(metadata: &CoreProviderMetadata) -> Vec<String> {
+    metadata
+        .token_endpoint_auth_methods_supported()
+        .map(|methods| methods.iter().map(|method| method.as_ref().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// Client authentication follows discovery: `client_secret_basic`, else
+/// `client_secret_post`. A public client (no secret) sends its client ID in
+/// the body.
+pub fn auth_type(methods: &[String], has_secret: bool) -> openidconnect::AuthType {
+    if !has_secret
+        || (methods.iter().any(|method| method == "client_secret_post")
+            && !methods.iter().any(|method| method == "client_secret_basic"))
+    {
+        openidconnect::AuthType::RequestBody
+    } else {
+        openidconnect::AuthType::BasicAuth
+    }
+}
+
+/// The issuer a bearer token names, read without verifying it. Only used to
+/// choose which token provider verifies it.
+pub fn unverified_issuer(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    claims.get("iss")?.as_str().map(str::to_owned)
+}
+
+/// How long a sign-in request may take end to end.
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
 
-    fn tenant_id() -> mttx_domain::TenantId {
-        mttx_domain::TenantId::generate(&SystemClock, &SystemEntropy)
-    }
-
-    fn config(ci: serde_json::Value) -> ResolvedConfig {
-        serde_json::from_value(serde_json::json!({
-            "tenant": { "id": tenant_id().as_str(), "name": "Acme", "ci": ci },
-            "accounts": [{ "email": "a@example.test" }],
-        }))
-        .unwrap()
-    }
-
-    fn actor(repository: &str, git_ref: &str, environment: Option<&str>) -> Actor {
-        Actor::Github {
-            repository: repository.to_owned(),
-            git_ref: git_ref.to_owned(),
-            environment: environment.map(str::to_owned),
-            workflow: None,
-            run_id: None,
-            sha: None,
-        }
+    #[test]
+    fn the_key_family_must_match_the_token_algorithm() {
+        let jwks = serde_json::json!({"keys": [
+            {"kty": "RSA", "kid": "rsa", "n": "AQAB", "e": "AQAB"},
+            {"kty": "EC", "kid": "p256", "crv": "P-256", "x": "AQAB", "y": "AQAB"}
+        ]});
+        assert!(find_key(&jwks, Some("rsa"), Algorithm::RS256).is_some());
+        assert!(find_key(&jwks, Some("rsa"), Algorithm::ES256).is_none());
+        assert!(find_key(&jwks, Some("p256"), Algorithm::ES256).is_some());
+        assert!(find_key(&jwks, Some("p256"), Algorithm::ES384).is_none());
+        assert!(find_key(&jwks, Some("missing"), Algorithm::RS256).is_none());
     }
 
     #[test]
-    fn repository_matches_case_insensitively() {
-        let config = config(serde_json::json!({ "github": [{ "repository": "Acme/Fleet" }] }));
-        assert!(github_allowed(
-            &actor("acme/fleet", "refs/heads/x", None),
-            &config
-        ));
-        assert!(!github_allowed(
-            &actor("acme/fleet-fork", "refs/heads/x", None),
-            &config
-        ));
-        assert!(!github_allowed(
-            &actor("evil/fleet", "refs/heads/x", None),
-            &config
-        ));
-    }
-
-    #[test]
-    fn ref_and_environment_must_match_when_the_rule_sets_them() {
-        let config = config(serde_json::json!({ "github": [{
-            "repository": "acme/fleet",
-            "ref": "refs/heads/main",
-            "environment": "production",
-        }] }));
-        assert!(github_allowed(
-            &actor("acme/fleet", "refs/heads/main", Some("production")),
-            &config
-        ));
-        for actor in [
-            actor("acme/fleet", "refs/heads/main", None),
-            actor("acme/fleet", "refs/heads/main", Some("Production")),
-            actor("acme/fleet", "refs/heads/feature", Some("production")),
-            actor("acme/fleet", "refs/heads/main-2", Some("production")),
-        ] {
-            assert!(!github_allowed(&actor, &config), "{actor:?}");
-        }
-    }
-
-    #[test]
-    fn nothing_is_allowed_without_ci_rules_or_for_accounts() {
-        let config_without_ci: ResolvedConfig = serde_json::from_value(serde_json::json!({
-            "tenant": { "id": tenant_id().as_str(), "name": "Acme" },
-            "accounts": [],
-        }))
-        .unwrap();
-        assert!(!github_allowed(
-            &actor("acme/fleet", "refs/heads/main", None),
-            &config_without_ci
-        ));
-        let config = config(serde_json::json!({ "github": [{ "repository": "acme/fleet" }] }));
-        let account = Actor::Account {
-            email: Email::parse("a@example.test").unwrap(),
-        };
-        assert!(!github_allowed(&account, &config));
-    }
-
-    #[test]
-    fn rules_grant_only_the_create_deployment_scopes_unless_they_list_more() {
-        let config = config(serde_json::json!({ "github": [
-            { "repository": "acme/fleet", "ref": "refs/heads/main" },
-            { "repository": "acme/fleet", "ref": "refs/heads/ops", "scopes": ["devices:read"] },
-        ] }));
-        let main = actor("acme/fleet", "refs/heads/main", None);
-        assert!(github_grants(&main, &config, "deployments:write"));
-        assert!(github_grants(&main, &config, "secrets:read"));
-        for scope in [
-            "deployments:read",
-            "secrets:write",
-            "devices:manage",
-            "apns:write",
-        ] {
-            assert!(!github_grants(&main, &config, scope), "{scope}");
-        }
-        let ops = actor("acme/fleet", "refs/heads/ops", None);
-        assert!(github_grants(&ops, &config, "devices:read"));
-        assert!(!github_grants(&ops, &config, "deployments:write"));
-    }
-
-    #[test]
-    fn approve_promote_and_tenant_writes_are_never_granted_even_if_listed() {
-        let config = config(serde_json::json!({ "github": [{
-            "repository": "acme/fleet",
-            "scopes": ["deployments:approve", "deployments:promote", "tenants:write", "account:read"],
-        }] }));
-        let actor = actor("acme/fleet", "refs/heads/main", None);
-        for scope in [
-            "deployments:approve",
-            "deployments:promote",
-            "tenants:write",
-            "account:read",
-        ] {
-            assert!(!github_grants(&actor, &config, scope), "{scope}");
-        }
-    }
-
-    #[test]
-    fn every_api_scope_is_either_grantable_to_ci_or_explicitly_withheld() {
-        use mttx_api::access::{ALL_SCOPES, AccountRead, OfflineAccess, Scope};
-        use mttx_config_schema::{CI_FORBIDDEN_SCOPES, CI_GRANTABLE_SCOPES};
-
-        let account_only = [AccountRead::NAME, OfflineAccess::NAME];
-        for scope in ALL_SCOPES {
-            let grantable = CI_GRANTABLE_SCOPES.contains(&scope.name);
-            let withheld =
-                CI_FORBIDDEN_SCOPES.contains(&scope.name) || account_only.contains(&scope.name);
-            assert!(
-                grantable != withheld,
-                "decide whether CI may hold {}",
-                scope.name
-            );
-        }
-        for scope in CI_GRANTABLE_SCOPES.iter().chain(CI_FORBIDDEN_SCOPES) {
-            assert!(
-                ALL_SCOPES.iter().any(|defined| defined.name == *scope),
-                "{scope} is not an API scope"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn tokens_that_are_not_rs256_jwts_are_rejected_before_fetching_keys() {
-        crate::install_tls_provider();
-        let verifier = OidcVerifier::new(
-            Arc::new(SystemClock),
-            Arc::new(mttx_egress::ReqwestEgress::new().unwrap()),
+    fn discovery_url_ignores_a_trailing_slash() {
+        assert_eq!(
+            discovery_url("https://issuer.test/"),
+            "https://issuer.test/.well-known/openid-configuration"
         );
-        assert!(matches!(
-            verifier.verify("not-a-jwt", "http://mattrax.test").await,
-            Err(OidcError::Malformed(_))
-        ));
-        // {"alg":"HS256","typ":"JWT"}
-        let hs256 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln";
-        assert!(matches!(
-            verifier.verify(hs256, "http://mattrax.test").await,
-            Err(OidcError::Invalid(_))
-        ));
-        // {"alg":"RS256"} without a kid
-        let no_kid = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
-        assert!(matches!(
-            verifier.verify(no_kid, "http://mattrax.test").await,
-            Err(OidcError::Malformed(_))
-        ));
     }
 }

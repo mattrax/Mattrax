@@ -1,10 +1,8 @@
 //! `mttx validate`: resolve and check a configuration offline.
 
-use std::path::PathBuf;
-
 use lexopt::prelude::*;
 
-use super::{Action, Command, block_on, print_config_warnings, resolve_config, server_url};
+use super::{Action, Command, block_on, print_config_warnings, selected_config, server_url};
 use crate::error::{Error, Reported, Usage};
 use mttx_client::deployment;
 use mttx_client::{Client, Credentials};
@@ -19,7 +17,7 @@ pub const COMMAND: Command = Command {
 pub const ACTION: Action = Action {
     name: "validate",
     about: "Resolve and validate the configuration",
-    usage: "mttx validate [--offline] [file]",
+    usage: "mttx validate [--offline]",
     run: run_action,
 };
 
@@ -29,7 +27,6 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 
 fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut offline = false;
-    let mut file: Option<PathBuf> = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -37,25 +34,11 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
                 return Ok(());
             }
             Long("offline") => offline = true,
-            Value(value) => {
-                if file.is_some() {
-                    return Err(Usage::new(format!(
-                        "unexpected argument '{}'",
-                        value.to_string_lossy()
-                    ))
-                    .into());
-                }
-                file = Some(PathBuf::from(value));
-            }
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
 
-    let path = match file {
-        Some(path) => path,
-        None => crate::host::load_path().map_err(crate::error::msg)?,
-    };
-    let resolved = resolve_config(&path)?;
+    let (path, resolved) = selected_config()?;
     print_config_warnings(&resolved);
 
     if offline {

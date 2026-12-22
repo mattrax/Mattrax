@@ -64,7 +64,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let secrets = client.list_secrets(tenant, include_deleted).await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
@@ -128,7 +128,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         prompt::ask_hidden(&format!("Value for {name}: "))?
     };
 
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let info = client.put_secret(tenant, &name, &value).await?;
         println!("Created secret {}@{}", info.name, info.version);
         println!(
@@ -168,7 +168,7 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
     let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
 
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         if let Some(usage) = secret::active_usage(client, tenant, &name).await?
             && usage.referenced
         {

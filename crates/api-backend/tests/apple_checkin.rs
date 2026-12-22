@@ -17,6 +17,8 @@ use mttx_testkit::{
     TestResponseExt, TestServer, eventually, mdm_signature, plist_xml, pstr,
 };
 
+const LOGIN_CLAIM: &str = "groups=mattrax-users";
+
 fn wifi_profile() -> Vec<u8> {
     br#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -86,7 +88,7 @@ fn configuration_ids(items: &serde_json::Value) -> Vec<String> {
 
 #[tokio::test]
 async fn unsigned_requests_are_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
 
@@ -102,7 +104,7 @@ async fn unsigned_requests_are_rejected() {
 
 #[tokio::test]
 async fn a_signature_over_a_different_body_is_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
     let signed = plist_xml(vec![
@@ -131,7 +133,7 @@ async fn a_signature_over_a_different_body_is_rejected() {
 
 #[tokio::test]
 async fn a_certificate_the_server_did_not_issue_is_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let now = mttx_testkit::now().unix_timestamp();
     let key = apple_certs::PrivateKey::generate_rsa_2048(&mut mttx_testkit::test_rng()).unwrap();
@@ -154,7 +156,11 @@ async fn a_certificate_the_server_did_not_issue_is_rejected() {
 #[tokio::test]
 async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
     let apns = FakeHttp::start().await;
-    let server = TestServer::builder().apns_url(apns.url()).build().await;
+    let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
+        .apns_url(apns.url())
+        .build()
+        .await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
 
@@ -184,7 +190,7 @@ async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
 
 #[tokio::test]
 async fn messages_other_than_authenticate_need_an_enrolled_device() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
 
@@ -208,7 +214,7 @@ async fn messages_other_than_authenticate_need_an_enrolled_device() {
 
 #[tokio::test]
 async fn malformed_and_unsupported_check_ins_are_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -237,7 +243,7 @@ async fn malformed_and_unsupported_check_ins_are_rejected() {
 
 #[tokio::test]
 async fn authenticate_without_a_udid_is_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
 
@@ -255,7 +261,7 @@ async fn authenticate_without_a_udid_is_rejected() {
 
 #[tokio::test]
 async fn checkout_unenrolls_the_device_and_revokes_its_certificate() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -281,7 +287,7 @@ async fn checkout_unenrolls_the_device_and_revokes_its_certificate() {
 
 #[tokio::test]
 async fn re_enrolling_with_a_new_certificate_reuses_the_device_and_retires_the_old_one() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let old = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
@@ -308,7 +314,7 @@ async fn re_enrolling_with_a_new_certificate_reuses_the_device_and_retires_the_o
 
 #[tokio::test]
 async fn the_same_udid_in_two_tenants_is_two_devices() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let first = server.apple_tenant().await;
     let second = server.apple_tenant().await;
     let a = server
@@ -325,7 +331,7 @@ async fn the_same_udid_in_two_tenants_is_two_devices() {
 
 #[tokio::test]
 async fn bootstrap_token_round_trips() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
@@ -357,7 +363,7 @@ async fn bootstrap_token_round_trips() {
 
 #[tokio::test]
 async fn user_authenticate_gets_an_empty_digest_challenge() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
@@ -385,7 +391,7 @@ async fn user_authenticate_gets_an_empty_digest_challenge() {
 
 #[tokio::test]
 async fn declarations_follow_the_facts_the_device_reports() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server
         .apple_tenant_with(|config| config.policies.push(macos_wifi_policy()))
         .await;
@@ -419,7 +425,7 @@ async fn declarations_follow_the_facts_the_device_reports() {
 
 #[tokio::test]
 async fn unknown_declarative_management_endpoints_are_not_found() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
@@ -440,7 +446,7 @@ async fn unknown_declarative_management_endpoints_are_not_found() {
 
 #[tokio::test]
 async fn a_status_report_without_valid_data_is_rejected() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
@@ -464,7 +470,7 @@ async fn a_status_report_without_valid_data_is_rejected() {
 
 #[tokio::test]
 async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server
         .apple_tenant_with(|config| config.policies.push(macos_wifi_policy()))
         .await;
@@ -531,7 +537,11 @@ async fn a_push_token_apple_rejects_is_cleared() {
         StatusCode::GONE,
         &serde_json::json!({"reason": "Unregistered"}),
     ));
-    let server = TestServer::builder().apns_url(apns.url()).build().await;
+    let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
+        .apns_url(apns.url())
+        .build()
+        .await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
     device
@@ -552,7 +562,11 @@ async fn a_push_token_apple_rejects_is_cleared() {
 async fn transient_apns_failures_are_retried() {
     let apns = FakeHttp::start().await;
     apns.enqueue(FakeResponse::status(StatusCode::INTERNAL_SERVER_ERROR));
-    let server = TestServer::builder().apns_url(apns.url()).build().await;
+    let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
+        .apns_url(apns.url())
+        .build()
+        .await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
     device
@@ -571,7 +585,7 @@ async fn transient_apns_failures_are_retried() {
 
 #[tokio::test]
 async fn mdm_requests_are_accepted_over_put_too() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)

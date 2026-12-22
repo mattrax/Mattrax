@@ -11,7 +11,8 @@
 use mttx_api_backend::deployment_secrets::load_secret_map;
 use mttx_domain::{DeploymentDetail, SecretInfo, SecretName, SecretRef};
 use mttx_testkit::{
-    StatusCode, TestResponseExt as _, TestServer, TestTenant, config_json, secret_ref,
+    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, minimal_config,
+    secret_ref,
 };
 use serde_json::{Value, json};
 
@@ -23,17 +24,23 @@ fn name(value: &str) -> SecretName {
     SecretName::parse(value).unwrap()
 }
 
+fn base_config(tenant: &TestTenant) -> Value {
+    serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).expect("configuration JSON")
+}
+
 async fn list_secrets(
     server: &TestServer,
     tenant: &TestTenant,
     include_deleted: bool,
 ) -> Vec<SecretInfo> {
     let list = server
-        .get(format!(
-            "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
-            tenant.id
-        ))
-        .bearer(&tenant.token)
+        .get_as(
+            format!(
+                "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+                tenant.id
+            ),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -41,23 +48,30 @@ async fn list_secrets(
     serde_json::from_value(list["items"].clone()).unwrap()
 }
 
-async fn delete_secret(
-    server: &TestServer,
-    tenant: &TestTenant,
-    name: &str,
-) -> mttx_testkit::TestResponse {
+async fn delete_secret(server: &TestServer, tenant: &TestTenant, name: &str) -> TestResponse {
     server
-        .delete(secret_path(tenant, name))
-        .bearer(&tenant.token)
+        .delete_as(secret_path(tenant, name), &tenant.token)
         .send()
         .await
 }
 
 /// A configuration that references `reference` as the tenant domain.
 fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
-    let mut config = config_json(tenant);
+    let mut config = base_config(tenant);
     config["tenant"]["domain"] = reference;
     config
+}
+
+async fn get_deployment(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
+    server
+        .get_as(
+            format!("/api/v1/tenants/{}/deployments/{version}", tenant.id),
+            &tenant.token,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
 }
 
 #[tokio::test]
@@ -91,11 +105,13 @@ async fn list_never_returns_secret_values() {
 
     for include_deleted in [false, true] {
         let body = server
-            .get(format!(
-                "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
-                tenant.id
-            ))
-            .bearer(&tenant.token)
+            .get_as(
+                format!(
+                    "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
+                    tenant.id
+                ),
+                &tenant.token,
+            )
             .send()
             .await
             .assert_status(StatusCode::OK)
@@ -113,8 +129,7 @@ async fn secret_values_are_limited_to_64_kib_of_text_without_nul() {
     server.put_secret(&tenant, "large", &largest).await;
     for value in ["a".repeat(64 * 1024 + 1), "before\0after".to_owned()] {
         server
-            .put(secret_path(&tenant, "rejected"))
-            .bearer(&tenant.token)
+            .put_as(secret_path(&tenant, "rejected"), &tenant.token)
             .json(json!({ "value": value }))
             .send()
             .await
@@ -140,8 +155,7 @@ async fn secret_names_must_be_lowercase_slugs() {
         &"a".repeat(64),
     ] {
         let response = server
-            .put(secret_path(&tenant, invalid))
-            .bearer(&tenant.token)
+            .put_as(secret_path(&tenant, invalid), &tenant.token)
             .json(json!({ "value": "x" }))
             .send()
             .await;
@@ -176,8 +190,10 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     assert_eq!(acme_secrets[0].latest_version, 2);
 
     server
-        .post(format!("/api/v1/tenants/{}/deployments", globex.id))
-        .bearer(&globex.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/deployments", globex.id),
+            &globex.token,
+        )
         .json(json!({ "config": config_with_secret(&globex, secret_ref(&name("db"), 2)) }))
         .send()
         .await
@@ -224,8 +240,10 @@ async fn deployments_must_reference_the_latest_live_version() {
 
     for stale in [1, 3] {
         let problem = server
-            .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-            .bearer(&tenant.token)
+            .post_as(
+                format!("/api/v1/tenants/{}/deployments", tenant.id),
+                &tenant.token,
+            )
             .json(json!({ "config": config_with_secret(&tenant, secret_ref(&latest.name, stale)) }))
             .send()
             .await
@@ -252,8 +270,10 @@ async fn secret_version_zero_is_invalid() {
     server.put_secret(&tenant, "domain", "acme.example").await;
 
     let problem = server
-        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/deployments", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 0)) }))
         .send()
         .await
@@ -272,8 +292,10 @@ async fn deleted_secret_cannot_be_referenced_by_new_deployments() {
         .assert_status(StatusCode::NO_CONTENT);
 
     let problem = server
-        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/deployments", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "config": config_with_secret(&tenant, secret_ref(&secret.name, 1)) }))
         .send()
         .await
@@ -362,23 +384,6 @@ async fn deployment_secrets_decrypt_to_the_referenced_version() {
     }
 }
 
-async fn get_deployment(
-    server: &TestServer,
-    tenant: &TestTenant,
-    version: u32,
-) -> DeploymentDetail {
-    server
-        .get(format!(
-            "/api/v1/tenants/{}/deployments/{version}",
-            tenant.id
-        ))
-        .bearer(&tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json()
-}
-
 #[tokio::test]
 async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     let server = TestServer::new().await;
@@ -392,11 +397,11 @@ async fn recreating_a_deleted_secret_never_reuses_a_version_number() {
     let recreated = server.put_secret(&tenant, "domain", "three.example").await;
     assert_eq!(recreated.version, 3);
 
-    // A configuration still pointing at domain@2 is stale, not silently
-    // given the new value.
     server
-        .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/deployments", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "config": config_with_secret(&tenant, secret_ref(&name("domain"), 2)) }))
         .send()
         .await

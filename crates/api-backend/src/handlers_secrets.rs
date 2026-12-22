@@ -7,7 +7,7 @@ use mttx_api::{
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantScopeLayer, problem};
+use crate::auth::{TenantPermissionLayer, problem};
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
@@ -24,12 +24,12 @@ pub fn secrets(state: Arc<ApiState>) -> Group<Secrets> {
 }
 
 fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantScopeLayer::<SecretsRead>::new(&state);
+    let layer = TenantPermissionLayer::<SecretsRead>::new(&state);
     LIST_SECRETS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = &req.path.tenant;
-            let _caller: &mttx_api::TenantCaller<SecretsRead> = req.provided.get();
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let include_deleted = req.query.include_deleted.unwrap_or(false);
             let items = state
                 .depot
@@ -42,13 +42,13 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
 }
 
 fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantScopeLayer::<SecretsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
     PUT_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
             let name = req.path.name.clone();
-            let _caller: &mttx_api::TenantCaller<SecretsWrite> = req.provided.get();
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let PutSecretRequest { value } = req.payload;
             if value.len() > MAX_SECRET_BYTES {
                 return Err(problem(
@@ -76,13 +76,13 @@ fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
 }
 
 fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
-    let layer = TenantScopeLayer::<SecretsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<SecretsWrite>::new(&state);
     DELETE_SECRET.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
             let name = req.path.name.clone();
-            let _caller: &mttx_api::TenantCaller<SecretsWrite> = req.provided.get();
+            let _caller: &mttx_api::TenantCaller = req.provided.get();
             let deleted = state
                 .depot
                 .secret_delete(&tenant, &name)

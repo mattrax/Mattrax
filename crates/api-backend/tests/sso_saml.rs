@@ -6,415 +6,329 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
 use http::StatusCode;
-use mttx_api::Registration;
-use mttx_config_schema::{
-    ConfigAccount, ResolvedConfig, SamlConfig, SsoConfig, SsoProtocol, SsoProvider, TenantConfig,
-    Text,
-};
-use mttx_domain::{Email, SessionId, SessionPrincipal, TenantId};
-use mttx_testkit::SamlIdp;
-use saml::{
-    NameIdFormat, PeerCryptoPolicy, ServiceProvider, ServiceProviderConfig, SpDescriptor,
-    SpLogoutSigning, SpLogoutWantSigned, SpWantSigned, SsoResponseEndpoint,
-};
-use url::Url;
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::{Clock, Email, TenantId, Timestamp};
+use mttx_testkit::{PUBLIC_URL, SamlIdp, TestResponse, TestResponseExt, TestServer, unique_email};
+use saml::SpDescriptor;
+use serde_json::json;
 
-use common::*;
+const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
+const SESSION_COOKIE: &str = "__Host-mattrax_session";
+const ACS: &str = "/api/v1/auth/sso/acs";
 
-fn test_sp_descriptor(key: &str) -> SpDescriptor {
-    let base = "http://mattrax.test";
-    let sp = ServiceProvider::new(ServiceProviderConfig {
-        entity_id: format!("{base}/auth/sso/{key}"),
-        acs: vec![SsoResponseEndpoint::post(
-            format!("{base}/auth/sso/{key}/acs"),
-            0,
-            true,
-        )],
-        slo: vec![],
-        name_id_formats: vec![NameIdFormat::EmailAddress],
-        signing_key: None,
-        decryption_key: None,
-        sign_authn_requests: false,
-        want_signed: SpWantSigned {
-            response: false,
-            assertions: true,
-        },
-        allow_unsolicited: true,
-        logout_signing: SpLogoutSigning {
-            sign_requests: false,
-            sign_responses: false,
-        },
-        logout_want_signed: SpLogoutWantSigned {
-            requests: false,
-            responses: false,
-        },
-        default_peer_crypto_policy: PeerCryptoPolicy::strong_defaults(),
-        verifier: None,
-        outbound_signature_algorithm: saml::SignatureAlgorithm::RsaSha256,
-        outbound_digest_algorithm: saml::DigestAlgorithm::Sha256,
-    })
-    .expect("sp");
-    let xml = sp.metadata_xml(false).expect("sp metadata");
-    SpDescriptor::from_metadata_xml(xml.as_bytes()).expect("sp descriptor")
+struct TestClock(Mutex<i64>);
+
+impl TestClock {
+    fn start() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
+    }
+
+    fn advance(&self, seconds: i64) {
+        *self.0.lock().unwrap() += seconds;
+    }
 }
 
-struct SamlSetup {
-    app: TestApp,
-    tenant: TenantId,
-    provider_key: String,
-    idp: SamlIdp,
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
+    }
 }
 
-async fn saml_setup() -> SamlSetup {
-    let app = setup(Registration::Disabled, None, false, mttx_testkit::now()).await;
-    let tenant = mttx_testkit::new_id::<TenantId>();
+fn set_cookie(response: &TestResponse, name: &str) -> Option<String> {
+    response
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .map(|value| value.split(';').next().unwrap().split_once('=').unwrap().1.to_owned())
+}
+
+async fn service_provider(server: &TestServer) -> SpDescriptor {
+    let xml = server
+        .get("/api/v1/auth/sso/metadata")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .text();
+    SpDescriptor::from_metadata_xml(xml.as_bytes()).expect("service provider metadata")
+}
+
+fn saml_provider(id: &str, metadata: &str, max_session_age: Option<&str>) -> serde_json::Value {
+    let mut provider = json!({ "id": id, "name": "Acme SAML", "saml": { "metadata": metadata } });
+    if let Some(age) = max_session_age {
+        provider["max_session_age"] = json!(age);
+    }
+    provider
+}
+
+fn tenant_config(tenant: &TenantId, owner: &Email, providers: serde_json::Value, access: serde_json::Value) -> ResolvedConfig {
+    let mut entries = vec![json!({ "provider": "server", "email": owner.as_str(), "role": "administrator" })];
+    entries.extend(access.as_array().cloned().unwrap_or_default());
+    serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": "Acme",
+            "providers": providers,
+            "roles": { "helpdesk": ["devices:read"] },
+            "access": entries,
+        },
+    }))
+    .expect("configuration")
+}
+
+/// Starts a sign-in through `provider` of `tenant`, has `idp` answer it for `email`, and posts the answer to the ACS.
+async fn sign_in(server: &TestServer, idp: &SamlIdp, tenant: &TenantId, provider: &str, email: &str) -> TestResponse {
+    let started = server
+        .post("/api/v1/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(json!({ "provider": format!("{tenant}/{provider}"), "tenant": tenant, "return_to": "/" }))
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let binding = set_cookie(&started, SIGNIN_COOKIE).expect("binding cookie");
+    let redirect = url::Url::parse(started.header("location").unwrap()).unwrap();
+    let sp = service_provider(server).await;
+    let answer = idp.answer(&sp, &redirect, email);
+    server
+        .post(ACS)
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .form(&[("SAMLResponse", answer.response.as_str()), ("RelayState", answer.relay_state.as_str())])
+        .send()
+        .await
+}
+
+fn session(response: &TestResponse) -> String {
+    set_cookie(response, SESSION_COOKIE).expect("session cookie")
+}
+
+fn with_valid_until(metadata: &str, valid_until: &str) -> String {
+    let at = metadata.find("EntityDescriptor").expect("entity descriptor") + "EntityDescriptor".len();
+    let mut out = metadata.to_owned();
+    out.insert_str(at, &format!(" validUntil=\"{valid_until}\""));
+    out
+}
+
+fn without_declaration(metadata: &str) -> &str {
+    if metadata.starts_with("<?xml") {
+        metadata.split_once("?>").map(|(_, rest)| rest.trim_start()).unwrap_or(metadata)
+    } else {
+        metadata
+    }
+}
+
+#[tokio::test]
+async fn saml_sign_in_grants_the_roles_the_identity_holds() {
+    let server = TestServer::builder().build().await;
+    let idp = SamlIdp::start();
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let config = tenant_config(
+        &tenant.id,
+        &tenant.owner,
+        json!([saml_provider("acme-saml", &idp.metadata_xml(), None)]),
+        json!([{ "provider": "acme-saml", "email": alice.as_str(), "role": "helpdesk" }]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+
+    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str()).await;
+    finished.assert_status(StatusCode::SEE_OTHER);
+    let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+    server.get(devices).header("cookie", &cookie).send().await.assert_status(StatusCode::OK);
+    server
+        .get(format!("/api/v1/tenants/{}/deployments", tenant.id))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+}
+
+#[tokio::test]
+async fn a_saml_response_must_finish_in_the_browser_that_started_it_and_is_accepted_once() {
+    let server = TestServer::builder().build().await;
+    let idp = SamlIdp::start();
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let config = tenant_config(
+        &tenant.id,
+        &tenant.owner,
+        json!([saml_provider("acme-saml", &idp.metadata_xml(), None)]),
+        json!([{ "provider": "acme-saml", "email": alice.as_str(), "role": "helpdesk" }]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+
+    let started = server
+        .post("/api/v1/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(json!({ "provider": format!("{}/acme-saml", tenant.id), "tenant": tenant.id, "return_to": "/" }))
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let binding = set_cookie(&started, SIGNIN_COOKIE).expect("binding cookie");
+    let redirect = url::Url::parse(started.header("location").unwrap()).unwrap();
+    let answer = idp.answer(&service_provider(&server).await, &redirect, alice.as_str());
+    let form = [("SAMLResponse", answer.response.as_str()), ("RelayState", answer.relay_state.as_str())];
+
+    server
+        .post(ACS)
+        .form(&form)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
+
+    let first = server
+        .post(ACS)
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .form(&form)
+        .send()
+        .await;
+    first.assert_status(StatusCode::SEE_OTHER);
+    server
+        .post(ACS)
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .form(&form)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "saml-rejected");
+}
+
+#[tokio::test]
+async fn unsolicited_saml_responses_are_refused() {
+    let server = TestServer::builder().build().await;
+    server
+        .post(ACS)
+        .form(&[("SAMLResponse", "PHNhbWw+"), ("RelayState", "not-a-state")])
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
+    server
+        .post(ACS)
+        .form(&[("SAMLResponse", "PHNhbWw+")])
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-response");
+}
+
+#[tokio::test]
+async fn a_saml_identity_outside_the_tenants_grants_is_refused() {
+    let server = TestServer::builder().build().await;
+    let idp = SamlIdp::start();
+    let tenant = server.tenant().await;
+    let config = tenant_config(
+        &tenant.id,
+        &tenant.owner,
+        json!([saml_provider("acme-saml", &idp.metadata_xml(), None)]),
+        json!([]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+    let stranger = unique_email("stranger");
+    sign_in(&server, &idp, &tenant.id, "acme-saml", stranger.as_str())
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "not-granted");
+}
+
+#[tokio::test]
+async fn the_same_saml_identity_is_accepted_by_every_tenant_that_declares_it() {
+    let server = TestServer::builder().build().await;
     let idp = SamlIdp::start();
     let metadata = idp.metadata_xml();
-    let provider_key = format!("{tenant}~acme-saml");
-    let config = ResolvedConfig {
-        tenant: TenantConfig {
-            id: Some(tenant.clone()),
-            server: Some("http://mattrax.test".to_owned()),
-            name: "Acme".to_owned(),
-            icon: None,
-            domain: Some(Text::Plain("acme.example".to_owned())),
-            support: None,
-            ci: None,
-            android: None,
-            sso: Some(SsoConfig {
-                providers: vec![
-                    SsoProvider {
-                        id: "acme-saml".to_owned(),
-                        name: Some(Text::Plain("Acme SSO".to_owned())),
-                        protocol: SsoProtocol::Saml,
-                        allowed_domains: vec!["acme.example".to_owned()],
-                        saml: Some(SamlConfig {
-                            metadata: Some(Text::Plain(metadata)),
-                            metadata_url: None,
-                            issuer: None,
-                            sso_url: None,
-                            certificate: None,
-                            email_attribute: Some("email".to_owned()),
-                            name_attribute: None,
-                        }),
-                        oidc: None,
-                    },
-                    SsoProvider {
-                        id: "broken".to_owned(),
-                        name: None,
-                        protocol: SsoProtocol::Saml,
-                        allowed_domains: vec!["broken.example".to_owned()],
-                        saml: Some(SamlConfig {
-                            metadata: None,
-                            metadata_url: None,
-                            issuer: None,
-                            sso_url: None,
-                            certificate: None,
-                            email_attribute: None,
-                            name_attribute: None,
-                        }),
-                        oidc: None,
-                    },
-                ],
-            }),
-            apple: None,
-        },
-        accounts: vec![ConfigAccount {
-            name: Some(Text::Plain("Owner".to_owned())),
-            email: Text::Plain("owner@acme.example".to_owned()),
-        }],
-        policies: Vec::new(),
-    };
-    let owner = Email::parse("owner@acme.example").unwrap();
-    create_tenant_with_config(&app, &tenant, "Acme", &owner, &config).await;
-    SamlSetup {
-        app,
-        tenant,
-        provider_key,
-        idp,
+    let alice = unique_email("alice");
+    let first = server.tenant_named("First").await;
+    let second = server.tenant_named("Second").await;
+    for tenant in [&first, &second] {
+        let config = tenant_config(
+            &tenant.id,
+            &tenant.owner,
+            json!([saml_provider("acme-saml", &metadata, None)]),
+            json!([{ "provider": "acme-saml", "email": alice.as_str(), "role": "helpdesk" }]),
+        );
+        server.activate_config(&tenant.id, &config).await;
     }
-}
 
-struct IssuedForm {
-    response: String,
-    relay_state: String,
-    action: String,
-    cookie: String,
-}
-
-async fn begin_login(setup: &SamlSetup, start_query: &str, email: &str) -> IssuedForm {
-    let start_path = format!(
-        "/auth/sso/{}/start{}",
-        setup.provider_key,
-        if start_query.is_empty() {
-            String::new()
-        } else {
-            format!("?{start_query}")
-        }
-    );
-    let (status, headers, body) = get(&setup.app, &start_path).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    let cookie = set_cookie_pair(&headers, "mttx_sso").expect("browser binding cookie");
-    let location = header(&headers, "location").expect("sso redirect location");
-    let url = Url::parse(location).expect("redirect url");
-    assert_eq!(
-        url.origin().ascii_serialization(),
-        "https://idp.example.test"
-    );
-    let sp = test_sp_descriptor(&setup.provider_key);
-    let post = setup.idp.answer(&sp, &url, email);
-    IssuedForm {
-        cookie,
-        action: post.action,
-        response: post.response,
-        relay_state: post.relay_state,
-    }
-}
-
-async fn post_saml_response(
-    app: &TestApp,
-    provider_key: &str,
-    form: &IssuedForm,
-) -> (StatusCode, http::HeaderMap, String) {
-    post_saml_response_with_cookie(app, provider_key, form, &form.cookie).await
-}
-
-async fn post_saml_response_with_cookie(
-    app: &TestApp,
-    provider_key: &str,
-    form: &IssuedForm,
-    cookie: &str,
-) -> (StatusCode, http::HeaderMap, String) {
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("SAMLResponse", &form.response)
-        .append_pair("RelayState", &form.relay_state)
-        .finish();
-    send(
-        app,
-        "POST",
-        &format!("/auth/sso/{provider_key}/acs"),
-        &[
-            ("content-type", "application/x-www-form-urlencoded"),
-            ("cookie", cookie),
-        ],
-        Some(body),
-    )
-    .await
-}
-
-#[tokio::test]
-async fn saml_discovery_account_sign_in_and_replay_rejection() {
-    let setup = saml_setup().await;
-
-    let (status, _, body) = get(&setup.app, "/auth/sso/providers?email=owner%40acme.example").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let providers = json(&body);
-    let items = providers["providers"].as_array().expect("providers");
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["key"], setup.provider_key);
-    assert_eq!(items[0]["id"], "acme-saml");
-    assert_eq!(items[0]["name"], "Acme SSO");
-    assert_eq!(items[0]["protocol"], "saml");
-    let (status, _, body) = get(
-        &setup.app,
-        "/auth/sso/providers?email=someone%40other.example",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(json(&body)["providers"].as_array().unwrap().is_empty());
-
-    let form = begin_login(&setup, "next=%2Fdashboard", "owner@acme.example").await;
-    assert_eq!(
-        form.action,
-        format!("http://mattrax.test/auth/sso/{}/acs", setup.provider_key)
-    );
-    let (status, headers, body) = post_saml_response(&setup.app, &setup.provider_key, &form).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert_eq!(header(&headers, "location"), Some("/dashboard"));
-    let session_pair = set_cookie_pair(&headers, "mttx_session").expect("session cookie");
-    let session_id = SessionId::parse(cookie_value(&session_pair)).expect("session id");
-    let session = setup
-        .app
-        .state
-        .depot
-        .session_get(&session_id)
+    let finished = sign_in(&server, &idp, &first.id, "acme-saml", alice.as_str()).await;
+    finished.assert_status(StatusCode::SEE_OTHER);
+    let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
+    server
+        .get(format!("/api/v1/tenants/{}/devices", second.id))
+        .header("cookie", cookie)
+        .send()
         .await
-        .expect("session get")
-        .expect("session row");
-    assert_eq!(session.email, Email::parse("owner@acme.example").unwrap());
-    assert_eq!(session.principal, SessionPrincipal::Account);
-    assert_eq!(session.idp.as_deref(), Some(setup.provider_key.as_str()));
-
-    let (status, _, body) = get_headers(
-        &setup.app,
-        "/auth/session",
-        &[("cookie", session_pair.as_str())],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"]["email"], "owner@acme.example");
-
-    let (status, _, body) = post_saml_response(&setup.app, &setup.provider_key, &form).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("replay"), "{body}");
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
-async fn saml_rejects_tampered_wrong_domain_provider_and_expired_state() {
-    let setup = saml_setup().await;
-
-    let tampered = begin_login(&setup, "", "owner@acme.example").await;
-    let mut response_xml = base64::engine::general_purpose::STANDARD
-        .decode(&tampered.response)
-        .expect("decode saml response");
-    let needle = b"owner@acme.example";
-    let position = response_xml
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .expect("email in assertion");
-    response_xml[position] = b'O';
-    let tampered = IssuedForm {
-        response: base64::engine::general_purpose::STANDARD.encode(&response_xml),
-        ..tampered
-    };
-    let (status, _, body) = post_saml_response(&setup.app, &setup.provider_key, &tampered).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.to_ascii_lowercase().contains("signature"), "{body}");
-
-    let wrong_domain = begin_login(&setup, "", "outsider@evil.example").await;
-    let (status, _, body) =
-        post_saml_response(&setup.app, &setup.provider_key, &wrong_domain).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("not allowed"), "{body}");
-
-    let wrong_provider = begin_login(&setup, "", "owner@acme.example").await;
-    let (status, _, body) = post_saml_response(
-        &setup.app,
-        &format!("{}~other", setup.tenant),
-        &wrong_provider,
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("does not match provider"), "{body}");
-
-    let expiring = begin_login(&setup, "", "owner@acme.example").await;
-    setup.app.clock.advance_seconds(601);
-    let (status, _, body) = post_saml_response(&setup.app, &setup.provider_key, &expiring).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid or expired SSO state"), "{body}");
-}
-
-#[tokio::test]
-async fn saml_user_principal_and_enrollment_redirect() {
-    let setup = saml_setup().await;
-    let form = begin_login(
-        &setup,
-        "enrollment=enr_12345678901234567890123456",
-        "user@acme.example",
-    )
-    .await;
-    let (status, headers, body) = post_saml_response(&setup.app, &setup.provider_key, &form).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert_eq!(
-        header(&headers, "location"),
-        Some("/enroll/enr_12345678901234567890123456")
+async fn a_saml_session_lasts_its_tenants_provider_max_session_age() {
+    let clock = TestClock::start();
+    let server = TestServer::builder().clock(clock.clone()).build().await;
+    let idp = SamlIdp::start();
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let config = tenant_config(
+        &tenant.id,
+        &tenant.owner,
+        json!([saml_provider("acme-saml", &idp.metadata_xml(), Some("1h"))]),
+        json!([{ "provider": "acme-saml", "email": alice.as_str(), "role": "helpdesk" }]),
     );
-    let session_pair = set_cookie_pair(&headers, "mttx_session").expect("session cookie");
-    let session_id = SessionId::parse(cookie_value(&session_pair)).expect("session id");
-    let session = setup
-        .app
-        .state
-        .depot
-        .session_get(&session_id)
+    server.activate_config(&tenant.id, &config).await;
+    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str()).await;
+    finished.assert_status(StatusCode::SEE_OTHER);
+    let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+
+    clock.advance(3600);
+    server.get(devices.clone()).header("cookie", &cookie).send().await.assert_status(StatusCode::OK);
+    clock.advance(1);
+    server
+        .get(devices)
+        .header("cookie", &cookie)
+        .send()
         .await
-        .unwrap()
-        .expect("session row");
-    assert_eq!(session.email, Email::parse("user@acme.example").unwrap());
-    assert_eq!(session.principal, SessionPrincipal::User);
-    assert_eq!(session.idp.as_deref(), Some(setup.provider_key.as_str()));
-
-    let (status, _, body) = get_headers(
-        &setup.app,
-        "/auth/session",
-        &[("cookie", session_pair.as_str())],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"], serde_json::Value::Null);
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
 }
 
 #[tokio::test]
-async fn saml_response_must_come_from_the_browser_that_started_sign_in() {
-    let setup = saml_setup().await;
-    let (_, headers, _) = get(
-        &setup.app,
-        &format!("/auth/sso/{}/start", setup.provider_key),
-    )
-    .await;
-    let binding = headers
-        .get_all(http::header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with("mttx_sso="))
-        .expect("browser binding cookie");
-    for attribute in ["HttpOnly", "Secure", "SameSite=None", "Path=/auth/sso/"] {
-        assert!(binding.contains(attribute), "{binding}");
-    }
+async fn metadata_past_its_valid_until_or_in_an_aggregate_is_refused() {
+    let server = TestServer::builder().build().await;
+    let idp = SamlIdp::start();
+    let metadata = idp.metadata_xml();
+    let tenant = server.tenant().await;
 
-    let victim = begin_login(&setup, "", "owner@acme.example").await;
-    let attacker = begin_login(&setup, "", "owner@acme.example").await;
-    for cookie in ["", victim.cookie.as_str()] {
-        let (status, headers, body) =
-            post_saml_response_with_cookie(&setup.app, &setup.provider_key, &attacker, cookie)
-                .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(body.contains("started in a different browser"), "{body}");
-        assert!(set_cookie_pair(&headers, "mttx_session").is_none());
-    }
+    let stale = with_valid_until(&metadata, "2001-01-01T00:00:00Z");
+    let stale_config = tenant_config(&tenant.id, &tenant.owner, json!([saml_provider("stale", &stale, None)]), json!([]));
+    assert!(server.state.compile_access(&stale_config, &Default::default()).is_err(), "expired metadata was accepted");
 
-    let (status, headers, body) =
-        post_saml_response(&setup.app, &setup.provider_key, &attacker).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert!(set_cookie_pair(&headers, "mttx_session").is_some());
+    let body = without_declaration(&metadata);
+    let aggregate = format!("<EntitiesDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\">{body}{body}</EntitiesDescriptor>");
+    let aggregate_config = tenant_config(&tenant.id, &tenant.owner, json!([saml_provider("aggregate", &aggregate, None)]), json!([]));
+    assert!(server.state.compile_access(&aggregate_config, &Default::default()).is_err(), "an aggregate was accepted");
 }
 
 #[tokio::test]
-async fn saml_start_reports_missing_configuration_and_invalid_relay_state() {
-    let setup = saml_setup().await;
-    let (status, _, body) = get(&setup.app, "/auth/sso/env~saml/start").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("Sign-in failed"));
-    let (status, _, body) = get(
-        &setup.app,
-        &format!("/auth/sso/{}~broken/start", setup.tenant),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("needs metadata"), "{body}");
-
-    let (status, _, body) = send(
-        &setup.app,
-        "POST",
-        &format!("/auth/sso/{}/acs", setup.provider_key),
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some("SAMLResponse=abc".to_owned()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("missing SAML RelayState"));
-
-    let (status, _, body) = send(
-        &setup.app,
-        "POST",
-        &format!("/auth/sso/{}/acs", setup.provider_key),
-        &[("content-type", "application/x-www-form-urlencoded")],
-        Some("SAMLResponse=abc&RelayState=not-a-token".to_owned()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid or expired SSO state"));
+async fn the_acs_the_identity_provider_posts_to_is_served_by_this_server() {
+    let server = TestServer::builder().build().await;
+    let idp = SamlIdp::start();
+    let tenant = server.tenant().await;
+    let config = tenant_config(
+        &tenant.id,
+        &tenant.owner,
+        json!([saml_provider("acme-saml", &idp.metadata_xml(), None)]),
+        json!([]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+    let started = server
+        .post("/api/v1/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(json!({ "provider": format!("{}/acme-saml", tenant.id), "tenant": tenant.id, "return_to": "/" }))
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let redirect = url::Url::parse(started.header("location").unwrap()).unwrap();
+    let answer = idp.answer(&service_provider(&server).await, &redirect, tenant.owner.as_str());
+    let action = url::Url::parse(&answer.action).unwrap();
+    let response = server.post(action.path().to_owned()).send().await;
+    assert_ne!(response.status, StatusCode::NOT_FOUND, "{} isn't routed; the identity provider would post to a dead URL", action.path());
 }

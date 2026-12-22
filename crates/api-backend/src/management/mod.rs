@@ -9,24 +9,21 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    DeviceId, EncryptedRequest, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
-    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
+    EncryptedRequest,
+    MDM_PREFIX,
     SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse,
     UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
 use mttx_depot::{
-    DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    NewEnrollmentSession,
+    DeviceRecord, DeviceState, DeviceSyncUpdate,
 };
 use mttx_domain::percent_decode;
 use ruse::Body;
 use serde::Serialize;
 
 use crate::auth::json_response;
-use crate::crypto;
-use crate::enrollment::{enrollment_code, verify_browser_code};
 use crate::http_util::problem_body;
 use crate::state::ApiState;
 
@@ -40,10 +37,6 @@ use enrollment::*;
 
 pub(super) fn ok<T: Serialize>(value: &T) -> Response<RespBody> {
     json_response(StatusCode::OK, value)
-}
-
-pub(super) fn created<T: Serialize>(value: &T) -> Response<RespBody> {
-    json_response(StatusCode::CREATED, value)
 }
 
 pub(super) fn problem(

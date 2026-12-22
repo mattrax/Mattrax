@@ -5,6 +5,8 @@
 //! every host they don't know.
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -100,6 +102,88 @@ pub trait Egress: Send + Sync + 'static {
     fn send(&self, policy: Policy, request: Request) -> SendFuture<'_>;
 }
 
+/// Whether `ip` is a public address that a `Safe` request may reach.
+///
+/// Private, loopback, link-local, unspecified, multicast, documentation,
+/// shared (CGNAT) and unique-local addresses are refused. IPv4-mapped IPv6
+/// addresses are checked as the IPv4 address they carry.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => is_public_v4(ip),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(mapped) => is_public_v4(mapped),
+            None => is_public_v6(ip),
+        },
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || a >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let first = ip.segments()[0];
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80
+        || (first == 0x2001 && ip.segments()[1] == 0x0db8))
+}
+
+/// A DNS resolver for `Safe` requests: it only hands out public addresses,
+/// so a hostname can't be pointed at a private address after the URL is checked.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SafeResolver;
+
+impl reqwest::dns::Resolve for SafeResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let looked_up = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let addresses: Vec<SocketAddr> = looked_up
+                .filter(|address| is_public_ip(address.ip()))
+                .collect();
+            if addresses.is_empty() {
+                return Err(Box::new(Error::new(format!(
+                    "{host} resolves only to addresses that are not public"
+                ))) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
+/// Refuses a `Safe` URL whose host is an IP literal that isn't public, and
+/// any non-HTTPS URL. DNS names are checked by [`SafeResolver`].
+pub fn check_safe_url(url: &Url) -> Result<(), Error> {
+    if url.scheme() != "https" {
+        return Err(Error::new(format!("{url} must use https")));
+    }
+    let literal = match url.host() {
+        Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+        _ => None,
+    };
+    if let Some(ip) = literal
+        && !is_public_ip(ip)
+    {
+        return Err(Error::new(format!("{url} points at a private address")));
+    }
+    Ok(())
+}
+
 /// Production egress over `reqwest`.
 #[derive(Clone)]
 pub struct ReqwestEgress {
@@ -115,6 +199,7 @@ impl ReqwestEgress {
     pub fn new() -> Result<Self, Error> {
         let safe = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(SafeResolver))
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|error| Error::new(error.to_string()))?;
@@ -154,6 +239,9 @@ impl Egress for ReqwestEgress {
             None => Ok(self.client(policy).clone()),
         };
         Box::pin(async move {
+            if policy == Policy::Safe {
+                check_safe_url(&request.url)?;
+            }
             let client = client?;
             let response = client
                 .request(request.method, request.url)

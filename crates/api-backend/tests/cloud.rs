@@ -4,23 +4,20 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Hosted Cloud provisioning, redirects, metering and the free-tier device limit.
-
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Mutex;
 
 use android_dm_policy::ManagementMode;
 use base64::Engine as _;
-use mttx_api::{Registration, TenantWarning};
-use mttx_depot::{ServiceOutboxKind, TenantServiceLinkStatus};
 use mttx_domain::{Clock, Email, TenantId, Timestamp};
+use mttx_depot::{ServiceOutboxKind, TenantServiceLinkStatus};
 use mttx_services_sdk::SigningKey;
 use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
-use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, android_config};
+use mttx_testkit::{
+    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, android_config, minimal_config,
+};
 use serde_json::{Value, json};
-
-const ADMIN_TOKEN: &str = "admin-token-for-cloud-tests";
 
 struct TestClock(Mutex<Timestamp>);
 
@@ -57,9 +54,7 @@ async fn cloud_server_with_clock(
     key: &str,
 ) -> TestServer {
     TestServer::builder()
-        .without_mail()
-        .admin_token(ADMIN_TOKEN)
-        .registration(Registration::Admin)
+        .login_claim("email_domain=example.test")
         .services_url(fake.url())
         .cloud_platform_key(key)
         .clock(clock)
@@ -87,29 +82,32 @@ fn hosted_tenant_response(tenant: &TestTenant, link_id: &str, billing: &str) -> 
     .header("Mattrax-Billing-Status", billing)
 }
 
-async fn create_cloud_tenant(
-    server: &TestServer,
-    fake: &FakeHttp,
-    owner_email: &str,
-) -> (TestTenant, String) {
-    let link_id = format!("tl_{}", mttx_testkit::new_ulid());
-    fake.enqueue(hosted_link_response(&link_id, "free"));
+async fn create_tenant(server: &TestServer, name: &str, owner: &Email) -> (TestTenant, Value) {
+    let token = server.session_for(owner).await;
     let created = server
-        .post("/api/v1/tenants")
-        .bearer(ADMIN_TOKEN)
-        .json(json!({ "name": "Acme", "owner_email": owner_email }))
+        .post_as("/api/v1/tenants", &token)
+        .json(json!({ "name": name }))
         .send()
         .await
         .assert_status(StatusCode::CREATED)
         .json_value();
+    let id = TenantId::parse(created["tenant"]["id"].as_str().unwrap()).unwrap();
     let tenant = TestTenant {
-        id: TenantId::parse(created["tenant"]["id"].as_str().unwrap()).unwrap(),
-        owner: Email::parse(owner_email).unwrap(),
-        token: created["owner_grant"]["access_token"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
+        id,
+        owner: owner.clone(),
+        token,
     };
+    (tenant, created)
+}
+
+async fn create_cloud_tenant(server: &TestServer, fake: &FakeHttp, owner: &str) -> (TestTenant, String) {
+    let link_id = format!("tl_{}", mttx_testkit::new_ulid());
+    fake.enqueue(hosted_link_response(&link_id, "free"));
+    let owner = Email::parse(owner).unwrap();
+    let (tenant, _) = create_tenant(server, "Acme", &owner).await;
+    server
+        .activate_config(&tenant.id, &minimal_config(&tenant.id, &owner))
+        .await;
     (tenant, link_id)
 }
 
@@ -118,21 +116,14 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
     let fake = FakeHttp::start().await;
     let (platform_key, encoded) = platform_key();
     let clock = std::sync::Arc::new(TestClock::new(
-        Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
+        mttx_testkit::now(),
     ));
     let server = cloud_server_with_clock(&fake, clock.clone(), &encoded).await;
     let link_id = format!("tl_{}", mttx_testkit::new_ulid());
     fake.enqueue(hosted_link_response(&link_id, "free"));
-    let owner = "owner@example.test";
-    let created = server
-        .post("/api/v1/tenants")
-        .bearer(ADMIN_TOKEN)
-        .json(json!({ "name": "Acme", "owner_email": owner }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-    let tenant_id = TenantId::parse(created["tenant"]["id"].as_str().unwrap()).unwrap();
+    let owner = Email::parse("owner@example.test").unwrap();
+    let (tenant, _) = create_tenant(&server, "Acme", &owner).await;
+    let tenant_id = tenant.id.clone();
 
     let request = fake.requests().pop().unwrap();
     assert_eq!(request.method, mttx_testkit::Method::POST);
@@ -210,30 +201,18 @@ async fn failed_provisioning_keeps_the_key_and_retries() {
     let fake = FakeHttp::start().await;
     let (_, encoded) = platform_key();
     let clock = std::sync::Arc::new(TestClock::new(
-        Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
+        mttx_testkit::now(),
     ));
     let server = cloud_server_with_clock(&fake, clock.clone(), &encoded).await;
     fake.enqueue(FakeResponse::json(
         StatusCode::SERVICE_UNAVAILABLE,
         &json!({ "code": "services_unavailable", "message": "down" }),
     ));
-    let owner = "retry-owner@example.test";
-    let created = server
-        .post("/api/v1/tenants")
-        .bearer(ADMIN_TOKEN)
-        .json(json!({ "name": "Retry Co", "owner_email": owner }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-    let tenant = TestTenant {
-        id: TenantId::parse(created["tenant"]["id"].as_str().unwrap()).unwrap(),
-        owner: Email::parse(owner).unwrap(),
-        token: created["owner_grant"]["access_token"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-    };
+    let owner = Email::parse("retry-owner@example.test").unwrap();
+    let (tenant, _) = create_tenant(&server, "Retry Co", &owner).await;
+    server
+        .activate_config(&tenant.id, &minimal_config(&tenant.id, &owner))
+        .await;
     let pending = server
         .depot()
         .tenant_service_link_get(&tenant.id)
@@ -248,8 +227,7 @@ async fn failed_provisioning_keeps_the_key_and_retries() {
         Some("services_unavailable")
     );
     let services = server
-        .get(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -291,7 +269,7 @@ async fn checkout_and_portal_return_urls_and_update_billing_status() {
     let fake = FakeHttp::start().await;
     let (_, encoded) = platform_key();
     let clock = std::sync::Arc::new(TestClock::new(
-        Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
+        mttx_testkit::now(),
     ));
     let server = cloud_server_with_clock(&fake, clock, &encoded).await;
     let (tenant, link_id) = create_cloud_tenant(&server, &fake, "billing@example.test").await;
@@ -304,11 +282,10 @@ async fn checkout_and_portal_return_urls_and_update_billing_status() {
         .header("Mattrax-Billing-Status", "free"),
     );
     let checkout = server
-        .post(format!(
-            "/api/v1/tenants/{}/services/cloud/checkout",
-            tenant.id
-        ))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/services/cloud/checkout", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -335,11 +312,10 @@ async fn checkout_and_portal_return_urls_and_update_billing_status() {
         .header("Mattrax-Billing-Status", "active"),
     );
     let portal = server
-        .post(format!(
-            "/api/v1/tenants/{}/services/cloud/portal",
-            tenant.id
-        ))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/services/cloud/portal", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -358,7 +334,7 @@ async fn checkout_and_portal_return_urls_and_update_billing_status() {
 async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
     let fake = FakeHttp::start().await;
     let (_, encoded) = platform_key();
-    let start = Timestamp::from_unix_timestamp(1_800_000_000).unwrap();
+    let start = mttx_testkit::now();
     let clock = std::sync::Arc::new(TestClock::new(start));
     let server = cloud_server_with_clock(&fake, clock.clone(), &encoded).await;
     let (tenant, link_id) = create_cloud_tenant(&server, &fake, "usage@example.test").await;
@@ -377,7 +353,7 @@ async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
         .await
         .unwrap();
     let requests = fake.requests();
-    assert_eq!(requests.len(), 3); // provisioning + GET /tenants/me + usage
+    assert_eq!(requests.len(), 3);
     let first_usage = &requests[2];
     assert_eq!(first_usage.method, mttx_testkit::Method::PUT);
     assert_eq!(
@@ -402,14 +378,12 @@ async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
         .unwrap();
     assert_eq!(link.billing_status.as_deref(), Some("active"));
 
-    // The hourly report is not repeated immediately.
     fake.enqueue(hosted_tenant_response(&tenant, &link_id, "active"));
     mttx_api_backend::cloud::run_cycle(&server.state)
         .await
         .unwrap();
-    assert_eq!(fake.requests().len(), 4); // only the refresh
+    assert_eq!(fake.requests().len(), 4);
 
-    // Within five minutes of the period end, send the final report.
     clock.set(Timestamp::from_unix_timestamp(period_end - 100).unwrap());
     let next_end = period_end + 2_592_000;
     fake.enqueue(hosted_tenant_response(&tenant, &link_id, "active"));
@@ -431,7 +405,6 @@ async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
     );
     assert_eq!(last.json()["period_start"], period_start);
 
-    // The returned new period is now tracked; another cycle does not report early.
     clock.set(Timestamp::from_unix_timestamp(period_end + 100).unwrap());
     fake.enqueue(hosted_tenant_response(&tenant, &link_id, "active"));
     mttx_api_backend::cloud::run_cycle(&server.state)
@@ -465,10 +438,8 @@ async fn device_limit_warns_and_emails_admins_once() {
             .assert_status(StatusCode::OK);
     }
 
-    // Though the tenant is over the limit, the warning needs the free header.
     let services = server
-        .get(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -480,7 +451,7 @@ async fn device_limit_warns_and_emails_admins_once() {
         .filter_map(|warning| warning["code"].as_str())
         .collect();
     assert!(
-        codes.contains(&TenantWarning::CLOUD_DEVICE_LIMIT),
+        codes.contains(&mttx_api::TenantWarning::CLOUD_DEVICE_LIMIT),
         "{codes:?}"
     );
 
@@ -495,13 +466,12 @@ async fn device_limit_warns_and_emails_admins_once() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, ServiceOutboxKind::Email);
-    let encrypted = rows[0].payload.clone();
     let plaintext = server
         .state
         .crypto
         .decrypt_bytes(
             &mttx_api_backend::services::outbox_payload_purpose(&rows[0].id),
-            &encrypted,
+            &rows[0].payload,
         )
         .unwrap();
     let payload: Value = serde_json::from_slice(&plaintext).unwrap();
@@ -509,7 +479,6 @@ async fn device_limit_warns_and_emails_admins_once() {
     assert_eq!(payload["to"], tenant.owner.as_str());
     assert_eq!(payload["params"]["active_devices"], 6);
 
-    // Running the cycle again does not queue a second email.
     fake.enqueue(hosted_tenant_response(&tenant, &link_id, "free"));
     mttx_api_backend::cloud::run_cycle(&server.state)
         .await
@@ -521,7 +490,6 @@ async fn device_limit_warns_and_emails_admins_once() {
         .unwrap();
     assert_eq!(rows.len(), 1);
 
-    // Once billing is active the warning disappears.
     let mut link = server
         .depot()
         .tenant_service_link_get(&tenant.id)
@@ -535,8 +503,7 @@ async fn device_limit_warns_and_emails_admins_once() {
         .await
         .unwrap();
     let services = server
-        .get(format!("/api/v1/tenants/{}/services", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -548,7 +515,7 @@ async fn device_limit_warns_and_emails_admins_once() {
         .filter_map(|warning| warning["code"].as_str())
         .collect();
     assert!(
-        !codes.contains(&TenantWarning::CLOUD_DEVICE_LIMIT),
+        !codes.contains(&mttx_api::TenantWarning::CLOUD_DEVICE_LIMIT),
         "{codes:?}"
     );
 }

@@ -186,25 +186,6 @@ pub async fn store_android_compilation(
     Ok(())
 }
 
-/// Update the tenant's discovery domain from a deployment's resolved config.
-pub async fn sync_tenant_domain(
-    state: &ApiState,
-    tenant: &TenantId,
-    config: &ResolvedConfig,
-) -> Result<(), String> {
-    let domain = config
-        .tenant
-        .domain
-        .as_ref()
-        .and_then(|text| text.as_plain())
-        .and_then(normalize_domain);
-    state
-        .depot
-        .tenant_domain_set(tenant, domain.as_deref())
-        .await
-        .map_err(|error| error.to_string())
-}
-
 /// Normalise a configured domain or URL to a lowercase host name.
 pub fn normalize_domain(input: &str) -> Option<String> {
     let input = input.trim();

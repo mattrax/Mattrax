@@ -5,70 +5,47 @@
     reason = "test code reads the wall clock and OS randomness"
 )]
 #![allow(clippy::unwrap_used)]
-
-mod common;
+//! Device protocol routes reject missing or invalid credentials before doing any work.
 
 use bytes::Bytes;
-use http::StatusCode;
-use mttx_api::Registration;
+use http::{HeaderMap, Method, StatusCode, Uri};
 use mttx_api_backend::crypto;
-use mttx_api_backend::management::handle_request;
-use mttx_depot::NewAppleEnrollment;
+use mttx_depot::{NewAppleEnrollment, NewTenant};
 use mttx_domain::TenantId;
-
-use common::*;
+use mttx_testkit::{TestResponseExt as _, TestServer, unique_email};
 
 #[tokio::test]
-async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
-    let app = setup(Registration::Disabled, None, false, fixed_time()).await;
+async fn unknown_or_expired_apple_enrollment_tokens_are_refused() {
+    let server = TestServer::new().await;
 
     for path in [
         "/enroll/apple/not-a-real-token",
         "/enroll/apple/not-a-real-token/profile",
-        "/mdm/apple/scep/not-a-real-token?operation=GetCACert",
     ] {
-        let (status, _, body) = get(&app, path).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-        assert_eq!(
-            json(&body)["code"],
-            "enrollment-not-found",
-            "{path}: {body}"
-        );
+        server
+            .get(path)
+            .send()
+            .await
+            .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
     }
-    let (status, _, body) = send(
-        &app,
-        "POST",
-        "/mdm/apple/scep/not-a-real-token?operation=PKIOperation",
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(json(&body)["code"], "enrollment-not-found");
+    server
+        .post("/mdm/apple/scep/not-a-real-token?operation=PKIOperation")
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
 
     let expired_token = "aple_expired_test_token";
-    let tenant = mttx_testkit::new_id::<TenantId>();
-    app.state
-        .depot
-        .tenant_create(
-            mttx_depot::NewTenant {
-                id: tenant.clone(),
-                name: "Acme".to_owned(),
-                created_at: fixed_time(),
-            },
-            &mttx_domain::Email::parse("owner@acme.example").expect("test email"),
-        )
-        .await
-        .unwrap();
-    app.state
-        .depot
+    let tenant = server.tenant().await.id;
+    let now = mttx_testkit::now();
+    server
+        .depot()
         .apple_enrollment_create(NewAppleEnrollment {
             id: "aen_expired".to_owned(),
             tenant_id: tenant,
             token_sha256: crypto::hash_secret(expired_token),
-            expires_at: fixed_time().add_seconds(-1),
+            expires_at: now.add_seconds(-1),
             max_devices: None,
-            created_at: fixed_time().add_minutes(-60),
+            created_at: now.add_minutes(-60),
         })
         .await
         .unwrap();
@@ -76,53 +53,59 @@ async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
         format!("/enroll/apple/{expired_token}"),
         format!("/enroll/apple/{expired_token}/profile"),
     ] {
-        let (status, _, body) = get(&app, &path).await;
-        assert_eq!(status, StatusCode::GONE, "{path}: {body}");
-        assert_eq!(json(&body)["code"], "enrollment-expired", "{path}: {body}");
+        server
+            .get(&path)
+            .send()
+            .await
+            .assert_error(StatusCode::GONE, "enrollment-expired");
     }
+}
 
-    // Apple MDM check-in, command results and asset downloads all verify the
-    // CMS Mdm-Signature header before reading the request payload.
-    for method in ["GET", "POST", "PUT"] {
-        let (status, _, body) = send(&app, method, "/mdm/apple/mdm", &[], None).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{method}: {body}");
-        assert_eq!(json(&body)["code"], "missing-signature", "{method}: {body}");
-        let (status, _, body) = send(
-            &app,
-            method,
-            "/mdm/apple/mdm",
-            &[("mdm-signature", "not base64!")],
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{method}: {body}");
-        assert_eq!(json(&body)["code"], "invalid-signature", "{method}: {body}");
+#[tokio::test]
+async fn apple_mdm_requests_need_a_well_formed_signature() {
+    let server = TestServer::new().await;
+
+    for method in [Method::GET, Method::POST, Method::PUT] {
+        server
+            .request(method.clone(), "/mdm/apple/mdm")
+            .send()
+            .await
+            .assert_error(StatusCode::BAD_REQUEST, "missing-signature");
+        server
+            .request(method.clone(), "/mdm/apple/mdm")
+            .header("mdm-signature", "not base64!")
+            .send()
+            .await
+            .assert_error(StatusCode::BAD_REQUEST, "invalid-signature");
     }
-    let (status, _, body) = get(&app, "/mdm/apple/assets/policy-1").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json(&body)["code"], "missing-signature");
-    let (status, _, body) = get_headers(
-        &app,
-        "/mdm/apple/assets/policy-1",
-        &[("mdm-signature", "AAAA")],
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-signature");
+    server
+        .get("/mdm/apple/assets/policy-1")
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "missing-signature");
+    server
+        .get("/mdm/apple/assets/policy-1")
+        .header("mdm-signature", "AAAA")
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-signature");
+}
 
-    // The Android management SSE endpoint requires a signed envelope header
-    // before holding the connection open.
-    let uri: http::Uri = "https://mdm.test/mdm/v1/events".parse().unwrap();
-    let response = handle_request(
-        &app.state,
-        &http::Method::GET,
+#[tokio::test]
+async fn android_management_stream_requires_a_signed_envelope() {
+    let server = TestServer::new().await;
+    let uri: Uri = "https://mdm.test/mdm/v1/events".parse().unwrap();
+
+    let response = mttx_api_backend::management::handle_request(
+        &server.state,
+        &Method::GET,
         &uri,
-        &http::HeaderMap::new(),
+        &HeaderMap::new(),
         Bytes::new(),
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = response.into_body().collect().await.unwrap();
-    let body = body_text(&body);
+    let body = String::from_utf8_lossy(&body);
     assert!(body.contains("envelope-required"), "{body}");
 }

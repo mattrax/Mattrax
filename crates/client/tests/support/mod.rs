@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mttx_client::{Context, Files, Mode};
-use mttx_domain::{Clock, Timestamp};
+use mttx_domain::{Clock, Entropy, Timestamp};
 use mttx_egress::{Egress, Error as EgressError, Policy, Request, SendFuture};
 
 pub struct FixedClock(pub Timestamp);
@@ -20,6 +20,14 @@ pub struct FixedClock(pub Timestamp);
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         self.0
+    }
+}
+
+pub struct FixedEntropy(pub u8);
+
+impl Entropy for FixedEntropy {
+    fn fill_bytes(&self, dst: &mut [u8]) {
+        dst.fill(self.0);
     }
 }
 
@@ -135,6 +143,7 @@ impl Files for MemoryFiles {
 pub fn context(files: Arc<MemoryFiles>, clock: Arc<dyn Clock>) -> Context {
     Context {
         clock,
+        entropy: Arc::new(FixedEntropy(7)),
         egress: Arc::new(NoEgress),
         files,
         credentials_path: PathBuf::from("/virtual/mattrax/credentials.json"),

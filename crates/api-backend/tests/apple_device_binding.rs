@@ -19,6 +19,8 @@ use mttx_testkit::{
     TestServer, plist_xml, pstr,
 };
 
+const LOGIN_CLAIM: &str = "groups=mattrax-users";
+
 fn with_max_devices(max: u32) -> impl FnOnce(&mut mttx_config_schema::ResolvedConfig) {
     move |config| {
         config
@@ -53,7 +55,7 @@ async fn enrollment_link(server: &TestServer, apple: &AppleTenant, max_devices: 
 
 #[tokio::test]
 async fn a_device_cannot_take_over_another_devices_record_by_claiming_its_udid() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let victim = server
         .apple_enrolled_device(apple.id(), "UDID-VICTIM", "iPhone", false)
@@ -72,7 +74,7 @@ async fn a_device_cannot_take_over_another_devices_record_by_claiming_its_udid()
 
 #[tokio::test]
 async fn a_certificate_cannot_act_as_another_device_on_any_message() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let victim = server
         .apple_enrolled_device(apple.id(), "UDID-VICTIM", "iPhone", false)
@@ -120,7 +122,7 @@ async fn a_certificate_cannot_act_as_another_device_on_any_message() {
 
 #[tokio::test]
 async fn messages_without_a_udid_are_refused_once_a_device_is_enrolled() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -134,7 +136,7 @@ async fn messages_without_a_udid_are_refused_once_a_device_is_enrolled() {
 
 #[tokio::test]
 async fn authenticate_must_report_the_serial_number_the_device_proved() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server.apple_device(apple.id(), "UDID-1").await;
 
@@ -155,7 +157,7 @@ async fn authenticate_must_report_the_serial_number_the_device_proved() {
 
 #[tokio::test]
 async fn a_known_device_must_keep_its_serial_number() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -178,7 +180,7 @@ async fn a_known_device_must_keep_its_serial_number() {
 
 #[tokio::test]
 async fn device_attributes_must_be_signed_by_an_apple_device_identity() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let service = server.apple_profile_service(&apple.enrollment_token).await;
     let genuine = AppleDeviceIdentity::new("UDID-1");
@@ -218,7 +220,7 @@ async fn device_attributes_must_be_signed_by_an_apple_device_identity() {
 
 #[tokio::test]
 async fn device_attributes_must_answer_this_links_challenge() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let other_link = server.apple_enrollment_link(&apple.tenant).await;
     let service = server.apple_profile_service(&apple.enrollment_token).await;
@@ -239,7 +241,7 @@ async fn device_attributes_must_answer_this_links_challenge() {
 
 #[tokio::test]
 async fn device_attributes_need_a_udid_and_serial_number() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let service = server.apple_profile_service(&apple.enrollment_token).await;
     let identity = AppleDeviceIdentity::new("UDID-1");
@@ -264,7 +266,7 @@ async fn device_attributes_need_a_udid_and_serial_number() {
 
 #[tokio::test]
 async fn a_device_enrollment_challenge_issues_only_one_certificate() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let profile = server
         .apple_enrollment_profile_for(&apple.enrollment_token, &AppleDeviceIdentity::new("UDID-1"))
@@ -286,7 +288,7 @@ async fn a_device_enrollment_challenge_issues_only_one_certificate() {
 
 #[tokio::test]
 async fn reenrolling_moves_the_device_to_its_new_certificate() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let first = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -317,7 +319,7 @@ async fn reenrolling_moves_the_device_to_its_new_certificate() {
 
 #[tokio::test]
 async fn a_renewed_certificate_stays_bound_to_its_device() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -367,7 +369,7 @@ async fn a_renewed_certificate_stays_bound_to_its_device() {
 
 #[tokio::test]
 async fn devices_that_downloaded_profiles_together_cannot_enroll_past_the_tenant_limit() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant_with(with_max_devices(2)).await;
     let identities: Vec<_> = (1..=4)
         .map(|n| AppleDeviceIdentity::new(&format!("UDID-{n}")))
@@ -398,7 +400,7 @@ async fn devices_that_downloaded_profiles_together_cannot_enroll_past_the_tenant
 
 #[tokio::test]
 async fn a_full_tenant_still_lets_its_devices_reenroll() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant_with(with_max_devices(1)).await;
     let device = server
         .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
@@ -421,7 +423,7 @@ async fn a_full_tenant_still_lets_its_devices_reenroll() {
 
 #[tokio::test]
 async fn a_link_limit_counts_only_devices_enrolled_through_that_link() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let link = enrollment_link(&server, &apple, 1).await;
     let first = server
@@ -454,7 +456,7 @@ async fn a_link_limit_counts_only_devices_enrolled_through_that_link() {
 
 #[tokio::test]
 async fn concurrent_first_use_creates_one_tenant_ca() {
-    let server = TestServer::new().await;
+    let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
 
     let cas = join_all((0..8).map(|_| server.apple_ca(apple.id()))).await;

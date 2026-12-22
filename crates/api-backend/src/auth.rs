@@ -1,34 +1,26 @@
-//! Authentication helpers, access guards and problem responses shared by handlers.
+//! Request guards (parts 02 and 03): who a request is from, and what its
+//! tenant lets them do.
+//!
+//! Every credential is checked here. Handlers receive a `Caller` or a
+//! `TenantCaller` that only these layers construct.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use mttx_api::{
-    ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, Issue, Problem,
-    Public, Registration, Scope, TenantCaller, TenantScope, normalize_granted_scopes,
-};
-use mttx_domain::{Email, SessionId, TenantId, TokenInfo, percent_encode};
+use mttx_api::access::{Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller, TenantCreator, TenantPermission, TenantPermissionIncludingDeleted};
+use mttx_api::Problem;
+use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
+use crate::access::{CompiledAccess, Who};
 use crate::config_cache::CachedConfig;
-use crate::crypto::{self, TokenPrefix};
-use crate::http_util::{OrInternal as _, build};
-use crate::oidc;
+use crate::http_util::build;
+use crate::sessions;
 use crate::state::ApiState;
 
-pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
-    let mut out = url.to_owned();
-    let mut first = !url.contains('?');
-    for (key, value) in params {
-        out.push(if first { '?' } else { '&' });
-        first = false;
-        out.push_str(&percent_encode(key));
-        out.push('=');
-        out.push_str(&percent_encode(value));
-    }
-    out
-}
+/// The browser's session cookie.
+pub const SESSION_COOKIE: &str = "__Host-mattrax_session";
 
 pub fn bad_request<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Errors<L> {
     problem(StatusCode::BAD_REQUEST, code, detail)
@@ -65,83 +57,26 @@ pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &s
     Errors::raw(build(status, &headers, body))
 }
 
-pub fn problem<L: ruse::ResponseSet>(
-    status: StatusCode,
-    code: &str,
-    detail: impl Into<String>,
-) -> Errors<L> {
+pub fn problem<L: ruse::ResponseSet>(status: StatusCode, code: &str, detail: impl Into<String>) -> Errors<L> {
     problem_with(Problem::new(status, code, detail), &[])
 }
 
-/// A 401 problem with the WWW-Authenticate Bearer header.
+/// A 401 problem with a Bearer challenge.
 pub fn unauthorized<L: ruse::ResponseSet>(detail: impl Into<String>) -> Errors<L> {
     problem_with(
         Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
-        &[("www-authenticate", "Bearer")],
+        &[("www-authenticate", "DPoP")],
     )
 }
 
 /// A 500 problem for an unexpected infrastructure error.
 pub fn internal<L: ruse::ResponseSet>(error: impl std::fmt::Display) -> Errors<L> {
-    problem(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal-error",
-        error.to_string(),
-    )
-}
-
-pub fn unauthorized_protected<L: ruse::ResponseSet>(
-    detail: impl Into<String>,
-    state: &ApiState,
-) -> Errors<L> {
-    let resource = format!(
-        "{}/.well-known/oauth-protected-resource",
-        state.base_url().trim_end_matches('/')
-    );
-    let challenge = format!("Bearer resource_metadata=\"{resource}\"");
-    problem_with(
-        Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", detail),
-        &[("www-authenticate", challenge.as_str())],
-    )
-}
-
-/// A 403 problem for an action that needs a signed-in account.
-pub fn account_required<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(
-        StatusCode::FORBIDDEN,
-        "account-required",
-        "this action requires a signed-in account token",
-    )
-}
-
-pub fn insufficient_scope<L: ruse::ResponseSet>(required: &str) -> Errors<L> {
-    problem_with(
-        Problem::new(
-            StatusCode::FORBIDDEN,
-            "insufficient-scope",
-            format!("this caller does not have the '{required}' scope"),
-        ),
-        &[("www-authenticate", "Bearer")],
-    )
-}
-
-/// A 403 problem for a token from a tenant's identity provider on an
-/// endpoint that acts across every tenant of the account.
-pub fn global_identity_required<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(
-        StatusCode::FORBIDDEN,
-        "global-identity-required",
-        "this action needs a sign-in by email code or a server-wide identity provider",
-    )
+    problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string())
 }
 
 /// A 404 problem for a missing or inaccessible tenant.
 pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(
-        StatusCode::NOT_FOUND,
-        "tenant-not-found",
-        "tenant not found",
-    )
+    problem(StatusCode::NOT_FOUND, "tenant-not-found", "tenant not found")
 }
 
 pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
@@ -149,10 +84,10 @@ pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Respo
     build(status, &[("content-type", "application/json")], body)
 }
 
+/// The value of an `Authorization: Bearer` header.
 pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = value.trim();
-    let (scheme, token) = rest.split_once(char::is_whitespace)?;
+    let (scheme, token) = value.trim().split_once(' ')?;
     if scheme.eq_ignore_ascii_case("bearer") {
         let token = token.trim();
         (!token.is_empty()).then(|| token.to_owned())
@@ -161,217 +96,300 @@ pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
     }
 }
 
-pub fn account_role_allows(_email: &Email, scope: &str) -> bool {
-    ALL_SCOPES.iter().any(|candidate| candidate.name == scope)
+/// The value of a cookie, if the request has it.
+pub fn cookie(headers: &http::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name).then(|| value.to_owned())
+        })
 }
 
-fn token_allows(scopes: &[String], scope: &str) -> bool {
-    scopes.iter().any(|candidate| candidate == scope)
+/// Whether a request method changes state. Cookie-authenticated requests with
+/// these methods must come from the server's own origin.
+pub fn is_unsafe(method: &http::Method) -> bool {
+    !matches!(
+        *method,
+        http::Method::GET | http::Method::HEAD | http::Method::OPTIONS
+    )
+}
+
+/// How the request presented its credential, before it's checked.
+#[derive(Debug)]
+pub enum Presented {
+    /// A browser cookie holding a session secret.
+    Cookie(String),
+    /// A DPoP-bound session secret and the thumbprint of its verified proof.
+    Dpop { secret: String, jkt: String },
+    /// An OIDC bearer token, from a tenant's token provider.
+    Bearer(String),
+}
+
+/// Reads and checks the request's credential shape: the DPoP proof, the
+/// cookie's origin. Doesn't look the credential up.
+pub fn present(
+    state: &ApiState,
+    headers: &http::HeaderMap,
+    method: &http::Method,
+    uri: &http::Uri,
+) -> Result<Presented, Errors<()>> {
+    if let Some(value) = headers.get(http::header::AUTHORIZATION) {
+        let value = value
+            .to_str()
+            .map_err(|_| unauthorized("the Authorization header isn't text"))?;
+        let (scheme, token) = value
+            .trim()
+            .split_once(' ')
+            .ok_or_else(|| unauthorized("the Authorization header is malformed"))?;
+        let token = token.trim();
+        if scheme.eq_ignore_ascii_case("dpop") {
+            let proof = headers
+                .get("dpop")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| unauthorized("a DPoP proof is required with a DPoP token"))?;
+            let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
+            let verified = crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
+                .map_err(|error| unauthorized(error.to_string()))?;
+            return Ok(Presented::Dpop {
+                secret: token.to_owned(),
+                jkt: verified.jkt,
+            });
+        }
+        if scheme.eq_ignore_ascii_case("bearer") {
+            return Ok(Presented::Bearer(token.to_owned()));
+        }
+        return Err(unauthorized("unsupported Authorization scheme"));
+    }
+    if let Some(secret) = cookie(headers, SESSION_COOKIE) {
+        if is_unsafe(method) {
+            let origin = headers
+                .get(http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok());
+            if origin != Some(state.base_url().trim_end_matches('/')) {
+                return Err(forbidden(
+                    "origin-mismatch",
+                    "this request must come from the server's own origin",
+                ));
+            }
+        }
+        return Ok(Presented::Cookie(secret));
+    }
+    Err(unauthorized("sign in to continue"))
+}
+
+/// A checked caller: who it is and the session it came through, if any.
+#[derive(Clone, Debug)]
+pub struct Authenticated {
+    pub who: Who,
+}
+
+impl Authenticated {
+    /// The API's view of the caller.
+    pub fn caller(&self) -> Caller {
+        match &self.who.session {
+            Some(session) => Caller::__from_session(
+                self.who.identity.actor(),
+                session.id.clone(),
+                self.who.identity.via_server,
+            ),
+            None => Caller::__from_bearer(self.who.identity.actor()),
+        }
+    }
+}
+
+/// A tenant's record and compiled access, for a request.
+pub struct TenantContext {
+    pub tenant: Tenant,
+    pub access: CompiledAccess,
+    /// The active configuration and its secrets, if the tenant has a deployment.
+    pub config: Option<Arc<CachedConfig>>,
 }
 
 impl ApiState {
-    async fn bearer_account(
+    /// Checks the request's credential. Bearer tokens need the tenant they're
+    /// presented to, so `tenant` is `None` only for session routes.
+    pub async fn authenticate(
         &self,
         headers: &http::HeaderMap,
-    ) -> Result<
-        (
-            Email,
-            TokenInfo,
-            Option<SessionId>,
-            Vec<String>,
-            Option<String>,
-        ),
-        Errors<()>,
-    > {
-        let token =
-            bearer(headers).ok_or_else(|| unauthorized_protected("missing bearer token", self))?;
-        let Some(parsed) = crypto::parse_token(&token) else {
-            return Err(unauthorized_protected("invalid bearer token", self));
+        method: &http::Method,
+        uri: &http::Uri,
+        tenant: Option<&TenantContext>,
+    ) -> Result<Authenticated, Errors<()>> {
+        let presented = present(self, headers, method, uri)?;
+        let who = match presented {
+            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await?,
+            Presented::Dpop { secret, jkt } => {
+                sessions::authenticate(self, &secret, Some(&jkt)).await?
+            }
+            Presented::Bearer(token) => {
+                let context = tenant
+                    .ok_or_else(|| unauthorized("bearer tokens are only accepted by tenant routes"))?;
+                sessions::bearer(self, context, &token).await?
+            }
         };
-        if parsed.kind == TokenPrefix::Refresh {
-            return Err(unauthorized_protected(
-                "refresh tokens are not accepted here",
-                self,
-            ));
-        }
-        let hash = crypto::hash_secret(&parsed.secret);
-        let caller = self
-            .depot
-            .token_authenticate(&parsed.id, &hash)
-            .await
-            .or_internal()?
-            .ok_or_else(|| unauthorized_protected("invalid or expired token", self))?;
-        let session = caller.session;
-        let info = self
-            .depot
-            .token_get(&parsed.id)
-            .await
-            .or_internal()?
-            .ok_or_else(|| unauthorized_protected("invalid or expired token", self))?;
-        let idp = self.session_idp(Some(&session)).await.or_internal()?;
-        Ok((
-            caller.email,
-            info,
-            Some(session),
-            normalize_granted_scopes(caller.scopes),
-            idp,
-        ))
+        Ok(Authenticated { who })
     }
 
-    /// Return the SSO provider that created a session. Errors are propagated
-    /// so an unavailable depot cannot silently bypass tenant SSO restrictions.
-    pub(crate) async fn session_idp(
-        &self,
-        session_id: Option<&SessionId>,
-    ) -> Result<Option<String>, mttx_depot::Error> {
-        let Some(session_id) = session_id else {
-            return Ok(None);
-        };
-        Ok(self
-            .depot
-            .session_get(session_id)
-            .await?
-            .and_then(|session| session.idp))
-    }
-
-    pub async fn authenticate_account_scoped<S: Scope>(
-        &self,
-        headers: &http::HeaderMap,
-        identity: AccountIdentity,
-    ) -> Result<AccountCaller<S>, Errors<()>> {
-        let (email, token, session, scopes, idp) = self.bearer_account(headers).await?;
-        if identity == AccountIdentity::Global
-            && idp.as_deref().is_some_and(crate::sso::is_tenant_provider)
-        {
-            return Err(global_identity_required());
-        }
-        if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
-            return Err(insufficient_scope(S::NAME));
-        }
-        Ok(AccountCaller::__from_auth(email, token, session))
-    }
-
-    pub async fn authenticate_tenant_scoped<S: Scope>(
-        &self,
-        headers: &http::HeaderMap,
-        tenant: &TenantId,
-    ) -> Result<TenantCaller<S>, Errors<()>> {
-        let token =
-            bearer(headers).ok_or_else(|| unauthorized_protected("missing bearer token", self))?;
-
-        if token.starts_with("mttx_") {
-            let (email, info, session, scopes, idp) = self.bearer_account(headers).await?;
-            let Some(_tenant) = self
-                .depot
-                .tenant_get_for(&email, tenant)
-                .await
-                .or_internal()?
-            else {
-                return Err(tenant_not_found());
-            };
-            if let Some(idp) = idp.as_deref()
-                && !crate::sso::idp_allowed_for_tenant(self, tenant, idp).await
-            {
-                return Err(tenant_not_found());
-            }
-            if !account_role_allows(&email, S::NAME) || !token_allows(&scopes, S::NAME) {
-                return Err(insufficient_scope(S::NAME));
-            }
-            Ok(TenantCaller::__from_account(email, info, session))
-        } else {
-            // A token that does not verify is not a credential at all, so it
-            // gets the same 401 as an unknown access token. 403 is reserved
-            // for verified GitHub tokens the tenant does not allow.
-            let actor = self
-                .oidc
-                .verify(&token, self.base_url())
-                .await
-                .map_err(|_| unauthorized_protected("invalid bearer token", self))?;
-
-            let tenant_record = self
-                .depot
-                .tenant_get(tenant)
-                .await
-                .or_internal()?
-                .ok_or_else(tenant_not_found)?;
-            let Some(active) = tenant_record.active_deployment else {
-                return Err(forbidden(
-                    "github-not-allowed",
-                    "tenant has no active deployment with CI rules",
-                ));
-            };
-            let config = self
-                .active_config(tenant, active)
-                .await
-                .or_internal()?
-                .ok_or_else(|| {
-                    forbidden(
-                        "github-not-allowed",
-                        "tenant active configuration could not be loaded",
-                    )
-                })?;
-            if !oidc::github_allowed(&actor, &config.config) {
-                return Err(forbidden(
-                    "github-not-allowed",
-                    "GitHub OIDC token is not allowed for this tenant",
-                ));
-            }
-            if !oidc::github_grants(&actor, &config.config, S::NAME) {
-                return Err(insufficient_scope(S::NAME));
-            }
-            Ok(TenantCaller::__from_github(actor))
-        }
-    }
-
-    /// Load the resolved configuration of a deployment, with its secrets.
-    pub async fn active_config(
+    /// Loads a tenant and its active access rules. `include_deleted` finds
+    /// deleted tenants too, for restore.
+    pub async fn tenant_context(
         &self,
         tenant: &TenantId,
-        version: mttx_domain::DeploymentVersion,
-    ) -> Result<Option<Arc<CachedConfig>>, String> {
-        self.configs.resolved(self, tenant, version).await
-    }
-
-    pub async fn active_config_and_version(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Option<(Arc<CachedConfig>, mttx_domain::DeploymentVersion)>, String> {
-        let Some(record) = self
+        include_deleted: bool,
+    ) -> Result<TenantContext, Errors<()>> {
+        let record = self
             .depot
-            .tenant_get(tenant)
+            .tenant_get_any(tenant)
             .await
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
+            .map_err(internal)?
+            .ok_or_else(tenant_not_found)?;
+        if record.deleted_at.is_some() && !include_deleted {
+            return Err(tenant_not_found());
+        }
+        let (access, config) = match self.active_config_and_version(tenant).await.map_err(internal)? {
+            Some((config, _)) => {
+                let access = self
+                    .compile_access(&config.config, &config.secrets)
+                    .map_err(|issues| internal_code("invalid-config", format!("{} issue(s) in the active configuration", issues.len())))?;
+                (access, Some(config))
+            }
+            None => (self.no_access(), None),
         };
-        let Some(version) = record.active_deployment else {
-            return Ok(None);
-        };
-        let Some(config) = self.active_config(tenant, version).await? else {
-            return Ok(None);
-        };
-        Ok(Some((config, version)))
+        Ok(TenantContext {
+            tenant: record,
+            access,
+            config,
+        })
     }
+}
 
-    /// Check an admin bearer token in constant time.
-    pub fn authenticate_admin(&self, headers: &http::HeaderMap) -> Result<(), Errors<()>> {
-        let expected = self.admin_token.as_deref().ok_or_else(|| {
-            problem(
-                StatusCode::FORBIDDEN,
-                "registration-disabled",
-                "this server does not accept admin tenant creation tokens",
-            )
-        })?;
-        let token = bearer(headers).ok_or_else(|| unauthorized("missing bearer token"))?;
-        if crypto::constant_time_eq(token.as_bytes(), expected.as_bytes()) {
-            Ok(())
-        } else {
-            Err(unauthorized("invalid admin token"))
+macro_rules! layer_struct {
+    ($name:ident) => {
+        pub struct $name {
+            state: Arc<ApiState>,
+        }
+
+        impl $name {
+            pub fn new(state: &Arc<ApiState>) -> Self {
+                Self {
+                    state: Arc::clone(state),
+                }
+            }
+        }
+    };
+}
+
+layer_struct!(SessionLayer);
+layer_struct!(TenantCreatorLayer);
+layer_struct!(TenantAdminLayer);
+/// Checks one named permission in the tenant from the path.
+pub struct TenantPermissionLayer<P: PermissionMarker> {
+    state: Arc<ApiState>,
+    _permission: PhantomData<fn() -> P>,
+}
+
+impl<P: PermissionMarker> TenantPermissionLayer<P> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _permission: PhantomData,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Like [`TenantPermissionLayer`], and finds deleted tenants.
+pub struct TenantPermissionIncludingDeletedLayer<P: PermissionMarker> {
+    state: Arc<ApiState>,
+    _permission: PhantomData<fn() -> P>,
+}
+
+impl<P: PermissionMarker> TenantPermissionIncludingDeletedLayer<P> {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+            _permission: PhantomData,
+        }
+    }
+}
+
+/// Approving a deployment. The caller must hold `deployments:approve` now, and
+/// must still be accepted and hold it under the configuration the approval
+/// activates. Nothing overrides that, so an approval can't lock its approver out.
+pub struct ApprovalLayer {
+    state: Arc<ApiState>,
+}
+
+impl ApprovalLayer {
+    pub fn new(state: &Arc<ApiState>) -> Self {
+        Self {
+            state: Arc::clone(state),
+        }
+    }
+}
+
+impl ruse::Layer for ApprovalLayer {
+    type Middleware = TenantPermission<DeploymentsApprove>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<TenantPermission<DeploymentsApprove>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let tenant = tenant_from_path(&request)?;
+        let (headers, method, uri) = parts(&request);
+        let context = self.state.tenant_context(&tenant, false).await?;
+        let authenticated = self.state.authenticate(&headers, &method, &uri, Some(&context)).await?;
+        let who = &authenticated.who;
+        let now = self.state.now();
+        if !context.access.accepts(who, now) {
+            return Err(unauthorized_code(
+                "session-expired",
+                "this sign-in has expired for this tenant; sign in again",
+            ));
+        }
+        let permissions = context.access.permissions(who);
+        if !permissions.contains(&Permission::DeploymentsApprove) {
+            return Err(forbidden(
+                "insufficient-permission",
+                "this sign-in lacks the 'deployments:approve' permission in this tenant",
+            ));
+        }
+        let raw_version = request
+            .path_param("version")
+            .ok_or_else(|| bad_request("invalid-version", "the version path parameter is missing"))?;
+        let version: DeploymentVersion = raw_version
+            .parse()
+            .map_err(|error: mttx_domain::ParseError| bad_request("invalid-version", error.to_string()))?;
+        let target = self
+            .state
+            .active_config(&tenant, version)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
+        let target_access = self
+            .state
+            .compile_access(&target.config, &target.secrets)
+            .map_err(|_| internal_code("invalid-config", "the deployment's configuration does not compile"))?;
+        if !target_access.accepts(who, now)
+            || !target_access
+                .permissions(who)
+                .contains(&Permission::DeploymentsApprove)
+        {
+            return Err(conflict(
+                "approver-locked-out",
+                "this approval would remove your access to the tenant or your deployments:approve permission",
+            ));
+        }
+        let caller = authenticated.caller();
+        Ok(next.run(request, (TenantCaller::__new(caller, permissions),)).await)
+    }
+}
+
+/// Endpoints anyone may call.
 pub struct PublicLayer;
 
 impl ruse::Layer for PublicLayer {
@@ -386,133 +404,139 @@ impl ruse::Layer for PublicLayer {
     }
 }
 
-macro_rules! scope_layer {
-    ($name:ident) => {
-        pub struct $name<S: Scope> {
-            state: Arc<ApiState>,
-            _scope: PhantomData<fn() -> S>,
-        }
-
-        impl<S: Scope> $name<S> {
-            pub fn new(state: &Arc<ApiState>) -> Self {
-                Self {
-                    state: Arc::clone(state),
-                    _scope: PhantomData,
-                }
-            }
-        }
-    };
-}
-
-scope_layer!(TenantScopeLayer);
-scope_layer!(AdminOrScopeLayer);
-
-/// Which sign-ins an account-scoped endpoint accepts. A tenant's
-/// administrators control that tenant's identity provider and can make it
-/// assert any email address, so its sessions are only trusted for that
-/// tenant. Endpoints that act across all of an account's tenants need a
-/// `Global` identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountIdentity {
-    Global,
-    Any,
-}
-
-pub struct AccountScopeLayer<S: Scope> {
-    state: Arc<ApiState>,
-    identity: AccountIdentity,
-    _scope: PhantomData<fn() -> S>,
-}
-
-impl<S: Scope> AccountScopeLayer<S> {
-    pub fn new(state: &Arc<ApiState>) -> Self {
-        Self {
-            state: Arc::clone(state),
-            identity: AccountIdentity::Global,
-            _scope: PhantomData,
-        }
-    }
-
-    /// Also accept tokens from a tenant's identity provider. Only for
-    /// endpoints that reveal nothing beyond the caller's own token.
-    pub fn any_identity(state: &Arc<ApiState>) -> Self {
-        Self {
-            identity: AccountIdentity::Any,
-            ..Self::new(state)
-        }
-    }
-}
-
-impl<S: Scope> ruse::Layer for TenantScopeLayer<S> {
-    type Middleware = TenantScope<S>;
+impl ruse::Layer for SessionLayer {
+    type Middleware = Session;
 
     async fn call(
         &self,
         request: LayerRequest,
-        next: Next<TenantScope<S>>,
+        next: Next<Session>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let raw = request.path_param("tenant").ok_or_else(|| {
-            problem(
-                StatusCode::BAD_REQUEST,
-                "invalid-tenant",
-                "tenant path parameter is missing",
-            )
-        })?;
-        let tenant = TenantId::parse(raw).map_err(|error| {
-            problem(StatusCode::BAD_REQUEST, "invalid-tenant", error.to_string())
-        })?;
-        let caller = self
-            .state
-            .authenticate_tenant_scoped::<S>(request.headers(), &tenant)
-            .await?;
+        let (headers, method, uri) = parts(&request);
+        let authenticated = self.state.authenticate(&headers, &method, &uri, None).await?;
+        let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }
 }
 
-impl<S: Scope> ruse::Layer for AccountScopeLayer<S> {
-    type Middleware = AccountScope<S>;
+impl ruse::Layer for TenantCreatorLayer {
+    type Middleware = TenantCreator;
 
     async fn call(
         &self,
         request: LayerRequest,
-        next: Next<AccountScope<S>>,
+        next: Next<TenantCreator>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let caller = self
-            .state
-            .authenticate_account_scoped::<S>(request.headers(), self.identity)
-            .await?;
+        let (headers, method, uri) = parts(&request);
+        let authenticated = self.state.authenticate(&headers, &method, &uri, None).await?;
+        if !self.state.can_create_tenants(&authenticated.who) {
+            return Err(forbidden(
+                "tenant-creation-denied",
+                "this sign-in can't create tenants",
+            ));
+        }
+        let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }
 }
 
-impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
-    type Middleware = AdminOrScope<S>;
+/// The request's headers, method and URI, copied out so no borrow of the request lives across an await.
+fn parts(request: &LayerRequest) -> (http::HeaderMap, http::Method, http::Uri) {
+    (
+        request.headers().clone(),
+        request.method().clone(),
+        request.uri().clone(),
+    )
+}
+
+fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
+    let raw = request.path_param("tenant").ok_or_else(|| {
+        bad_request("invalid-tenant", "the tenant path parameter is missing")
+    })?;
+    TenantId::parse(raw).map_err(|error| bad_request("invalid-tenant", error.to_string()))
+}
+
+/// Checks a request against one tenant: the credential, the tenant's rules
+/// for it, and the permissions it holds there.
+async fn tenant_caller(
+    state: &ApiState,
+    tenant: TenantId,
+    (headers, method, uri): (http::HeaderMap, http::Method, http::Uri),
+    include_deleted: bool,
+) -> Result<(TenantCaller, PermissionSet), Errors<()>> {
+    let context = state.tenant_context(&tenant, include_deleted).await?;
+    let authenticated = state.authenticate(&headers, &method, &uri, Some(&context)).await?;
+    let who = &authenticated.who;
+    if !context.access.accepts(who, state.now()) {
+        return Err(unauthorized_code(
+            "session-expired",
+            "this sign-in has expired for this tenant; sign in again",
+        ));
+    }
+    let permissions = context.access.permissions(who);
+    let caller = authenticated.caller();
+    Ok((TenantCaller::__new(caller, permissions.clone()), permissions))
+}
+
+impl ruse::Layer for TenantAdminLayer {
+    type Middleware = TenantAdmin;
 
     async fn call(
         &self,
         request: LayerRequest,
-        next: Next<AdminOrScope<S>>,
+        next: Next<TenantAdmin>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let caller = match self.state.registration {
-            Registration::Admin => {
-                self.state.authenticate_admin(request.headers())?;
-                AdminOrScopeCaller::__admin()
-            }
-            Registration::Open => {
-                let account = self
-                    .state
-                    .authenticate_account_scoped::<S>(request.headers(), AccountIdentity::Global)
-                    .await?;
-                AdminOrScopeCaller::__account(account)
-            }
-            Registration::Disabled => AdminOrScopeCaller::__admin(),
-        };
+        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), false).await?;
+        if !permissions
+            .iter()
+            .any(|permission| *permission != Permission::DevicesSelfEnroll)
+        {
+            return Err(forbidden("insufficient-permission", "this sign-in can only enroll its own devices in this tenant"));
+        }
+        Ok(next.run(request, (caller,)).await)
+    }
+}
+
+impl<P: PermissionMarker> ruse::Layer for TenantPermissionLayer<P> {
+    type Middleware = TenantPermission<P>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<TenantPermission<P>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), false).await?;
+        if !permissions.contains(&P::PERMISSION) {
+            return Err(forbidden(
+                "insufficient-permission",
+                format!("this sign-in lacks the '{}' permission in this tenant", P::PERMISSION.name()),
+            ));
+        }
+        Ok(next.run(request, (caller,)).await)
+    }
+}
+
+impl<P: PermissionMarker> ruse::Layer for TenantPermissionIncludingDeletedLayer<P> {
+    type Middleware = TenantPermissionIncludingDeleted<P>;
+
+    async fn call(
+        &self,
+        request: LayerRequest,
+        next: Next<TenantPermissionIncludingDeleted<P>>,
+    ) -> Result<http::Response<Body>, Errors<()>> {
+        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), true).await?;
+        if !permissions.contains(&P::PERMISSION) {
+            return Err(forbidden(
+                "insufficient-permission",
+                format!("this sign-in lacks the '{}' permission in this tenant", P::PERMISSION.name()),
+            ));
+        }
         Ok(next.run(request, (caller,)).await)
     }
 }
 
 /// Helper to turn a list of config issues into a 422 problem.
-pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<Issue>) -> Errors<L> {
+pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Errors<L> {
     problem_with(
         Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -523,3 +547,4 @@ pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<Issue>) -> Errors<L> {
         &[],
     )
 }
+

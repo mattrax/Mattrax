@@ -10,7 +10,7 @@ use mttx_api::{
     START_TENANT_CLOUD_CHECKOUT, START_TENANT_CLOUD_PORTAL, START_TENANT_SERVICES_LINK,
     ServiceOutboxItem, ServiceOutboxPath, ServiceOutboxState, Services, StartTenantLinkRequest,
     StartTenantLinkResponse, TenantLinkError, TenantLinkInfo, TenantLinkStatus, TenantPath,
-    TenantServices, TenantWarning, TenantsRead, TenantsWrite, UNLINK_TENANT_SERVICES,
+    TenantServices, TenantWarning, TenantsWrite, UNLINK_TENANT_SERVICES,
 };
 use mttx_depot::{
     ServiceOutboxRow, ServiceOutboxState as DepotOutboxState, TenantServiceLink,
@@ -22,7 +22,7 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::active_record;
-use crate::auth::{TenantScopeLayer, problem, problem_with, tenant_not_found};
+use crate::auth::{TenantAdminLayer, TenantPermissionLayer, problem, problem_with, tenant_not_found};
 use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::state::ApiState;
@@ -312,7 +312,7 @@ async fn tenant_services_state(
 }
 
 fn get_tenant_services(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsRead>::new(&state);
+    let layer = TenantAdminLayer::new(&state);
     GET_TENANT_SERVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -327,7 +327,7 @@ fn get_tenant_services(state: Arc<ApiState>) -> Handled<Services> {
 }
 
 fn get_outbox(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsRead>::new(&state);
+    let layer = TenantAdminLayer::new(&state);
     GET_TENANT_SERVICES_OUTBOX.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -362,7 +362,7 @@ fn outbox_item(row: &ServiceOutboxRow) -> ServiceOutboxItem {
 }
 
 fn start_link(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     START_TENANT_SERVICES_LINK.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -751,7 +751,7 @@ async fn rekey(
 }
 
 fn retry(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     RETRY_TENANT_SERVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -791,7 +791,7 @@ fn retry(state: Arc<ApiState>) -> Handled<Services> {
 }
 
 fn unlink(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     UNLINK_TENANT_SERVICES.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -883,7 +883,7 @@ fn unlink(state: Arc<ApiState>) -> Handled<Services> {
 }
 
 fn cloud_checkout(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     START_TENANT_CLOUD_CHECKOUT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
@@ -897,7 +897,7 @@ fn cloud_checkout(state: Arc<ApiState>) -> Handled<Services> {
 }
 
 fn cloud_portal(state: Arc<ApiState>) -> Handled<Services> {
-    let layer = TenantScopeLayer::<TenantsWrite>::new(&state);
+    let layer = TenantPermissionLayer::<TenantsWrite>::new(&state);
     START_TENANT_CLOUD_PORTAL.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {

@@ -4,85 +4,204 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Tenant isolation and scope enforcement across the admin API.
+#![allow(clippy::unwrap_used)]
 
-use mttx_testkit::{StatusCode, TestServer};
+use http::StatusCode;
+use mttx_api_backend::sessions;
+use mttx_config_schema::{ConfigIssue, ResolvedConfig};
+use mttx_domain::TenantId;
+use mttx_testkit::{Credential, DpopKey, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
+use serde_json::{Value, json};
 
-#[tokio::test]
-async fn account_cannot_read_another_tenants_resources() {
-    let server = TestServer::new().await;
-    let acme = server.tenant_named("Acme").await;
-    let globex = server.tenant_named("Globex").await;
+fn config(tenant: &TenantId, providers: Value, roles: Value, access: Value) -> ResolvedConfig {
+    serde_json::from_value(json!({
+        "tenant": { "id": tenant.as_str(), "name": "Acme", "providers": providers, "roles": roles, "access": access }
+    }))
+    .expect("configuration")
+}
 
-    for path in [
-        format!("/api/v1/tenants/{}", globex.id),
-        format!("/api/v1/tenants/{}/devices", globex.id),
-        format!("/api/v1/tenants/{}/secrets", globex.id),
-        format!("/api/v1/tenants/{}/deployments", globex.id),
-    ] {
-        let response = server.get(&path).bearer(&acme.token).send().await;
-        assert!(
-            matches!(
-                response.status,
-                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-            ),
-            "GET {path} as another tenant's owner returned {}: {}",
-            response.status,
-            response.text()
-        );
-    }
+fn identity_key(config: &ResolvedConfig, provider: &str) -> String {
+    config
+        .tenant
+        .providers
+        .iter()
+        .find(|candidate| candidate.id == provider)
+        .and_then(|candidate| candidate.identity_key(Some(PUBLIC_URL)))
+        .expect("provider identity")
+}
 
-    server
-        .get(format!("/api/v1/tenants/{}", acme.id))
-        .bearer(&acme.token)
-        .send()
+async fn session_through(server: &TestServer, provider: &str, origin: &str, subject: &str, email: &str) -> Credential {
+    let key = DpopKey::generate();
+    let claims = json!({ "sub": subject, "email": email, "email_verified": true });
+    let identity = sessions::identity_from_claims(provider, subject, &claims, false);
+    let secret = sessions::create(&server.state, &identity, origin, Some(key.thumbprint()), None)
         .await
-        .assert_status(StatusCode::OK);
+        .expect("session");
+    Credential { secret, key }
+}
+
+fn compile(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec<&'static str>> {
+    server
+        .state
+        .compile_access(config, &Default::default())
+        .map(|_| ())
+        .map_err(|issues: Vec<ConfigIssue>| issues.iter().map(|issue| issue.code).collect())
 }
 
 #[tokio::test]
-async fn token_without_scope_is_rejected() {
-    let server = TestServer::new().await;
+async fn entries_grant_the_permissions_of_the_entries_that_match() {
+    let server = TestServer::builder().build().await;
     let tenant = server.tenant().await;
-    let read_only = server.token_for(&tenant.owner, "secrets:read").await;
+    let alice = unique_email("alice");
+    let bob = unique_email("bob");
+    let mallory = unique_email("mallory");
+    let config = config(
+        &tenant.id,
+        json!([{ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }]),
+        json!({ "helpdesk": ["devices:read"], "auditor": ["deployments:read"] }),
+        json!([
+            { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+            { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
+            { "provider": "entra", "subject": bob.as_str(), "role": "auditor" },
+        ]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+    let entra = identity_key(&config, "entra");
+    let origin = format!("{}/entra", tenant.id);
+    let alice_session = session_through(&server, &entra, &origin, alice.as_str(), alice.as_str()).await;
+    let bob_session = session_through(&server, &entra, &origin, bob.as_str(), bob.as_str()).await;
+    let mallory_session = session_through(&server, &entra, &origin, mallory.as_str(), mallory.as_str()).await;
 
-    server
-        .get(format!("/api/v1/tenants/{}/secrets", tenant.id))
-        .bearer(&read_only)
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
-    server
-        .put(format!("/api/v1/tenants/{}/secrets/db-password", tenant.id))
-        .bearer(&read_only)
-        .json(serde_json::json!({ "value": "hunter2" }))
-        .send()
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+    let deployments = format!("/api/v1/tenants/{}/deployments", tenant.id);
+    let secrets = format!("/api/v1/tenants/{}/secrets", tenant.id);
+
+    server.get_as(devices.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
+    server.get_as(deployments.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
+    server.get_as(secrets.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
+
+    server.get_as(devices.clone(), &alice_session).send().await.assert_status(StatusCode::OK);
+    server.get_as(secrets.clone(), &alice_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    server.get_as(deployments.clone(), &alice_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+
+    server.get_as(deployments.clone(), &bob_session).send().await.assert_status(StatusCode::OK);
+    server.get_as(devices.clone(), &bob_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+
+    server.get_as(devices, &mallory_session).send().await.assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
-async fn missing_or_malformed_bearer_token_is_unauthorized() {
-    let server = TestServer::new().await;
+async fn a_session_whose_origin_provider_changed_is_refused() {
+    let server = TestServer::builder().build().await;
     let tenant = server.tenant().await;
-    let path = format!("/api/v1/tenants/{}/devices", tenant.id);
+    let alice = unique_email("alice");
+    let config = config(
+        &tenant.id,
+        json!([{ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }]),
+        json!({ "helpdesk": ["devices:read"] }),
+        json!([
+            { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+            { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
+        ]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+    let other_identity = "oidc:https://login.other.test#other-app";
+    let session = session_through(&server, other_identity, &format!("{}/entra", tenant.id), alice.as_str(), alice.as_str()).await;
 
     server
-        .get(&path)
+        .get_as(format!("/api/v1/tenants/{}/devices", tenant.id), &session)
         .send()
         .await
-        .assert_status(StatusCode::UNAUTHORIZED);
-    for token in [
-        "",
-        "garbage",
-        "mttx_at_notreal",
-        &format!("{}x", tenant.token),
-    ] {
-        server
-            .get(&path)
-            .bearer(token)
-            .send()
-            .await
-            .assert_status(StatusCode::UNAUTHORIZED);
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+}
+
+#[tokio::test]
+async fn required_narrowing_is_checked_when_access_compiles() {
+    let server = TestServer::builder().build().await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner");
+    let admin = json!({ "provider": "server", "email": owner.as_str(), "role": "administrator" });
+    let github = json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": "https://token.actions.githubusercontent.com" } }]);
+    let cases = [
+        (
+            "a server entry that narrows by nothing",
+            json!([]),
+            json!({ "viewer": ["devices:read"] }),
+            json!([admin.clone(), { "provider": "server", "role": "viewer" }]),
+            "server-entry-not-narrowed",
+        ),
+        (
+            "a server entry on a claim other than Mattrax's organisations",
+            json!([]),
+            json!({ "viewer": ["devices:read"] }),
+            json!([admin.clone(), { "provider": "server", "claims": { "email_verified": true }, "role": "viewer" }]),
+            "server-claim-not-allowed",
+        ),
+        (
+            "a token provider entry without a subject",
+            github.clone(),
+            json!({ "ci": ["deployments:write"] }),
+            json!([admin.clone(), { "provider": "github", "claims": { "repository": "acme/fleet" }, "role": "ci" }]),
+            "token-provider-needs-subject",
+        ),
+        (
+            "no administrator granted through the server",
+            json!([]),
+            json!({ "viewer": ["devices:read"] }),
+            json!([{ "provider": "server", "email": owner.as_str(), "role": "self-enrollment" }]),
+            "server-admin-required",
+        ),
+    ];
+    for (name, providers, roles, access, code) in cases {
+        let config = config(&tenant, providers, roles, access);
+        let issues = compile(&server, &config).expect_err(name);
+        assert!(issues.contains(&code), "{name}: {issues:?}");
     }
+
+    let valid = config(
+        &tenant,
+        github,
+        json!({ "ci": ["deployments:write", "secrets:read"], "spare": ["apns:read"] }),
+        json!([
+            admin,
+            { "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" },
+        ]),
+    );
+    assert_eq!(compile(&server, &valid), Ok(()));
+}
+
+#[tokio::test]
+async fn the_tenant_list_shows_exactly_the_tenants_whose_rules_grant_access() {
+    let server = TestServer::builder().build().await;
+    let first = server.tenant_named("First").await;
+    let second = server.tenant_named("Second").await;
+    let third = server.tenant_named("Third").await;
+    let config = config(
+        &third.id,
+        json!([]),
+        json!({ "viewer": ["devices:read"] }),
+        json!([
+            { "provider": "server", "email": third.owner.as_str(), "role": "administrator" },
+            { "provider": "server", "email": first.owner.as_str(), "role": "viewer" },
+        ]),
+    );
+    server.activate_config(&third.id, &config).await;
+
+    let body = server
+        .get_as("/api/v1/tenants", &first.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let mut listed: Vec<String> = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|entry| entry["tenant"]["id"].as_str().expect("id").to_owned())
+        .collect();
+    listed.sort();
+    let mut expected = vec![first.id.to_string(), third.id.to_string()];
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert!(!listed.contains(&second.id.to_string()));
 }

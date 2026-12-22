@@ -12,6 +12,7 @@ use std::path::Path;
 
 use lexopt::prelude::*;
 use mttx_client::{CLOUD_URL, Client};
+use mttx_config::Resolved;
 use mttx_domain::TenantId;
 
 use crate::error::{Error, Reported, Usage, not_implemented};
@@ -143,41 +144,74 @@ pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, 
         .block_on(future)
 }
 
-/// Run with a client for the server named by the repository's configuration.
-pub fn with_client<T>(run: impl AsyncFnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Error> {
-    let server = crate::host::load_metadata()?.server_url();
-    block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?)?;
-        run(&mut client).await
-    })
+/// The configuration a tenant-scoped command acts on, resolved.
+fn selected() -> Result<(std::path::PathBuf, Resolved), Error> {
+    let path = crate::host::config_path()?.ok_or_else(|| {
+        crate::error::msg(
+            "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent); pass --config <path>".to_owned(),
+        )
+    })?;
+    let resolved = resolve_config(&path)?;
+    Ok((path, resolved))
 }
 
-/// Run with a client for the repository's server and a tenant: the one given
-/// with `--tenant`, or else the one the configuration names.
+/// The configuration file the command acts on and its resolved contents.
+/// Diagnostics are rendered on failure.
+pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
+    selected()
+}
+
+/// Run with a client for the tenant the configuration names. The configuration
+/// is the only source of the target: `tenant.id` and `tenant.server`.
 pub fn with_tenant<T>(
-    tenant: Option<TenantId>,
     run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let metadata = crate::host::load_metadata()?;
-    let tenant = match tenant {
-        Some(tenant) => tenant,
-        None => metadata.tenant_id()?,
-    };
-    let server = metadata.server_url();
+    let (path, resolved) = selected()?;
+    let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
+        crate::error::msg(format!(
+            "{} does not set `tenant.id`; run `mttx init` or add it",
+            path.display()
+        ))
+    })?;
+    let server = server_url(&resolved);
     block_on(async {
         let mut client = Client::new(&server, crate::host::context()?)?;
         run(&mut client, &tenant).await
     })
 }
 
+/// The server a tenantless command talks to: `--server` when given, else the
+/// configuration's server, else Mattrax Cloud when there is no configuration.
+pub fn target_server(server: Option<String>) -> Result<String, Error> {
+    if let Some(server) = server {
+        return Ok(server);
+    }
+    match crate::host::config_path()? {
+        Some(path) => Ok(server_url(&resolve_config(&path)?)),
+        None => Ok(CLOUD_URL.to_owned()),
+    }
+}
+
+/// Run with a client for a server that a tenantless command names. See [`target_server`].
+pub fn with_server<T>(
+    server: Option<String>,
+    run: impl AsyncFnOnce(&mut Client) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let server = target_server(server)?;
+    block_on(async {
+        let mut client = Client::new(&server, crate::host::context()?)?;
+        run(&mut client).await
+    })
+}
+
 /// Resolve a configuration, rendering its diagnostics on failure.
-pub fn resolve_config(path: &Path) -> Result<mttx_config::Resolved, Error> {
+pub fn resolve_config(path: &Path) -> Result<Resolved, Error> {
     mttx_config::resolve(path, &crate::host::config_files()?)
         .map_err(|diagnostics| Reported(diagnostics.render()).into())
 }
 
 /// Print a resolved configuration's warnings to stderr.
-pub fn print_config_warnings(resolved: &mttx_config::Resolved) {
+pub fn print_config_warnings(resolved: &Resolved) {
     if !resolved.warnings.is_empty() {
         let warnings = mttx_config::Diagnostics::from_parts(
             resolved.warnings.clone(),
@@ -188,18 +222,13 @@ pub fn print_config_warnings(resolved: &mttx_config::Resolved) {
 }
 
 /// The server a resolved configuration targets, defaulting to Mattrax Cloud.
-pub fn server_url(resolved: &mttx_config::Resolved) -> String {
+pub fn server_url(resolved: &Resolved) -> String {
     resolved
         .config
         .tenant
         .server
         .clone()
         .unwrap_or_else(|| CLOUD_URL.to_owned())
-}
-
-/// Parse a tenant id from `--tenant` or a positional argument.
-pub fn parse_tenant(value: &str) -> Result<TenantId, Error> {
-    TenantId::parse(value).map_err(|error| error.to_string().into())
 }
 
 /// Read the value of a numeric option such as `--limit`.
@@ -259,6 +288,10 @@ pub fn print_root_help() {
     println!();
     println!("Options:");
     print_rows([
+        (
+            "--config <path>",
+            "Use this configuration file instead of searching for mattrax.yaml",
+        ),
         ("-h, --help", "Print help"),
         ("-V, --version", "Print the CLI version"),
     ]);

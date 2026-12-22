@@ -1,241 +1,193 @@
-//! OAuth scopes, per-endpoint access declarations and typed callers.
+//! Access declarations: the middleware each endpoint names, and the callers they provide.
 //!
-//! Every `/api/v1` endpoint names exactly one access middleware in its type:
-//! [`TenantScope`], [`AccountScope`], [`AdminOrScope`] or [`Public`]. The
-//! [`V1`] API's policy makes the compiler reject an endpoint without one.
+//! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`],
+//! [`TenantCreator`], [`TenantAdmin`], [`TenantPermission`] or
+//! [`TenantPermissionIncludingDeleted`]. The [`V1`] API's policy makes the
+//! compiler reject an endpoint without one.
 
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, Email, SessionId, TokenInfo};
+use mttx_domain::{Actor, Email, Permission, PermissionSet, SessionId};
 use ruse::middleware::list::{Cons, Nil};
-use ruse::security::{Name, OAuth2, OAuth2Name, OAuthFlow, OAuthFlows};
+use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, Name};
 use ruse::{ApiDef, Middleware};
 
-pub trait Scope: 'static {
-    const NAME: &'static str;
-    const DESCRIPTION: &'static str;
+/// A permission as a type, so a route can name it.
+pub trait PermissionMarker: 'static {
+    const PERMISSION: Permission;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScopeDef {
-    pub name: &'static str,
-    pub description: &'static str,
-}
-
-macro_rules! define_scopes {
-    ($($ty:ident => $name:literal, $description:literal;)+) => {
+macro_rules! define_permissions {
+    ($($ty:ident => $variant:ident;)+) => {
         $(
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             pub struct $ty;
-            impl Scope for $ty {
-                const NAME: &'static str = $name;
-                const DESCRIPTION: &'static str = $description;
+
+            impl PermissionMarker for $ty {
+                const PERMISSION: Permission = Permission::$variant;
             }
         )+
 
-        pub const ALL_SCOPES: &[ScopeDef] = &[
-            $(
-                ScopeDef {
-                    name: $name,
-                    description: $description,
-                },
-            )+
-        ];
-
-        pub const OAUTH_FLOW_SCOPES: &[(&str, &str)] = &[
-            $(
-                ($name, $description),
-            )+
-        ];
+        /// Every permission that has a marker. The catalogue is `mttx_domain::Permission::ALL`.
+        pub const MARKED_PERMISSIONS: &[Permission] = &[$(Permission::$variant),+];
     };
 }
 
-define_scopes! {
-    AccountRead => "account:read", "Read your account information";
-    TenantsRead => "tenants:read", "View tenants";
-    TenantsWrite => "tenants:write", "Create, restore and delete tenants";
-    DeploymentsRead => "deployments:read", "View deployments and their configuration";
-    DeploymentsWrite => "deployments:write", "Create deployments";
-    DeploymentsApprove => "deployments:approve", "Approve deployments";
-    DeploymentsPromote => "deployments:promote", "Promote deployments to devices";
-    SecretsRead => "secrets:read", "List secrets";
-    SecretsWrite => "secrets:write", "Create and delete secrets";
-    DevicesRead => "devices:read", "View managed devices";
-    DevicesManage => "devices:manage", "Manage and unenroll devices";
-    EnrollmentsCreate => "enrollments:create", "Create device enrollment tokens";
-    ApnsRead => "apns:read", "View the Apple push certificate";
-    ApnsWrite => "apns:write", "Create, renew and replace the Apple push certificate";
-    OfflineAccess => "offline_access", "Refresh access tokens without signing in again";
+define_permissions! {
+    DeploymentsRead => DeploymentsRead;
+    DeploymentsWrite => DeploymentsWrite;
+    DeploymentsApprove => DeploymentsApprove;
+    SecretsRead => SecretsRead;
+    SecretsWrite => SecretsWrite;
+    DevicesRead => DevicesRead;
+    DevicesManage => DevicesManage;
+    DevicesSelfEnroll => DevicesSelfEnroll;
+    ApnsRead => ApnsRead;
+    ApnsWrite => ApnsWrite;
+    TenantsWrite => TenantsWrite;
 }
 
-pub fn scope_def(name: &str) -> Option<&'static ScopeDef> {
-    ALL_SCOPES.iter().find(|scope| scope.name == name)
-}
-
-/// Filter stored grant scopes to the ones currently defined, removing
-/// duplicates and ignoring unknown names.
-pub fn normalize_granted_scopes(scopes: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut normalized = Vec::new();
-    for scope in scopes {
-        if scope_def(&scope).is_none() {
-            continue;
-        }
-        if !normalized
-            .iter()
-            .any(|existing: &String| existing == &scope)
-        {
-            normalized.push(scope);
-        }
-    }
-    normalized
-}
-
-pub fn all_scope_names() -> String {
-    ALL_SCOPES
-        .iter()
-        .map(|scope| scope.name)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
+/// The browser's session cookie.
 #[derive(Clone, Copy, Debug)]
-pub struct OAuthScheme;
-impl Name for OAuthScheme {
-    const NAME: &'static str = "oauth";
-    const DESCRIPTION: Option<&'static str> = Some("OAuth 2.0 bearer access token");
+pub struct SessionCookie;
+
+impl Name for SessionCookie {
+    const NAME: &'static str = "sessionCookie";
+    const DESCRIPTION: Option<&'static str> = Some("The browser's session cookie, set at sign-in");
 }
-impl OAuth2Name for OAuthScheme {
-    const FLOWS: OAuthFlows = OAuthFlows::authorization_code(
-        OAuthFlow::authorization_code("/oauth/authorize", "/oauth/token")
-            .refresh_url("/oauth/token")
-            .scopes(OAUTH_FLOW_SCOPES),
+
+impl ApiKeyName for SessionCookie {
+    const KEY: &'static str = "__Host-mattrax_session";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Cookie;
+}
+
+/// A DPoP-bound access token: `Authorization: DPoP <token>` plus a `DPoP` proof.
+#[derive(Clone, Copy, Debug)]
+pub struct DpopToken;
+
+impl Name for DpopToken {
+    const NAME: &'static str = "dpopToken";
+    const DESCRIPTION: Option<&'static str> = Some(
+        "A DPoP-bound token from the device flow: `Authorization: DPoP <token>` with a `DPoP` proof",
     );
 }
 
-#[derive(Clone, Debug)]
-pub struct AccountCaller<S: Scope> {
-    email: Email,
-    token: TokenInfo,
-    session: Option<SessionId>,
-    _scope: PhantomData<fn() -> S>,
+impl ApiKeyName for DpopToken {
+    const KEY: &'static str = "Authorization";
+    const LOCATION: ApiKeyIn = ApiKeyIn::Header;
 }
 
-impl<S: Scope> AccountCaller<S> {
+/// A bearer OIDC token from a token provider, such as GitHub Actions or AWS.
+#[derive(Clone, Copy, Debug)]
+pub struct BearerToken;
+
+impl Name for BearerToken {
+    const NAME: &'static str = "bearerToken";
+    const DESCRIPTION: Option<&'static str> =
+        Some("An OIDC token from one of the tenant's token providers");
+    const FORMAT: Option<&'static str> = Some("JWT");
+}
+
+/// Schemes accepted on server routes that aren't tenant-scoped.
+pub type SessionSecurity = (ApiKey<SessionCookie>, ApiKey<DpopToken>);
+/// Schemes accepted on tenant-scoped routes.
+pub type TenantSecurity = (ApiKey<SessionCookie>, ApiKey<DpopToken>, Bearer<BearerToken>);
+
+/// One caller, as the request's credential showed it. Built only by the auth guards.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    actor: Actor,
+    session: Option<SessionId>,
+    via_server: bool,
+}
+
+impl Caller {
+    /// A caller from a browser cookie or DPoP session.
     #[doc(hidden)]
-    pub fn __from_auth(email: Email, token: TokenInfo, session: Option<SessionId>) -> Self {
+    pub fn __from_session(actor: Actor, session: SessionId, via_server: bool) -> Self {
         Self {
-            email,
-            token,
-            session,
-            _scope: PhantomData,
+            actor,
+            session: Some(session),
+            via_server,
         }
     }
 
-    pub fn email(&self) -> &Email {
-        &self.email
+    /// A caller from a bearer token. Tokens have no session.
+    #[doc(hidden)]
+    pub fn __from_bearer(actor: Actor) -> Self {
+        Self {
+            actor,
+            session: None,
+            via_server: false,
+        }
     }
 
-    pub fn token(&self) -> &TokenInfo {
-        &self.token
+    /// Who is calling: the identity the provider asserted.
+    pub fn actor(&self) -> &Actor {
+        &self.actor
     }
 
+    /// The verified email address, if the provider asserted one.
+    pub fn email(&self) -> Option<&Email> {
+        self.actor.email.as_ref()
+    }
+
+    /// The session the request used. Absent for bearer tokens.
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref()
     }
+
+    /// Whether the identity came through the server's sign-in provider.
+    pub fn via_server(&self) -> bool {
+        self.via_server
+    }
 }
 
+/// A caller in one tenant, with the permissions its roles grant there.
 #[derive(Clone, Debug)]
-pub struct TenantCaller<S: Scope> {
-    inner: TenantCallerKind,
-    _scope: PhantomData<fn() -> S>,
+pub struct TenantCaller {
+    caller: Caller,
+    permissions: PermissionSet,
 }
 
-#[derive(Clone, Debug)]
-enum TenantCallerKind {
-    Account {
-        email: Email,
-        token: TokenInfo,
-        session: Option<SessionId>,
-    },
-    Github(Actor),
-}
-
-impl<S: Scope> TenantCaller<S> {
+impl TenantCaller {
     #[doc(hidden)]
-    pub fn __from_account(email: Email, token: TokenInfo, session: Option<SessionId>) -> Self {
+    pub fn __new(caller: Caller, permissions: PermissionSet) -> Self {
         Self {
-            inner: TenantCallerKind::Account {
-                email,
-                token,
-                session,
-            },
-            _scope: PhantomData,
+            caller,
+            permissions,
         }
     }
 
-    #[doc(hidden)]
-    pub fn __from_github(actor: Actor) -> Self {
-        Self {
-            inner: TenantCallerKind::Github(actor),
-            _scope: PhantomData,
-        }
+    pub fn caller(&self) -> &Caller {
+        &self.caller
     }
 
-    pub fn actor(&self) -> Actor {
-        match &self.inner {
-            TenantCallerKind::Account { email, .. } => Actor::Account {
-                email: email.clone(),
-            },
-            TenantCallerKind::Github(actor) => actor.clone(),
-        }
+    pub fn actor(&self) -> &Actor {
+        self.caller.actor()
     }
 
-    pub fn account_email(&self) -> Option<&Email> {
-        match &self.inner {
-            TenantCallerKind::Account { email, .. } => Some(email),
-            TenantCallerKind::Github(_) => None,
-        }
-    }
-
-    pub fn is_account(&self) -> bool {
-        matches!(self.inner, TenantCallerKind::Account { .. })
-    }
-
-    pub fn token(&self) -> Option<&TokenInfo> {
-        match &self.inner {
-            TenantCallerKind::Account { token, .. } => Some(token),
-            TenantCallerKind::Github(_) => None,
-        }
+    pub fn email(&self) -> Option<&Email> {
+        self.caller.email()
     }
 
     pub fn session(&self) -> Option<&SessionId> {
-        match &self.inner {
-            TenantCallerKind::Account { session, .. } => session.as_ref(),
-            TenantCallerKind::Github(_) => None,
-        }
+        self.caller.session()
+    }
+
+    pub fn permissions(&self) -> &PermissionSet {
+        &self.permissions
+    }
+
+    pub fn has(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum AdminOrScopeCaller<S: Scope> {
-    Admin,
-    Account(AccountCaller<S>),
-}
-
-impl<S: Scope> AdminOrScopeCaller<S> {
-    #[doc(hidden)]
-    pub fn __admin() -> Self {
-        Self::Admin
-    }
-
-    #[doc(hidden)]
-    pub fn __account(caller: AccountCaller<S>) -> Self {
-        Self::Account(caller)
-    }
-}
-
+/// Endpoints anyone may call, with or without a credential.
 #[derive(Clone, Copy, Debug)]
 pub struct Public;
+
 impl Middleware for Public {
     type Provides = ();
     type Requires = ();
@@ -243,38 +195,65 @@ impl Middleware for Public {
     type Security = ();
 }
 
+/// Endpoints for a signed-in session (a cookie or a DPoP token).
 #[derive(Clone, Copy, Debug)]
-pub struct TenantScope<S: Scope>(PhantomData<fn() -> S>);
-impl<S: Scope> Middleware for TenantScope<S> {
-    type Provides = (TenantCaller<S>,);
+pub struct Session;
+
+impl Middleware for Session {
+    type Provides = (Caller,);
     type Requires = ();
     type Errors = ();
-    type Security = (OAuth2<OAuthScheme>,);
-    const SCOPES: &'static [&'static str] = &[S::NAME];
+    type Security = SessionSecurity;
 }
 
+/// Creating a tenant: a session that came through the server's provider and matches `MATTRAX_LOGIN_CLAIM`.
 #[derive(Clone, Copy, Debug)]
-pub struct AccountScope<S: Scope>(PhantomData<fn() -> S>);
-impl<S: Scope> Middleware for AccountScope<S> {
-    type Provides = (AccountCaller<S>,);
+pub struct TenantCreator;
+
+impl Middleware for TenantCreator {
+    type Provides = (Caller,);
     type Requires = ();
     type Errors = ();
-    type Security = (OAuth2<OAuthScheme>,);
-    const SCOPES: &'static [&'static str] = &[S::NAME];
+    type Security = SessionSecurity;
 }
 
+/// Any permission in the tenant except `devices:self-enroll` alone.
 #[derive(Clone, Copy, Debug)]
-pub struct AdminOrScope<S: Scope>(PhantomData<fn() -> S>);
-impl<S: Scope> Middleware for AdminOrScope<S> {
-    type Provides = (AdminOrScopeCaller<S>,);
+pub struct TenantAdmin;
+
+impl Middleware for TenantAdmin {
+    type Provides = (TenantCaller,);
     type Requires = ();
     type Errors = ();
-    type Security = (OAuth2<OAuthScheme>,);
-    const SCOPES: &'static [&'static str] = &[S::NAME];
+    type Security = TenantSecurity;
+}
+
+/// A named permission in the tenant from the `:tenant` path.
+#[derive(Clone, Copy, Debug)]
+pub struct TenantPermission<P: PermissionMarker>(PhantomData<fn() -> P>);
+
+impl<P: PermissionMarker> Middleware for TenantPermission<P> {
+    type Provides = (TenantCaller,);
+    type Requires = ();
+    type Errors = ();
+    type Security = TenantSecurity;
+    const SCOPES: &'static [&'static str] = &[];
+}
+
+/// Like [`TenantPermission`], but also finds deleted tenants. Only restore uses it.
+#[derive(Clone, Copy, Debug)]
+pub struct TenantPermissionIncludingDeleted<P: PermissionMarker>(PhantomData<fn() -> P>);
+
+impl<P: PermissionMarker> Middleware for TenantPermissionIncludingDeleted<P> {
+    type Provides = (TenantCaller,);
+    type Requires = ();
+    type Errors = ();
+    type Security = TenantSecurity;
 }
 
 #[derive(Debug)]
 pub struct V1;
+
 impl ApiDef for V1 {
     type Middleware = ();
     type Policy = AccessPolicy;
@@ -282,7 +261,20 @@ impl ApiDef for V1 {
 
 #[derive(Debug)]
 pub struct AccessPolicy;
+
 impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}
-impl<S: Scope> ruse::Admits<Cons<TenantScope<S>, Nil>> for AccessPolicy {}
-impl<S: Scope> ruse::Admits<Cons<AccountScope<S>, Nil>> for AccessPolicy {}
-impl<S: Scope> ruse::Admits<Cons<AdminOrScope<S>, Nil>> for AccessPolicy {}
+impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
+impl ruse::Admits<Cons<TenantCreator, Nil>> for AccessPolicy {}
+impl ruse::Admits<Cons<TenantAdmin, Nil>> for AccessPolicy {}
+impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermission<P>, Nil>> for AccessPolicy {}
+impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>> for AccessPolicy {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_permission_has_a_marker() {
+        assert_eq!(MARKED_PERMISSIONS, Permission::ALL);
+    }
+}

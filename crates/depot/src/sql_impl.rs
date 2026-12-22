@@ -5,19 +5,13 @@
 #[macro_export]
 macro_rules! depot_sql_impl {
     ($depot:ty, $pool:ty, $tx:ty, $kind:literal, $check_op:literal $(,)?) => {
-type TenantRow = (String, String, String, Option<i64>, Option<String>);
+const TENANT_COLUMNS: &str = "id, name, created_at, active_version, deleted_at, domain";
 
-type DeploymentRow = (
-    i64,
-    String,
-    Option<i64>,
-    Option<String>,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+type TenantRow = (String, String, String, Option<i64>, Option<String>, Option<String>);
+
+const DEPLOYMENT_COLUMNS: &str = "version, base_version, message, created_at, created_by, warnings";
+
+type DeploymentRow = (i64, Option<i64>, Option<String>, String, String, Option<String>);
 
 fn row_text<'r>(
     row: &'r mttx_sql::Row,
@@ -266,6 +260,29 @@ where
         .transpose()
 }
 
+const SESSION_RECORD_COLUMNS: &str = "id, jkt, provider, origin, subject, email, claims, claims_checked_at, idp_refresh_token, created_at, revoked_at";
+
+fn session_record_from_row(
+    row: &mttx_sql::Row,
+    operation: &'static str,
+) -> Result<SessionRecord, Error> {
+    let id: &str = row_text(row, 0, operation)?;
+    let email: Option<&str> = row_opt_text(row, 5, operation)?;
+    Ok(SessionRecord {
+        id: SessionId::parse(id).db(operation)?,
+        jkt: row.get::<Option<String>>(1).db(operation)?,
+        provider: row_text(row, 2, operation)?.to_owned(),
+        origin: row_text(row, 3, operation)?.to_owned(),
+        subject: row_text(row, 4, operation)?.to_owned(),
+        email: email.map(Email::parse).transpose().db(operation)?,
+        claims: row_text(row, 6, operation)?.to_owned(),
+        claims_checked_at: decode_ts(row_text(row, 7, operation)?, operation)?,
+        idp_refresh_token: row.get::<Option<Vec<u8>>>(8).db(operation)?,
+        created_at: decode_ts(row_text(row, 9, operation)?, operation)?,
+        revoked_at: opt_ts(row_opt_text(row, 10, operation)?, operation)?,
+    })
+}
+
 async fn load_session<E>(
     executor: E,
     id: &EnrollmentSessionId,
@@ -483,47 +500,137 @@ where
     Ok(())
 }
 
-async fn activate_deployment_rows(
+async fn replace_grant_rows(
     tx: &mut $tx,
     tenant: &TenantId,
-    version: i64,
-    previous_active: Option<i64>,
-    now_text: &str,
+    grants: &[[u8; 32]],
     operation: &'static str,
 ) -> Result<(), Error> {
-    mttx_sql::query("DELETE FROM tenant_accounts WHERE tenant_id = ?")
+    mttx_sql::query("DELETE FROM tenant_grants WHERE tenant_id = ?")
         .bind(tenant.as_str())
         .execute(&mut **tx)
         .await
         .db(operation)?;
-    mttx_sql::query(
-        "INSERT INTO tenant_accounts (tenant_id, email)
-         SELECT tenant_id, email FROM deployment_accounts
-         WHERE tenant_id = ? AND version = ?",
-    )
-    .bind(tenant.as_str())
-    .bind(version)
-    .execute(&mut **tx)
-    .await
-    .db(operation)?;
-    if previous_active != Some(version) {
-        mttx_sql::query(
-            "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
-             SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
-        )
-        .bind(tenant.as_str())
-        .bind(wake_reason_str(WakeReason::DesiredStateChanged))
-        .bind(now_text)
-        .bind(tenant.as_str())
-        .execute(&mut **tx)
-        .await
-        .db(operation)?;
+    let unique: std::collections::BTreeSet<[u8; 32]> = grants.iter().copied().collect();
+    if unique.is_empty() {
+        return Ok(());
     }
+    let sql = format!(
+        "INSERT INTO tenant_grants (tenant_id, lookup_hash) VALUES {}",
+        row_placeholders(unique.len(), 2)
+    );
+    let mut query = mttx_sql::query(sql.as_str());
+    for hash in &unique {
+        query = query.bind(tenant.as_str()).bind(hash.to_vec());
+    }
+    query.execute(&mut **tx).await.db(operation)?;
     Ok(())
 }
 
+async fn append_activation(
+    tx: &mut $tx,
+    tenant: &TenantId,
+    version: i64,
+    actor_json: &str,
+    now_text: &str,
+    operation: &'static str,
+) -> Result<(), Error> {
+    let (last_seq,): (i64,) = mttx_sql::query_as(
+        "SELECT COALESCE(MAX(seq), 0) FROM deployment_activations WHERE tenant_id = ?",
+    )
+    .bind(tenant.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .db(operation)?;
+    mttx_sql::query(
+        "INSERT INTO deployment_activations (tenant_id, seq, version, actor, activated_at)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(tenant.as_str())
+    .bind(last_seq + 1)
+    .bind(version)
+    .bind(actor_json)
+    .bind(now_text)
+    .execute(&mut **tx)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn wake_devices_for_new_version(
+    tx: &mut $tx,
+    tenant: &TenantId,
+    now_text: &str,
+    operation: &'static str,
+) -> Result<(), Error> {
+    mttx_sql::query(
+        "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
+         SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ?",
+    )
+    .bind(tenant.as_str())
+    .bind(wake_reason_str(WakeReason::DesiredStateChanged))
+    .bind(now_text)
+    .bind(tenant.as_str())
+    .execute(&mut **tx)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn activations_of<E>(
+    executor: E,
+    tenant: &TenantId,
+    versions: &[i64],
+    operation: &'static str,
+) -> Result<std::collections::BTreeMap<i64, Vec<Activation>>, Error>
+where
+    E: mttx_sql::Executor,
+{
+    if versions.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let sql = format!(
+        "SELECT version, seq, actor, activated_at FROM deployment_activations
+         WHERE tenant_id = ? AND version IN ({})
+         ORDER BY version, seq",
+        placeholders(versions.len())
+    );
+    let mut query = mttx_sql::query_as::<(i64, i64, String, String)>(sql.as_str()).bind(tenant.as_str());
+    for version in versions {
+        query = query.bind(*version);
+    }
+    let rows = query.fetch_all(executor).await.db(operation)?;
+    let mut by_version: std::collections::BTreeMap<i64, Vec<Activation>> = std::collections::BTreeMap::new();
+    for (version, seq, actor, activated_at) in rows {
+        let seq = u32::try_from(seq)
+            .map_err(|_| data_error(operation, format!("invalid activation sequence {seq}")))?;
+        by_version.entry(version).or_default().push(Activation {
+            seq,
+            actor: decode_actor(&actor, operation)?,
+            activated_at: decode_ts(&activated_at, operation)?,
+        });
+    }
+    Ok(by_version)
+}
+
+async fn tenant_creator_of<E>(
+    executor: E,
+    id: &TenantId,
+    operation: &'static str,
+) -> Result<Option<Actor>, Error>
+where
+    E: mttx_sql::Executor,
+{
+    let row: Option<(String,)> = mttx_sql::query_as("SELECT created_by FROM tenants WHERE id = ?")
+        .bind(id.as_str())
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.map(|(json,)| decode_actor(&json, operation)).transpose()
+}
+
 fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Error> {
-    let (id, name, created_at, active_version, deleted_at) = row;
+    let (id, name, created_at, active_version, deleted_at, domain) = row;
     let id = TenantId::parse(&id).db(operation)?;
     let created_at = decode_ts(&created_at, operation)?;
     let active_deployment = opt_version(active_version, operation)?;
@@ -532,6 +639,7 @@ fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Er
     Ok(Tenant {
         id,
         name,
+        domain,
         created_at,
         active_deployment,
         deleted_at,
@@ -542,39 +650,26 @@ fn tenant_from_row(row: TenantRow, operation: &'static str) -> Result<Tenant, Er
 fn deployment_from_row(
     row: DeploymentRow,
     active_version: Option<DeploymentVersion>,
+    activations: Vec<Activation>,
     operation: &'static str,
 ) -> Result<Deployment, Error> {
-    let (
-        version,
-        status,
-        base,
-        message,
-        created_at,
-        created_by,
-        approved_at,
-        approved_by,
-        warnings,
-    ) = row;
+    let (version, base, message, created_at, created_by, warnings) = row;
     let version = parse_version(version, operation)?;
-    let status = decode_status(&status, operation)?;
-    let base = opt_version(base, operation)?;
-    let created_at = decode_ts(&created_at, operation)?;
-    let created_by = decode_actor(&created_by, operation)?;
-    let approved_at = opt_ts(approved_at, operation)?;
-    let approved_by = match approved_by {
-        Some(approved_by) => Some(decode_actor(&approved_by, operation)?),
-        None => None,
+    let status = if active_version == Some(version) {
+        DeploymentStatus::Active
+    } else if activations.is_empty() {
+        DeploymentStatus::Pending
+    } else {
+        DeploymentStatus::Superseded
     };
     Ok(Deployment {
         version,
         status,
-        active: active_version == Some(version),
-        base,
+        base: opt_version(base, operation)?,
         message,
-        created_at,
-        created_by,
-        approved_at,
-        approved_by,
+        created_at: decode_ts(&created_at, operation)?,
+        created_by: decode_actor(&created_by, operation)?,
+        activations,
         warnings: decode_warnings(warnings, operation)?,
     })
 }
@@ -1124,88 +1219,100 @@ impl Depot for $depot {
         backend_apple_user_channel_upsert(&self.pool, channel).await
     }
 
-        async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error> {
+        async fn tenant_create(
+        &self,
+        tenant: NewTenant,
+        genesis: NewDeployment,
+        created_by: &Actor,
+        grants: &[[u8; 32]],
+    ) -> Result<TenantCreate, Error> {
         const OP: &str = "create tenant";
         let NewTenant {
             id,
             name,
+            enrollment_token,
             created_at,
         } = tenant;
-        let mut tx = begin_tx(&self.pool, OP).await?;
-
-        // Lock the owner's account rows (and the index gap when there are
-        // none) so concurrent creates for one email cannot both pass the
-        // limit check. A losing racer gets a deadlock error instead.
-        let sql = format!(
-            "SELECT COUNT(*)
-             FROM tenant_accounts ta
-             JOIN tenants t ON t.id = ta.tenant_id
-             WHERE ta.email = ? AND t.deleted_at IS NULL{}",
-            row_lock_clause()
-        );
-        let active_count: i64 = mttx_sql::query_scalar(sql.as_str())
-        .bind(owner.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .db(OP)?;
-        if active_count >= 5 {
-            tx.rollback().await.db(OP)?;
-            return Ok(TenantCreate::EmailLimitReached { max: 5 });
+        let NewDeployment {
+            config,
+            message,
+            secrets,
+            files,
+            warnings,
+        } = genesis;
+        if !secrets.is_empty() || !files.is_empty() {
+            return Err(data_error(OP, "a genesis deployment has no secrets or files".to_owned()));
         }
+        let created_by_json = serde_json::to_string(created_by).db(OP)?;
+        let warnings_json = encode_warnings(&warnings, OP)?;
+        let now_text = encode_ts(created_at);
 
-        mttx_sql::query(
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        if let Some(existing) = tenant_creator_of(&mut *tx, &id, OP).await? {
+            tx.rollback().await.db(OP)?;
+            return Ok(TenantCreate::Exists { created_by: existing });
+        }
+        let inserted = mttx_sql::query(
             "INSERT INTO tenants
-                (id, name, latest_version, active_version, created_at, deleted_at, purge_started_at)
-             VALUES (?, ?, 0, NULL, ?, NULL, NULL)",
+                (id, name, enrollment_token, domain, created_by, latest_version, active_version,
+                 created_at, deleted_at, purge_started_at)
+             VALUES (?, ?, ?, NULL, ?, 1, 1, ?, NULL, NULL)",
         )
         .bind(id.as_str())
         .bind(&name)
-        .bind(encode_ts(created_at))
+        .bind(&enrollment_token)
+        .bind(&created_by_json)
+        .bind(&now_text)
+        .execute(&mut *tx)
+        .await;
+        if inserted.is_err() {
+            tx.rollback().await.db(OP)?;
+            // A concurrent create may have taken the ID first.
+            if let Some(existing) = tenant_creator_of(&self.pool, &id, OP).await? {
+                return Ok(TenantCreate::Exists { created_by: existing });
+            }
+            inserted.db(OP)?;
+            return Err(data_error(OP, "tenant insert failed".to_owned()));
+        }
+
+        mttx_sql::query(
+            "INSERT INTO deployments
+                (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings)
+             VALUES (?, 1, NULL, ?, ?, ?, ?, ?)",
+        )
+        .bind(id.as_str())
+        .bind(config.as_hex())
+        .bind(message.as_deref())
+        .bind(&now_text)
+        .bind(&created_by_json)
+        .bind(&warnings_json)
         .execute(&mut *tx)
         .await
         .db(OP)?;
-
-        mttx_sql::query("INSERT INTO tenant_accounts (tenant_id, email) VALUES (?, ?)")
-            .bind(id.as_str())
-            .bind(owner.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-
+        append_activation(&mut tx, &id, 1, &created_by_json, &now_text, OP).await?;
+        replace_grant_rows(&mut tx, &id, grants, OP).await?;
         tx.commit().await.db(OP)?;
-        Ok(TenantCreate::Created {
-            tenant: Tenant {
-                id,
-                name,
-                created_at,
-                active_deployment: None,
-                deleted_at: None,
-                restore_by: None,
-            },
-        })
+
+        Ok(TenantCreate::Created(Tenant {
+            id,
+            name,
+            domain: None,
+            created_at,
+            active_deployment: Some(parse_version(1, OP)?),
+            deleted_at: None,
+            restore_by: None,
+        }))
     }
 
-        async fn tenant_list_for(
-        &self,
-        email: &Email,
-        include_deleted: bool,
-    ) -> Result<Vec<Tenant>, Error> {
-        const OP: &str = "list tenants";
-        let sql = if include_deleted {
-            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
-             FROM tenants t
-             JOIN tenant_accounts ta ON ta.tenant_id = t.id
-             WHERE ta.email = ?
-             ORDER BY t.created_at, t.id"
-        } else {
-            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
-             FROM tenants t
-             JOIN tenant_accounts ta ON ta.tenant_id = t.id
-             WHERE ta.email = ? AND t.deleted_at IS NULL
-             ORDER BY t.created_at, t.id"
-        };
-        let rows: Vec<TenantRow> = mttx_sql::query_as(sql)
-            .bind(email.as_str())
+
+
+
+
+
+        async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
+        const OP: &str = "list active tenants";
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE deleted_at IS NULL ORDER BY created_at, id");
+        let rows: Vec<TenantRow> = mttx_sql::query_as(sql.as_str())
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
@@ -1214,66 +1321,55 @@ impl Depot for $depot {
             .collect()
     }
 
-        async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error> {
-        const OP: &str = "get tenant";
-        let row: Option<TenantRow> = mttx_sql::query_as(
-            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
-             FROM tenants t
-             JOIN tenant_accounts ta ON ta.tenant_id = t.id
-             WHERE ta.email = ? AND t.id = ? AND t.deleted_at IS NULL",
-        )
-        .bind(email.as_str())
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
-        row.map(|row| tenant_from_row(row, OP)).transpose()
-    }
-
-        async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
-        const OP: &str = "list active tenants";
-        let rows: Vec<TenantRow> = mttx_sql::query_as(
-            "SELECT id, name, created_at, active_version, deleted_at
-             FROM tenants WHERE deleted_at IS NULL
-             ORDER BY created_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .db(OP)?;
-        rows.into_iter()
-            .map(|row| tenant_from_row(row, OP))
-            .collect()
-    }
 
         async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
         const OP: &str = "get tenant";
-        let row: Option<TenantRow> = mttx_sql::query_as(
-            "SELECT id, name, created_at, active_version, deleted_at
-             FROM tenants WHERE id = ? AND deleted_at IS NULL",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE id = ? AND deleted_at IS NULL");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
         row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
-        async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error> {
+        async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "get tenant";
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE id = ?");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+        row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
+
+
+        async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error> {
+            tenant_creator_of(&self.pool, id, "get tenant creator").await
+        }
+
+        async fn tenant_enrollment_token(&self, id: &TenantId) -> Result<Option<String>, Error> {
+            const OP: &str = "get enrollment token";
+            let row: Option<(String,)> =
+                mttx_sql::query_as("SELECT enrollment_token FROM tenants WHERE id = ?")
+                    .bind(id.as_str())
+                    .fetch_optional(&self.pool)
+                    .await
+                    .db(OP)?;
+            Ok(row.map(|(token,)| token))
+        }
+
+        async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error> {
         const OP: &str = "delete tenant";
         let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
         let result = mttx_sql::query(
             "UPDATE tenants SET deleted_at = ?
-             WHERE id = ? AND deleted_at IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM tenant_accounts
-                   WHERE tenant_id = ? AND email = ?
-               )",
+             WHERE id = ? AND deleted_at IS NULL AND purge_started_at IS NULL",
         )
         .bind(encode_ts(now))
         .bind(id.as_str())
-        .bind(id.as_str())
-        .bind(email.as_str())
         .execute(&mut *tx)
         .await
         .db(OP)?;
@@ -1281,82 +1377,58 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(TenantDelete::NotFound);
         }
-        let row: TenantRow = mttx_sql::query_as(
-            "SELECT id, name, created_at, active_version, deleted_at
-             FROM tenants WHERE id = ?",
-        )
-        .bind(id.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .db(OP)?;
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE id = ?");
+        let row: TenantRow = mttx_sql::query_as(sql.as_str())
+            .bind(id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
         let tenant = tenant_from_row(row, OP)?;
         tx.commit().await.db(OP)?;
         Ok(TenantDelete::Deleted(tenant))
     }
 
-        async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error> {
+
+        async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error> {
         const OP: &str = "restore tenant";
         let now = self.clock.now();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>)> =
-            mttx_sql::query_as(
-                "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at, t.purge_started_at
-                 FROM tenants t
-                 WHERE t.id = ?
-                   AND EXISTS (
-                       SELECT 1 FROM tenant_accounts ta
-                       WHERE ta.tenant_id = t.id AND ta.email = ?
-                   )",
-            )
-            .bind(id.as_str())
-            .bind(email.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
-        let Some((row_id, name, created_at, active_version, deleted_at, purge_started_at)) = row
-        else {
+        let sql = format!("SELECT {TENANT_COLUMNS}, purge_started_at FROM tenants WHERE id = ?");
+        let row: Option<(String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>)> =
+            mttx_sql::query_as(sql.as_str())
+                .bind(id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+        let Some((id_text, name, created_at, active_version, deleted_at, domain, purge_started_at)) = row else {
             tx.rollback().await.db(OP)?;
             return Ok(TenantRestore::NotFound);
         };
-
-        let Some(deleted_at_raw) = deleted_at else {
+        let tenant = tenant_from_row(
+            (id_text, name, created_at, active_version, deleted_at, domain),
+            OP,
+        )?;
+        let Some(deleted_at) = tenant.deleted_at else {
             tx.rollback().await.db(OP)?;
             return Ok(TenantRestore::NotDeleted);
         };
-        if purge_started_at.is_some() {
+        if purge_started_at.is_some() || now > deleted_at.add_days(30) {
             tx.rollback().await.db(OP)?;
             return Ok(TenantRestore::Expired);
         }
-        let deleted_at = decode_ts(&deleted_at_raw, OP)?;
-        if now > deleted_at.add_days(30) {
-            tx.rollback().await.db(OP)?;
-            return Ok(TenantRestore::Expired);
-        }
-
-        let result = mttx_sql::query(
-            "UPDATE tenants SET deleted_at = NULL
-             WHERE id = ? AND deleted_at IS NOT NULL AND purge_started_at IS NULL",
-        )
-        .bind(row_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            return Ok(TenantRestore::Expired);
-        }
+        mttx_sql::query("UPDATE tenants SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
         tx.commit().await.db(OP)?;
-
-        let tenant = Tenant {
-            id: TenantId::parse(&row_id).db(OP)?,
-            name,
-            created_at: decode_ts(&created_at, OP)?,
-            active_deployment: opt_version(active_version, OP)?,
+        Ok(TenantRestore::Restored(Tenant {
             deleted_at: None,
             restore_by: None,
-        };
-        Ok(TenantRestore::Restored(tenant))
+            ..tenant
+        }))
     }
+
 
         async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
         const OP: &str = "finish tenant purge";
@@ -1372,7 +1444,7 @@ impl Depot for $depot {
             "DELETE FROM apple_user_channels WHERE tenant_id = ?",
             "DELETE FROM apple_enrollments WHERE tenant_id = ?",
             "DELETE FROM apple_devices WHERE tenant_id = ?",
-            "DELETE FROM deployment_accounts WHERE tenant_id = ?",
+            "DELETE FROM deployment_activations WHERE tenant_id = ?",
             "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
             "DELETE FROM deployment_files WHERE tenant_id = ?",
             "DELETE FROM deployment_android WHERE tenant_id = ?",
@@ -1382,8 +1454,7 @@ impl Depot for $depot {
             "DELETE FROM devices WHERE tenant_id = ?",
             "DELETE FROM enrollment_sessions WHERE tenant_id = ?",
             "DELETE FROM enrollment_tokens WHERE tenant_id = ?",
-            "DELETE FROM tenant_domains WHERE tenant_id = ?",
-            "DELETE FROM tenant_sso_domains WHERE tenant_id = ?",
+            "DELETE FROM tenant_grants WHERE tenant_id = ?",
             "DELETE FROM android_manifests WHERE tenant_id = ?",
             "DELETE FROM android_declarations WHERE tenant_id = ?",
             "DELETE FROM android_policies WHERE tenant_id = ?",
@@ -1391,7 +1462,6 @@ impl Depot for $depot {
             "DELETE FROM secret_versions WHERE tenant_id = ?",
             "DELETE FROM secret_names WHERE tenant_id = ?",
             "DELETE FROM files WHERE tenant_id = ?",
-            "DELETE FROM tenant_accounts WHERE tenant_id = ?",
         ];
         for sql in PURGE_STATEMENTS {
             mttx_sql::query(*sql)
@@ -1409,416 +1479,124 @@ impl Depot for $depot {
         Ok(result.rows_affected() > 0)
     }
 
-        async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error> {
-        const OP: &str = "create login";
-        let NewLogin {
-            id,
-            email,
-            code_hmac,
-            created_at,
-            expires_at,
-        } = login;
-        mttx_sql::query(
-            "INSERT INTO logins
-                (id, email, code_hmac, attempts, created_at, expires_at, used_at)
-             VALUES (?, ?, ?, 0, ?, ?, NULL)",
-        )
-        .bind(id.as_str())
-        .bind(email.as_str())
-        .bind(code_hmac.to_vec())
-        .bind(encode_ts(created_at))
-        .bind(encode_ts(expires_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(id)
-    }
-
-        async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error> {
-        const OP: &str = "verify login";
-        let now = self.clock.now();
-        let now_text = encode_ts(now);
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = mttx_sql::query(
-            "UPDATE logins SET used_at = ?
-             WHERE id = ? AND used_at IS NULL
-               AND expires_at > ? AND attempts < 5 AND code_hmac = ?",
-        )
-        .bind(&now_text)
-        .bind(id.as_str())
-        .bind(&now_text)
-        .bind(code_hmac.to_vec())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 1 {
-            let email: String = mttx_sql::query_scalar("SELECT email FROM logins WHERE id = ?")
-                .bind(id.as_str())
-                .fetch_one(&mut *tx)
-                .await
-                .db(OP)?;
-            tx.commit().await.db(OP)?;
-            return Ok(LoginVerify::Verified {
-                email: decode_email(&email, OP)?,
-            });
-        }
-
-        let row: Option<(i64, String, Option<String>)> =
-            mttx_sql::query_as("SELECT attempts, expires_at, used_at FROM logins WHERE id = ?")
-                .bind(id.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .db(OP)?;
-        let Some((attempts, expires_at, used_at)) = row else {
-            tx.rollback().await.db(OP)?;
-            return Ok(LoginVerify::Gone);
-        };
-        if used_at.is_some() || decode_ts(&expires_at, OP)? <= now || attempts >= 5 {
-            tx.rollback().await.db(OP)?;
-            return Ok(LoginVerify::Gone);
-        }
-
-        let result = mttx_sql::query(
-            "UPDATE logins SET attempts = attempts + 1
-             WHERE id = ? AND used_at IS NULL AND expires_at > ? AND attempts < 5",
-        )
-        .bind(id.as_str())
-        .bind(&now_text)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            return Ok(LoginVerify::Gone);
-        }
-        let new_attempts: i64 = mttx_sql::query_scalar("SELECT attempts FROM logins WHERE id = ?")
-            .bind(id.as_str())
-            .fetch_one(&mut *tx)
-            .await
-            .db(OP)?;
-        tx.commit().await.db(OP)?;
-        let attempts_left = 5i64.saturating_sub(new_attempts).clamp(0, 255) as u8;
-        Ok(LoginVerify::WrongCode { attempts_left })
-    }
-
         async fn session_create(&self, session: NewSession) -> Result<(), Error> {
-        const OP: &str = "create session";
-        let NewSession {
-            email,
-            session_id,
-            kind,
-            principal,
-            client_id,
-            scopes,
-            idp,
-            refresh_id,
-            refresh_secret_sha256,
-            access_id,
-            access_secret_sha256,
-            created_at,
-            session_expires_at,
-            access_expires_at,
-        } = session;
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        mttx_sql::query(
-            "INSERT INTO sessions
-                (id, email, created_at, expires_at, revoked_at, kind, principal, client_id, scopes, idp)
-             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
-        )
-        .bind(session_id.as_str())
-        .bind(email.as_str())
-        .bind(encode_ts(created_at))
-        .bind(encode_ts(session_expires_at))
-        .bind(kind.as_str())
-        .bind(principal.as_str())
-        .bind(&client_id)
-        .bind(&scopes)
-        .bind(&idp)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if let (Some(refresh_id), Some(refresh_secret_sha256)) = (refresh_id, refresh_secret_sha256)
-        {
+            const OP: &str = "create session";
+            let secret = session.secret_sha256.to_vec();
+            let created_at = encode_ts(session.created_at);
+            let checked_at = encode_ts(session.claims_checked_at);
             mttx_sql::query(
-                "INSERT INTO refresh_tokens
-                    (id, session_id, secret_sha256, created_at, expires_at, used_at)
-                 VALUES (?, ?, ?, ?, ?, NULL)",
+                "INSERT INTO sessions (id, secret_sha256, jkt, provider, origin, subject, email, claims, claims_checked_at, idp_refresh_token, created_at, revoked_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
             )
-            .bind(refresh_id.as_str())
-            .bind(session_id.as_str())
-            .bind(refresh_secret_sha256.to_vec())
-            .bind(encode_ts(created_at))
-            .bind(encode_ts(session_expires_at))
-            .execute(&mut *tx)
+            .bind(session.id.as_str())
+            .bind(secret)
+            .bind(session.jkt)
+            .bind(session.provider)
+            .bind(session.origin)
+            .bind(session.subject)
+            .bind(session.email.map(|email| email.as_str().to_owned()))
+            .bind(session.claims)
+            .bind(checked_at)
+            .bind(session.idp_refresh_token)
+            .bind(created_at)
+            .execute(&self.pool)
             .await
             .db(OP)?;
+            Ok(())
         }
-        if let (Some(access_id), Some(access_secret_sha256), Some(access_expires_at)) =
-            (access_id, access_secret_sha256, access_expires_at)
-        {
-            mttx_sql::query(
-                "INSERT INTO api_tokens
-                    (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
-                 VALUES (?, ?, ?, ?, ?, ?, NULL)",
-            )
-            .bind(access_id.as_str())
-            .bind(email.as_str())
-            .bind(session_id.as_str())
-            .bind(access_secret_sha256.to_vec())
-            .bind(encode_ts(created_at))
-            .bind(encode_ts(access_expires_at))
-            .execute(&mut *tx)
+
+        async fn session_by_secret(
+            &self,
+            secret_sha256: &[u8; 32],
+        ) -> Result<Option<SessionRecord>, Error> {
+            const OP: &str = "find session by secret";
+            let row = mttx_sql::query(format!(
+                "SELECT {SESSION_RECORD_COLUMNS} FROM sessions WHERE secret_sha256 = ?"
+            ))
+            .bind(secret_sha256.to_vec())
+            .fetch_optional(&self.pool)
             .await
             .db(OP)?;
+            row.as_ref().map(|row| session_record_from_row(row, OP)).transpose()
         }
-        tx.commit().await.db(OP)?;
-        Ok(())
-    }
 
-        async fn session_refresh(
-        &self,
-        proof: RefreshProof,
-        next: NextSessionTokens,
-    ) -> Result<SessionRefresh, Error> {
-        const OP: &str = "refresh session";
-        let RefreshProof {
-            refresh_id,
-            secret_sha256,
-            now,
-        } = proof;
-        let NextSessionTokens {
-            next_refresh_id,
-            next_refresh_secret_sha256,
-            next_refresh_expires_at,
-            next_access_id,
-            next_access_secret_sha256,
-            next_access_expires_at,
-            now: next_now,
-        } = next;
-        let now_text = encode_ts(now);
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<(String, Vec<u8>, String, Option<String>, String, String, Option<String>)> =
-            mttx_sql::query_as(
-                "SELECT rt.session_id, rt.secret_sha256, rt.expires_at, rt.used_at,
-                    s.email, s.expires_at, s.revoked_at
-             FROM refresh_tokens rt
-             JOIN sessions s ON s.id = rt.session_id
-             WHERE rt.id = ?",
-            )
-            .bind(refresh_id.as_str())
-            .fetch_optional(&mut *tx)
+        async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
+            const OP: &str = "get session";
+            let row = mttx_sql::query(format!(
+                "SELECT {SESSION_RECORD_COLUMNS} FROM sessions WHERE id = ?"
+            ))
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
             .await
             .db(OP)?;
-        let Some((
-            session_id,
-            stored_secret,
-            refresh_expires_at,
-            used_at,
-            email,
-            session_expires_at,
-            session_revoked_at,
-        )) = row
-        else {
-            tx.rollback().await.db(OP)?;
-            return Ok(SessionRefresh::Invalid);
-        };
-        if !constant_time_eq(&stored_secret, &secret_sha256)
-            || decode_ts(&refresh_expires_at, OP)? <= now
-            || session_revoked_at.is_some()
-            || decode_ts(&session_expires_at, OP)? <= now
-        {
-            tx.rollback().await.db(OP)?;
-            return Ok(SessionRefresh::Invalid);
-        }
-        if used_at.is_some() {
-            mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-                .bind(&now_text)
-                .bind(session_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-            tx.commit().await.db(OP)?;
-            return Ok(SessionRefresh::Reused);
+            row.as_ref().map(|row| session_record_from_row(row, OP)).transpose()
         }
 
-        let result = mttx_sql::query(
-            "UPDATE refresh_tokens SET used_at = ?
-             WHERE id = ? AND used_at IS NULL AND secret_sha256 = ?",
-        )
-        .bind(&now_text)
-        .bind(refresh_id.as_str())
-        .bind(secret_sha256.to_vec())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 0 {
-            mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-                .bind(&now_text)
-                .bind(session_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-            tx.commit().await.db(OP)?;
-            return Ok(SessionRefresh::Reused);
+        async fn session_refresh_claims(
+            &self,
+            id: &SessionId,
+            expected: Timestamp,
+            update: SessionClaimsUpdate,
+        ) -> Result<bool, Error> {
+            const OP: &str = "refresh session claims";
+            let result = mttx_sql::query(
+                "UPDATE sessions SET claims = ?, claims_checked_at = ?, idp_refresh_token = COALESCE(?, idp_refresh_token)
+                 WHERE id = ? AND claims_checked_at = ? AND revoked_at IS NULL",
+            )
+            .bind(update.claims)
+            .bind(encode_ts(update.claims_checked_at))
+            .bind(update.idp_refresh_token)
+            .bind(id.as_str())
+            .bind(encode_ts(expected))
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+            Ok(result.rows_affected() == 1)
         }
 
-        mttx_sql::query(
-            "INSERT INTO refresh_tokens
-                (id, session_id, secret_sha256, created_at, expires_at, used_at)
-             VALUES (?, ?, ?, ?, ?, NULL)",
-        )
-        .bind(next_refresh_id.as_str())
-        .bind(session_id.as_str())
-        .bind(next_refresh_secret_sha256.to_vec())
-        .bind(encode_ts(next_now))
-        .bind(encode_ts(next_refresh_expires_at))
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        mttx_sql::query(
-            "INSERT INTO api_tokens
-                (id, email, session_id, secret_sha256, created_at, expires_at, last_used_at)
-             VALUES (?, ?, ?, ?, ?, ?, NULL)",
-        )
-        .bind(next_access_id.as_str())
-        .bind(email.as_str())
-        .bind(session_id.as_str())
-        .bind(next_access_secret_sha256.to_vec())
-        .bind(encode_ts(next_now))
-        .bind(encode_ts(next_access_expires_at))
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        tx.commit().await.db(OP)?;
-
-        Ok(SessionRefresh::Rotated {
-            email: decode_email(&email, OP)?,
-            session_id: SessionId::parse(&session_id).db(OP)?,
-        })
-    }
-
-        async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error> {
-        const OP: &str = "revoke session";
-        let RefreshProof {
-            refresh_id,
-            secret_sha256,
-            now,
-        } = proof;
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<(String, Vec<u8>)> =
-            mttx_sql::query_as("SELECT session_id, secret_sha256 FROM refresh_tokens WHERE id = ?")
-                .bind(refresh_id.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .db(OP)?;
-        let Some((session_id, stored_secret)) = row else {
-            tx.rollback().await.db(OP)?;
-            return Ok(false);
-        };
-        if !constant_time_eq(&stored_secret, &secret_sha256) {
-            tx.rollback().await.db(OP)?;
-            return Ok(false);
-        }
-        mttx_sql::query("UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+        async fn session_revoke(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
+            const OP: &str = "revoke session";
+            let result = mttx_sql::query(
+                "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            )
             .bind(encode_ts(now))
-            .bind(session_id.as_str())
-            .execute(&mut *tx)
+            .bind(id.as_str())
+            .execute(&self.pool)
             .await
             .db(OP)?;
-        tx.commit().await.db(OP)?;
-        Ok(true)
-    }
-
-        async fn token_authenticate(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<Caller>, Error> {
-        const OP: &str = "authenticate token";
-        let now = self.clock.now();
-        let row: Option<(
-            String,
-            String,
-            Vec<u8>,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = mttx_sql::query_as(
-            "SELECT t.email, t.session_id, t.secret_sha256, t.expires_at,
-                    s.revoked_at, s.expires_at, COALESCE(s.scopes, '')
-             FROM api_tokens t
-             LEFT JOIN sessions s ON s.id = t.session_id
-             WHERE t.id = ?",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
-        let Some((
-            email,
-            session_id,
-            stored_secret,
-            token_expires_at,
-            session_revoked_at,
-            session_expires_at,
-            scopes,
-        )) = row
-        else {
-            return Ok(None);
-        };
-        if !constant_time_eq(&stored_secret, secret_sha256) {
-            return Ok(None);
-        }
-        if decode_ts(&token_expires_at, OP)? <= now {
-            return Ok(None);
+            Ok(result.rows_affected() == 1)
         }
 
-        if session_revoked_at.is_some() {
-            return Ok(None);
+        async fn session_purge(&self, claims_checked_before: Timestamp) -> Result<u64, Error> {
+            const OP: &str = "purge sessions";
+            let result = mttx_sql::query(
+                "DELETE FROM sessions WHERE revoked_at IS NOT NULL OR claims_checked_at < ?",
+            )
+            .bind(encode_ts(claims_checked_before))
+            .execute(&self.pool)
+            .await
+            .db(OP)?;
+            Ok(result.rows_affected())
         }
-        let Some(session_expires_at) = session_expires_at else {
-            return Ok(None);
-        };
-        if decode_ts(&session_expires_at, OP)? <= now {
-            return Ok(None);
-        }
-        let caller = Caller {
-            email: decode_email(&email, OP)?,
-            session: SessionId::parse(&session_id).db(OP)?,
-            scopes: scopes.split_whitespace().map(str::to_owned).collect(),
-        };
 
-        let threshold = encode_ts(now.add_seconds(-60));
-        let _ = mttx_sql::query(
-            "UPDATE api_tokens SET last_used_at = ?
-             WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)",
-        )
-        .bind(encode_ts(now))
-        .bind(id.as_str())
-        .bind(&threshold)
-        .execute(&self.pool)
-        .await;
-        Ok(Some(caller))
-    }
 
-        async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error> {
-        const OP: &str = "get token";
-        let row: Option<(String, String, Option<String>)> =
-            mttx_sql::query_as("SELECT id, expires_at, last_used_at FROM api_tokens WHERE id = ?")
-                .bind(id.as_str())
-                .fetch_optional(&self.pool)
+        async fn tenant_grants_lookup(&self, lookup_hashes: &[[u8; 32]]) -> Result<Vec<TenantId>, Error> {
+            const OP: &str = "look up tenant grants";
+            let mut tenants = std::collections::BTreeSet::new();
+            for hash in lookup_hashes {
+                let rows: Vec<(String,)> = mttx_sql::query_as(
+                    "SELECT tenant_id FROM tenant_grants WHERE lookup_hash = ?",
+                )
+                .bind(hash.to_vec())
+                .fetch_all(&self.pool)
                 .await
                 .db(OP)?;
-        match row {
-            None => Ok(None),
-            Some((id, expires_at, last_used_at)) => Ok(Some(TokenInfo {
-                id: TokenId::parse(&*id).db(OP)?,
-                expires_at: decode_ts(&expires_at, OP)?,
-                last_used_at: opt_ts(last_used_at, OP)?,
-            })),
+                for (tenant,) in rows {
+                    tenants.insert(TenantId::parse(&tenant).db(OP)?);
+                }
+            }
+            Ok(tenants.into_iter().collect())
         }
-    }
 
         async fn secret_list(
         &self,
@@ -1971,7 +1749,6 @@ impl Depot for $depot {
             message,
             secrets,
             files,
-            accounts,
             warnings,
         } = deployment;
         let created_at = self.clock.now();
@@ -1984,12 +1761,6 @@ impl Depot for $depot {
             .collect();
         let file_hashes: Vec<Sha256> = files
             .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let account_emails: Vec<String> = accounts
-            .into_iter()
-            .map(|email| email.as_str().to_owned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -2016,9 +1787,8 @@ impl Depot for $depot {
 
         mttx_sql::query(
             "INSERT INTO deployments
-                (tenant_id, version, base_version, status, config_sha256, message,
-                 created_at, created_by, approved_at, approved_by, warnings)
-             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, NULL, NULL, ?)",
+                (tenant_id, version, base_version, config_sha256, message, created_at, created_by, warnings)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(tenant.as_str())
         .bind(latest_version)
@@ -2031,21 +1801,6 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-
-        if !account_emails.is_empty() {
-            let sql = format!(
-                "INSERT INTO deployment_accounts (tenant_id, version, email) VALUES {}",
-                row_placeholders(account_emails.len(), 3)
-            );
-            let mut query = mttx_sql::query(sql.as_str());
-            for email in &account_emails {
-                query = query
-                    .bind(tenant.as_str())
-                    .bind(latest_version)
-                    .bind(email.as_str());
-            }
-            query.execute(&mut *tx).await.db(OP)?;
-        }
 
         if !secret_refs.is_empty() {
             let sql = format!(
@@ -2142,13 +1897,11 @@ impl Depot for $depot {
         Ok(DeploymentCreate::Created(Deployment {
             version,
             status: DeploymentStatus::Pending,
-            active: false,
             base,
             message,
             created_at,
             created_by: created_by.clone(),
-            approved_at: None,
-            approved_by: None,
+            activations: Vec::new(),
             warnings,
         }))
     }
@@ -2174,12 +1927,12 @@ impl Depot for $depot {
 
         let rows: Vec<DeploymentRow> = match page.cursor {
             Some(cursor) => mttx_sql::query_as(
-                "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by, warnings
-                     FROM deployments
+                &format!(
+                    "SELECT {DEPLOYMENT_COLUMNS} FROM deployments
                      WHERE tenant_id = ? AND version < ?
                      ORDER BY version DESC
-                     LIMIT ?",
+                     LIMIT ?"
+                ),
             )
             .bind(tenant.as_str())
             .bind(i64::from(cursor.get()))
@@ -2188,12 +1941,12 @@ impl Depot for $depot {
             .await
             .db(OP)?,
             None => mttx_sql::query_as(
-                "SELECT version, status, base_version, message, created_at, created_by,
-                            approved_at, approved_by, warnings
-                     FROM deployments
+                &format!(
+                    "SELECT {DEPLOYMENT_COLUMNS} FROM deployments
                      WHERE tenant_id = ?
                      ORDER BY version DESC
-                     LIMIT ?",
+                     LIMIT ?"
+                ),
             )
             .bind(tenant.as_str())
             .bind(fetch_limit)
@@ -2202,14 +1955,21 @@ impl Depot for $depot {
             .db(OP)?,
         };
 
-        let mut items = Vec::new();
+        let mut page_rows = Vec::new();
         let mut has_more = false;
         for (index, row) in rows.into_iter().enumerate() {
             if index == limit as usize {
                 has_more = true;
                 break;
             }
-            items.push(deployment_from_row(row, active, OP)?);
+            page_rows.push(row);
+        }
+        let versions: Vec<i64> = page_rows.iter().map(|row| row.0).collect();
+        let mut activations = activations_of(&self.pool, tenant, &versions, OP).await?;
+        let mut items = Vec::new();
+        for row in page_rows {
+            let logged = activations.remove(&row.0).unwrap_or_default();
+            items.push(deployment_from_row(row, active, logged, OP)?);
         }
         let next_cursor = if has_more {
             items.last().map(|deployment| deployment.version)
@@ -2222,6 +1982,7 @@ impl Depot for $depot {
             next_cursor,
         })
     }
+
 
         async fn deployment_get(
         &self,
@@ -2239,20 +2000,23 @@ impl Depot for $depot {
             Some((active_version,)) => opt_version(active_version, OP)?,
             None => None,
         };
-        let row: Option<DeploymentRow> = mttx_sql::query_as(
-            "SELECT version, status, base_version, message, created_at, created_by,
-                    approved_at, approved_by, warnings
-             FROM deployments WHERE tenant_id = ? AND version = ?",
-        )
-        .bind(tenant.as_str())
-        .bind(i64::from(version.get()))
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
+        let sql = format!("SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE tenant_id = ? AND version = ?");
+        let row: Option<DeploymentRow> = mttx_sql::query_as(sql.as_str())
+            .bind(tenant.as_str())
+            .bind(i64::from(version.get()))
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let deployment = deployment_from_row(row, active, OP)?;
+        let mut logged = activations_of(&self.pool, tenant, &[i64::from(version.get())], OP).await?;
+        let deployment = deployment_from_row(
+            row,
+            active,
+            logged.remove(&i64::from(version.get())).unwrap_or_default(),
+            OP,
+        )?;
 
         let secret_rows: Vec<(String, i64)> = mttx_sql::query_as(
             "SELECT name, version FROM deployment_secret_refs
@@ -2301,6 +2065,7 @@ impl Depot for $depot {
             files,
         }))
     }
+
 
         async fn deployment_config(
         &self,
@@ -2357,232 +2122,117 @@ impl Depot for $depot {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-        force: bool,
         approved_by: &Actor,
+        plan: ActivationPlan,
     ) -> Result<DeploymentApprove, Error> {
         const OP: &str = "approve deployment";
-        let now = self.clock.now();
-        let now_text = encode_ts(now);
-        let approved_by_json = serde_json::to_string(approved_by).db(OP)?;
+        let now_text = encode_ts(self.clock.now());
+        let actor_json = serde_json::to_string(approved_by).db(OP)?;
         let version_value = i64::from(version.get());
+        let ActivationPlan {
+            force,
+            grants,
+            domain,
+        } = plan;
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<(
-            String,
-            Option<i64>,
-            Option<String>,
-            String,
-            String,
-            Option<String>,
-        )> = mttx_sql::query_as(
-            "SELECT status, base_version, message, created_at, created_by, warnings
-             FROM deployments WHERE tenant_id = ? AND version = ?",
-        )
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .fetch_optional(&mut *tx)
-        .await
-        .db(OP)?;
-        let Some((status, base_version, message, created_at, created_by, warnings_raw)) = row
-        else {
+
+        let sql = format!("SELECT {DEPLOYMENT_COLUMNS} FROM deployments WHERE tenant_id = ? AND version = ?");
+        let row: Option<DeploymentRow> = mttx_sql::query_as(sql.as_str())
+            .bind(tenant.as_str())
+            .bind(version_value)
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        let Some(row) = row else {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::NotFound);
         };
-        if status.as_str() != "pending" {
+        let (active_row,): (Option<i64>,) = match mttx_sql::query_as(
+            "SELECT active_version FROM tenants WHERE id = ? AND deleted_at IS NULL",
+        )
+        .bind(tenant.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?
+        {
+            Some(active) => active,
+            None => {
+                tx.rollback().await.db(OP)?;
+                return Ok(DeploymentApprove::NotFound);
+            }
+        };
+        if active_row == Some(version_value) {
             tx.rollback().await.db(OP)?;
-            return Ok(DeploymentApprove::NotPending);
+            return Ok(DeploymentApprove::AlreadyActive);
         }
 
-        let previous_active_row: Option<(Option<i64>,)> =
-            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
-                .bind(tenant.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .db(OP)?;
-        let previous_active = previous_active_row.and_then(|(value,)| value);
-        let mut warnings = decode_warnings(warnings_raw, OP)?;
-        if previous_active != base_version {
+        let (previous_activations,): (i64,) = mttx_sql::query_as(
+            "SELECT COUNT(*) FROM deployment_activations WHERE tenant_id = ? AND version = ?",
+        )
+        .bind(tenant.as_str())
+        .bind(version_value)
+        .fetch_one(&mut *tx)
+        .await
+        .db(OP)?;
+        let base_version = row.1;
+        let mut warnings = decode_warnings(row.5.clone(), OP)?;
+        if previous_activations == 0 && base_version != active_row {
             warnings.push(stale_base_warning(
                 opt_version(base_version, OP)?,
-                opt_version(previous_active, OP)?,
+                opt_version(active_row, OP)?,
             ));
         }
         if !warnings.is_empty() && !force {
             tx.rollback().await.db(OP)?;
             return Ok(DeploymentApprove::Warnings(warnings));
         }
-        let warnings_json = encode_warnings(&warnings, OP)?;
 
-        let updated = mttx_sql::query(
-            "UPDATE deployments
-             SET status = 'approved', approved_at = ?, approved_by = ?, warnings = ?
-             WHERE tenant_id = ? AND version = ? AND status = 'pending'",
+        if let Some(domain) = domain.as_deref() {
+            let taken: Option<(String,)> = mttx_sql::query_as(
+                "SELECT id FROM tenants WHERE domain = ? AND id <> ?",
+            )
+            .bind(domain)
+            .bind(tenant.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+            if taken.is_some() {
+                tx.rollback().await.db(OP)?;
+                return Ok(DeploymentApprove::DomainTaken);
+            }
+        }
+
+        let moved = mttx_sql::query(
+            "UPDATE tenants SET active_version = ?, domain = ?
+             WHERE id = ? AND deleted_at IS NULL
+               AND ((active_version IS NULL AND ? IS NULL) OR active_version = ?)",
         )
-        .bind(&now_text)
-        .bind(&approved_by_json)
-        .bind(&warnings_json)
-        .bind(tenant.as_str())
         .bind(version_value)
+        .bind(domain.as_deref())
+        .bind(tenant.as_str())
+        .bind(active_row)
+        .bind(active_row)
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        if updated.rows_affected() == 0 {
+        if moved.rows_affected() == 0 {
             tx.rollback().await.db(OP)?;
-            return Ok(DeploymentApprove::NotPending);
+            return Ok(DeploymentApprove::Conflict);
         }
 
-        let tenant_update = if force {
-            mttx_sql::query("UPDATE tenants SET active_version = ? WHERE id = ?")
-                .bind(version_value)
-                .bind(tenant.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?
-        } else {
-            mttx_sql::query(
-                "UPDATE tenants SET active_version = ?
-                 WHERE id = ?
-                   AND ((active_version IS NULL AND ? IS NULL) OR active_version = ?)",
-            )
-            .bind(version_value)
-            .bind(tenant.as_str())
-            .bind(base_version)
-            .bind(base_version)
-            .execute(&mut *tx)
-            .await
-            .db(OP)?
-        };
-        if tenant_update.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            let active_row: Option<(Option<i64>,)> =
-                mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
-                    .bind(tenant.as_str())
-                    .fetch_optional(&self.pool)
-                    .await
-                    .db(OP)?;
-            let active = match active_row {
-                Some((active_version,)) => opt_version(active_version, OP)?,
-                None => None,
-            };
-            return Ok(DeploymentApprove::Warnings(vec![stale_base_warning(
-                opt_version(base_version, OP)?,
-                active,
-            )]));
-        }
-
-        activate_deployment_rows(
-            &mut tx,
-            tenant,
-            version_value,
-            previous_active,
-            &now_text,
-            OP,
-        )
-        .await?;
+        replace_grant_rows(&mut tx, tenant, &grants, OP).await?;
+        append_activation(&mut tx, tenant, version_value, &actor_json, &now_text, OP).await?;
+        wake_devices_for_new_version(&mut tx, tenant, &now_text, OP).await?;
         tx.commit().await.db(OP)?;
 
-        Ok(DeploymentApprove::Approved(Deployment {
-            version,
-            status: DeploymentStatus::Approved,
-            active: true,
-            base: opt_version(base_version, OP)?,
-            message,
-            created_at: decode_ts(&created_at, OP)?,
-            created_by: decode_actor(&created_by, OP)?,
-            approved_at: Some(now),
-            approved_by: Some(approved_by.clone()),
-            warnings,
-        }))
-    }
-
-        async fn deployment_promote(
-        &self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-    ) -> Result<DeploymentPromote, Error> {
-        const OP: &str = "promote deployment";
-        let now = self.clock.now();
-        let now_text = encode_ts(now);
-        let version_value = i64::from(version.get());
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let row: Option<(
-            String,
-            Option<i64>,
-            Option<String>,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )> = mttx_sql::query_as(
-            "SELECT status, base_version, message, created_at, created_by, approved_at, approved_by,
-                    warnings
-             FROM deployments WHERE tenant_id = ? AND version = ?",
-        )
-        .bind(tenant.as_str())
-        .bind(version_value)
-        .fetch_optional(&mut *tx)
-        .await
-        .db(OP)?;
-        let Some((
-            status,
-            base_version,
-            message,
-            created_at,
-            created_by,
-            approved_at,
-            approved_by,
-            warnings_raw,
-        )) = row
-        else {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeploymentPromote::NotFound);
-        };
-        if status.as_str() != "approved" {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeploymentPromote::NotApproved);
+        match self.deployment_get(tenant, version).await? {
+            Some(detail) => Ok(DeploymentApprove::Approved(detail.deployment)),
+            None => Ok(DeploymentApprove::NotFound),
         }
-
-        let previous_active_row: Option<(Option<i64>,)> =
-            mttx_sql::query_as("SELECT active_version FROM tenants WHERE id = ?")
-                .bind(tenant.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .db(OP)?;
-        let previous_active = previous_active_row.and_then(|(value,)| value);
-        mttx_sql::query("UPDATE tenants SET active_version = ? WHERE id = ?")
-            .bind(version_value)
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        activate_deployment_rows(
-            &mut tx,
-            tenant,
-            version_value,
-            previous_active,
-            &now_text,
-            OP,
-        )
-        .await?;
-        tx.commit().await.db(OP)?;
-
-        let approved_by = match approved_by {
-            Some(approved_by) => Some(decode_actor(&approved_by, OP)?),
-            None => None,
-        };
-        Ok(DeploymentPromote::Promoted(Deployment {
-            version,
-            status: DeploymentStatus::Approved,
-            active: true,
-            base: opt_version(base_version, OP)?,
-            message,
-            created_at: decode_ts(&created_at, OP)?,
-            created_by: decode_actor(&created_by, OP)?,
-            approved_at: opt_ts(approved_at, OP)?,
-            approved_by,
-            warnings: decode_warnings(warnings_raw, OP)?,
-        }))
     }
+
+
+
 
         async fn missing_files(
         &self,
@@ -2707,86 +2357,19 @@ impl Depot for $depot {
         token.map(|value| decode_sha256(&value, OP)).transpose()
     }
 
-        async fn tenant_domain_set(
-        &self,
-        tenant: &TenantId,
-        domain: Option<&str>,
-    ) -> Result<(), Error> {
-        const OP: &str = "set tenant domain";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        mttx_sql::query("DELETE FROM tenant_domains WHERE tenant_id = ?")
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        if let Some(domain) = domain {
-            mttx_sql::query("INSERT INTO tenant_domains (tenant_id, domain) VALUES (?, ?)")
-                .bind(tenant.as_str())
-                .bind(domain)
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-        }
-        tx.commit().await.db(OP)?;
-        Ok(())
-    }
+
 
         async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         const OP: &str = "find tenant by domain";
-        let row: Option<TenantRow> = mttx_sql::query_as(
-            "SELECT t.id, t.name, t.created_at, t.active_version, t.deleted_at
-             FROM tenants t
-             JOIN tenant_domains td ON td.tenant_id = t.id
-             WHERE td.domain = ? AND t.deleted_at IS NULL",
-        )
-        .bind(domain)
-        .fetch_optional(&self.pool)
-        .await
-        .db(OP)?;
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE domain = ? AND deleted_at IS NULL");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(domain)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
         row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
-        async fn tenant_sso_domains_set(
-        &self,
-        tenant: &TenantId,
-        domains: &[String],
-    ) -> Result<(), Error> {
-        const OP: &str = "set tenant SSO domains";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        mttx_sql::query("DELETE FROM tenant_sso_domains WHERE tenant_id = ?")
-            .bind(tenant.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        let unique: std::collections::BTreeSet<&str> =
-            domains.iter().map(String::as_str).collect();
-        for domain in unique {
-            mttx_sql::query("INSERT INTO tenant_sso_domains (tenant_id, domain) VALUES (?, ?)")
-                .bind(tenant.as_str())
-                .bind(domain)
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-        }
-        tx.commit().await.db(OP)?;
-        Ok(())
-    }
-
-        async fn tenant_list_by_sso_domain(&self, domain: &str) -> Result<Vec<TenantId>, Error> {
-        const OP: &str = "list tenants by SSO domain";
-        let ids: Vec<String> = mttx_sql::query_scalar(
-            "SELECT t.id
-             FROM tenants t
-             JOIN tenant_sso_domains sd ON sd.tenant_id = t.id
-             WHERE sd.domain = ? AND t.deleted_at IS NULL
-             ORDER BY t.created_at, t.id",
-        )
-        .bind(domain)
-        .fetch_all(&self.pool)
-        .await
-        .db(OP)?;
-        ids.iter().map(|id| TenantId::parse(id).db(OP)).collect()
-    }
 
         async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
         const OP: &str = "create enrollment token";
@@ -4348,135 +3931,6 @@ impl Depot for $depot {
         })
     }
 
-        async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error> {
-        session_get_sql(&self.pool, id).await
-    }
-
-        async fn access_token_session(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error> {
-        token_session_sql(&self.pool, "api_tokens", id, secret_sha256).await
-    }
-
-        async fn refresh_token_session(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error> {
-        token_session_sql(&self.pool, "refresh_tokens", id, secret_sha256).await
-    }
-
-        async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error> {
-        session_revoke_by_id_sql(&self.pool, id, now).await
-    }
-
-        async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error> {
-        oauth_request_create_sql(&self.pool, request).await
-    }
-
-        async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_str_sql(&self.pool, "id", id).await
-    }
-
-        async fn oauth_request_find_by_user_code(
-        &self,
-        user_code: &str,
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_str_sql(&self.pool, "user_code", user_code).await
-    }
-
-        async fn oauth_request_find_by_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_hash_sql(&self.pool, "code_hash", hash).await
-    }
-
-        async fn oauth_request_find_by_device_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_by_hash_sql(&self.pool, "device_code_hash", hash).await
-    }
-
-        async fn oauth_request_approve(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        email: &Email,
-        code_hash: Option<&[u8; 32]>,
-        code_expires_at: Option<Timestamp>,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_approve_sql(
-            &self.pool,
-            id,
-            session_id,
-            email,
-            code_hash,
-            code_expires_at,
-            now,
-        )
-        .await
-    }
-
-        async fn oauth_request_deny(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_deny_sql(&self.pool, id, session_id, now).await
-    }
-
-        async fn oauth_request_consume(
-        &self,
-        id: &str,
-        issued_session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error> {
-        oauth_request_consume_sql(&self.pool, id, issued_session_id, now).await
-    }
-
-        async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error> {
-        oauth_request_touch_poll_sql(&self.pool, id, at).await
-    }
-
-        async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error> {
-        oauth_client_create_sql(&self.pool, client).await
-    }
-
-        async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error> {
-        oauth_client_get_sql(&self.pool, client_id).await
-    }
-
-        async fn oauth_client_count(&self) -> Result<u64, Error> {
-        oauth_client_count_sql(&self.pool).await
-    }
-
-        async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error> {
-        passkey_create_sql(&self.pool, passkey).await
-    }
-
-        async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error> {
-        passkey_list_for_sql(&self.pool, email).await
-    }
-
-        async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error> {
-        passkey_get_sql(&self.pool, credential_id).await
-    }
-
-        async fn passkey_update_use(
-        &self,
-        credential_id: &str,
-        sign_count: u64,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        passkey_update_use_sql(&self.pool, credential_id, sign_count, now).await
-    }
-
         async fn apple_device_get(
         &self,
         tenant: &TenantId,
@@ -5715,20 +5169,6 @@ impl Depot for $depot {
             .await
             .db(OP)?;
         Ok(result.rows_affected() > 0)
-    }
-
-        async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
-        const OP: &str = "list tenant accounts";
-        let rows: Vec<(String,)> = mttx_sql::query_as(
-            "SELECT email FROM tenant_accounts WHERE tenant_id = ? ORDER BY email",
-        )
-        .bind(tenant.as_str())
-        .fetch_all(&self.pool)
-        .await
-        .db(OP)?;
-        rows.into_iter()
-            .map(|(email,)| decode_email(email.as_str(), OP))
-            .collect()
     }
 
         async fn service_outbox_insert(

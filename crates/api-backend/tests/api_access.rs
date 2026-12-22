@@ -6,391 +6,214 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-mod common;
+use std::sync::{Arc, Mutex};
 
-use http::StatusCode;
-use mttx_api::Registration;
-use mttx_domain::{TenantId, TokenId};
+use http::{Method, StatusCode};
+use mttx_api_backend::sessions;
+use mttx_domain::{Clock, TenantId, Timestamp};
+use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, minimal_config, new_id, unique_email};
 use serde_json::{Value, json};
 
-use common::*;
+struct TestClock(Mutex<i64>);
 
-const ALL_API_SCOPES: &str = "account:read tenants:read tenants:write deployments:read deployments:write deployments:approve deployments:promote secrets:read secrets:write devices:read devices:manage enrollments:create apns:read apns:write";
+impl TestClock {
+    fn start() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
+    }
 
-fn fill_path(template: &str, tenant: &str) -> String {
+    fn advance(&self, seconds: i64) {
+        *self.0.lock().unwrap() += seconds;
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
+    }
+}
+
+async fn cookie_session(server: &TestServer, email: &str) -> String {
+    let claims = json!({ "sub": email, "email": email, "email_verified": true });
+    let identity = sessions::identity_from_claims(&server.state.server_provider.identity, email, &claims, true);
+    sessions::create(&server.state, &identity, "server", None, None)
+        .await
+        .expect("session")
+}
+
+fn fill_path(template: &str, tenant: &TenantId) -> String {
     template
         .split('/')
         .map(|segment| match segment {
-            ":tenant" => tenant,
-            ":device" => "device-missing",
-            ":version" => "1",
-            ":name" => "secret-name",
-            ":upload_id" => "upload-missing",
-            ":id" => "request-missing",
-            ":token" => "token-missing",
-            other => other,
+            ":tenant" => tenant.to_string(),
+            other if other.starts_with(':') => "missing".to_owned(),
+            other => other.to_owned(),
         })
         .collect::<Vec<_>>()
         .join("/")
 }
 
 #[tokio::test]
-async fn health_and_oauth_metadata_are_public_and_reflect_dependencies() {
-    let app = setup(Registration::Open, None, true, fixed_time()).await;
-    let (status, _, body) = get(&app, "/api/v1/health").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let health = json(&body);
-    assert_eq!(health["storage"], "ok");
-    assert_eq!(health["depot"], "ok");
-    assert_eq!(health["registration"], "open");
-    assert_eq!(health["login"], "email");
-    let version = health["version"].as_str().expect("version string");
-    assert_eq!(version.split('.').count(), 3, "{version}");
-
-    let (status, _, body) = get(&app, "/.well-known/oauth-authorization-server").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let metadata = json(&body);
-    assert_eq!(metadata["issuer"], "http://mattrax.test");
-    assert_eq!(
-        metadata["authorization_endpoint"],
-        "http://mattrax.test/oauth/authorize"
-    );
-    assert_eq!(
-        metadata["protected_resource"],
-        Value::Null,
-        "authorization server metadata must not invent protected resource fields"
-    );
-
-    let (status, _, body) = get(&app, "/.well-known/oauth-protected-resource").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let resource = json(&body);
-    assert_eq!(resource["resource"], "http://mattrax.test/api/v1");
-    assert_eq!(
-        resource["authorization_servers"],
-        json!(["http://mattrax.test"])
-    );
-    assert_eq!(resource["bearer_methods_supported"], json!(["header"]));
-    assert!(
-        resource["scopes_supported"]
-            .as_array()
-            .expect("scopes")
-            .iter()
-            .any(|scope| scope == "devices:manage")
-    );
-
-    // Removing the storage directory makes health report the dependency failure.
-    let storage = app.path().join("storage");
-    std::fs::remove_dir_all(&storage).expect("remove storage directory");
-    let (status, _, body) = get(&app, "/api/v1/health").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    let unhealthy = json(&body);
-    assert_eq!(unhealthy["storage"], "unavailable");
-    assert_eq!(unhealthy["depot"], "ok");
-    assert!(
-        unhealthy["error"]
-            .as_str()
-            .expect("error")
-            .contains("storage:")
-    );
-}
-
-#[tokio::test]
-async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
-    let app = setup(Registration::Open, None, false, fixed_time()).await;
-    let owner = insert_access_token(&app, "owner@example.com", ALL_API_SCOPES).await;
-    let tenant = create_tenant_with_token(&app, &owner, "Acme").await;
-
-    for (label, headers) in [
-        ("missing", vec![]),
-        ("wrong scheme", vec![("authorization", "Basic abc")]),
-        (
-            "malformed token",
-            vec![("authorization", "Bearer not-a-token")],
-        ),
+async fn routes_for_removed_features_are_not_served() {
+    let server = TestServer::builder().build().await;
+    for (method, path) in [
+        (Method::GET, "/api/v1/me"),
+        (Method::GET, "/api/v1/auth/sso/providers?email=alice@acme.example"),
+        (Method::GET, "/api/v1/auth/sso/okta/start"),
+        (Method::POST, "/api/v1/auth/email/code"),
+        (Method::POST, "/api/v1/auth/passkey/register/start"),
+        (Method::GET, "/api/v1/oauth/authorize"),
+        (Method::POST, "/api/v1/oauth/register"),
+        (Method::POST, "/api/v1/oauth/revoke"),
+        (Method::GET, "/api/v1/auth/requests/ABCD-EFGH"),
     ] {
-        let (status, response_headers, body) = get_headers(&app, "/api/v1/me", &headers).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{label}: {body}");
-        let challenge = header(&response_headers, "www-authenticate").expect("challenge");
-        assert!(challenge.starts_with("Bearer"), "{label}: {challenge}");
-        assert!(
-            challenge.contains(
-                "resource_metadata=\"http://mattrax.test/.well-known/oauth-protected-resource\""
-            ),
-            "{label}: {challenge}"
-        );
-        assert_eq!(json(&body)["code"], "unauthorized", "{label}: {body}");
+        server
+            .request(method.clone(), path)
+            .send()
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
     }
-
-    // Refresh tokens are never accepted as bearer credentials.
-    let refresh = format!(
-        "mttx_rt_{}_{}",
-        mttx_testkit::new_id::<TokenId>(),
-        mttx_api_backend::crypto::generate_secret(&mttx_domain::SystemEntropy)
-    );
-    let (status, _, body) = get_auth(&app, "/api/v1/me", &refresh).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert!(
-        body.contains("refresh tokens are not accepted here"),
-        "{body}"
-    );
-
-    // Non-mttx bearer credentials follow the GitHub OIDC path and reject
-    // malformed tokens as unauthorized without granting tenant access.
-    let (status, _, body) =
-        get_auth(&app, &format!("/api/v1/tenants/{tenant}"), "not-a-token").await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(json(&body)["code"], "unauthorized", "{body}");
-
-    let (status, _, body) = get_auth(&app, "/api/v1/me", &owner).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let me = json(&body);
-    assert_eq!(me["account"]["email"], "owner@example.com");
-    assert_eq!(me["client_id"], "mttx-cli");
-    assert_eq!(me["scopes"].as_array().expect("scopes").len(), 14);
-
-    // The wrong scope is rejected with 403 and a Bearer challenge, even if the
-    // account owns the tenant.
-    let read_only = insert_access_token(&app, "owner@example.com", "account:read").await;
-    let (status, response_headers, body) = get_auth(
-        &app,
-        &format!("/api/v1/tenants/{tenant}/secrets"),
-        &read_only,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "insufficient-scope", "{body}");
-    assert_eq!(
-        header(&response_headers, "www-authenticate"),
-        Some("Bearer")
-    );
-
-    let expiring = insert_access_token(&app, "owner@example.com", ALL_API_SCOPES).await;
-    let (status, _, body) = get_auth(&app, "/api/v1/me", &expiring).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    app.clock.advance_seconds(16 * 60);
-    let (status, _, body) = get_auth(&app, "/api/v1/me", &expiring).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert!(body.contains("invalid or expired token"), "{body}");
-
-    let mut tampered = owner.clone();
-    let replacement = if tampered.ends_with('a') { 'b' } else { 'a' };
-    tampered.pop();
-    tampered.push(replacement);
-    let (status, _, body) = get_auth(&app, "/api/v1/me", &tampered).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }
 
 #[tokio::test]
-async fn every_protected_api_route_requires_auth_scope_and_tenant_access() {
-    let app = setup(Registration::Open, None, false, fixed_time()).await;
-    let owner = insert_access_token(&app, "owner@example.com", ALL_API_SCOPES).await;
-    let tenant = create_tenant_with_token(&app, &owner, "Acme").await;
-    let no_scopes = insert_access_token(&app, "owner@example.com", "").await;
-    let other = insert_access_token(&app, "other@example.com", ALL_API_SCOPES).await;
-
-    let protected: Vec<_> = app
+async fn every_non_public_route_refuses_requests_without_a_credential() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let protected: Vec<_> = server
         .router
         .endpoints()
         .iter()
         .filter(|endpoint| endpoint.path().starts_with("/api/v1/"))
-        .filter(|endpoint| endpoint.scopes().next().is_some())
+        .filter(|endpoint| !endpoint.middleware().any(|name| name.ends_with("::Public")))
         .collect();
-    assert!(
-        protected.len() >= 25,
-        "expected the protected API route inventory, found {}",
-        protected.len()
-    );
+    assert!(protected.len() > 30, "found {} protected routes", protected.len());
 
-    for endpoint in &protected {
-        let method = endpoint.method().as_str();
-        let path = fill_path(endpoint.path(), &tenant);
-        let body = matches!(method, "POST" | "PUT" | "PATCH").then(|| json!({}));
-
-        // Unauthenticated callers always get 401 before handler decoding.
-        let json_headers = [("content-type", "application/json")];
-        let (status, headers, response) = send(
-            &app,
-            method,
-            &path,
-            if body.is_some() { &json_headers } else { &[] },
-            body.as_ref().map(|body| body.to_string()),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "{method} {path} without credentials: {response}"
-        );
-        assert!(
-            header(&headers, "www-authenticate").is_some(),
-            "{method} {path} is missing a Bearer challenge"
-        );
-
-        // A caller with no scopes gets 403 even when the tenant is theirs.
-        let (status, response_headers, response) =
-            send_auth_json(&app, method, &path, &no_scopes, body.clone()).await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "{method} {path} without scope: {response}"
-        );
-        assert_eq!(
-            json(&response)["code"],
-            "insufficient-scope",
-            "{method} {path}: {response}"
-        );
-        assert_eq!(
-            header(&response_headers, "www-authenticate"),
-            Some("Bearer"),
-            "{method} {path}"
-        );
-
-        // Tenant-scoped routes hide tenants the caller does not own as 404.
-        if endpoint
-            .middleware()
-            .any(|name| name.contains("::TenantScope<"))
-        {
-            let (status, _, response) =
-                send_auth_json(&app, method, &path, &other, body.clone()).await;
-            assert_eq!(
-                status,
-                StatusCode::NOT_FOUND,
-                "{method} {path} cross-tenant: {response}"
-            );
-            assert_eq!(
-                json(&response)["code"],
-                "tenant-not-found",
-                "{method} {path}: {response}"
-            );
-        }
+    for endpoint in protected {
+        let method: Method = endpoint.method().as_str().parse().unwrap();
+        let path = fill_path(endpoint.path(), &tenant.id);
+        let response = server.request(method.clone(), path.clone()).send().await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{method} {path}: {}", response.text());
+        assert!(response.header("www-authenticate").is_some(), "{method} {path} has no challenge");
     }
 }
 
 #[tokio::test]
-async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
-    let app = setup(Registration::Open, None, false, fixed_time()).await;
-    let alice = insert_access_token(
-        &app,
-        "alice@example.com",
-        "account:read tenants:read tenants:write",
-    )
-    .await;
-    let bob = insert_access_token(
-        &app,
-        "bob@example.com",
-        "account:read tenants:read tenants:write",
-    )
-    .await;
+async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_answer() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let alice = unique_email("alice");
+    let session = server.session_for(&alice).await;
+    let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
+
+    let unsigned = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4IiwiaXNzIjoiaHR0cHM6Ly9pZHAudGVzdCJ9.c2ln";
+    server.get("/api/v1/auth/session").bearer(unsigned).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server.get(devices.clone()).bearer(unsigned).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+
+    server.get(devices).bearer(&session.secret).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
+    let clock = TestClock::start();
+    let server = TestServer::builder()
+        .services_url("off")
+        .server_oidc("https://sso.example.test", "mattrax")
+        .login_claim("email_domain=example.test")
+        .clock(clock.clone())
+        .build()
+        .await;
+    let alice = unique_email("alice");
+    let bob = unique_email("bob");
+    let alice_session = server.session_for(&alice).await;
+    let bob_session = server.session_for(&bob).await;
+
     let mut tenants = Vec::new();
     for index in 0..5 {
-        tenants.push(create_tenant_with_token(&app, &alice, &format!("Tenant {index}")).await);
+        let created = server
+            .post_as("/api/v1/tenants", &alice_session)
+            .json(json!({ "tenant_id": new_id::<TenantId>(), "name": format!("Tenant {index}") }))
+            .send()
+            .await
+            .assert_status(StatusCode::CREATED)
+            .json_value();
+        tenants.push(created["tenant"]["id"].as_str().expect("tenant id").to_owned());
     }
-    let (status, _, body) = post_auth_json(
-        &app,
-        "/api/v1/tenants",
-        &alice,
-        json!({ "name": "Too many", "owner_email": null }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "tenant-limit-reached", "{body}");
 
-    let deleted_id = tenants[0].clone();
-    let (status, _, body) =
-        delete_auth(&app, &format!("/api/v1/tenants/{deleted_id}"), &alice).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let deleted = json(&body);
-    assert_eq!(deleted["deleted_at"], fixed_time().to_string());
-    assert_eq!(deleted["restore_by"], fixed_time().add_days(30).to_string());
+    let deleted = tenants[0].clone();
+    let body = server
+        .delete_as(format!("/api/v1/tenants/{deleted}"), &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(body["deleted_at"], json!(clock.now().to_string()));
+    assert_eq!(body["restore_by"], json!(clock.now().add_days(30).to_string()));
 
-    let (status, _, body) = get_auth(&app, "/api/v1/tenants", &alice).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let active = json(&body);
+    let active = server
+        .get_as("/api/v1/tenants", &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
     assert_eq!(active["items"].as_array().unwrap().len(), 4);
-    assert!(
-        active["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tenant| tenant["id"] != deleted_id)
-    );
-    let (status, _, body) = get_auth(&app, "/api/v1/tenants?include_deleted=true", &alice).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let all = json(&body);
-    assert_eq!(all["items"].as_array().unwrap().len(), 5);
-    assert!(
-        all["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tenant| tenant["id"] == deleted_id && tenant["deleted_at"].is_string())
-    );
+    assert!(active["items"].as_array().unwrap().iter().all(|entry| entry["tenant"]["id"] != json!(deleted)));
+    let deleted_list = server
+        .get_as("/api/v1/tenants?deleted=true", &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(deleted_list["items"].as_array().unwrap().len(), 1);
+    assert!(deleted_list["items"].as_array().unwrap().iter().any(|entry| entry["tenant"]["id"] == json!(deleted) && entry["tenant"]["deleted_at"].is_string()));
 
-    for path in [
-        format!("/api/v1/tenants/{deleted_id}"),
-        format!("/api/v1/tenants/{deleted_id}/restore"),
-    ] {
-        let method = if path.ends_with("/restore") {
-            "POST"
-        } else {
-            "GET"
-        };
-        let (status, _, body) = send_auth_json(&app, method, &path, &bob, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
-    }
+    server
+        .get_as(format!("/api/v1/tenants/{deleted}"), &bob_session)
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    server
+        .post_as(format!("/api/v1/tenants/{deleted}/restore"), &bob_session)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
 
-    let restore_path = format!("/api/v1/tenants/{deleted_id}/restore");
-    let (status, _, body) = send_auth_json(&app, "POST", &restore_path, &alice, None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["deleted_at"], Value::Null);
-    let (status, _, body) = send_auth_json(&app, "POST", &restore_path, &alice, None).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(json(&body)["code"], "not-deleted", "{body}");
+    let restored = server
+        .post_as(format!("/api/v1/tenants/{deleted}/restore"), &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(restored["deleted_at"], Value::Null);
+    server
+        .post_as(format!("/api/v1/tenants/{deleted}/restore"), &alice_session)
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "not-deleted");
 
-    let (status, _, body) = post_auth_json(
-        &app,
-        "/api/v1/tenants",
-        &alice,
-        json!({ "name": "Still limited", "owner_email": null }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let missing = new_id::<TenantId>();
+    server
+        .delete_as(format!("/api/v1/tenants/{missing}"), &alice_session)
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    server
+        .get_as("/api/v1/tenants/not-a-tenant", &alice_session)
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-tenant");
 
-    let missing = mttx_testkit::new_id::<TenantId>();
-    let (status, _, body) = delete_auth(&app, &format!("/api/v1/tenants/{missing}"), &alice).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = send_auth_json(
-        &app,
-        "POST",
-        &format!("/api/v1/tenants/{missing}/restore"),
-        &alice,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = get_auth(&app, "/api/v1/tenants/not-a-tenant", &alice).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-tenant", "{body}");
-
-    let expiring_id = tenants[1].clone();
-    let (status, _, body) =
-        delete_auth(&app, &format!("/api/v1/tenants/{expiring_id}"), &alice).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    app.clock.advance_seconds(30 * 24 * 60 * 60 + 1);
-    let refreshed = insert_access_token(
-        &app,
-        "alice@example.com",
-        "account:read tenants:read tenants:write",
-    )
-    .await;
-    let (status, _, body) = send_auth_json(
-        &app,
-        "POST",
-        &format!("/api/v1/tenants/{expiring_id}/restore"),
-        &refreshed,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::GONE, "{body}");
-    assert_eq!(json(&body)["code"], "tenant-expired", "{body}");
+    let expiring = tenants[1].clone();
+    server
+        .delete_as(format!("/api/v1/tenants/{expiring}"), &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    clock.advance(30 * 24 * 60 * 60 + 1);
+    let cookie = cookie_session(&server, alice.as_str()).await;
+    server
+        .post(format!("/api/v1/tenants/{expiring}/restore"))
+        .header("cookie", format!("__Host-mattrax_session={cookie}"))
+        .header("origin", PUBLIC_URL)
+        .send()
+        .await
+        .assert_error(StatusCode::GONE, "tenant-expired");
 }

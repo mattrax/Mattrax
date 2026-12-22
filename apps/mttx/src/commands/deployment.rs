@@ -4,16 +4,16 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use lexopt::prelude::*;
-use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion, TenantId};
+use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion};
 
 use super::{
-    Action, Command, block_on, parse_tenant, print_action_help, print_config_warnings,
-    resolve_config, server_url, with_tenant,
+    Action, Command, block_on, print_action_help, print_config_warnings, selected_config,
+    server_url, with_tenant,
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_client::Client;
 use mttx_client::deployment;
-use mttx_client::{CLOUD_URL, Client};
 
 pub const COMMAND: Command = Command {
     name: "deployment",
@@ -61,7 +61,7 @@ const PROMOTE: Action = Action {
 const EXPORT: Action = Action {
     name: "export",
     about: "Download a deployment's configuration to a directory",
-    usage: "mttx deployment export [--tenant <id>] <version> <dir>",
+    usage: "mttx deployment export <version> <dir> [--jobs <n>]",
     run: export,
 };
 
@@ -102,13 +102,11 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }
     let jobs = default_jobs(jobs)?;
 
-    let path = crate::host::load_path().map_err(crate::error::msg)?;
-    let resolved = resolve_config(&path)?;
+    let (_, resolved) = selected_config()?;
     print_config_warnings(&resolved);
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
-        format!(
-            "{} does not set `tenant.id`; run `mttx init` or add it",
-            path.display()
+        crate::error::msg(
+            "the configuration does not set `tenant.id`; run `mttx init` or add it".to_owned(),
         )
     })?;
     let server = server_url(&resolved);
@@ -144,7 +142,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     if !super::no_args(parser, action)? {
         return Ok(());
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let page = deployment::list(client, tenant).await?;
         let active = page.active;
         let rows = page.items;
@@ -190,7 +188,7 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
     }
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let detail = client.get_deployment(tenant, version).await?;
         print_detail(&detail);
         Ok::<(), Error>(())
@@ -268,7 +266,7 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let version = match version_arg {
             Some(text) => DeploymentVersion::from_str(&text).map_err(|e| e.to_string())?,
             None => deployment::latest_pending(client, tenant)
@@ -320,7 +318,7 @@ fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     }
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let deployment = client.promote_deployment(tenant, version).await?;
         println!("Promoted deployment v{}", deployment.version);
         Ok::<(), Error>(())
@@ -328,7 +326,6 @@ fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
 }
 
 fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg: Option<TenantId> = None;
     let mut jobs = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(arg) = parser.next()? {
@@ -337,7 +334,6 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Long("jobs") => {
                 jobs = Some(
                     parser
@@ -351,33 +347,15 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         }
     }
     if positionals.len() != 2 {
-        return Err(
-            Usage::new("usage: mttx deployment export [--tenant <id>] <version> <dir>").into(),
-        );
+        return Err(Usage::new("usage: mttx deployment export <version> <dir>").into());
     }
     let version =
         DeploymentVersion::from_str(&positionals[0]).map_err(|error| error.to_string())?;
     let directory = PathBuf::from(&positionals[1]);
     let _ = default_jobs(jobs)?;
 
-    let metadata = crate::host::load_metadata().ok();
-    let tenant = match tenant_arg {
-        Some(tenant) => tenant,
-        None => metadata
-            .as_ref()
-            .ok_or_else(|| {
-                crate::error::msg("no configuration found; pass --tenant <id>".to_owned())
-            })?
-            .tenant_id()?,
-    };
-    let server = metadata
-        .as_ref()
-        .map(|metadata| metadata.server_url())
-        .unwrap_or_else(|| CLOUD_URL.to_owned());
-
-    block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?)?;
-        deployment::export(&mut client, &tenant, version, &directory).await?;
+    with_tenant(async |client, tenant| {
+        deployment::export(client, tenant, version, &directory).await?;
         println!("Exported deployment v{version} to {}", directory.display());
         Ok::<(), Error>(())
     })

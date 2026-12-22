@@ -7,7 +7,7 @@ use android_dm_declarations::PolicyId;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::WakeReason;
 use mttx_domain::{
-    Actor, DeploymentStatus, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp,
+    Actor, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp,
 };
 
 use crate::Error;
@@ -90,17 +90,6 @@ pub fn opt_version(
     match value {
         Some(value) => Ok(Some(parse_version(value, operation)?)),
         None => Ok(None),
-    }
-}
-
-pub fn decode_status(value: &str, operation: &'static str) -> Result<DeploymentStatus, Error> {
-    match value {
-        "pending" => Ok(DeploymentStatus::Pending),
-        "approved" => Ok(DeploymentStatus::Approved),
-        other => Err(data_error(
-            operation,
-            format!("invalid deployment status '{other}'"),
-        )),
     }
 }
 

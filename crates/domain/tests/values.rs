@@ -3,7 +3,7 @@
 
 use mttx_domain::{
     DeploymentVersion, Email, Identifier, SecretName, SecretRef, Sha256, SystemClock,
-    SystemEntropy, TenantId, Timestamp, TokenId,
+    SystemEntropy, TenantId, Timestamp,
 };
 
 const TENANT: &str = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -20,10 +20,6 @@ fn identifiers_are_canonicalised_to_uppercase() {
 #[test]
 fn identifiers_reject_wrong_prefix_length_and_overflow() {
     assert!(TenantId::parse("TNT_01ARZ3NDEKTSV4RRFFQ69G5FAV").is_err());
-    assert!(
-        TokenId::parse(TENANT).is_err(),
-        "prefixes are not interchangeable"
-    );
     assert!(TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FA").is_err());
     assert!(TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAVX").is_err());
     assert!(TenantId::parse("tnt_").is_err());
