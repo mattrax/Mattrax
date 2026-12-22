@@ -5,9 +5,8 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use mttx_api::{
-    ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, DeploymentsApprove,
-    DeploymentsPromote, Issue, Problem, Public, Registration, Scope, TenantCaller, TenantScope,
-    TenantsWrite, normalize_granted_scopes,
+    ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, Issue, Problem,
+    Public, Registration, Scope, TenantCaller, TenantScope, normalize_granted_scopes,
 };
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenInfo, percent_encode};
@@ -194,12 +193,6 @@ pub fn account_role_allows(_email: &Email, scope: &str) -> bool {
     ALL_SCOPES.iter().any(|candidate| candidate.name == scope)
 }
 
-pub fn github_role_allows(scope: &str) -> bool {
-    scope != DeploymentsApprove::NAME
-        && scope != DeploymentsPromote::NAME
-        && scope != TenantsWrite::NAME
-}
-
 fn token_allows(scopes: &[String], scope: &str) -> bool {
     scopes.iter().any(|candidate| candidate == scope)
 }
@@ -362,7 +355,7 @@ impl ApiState {
                     "GitHub OIDC token is not allowed for this tenant",
                 ));
             }
-            if !github_role_allows(S::NAME) {
+            if !oidc::github_grants(&actor, &config, S::NAME) {
                 return Err(insufficient_scope(S::NAME));
             }
             Ok(TenantCaller::__from_github(actor))

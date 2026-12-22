@@ -256,7 +256,18 @@ tenant:
 
 Mattrax reads this from the active deployment, so deploy and approve this change by hand before CI can use it.
 
-A matching workflow can validate the configuration, create deployments and read device information. It can't approve or promote deployments, and it can't change tenant settings.
+By default a matching workflow can only create deployments: it gets the `deployments:write` and `secrets:read` scopes that `mttx deployment create` needs. An administrator then approves each deployment with their own account. To let a workflow do more, list the scopes it needs:
+
+```yaml
+tenant:
+  ci:
+    github:
+      - repository: acme/acme-mdm
+        ref: refs/heads/main
+        scopes: [deployments:write, secrets:read, devices:read]
+```
+
+`scopes` replaces the defaults, so keep `deployments:write` and `secrets:read` if the workflow creates deployments. A workflow can be given `tenants:read`, `deployments:read`, `deployments:write`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `enrollments:create`, `apns:read` and `apns:write`. `deployments:approve`, `deployments:promote` and `tenants:write` can never be given to a workflow.
 
 ### Add a workflow
 

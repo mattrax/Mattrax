@@ -1123,3 +1123,29 @@ fn tenant_name_must_not_be_blank() {
         ["missing-name"]
     );
 }
+
+#[test]
+fn github_actions_can_never_be_granted_approve_promote_or_tenant_writes() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [devices:read, deployments:approve, deployments:promote, tenants:write, account:read]\naccounts:\n  - email: admin@example.com\n",
+    );
+    let diagnostics = resolve(&path).expect_err("forbidden scopes");
+    assert_eq!(
+        codes(&diagnostics),
+        [
+            "ci-forbidden-scope",
+            "ci-forbidden-scope",
+            "ci-forbidden-scope",
+            "ci-unknown-scope"
+        ]
+    );
+    assert_eq!(diagnostics.diagnostics()[0].primary.start.line, 6);
+
+    let allowed = dir.write(
+        "allowed.yaml",
+        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [deployments:write, secrets:read, devices:read]\naccounts:\n  - email: admin@example.com\n",
+    );
+    assert!(resolve(&allowed).is_ok());
+}
