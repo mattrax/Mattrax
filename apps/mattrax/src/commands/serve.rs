@@ -10,7 +10,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, android_admin, apple_device, management, purge, router, validate_access_control, worker,
+    ApiState, android_admin, apple_device, management, purge, router, sweep, validate_access_control, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -351,6 +351,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
+            tokio::spawn(sweep::run(Arc::clone(&state)));
             serve(state, &settings.listen_addr, &settings.restart_state_dir).await
         })?;
 

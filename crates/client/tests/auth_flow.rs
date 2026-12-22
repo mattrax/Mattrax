@@ -140,7 +140,7 @@ fn proof_key(proof: &str) -> String {
 }
 
 fn session_only(seen: &Seen) -> (u16, String) {
-    if seen.url.ends_with("/api/v1/auth/session") {
+    if seen.url.ends_with("/auth/session") {
         return (200, SESSION.to_owned());
     }
     (500, "unexpected".to_owned())
@@ -201,7 +201,7 @@ async fn the_stored_session_is_sent_with_a_proof_bound_to_the_request() {
     assert_eq!(seen[0].authorization.as_deref(), Some("DPoP session-token"));
     let payload = proof_payload(seen[0].dpop.as_deref().unwrap());
     assert_eq!(payload["htm"], "GET");
-    assert_eq!(payload["htu"], "https://mdm.example/api/v1/auth/session");
+    assert_eq!(payload["htu"], "https://mdm.example/auth/session");
     assert!(payload["ath"].is_string(), "the proof binds the access token");
 }
 
@@ -317,7 +317,7 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
     assert!(authorization.body.contains(&format!("\"tenant\":\"{tenant}\"")), "{}", authorization.body);
     let token_requests: Vec<_> = seen.iter().filter(|s| s.url.ends_with("/oauth/token")).collect();
     assert_eq!(token_requests.len(), 2, "one pending poll, then the grant");
-    let session = seen.iter().find(|s| s.url.ends_with("/api/v1/auth/session")).unwrap();
+    let session = seen.iter().find(|s| s.url.ends_with("/auth/session")).unwrap();
     assert_eq!(session.authorization.as_deref(), Some("DPoP granted-token"));
     assert_eq!(
         proof_key(token_requests[0].dpop.as_deref().unwrap()),

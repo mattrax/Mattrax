@@ -22,19 +22,21 @@ pub fn open_browser(url: &str) {
 /// With `tenant`, the approval offers that tenant's sign-in options.
 pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
     let context = crate::host::context()?;
-    let credential = mttx_client::signin::sign_in(&context, server, tenant, |authorization| {
-        let url = &authorization.verification_uri_complete;
-        println!("Open this URL in your browser and approve the sign-in:");
-        println!("  {url}");
-        println!("Enter this code on that page: {}", authorization.user_code);
-        open_browser(url);
-    })
+    let (credential, stored) = mttx_client::signin::sign_in_stored(
+        &context,
+        server,
+        tenant,
+        |authorization| {
+            let url = &authorization.verification_uri_complete;
+            println!("Open this URL in your browser and approve the sign-in:");
+            println!("  {url}");
+            println!("Enter this code on that page: {}", authorization.user_code);
+            open_browser(url);
+        },
+    )
     .await
     .map_err(crate::error::client)?;
     let account = credential.account().to_owned();
-    let stored = mttx_client::store_sign_in(&context, server, credential)
-        .await
-        .map_err(crate::error::client)?;
     if let Some(error) = &stored.previous_sign_out_error {
         eprintln!("warning: could not end the earlier session on the server: {error}");
     }

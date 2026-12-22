@@ -19,6 +19,7 @@ pub mod android;
 pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
+pub mod machines;
 pub mod services;
 pub use lifecycle::CommandState;
 pub mod sql;
@@ -43,6 +44,8 @@ pub use apple::{
     AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
     NewAppleCommand, NewAppleDevice, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
+pub use machines::apple_command::AppleCommandStatus;
+pub use machines::tenant::TenantPurgeOutcome;
 pub use services::{TenantServiceLink, TenantServiceLinkStatus};
 
 /// A storage backend for Mattrax metadata.
@@ -85,6 +88,15 @@ pub trait Depot: Send + Sync {
     async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
+    /// Applies the purge transition with the link outcome. A failed link keeps the tenant.
+    async fn tenant_purge_finish_with_outcome(
+        &self,
+        id: &TenantId,
+        outcome: TenantPurgeOutcome,
+    ) -> Result<bool, Error> {
+        let _ = outcome;
+        self.tenant_purge_finish(id).await
+    }
 
     /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
@@ -567,6 +579,18 @@ pub trait Depot: Send + Sync {
         now: Timestamp,
     ) -> Result<Option<Vec<u8>>, Error>;
 
+    /// Delete a live value only if its SHA-256 is `expected_sha256`.
+    async fn ephemeral_take_if(
+        &self,
+        kind: &str,
+        key: &str,
+        expected_sha256: &Sha256,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (kind, key, expected_sha256, now);
+        Err(unsupported("take ephemeral value if unchanged"))
+    }
+
     /// Delete every value that has expired at `now`. Returns the number of
     /// rows deleted.
     async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error>;
@@ -725,6 +749,28 @@ pub trait Depot: Send + Sync {
     ) -> Result<AppleDeviceStateUpdate, Error> {
         let _ = (tenant, device_id, state, now);
         Err(unsupported("apple device set state"))
+    }
+
+    /// Record that a push reached APNs, so the sweep waits before pushing again.
+    async fn apple_device_mark_woken(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple device mark woken"))
+    }
+
+    /// Apple devices with a due action or unenroll whose last push is older than cutoff.
+    async fn apple_push_due(
+        &self,
+        now: Timestamp,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<(TenantId, AppleDeviceRecord)>, Error> {
+        let _ = (now, cutoff, limit);
+        Err(unsupported("list due Apple pushes"))
     }
 
     async fn apple_user_channel_upsert(

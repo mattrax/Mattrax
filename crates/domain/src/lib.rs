@@ -483,6 +483,16 @@ impl Type for Timestamp {
 }
 
 impl Timestamp {
+    /// Converts from `time::OffsetDateTime` without losing subsecond precision.
+    pub fn from_offset_date_time(value: OffsetDateTime) -> Self {
+        Self(value.to_offset(time::UtcOffset::UTC))
+    }
+
+    /// The stored instant as a `time::OffsetDateTime`.
+    pub fn to_offset_date_time(self) -> OffsetDateTime {
+        self.0
+    }
+
     /// The wall clock. Only `SystemClock` calls this; everything else takes a `Clock`.
     #[expect(
         clippy::disallowed_methods,

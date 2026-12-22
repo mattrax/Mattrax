@@ -3477,7 +3477,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
             created_at: now,
         })
         .await);
-    assert_eq!(first.state, "queued");
+    assert_eq!(first.state, crate::AppleCommandStatus::Queued);
     assert_eq!(first.delivered_at, None);
     assert_eq!(first.acknowledged_at, None);
     assert_eq!(first.result, None);
@@ -3514,7 +3514,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
         "first delivered command",
     );
     assert_eq!(delivered.id, "apple-cmd-1");
-    assert_eq!(delivered.state, "delivered");
+    assert_eq!(delivered.state, crate::AppleCommandStatus::Delivered);
     assert_eq!(delivered.delivered_at, Some(now2));
     assert_eq!(delivered.acknowledged_at, None);
     assert_eq!(
@@ -3554,10 +3554,10 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert_eq!(listed[0].id, "apple-cmd-user");
     assert_eq!(listed[1].id, "apple-cmd-1");
     assert_eq!(listed[2].id, "apple-cmd-2");
-    assert_eq!(listed[1].state, "done");
+    assert_eq!(listed[1].state, crate::AppleCommandStatus::Done);
     assert_eq!(listed[1].acknowledged_at, Some(now3));
     assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
-    assert_eq!(listed[2].state, "delivered");
+    assert_eq!(listed[2].state, crate::AppleCommandStatus::Delivered);
 }
 
 async fn test_apple_command_not_now(depot: &dyn Depot) {
@@ -3615,7 +3615,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             .await),
         "initial delivery",
     );
-    assert_eq!(delivered.state, "delivered");
+    assert_eq!(delivered.state, crate::AppleCommandStatus::Delivered);
 
     assert!(ok(depot
         .apple_command_complete(
@@ -3633,7 +3633,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             .find(|command| command.id == "act-apple-notnow"),
         "NotNow command",
     );
-    assert_eq!(command.state, "queued");
+    assert_eq!(command.state, crate::AppleCommandStatus::Queued);
     assert_eq!(command.acknowledged_at, None);
     assert_eq!(command.result, None);
 
@@ -3656,7 +3656,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
         "redelivered command",
     );
     assert_eq!(redelivered.id, "act-apple-notnow");
-    assert_eq!(redelivered.state, "delivered");
+    assert_eq!(redelivered.state, crate::AppleCommandStatus::Delivered);
     assert_eq!(redelivered.delivered_at, Some(now.add_seconds(3)));
 
     assert!(ok(depot

@@ -12,6 +12,7 @@ pub fn install_tls_provider() {
 
 pub mod access;
 pub mod analytics;
+pub mod approval_machine;
 pub mod android_admin;
 pub mod android_deploy;
 pub mod apple_admin;
@@ -47,6 +48,7 @@ pub mod sessions;
 pub mod settings;
 pub mod sso;
 pub mod state;
+pub mod sweep;
 pub mod system;
 pub mod worker;
 

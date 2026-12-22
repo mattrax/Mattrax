@@ -32,3 +32,9 @@ pub struct GithubOidc {
     /// `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, sent as the bearer token.
     pub request_token: String,
 }
+
+impl mttx_machine::Entropy for Context {
+    fn fill_bytes(&self, dst: &mut [u8]) {
+        self.entropy.fill_bytes(dst);
+    }
+}

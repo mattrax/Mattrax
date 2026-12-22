@@ -1,46 +1,40 @@
 //! The Mattrax API client for one server.
 //!
-//! Every request presents one credential, chosen in this order: the OIDC token
-//! in \`MTTX_OIDC_TOKEN\`, then a token GitHub Actions issues for this job, then
+//! Calls are made through the endpoint constants in `mttx_api`: the constant
+//! supplies the method, path, request encoding and response decoding, and the
+//! error is decoded into that endpoint's typed error enum. Every request
+//! presents one credential, chosen in this order: the OIDC token in
+//! `MTTX_OIDC_TOKEN`, then a token GitHub Actions issues for this job, then
 //! the session stored for the server. A stored session is sent as
-//! \`Authorization: DPoP\` with a proof made by its key.
+//! `Authorization: DPoP` with a proof made by its key.
 
-use bytes::Bytes;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderName, HeaderValue, Method, StatusCode};
-use mttx_api::{
-    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest, CompleteFileUploadRequest, CreateDeploymentRequest, CreateFileDownloadsRequest,
-    CreateFileDownloadsResponse, CreateFileUploadPartsRequest, CreateFileUploadPartsResponse,
-    CreateFileUploadsRequest, CreateFileUploadsResponse, CreateTenantRequest, CreateTenantResponse,
-    DeploymentList, DeviceAction, DeviceActionType, DeviceAuthorizationRequest,
-    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, Health,
-    ImportAppleApnsRequest, Problem, PutSecretRequest, SecretList,
-    EnrollmentUrl, SessionInfo, StartAppleApnsRequest, StartAppleApnsResponse,
-    StartTenantLinkRequest, StartTenantLinkResponse, TenantList, TenantView, UploadedPartInput,
-};
+use http::header::{ACCEPT, AUTHORIZATION};
+use http::{HeaderValue, Method, StatusCode};
+use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
     Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretName, SecretVersionInfo,
     Sha256, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
-use serde::Serialize;
+use ruse::client::{Args, Client as RuseClient, ClientError};
+use ruse::one_of::{Three, Two};
+use ruse::security::Redacted;
 use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::context::{Context, GithubOidc};
 use crate::credentials::{Credentials, StoredCredential};
 use crate::deployment::ApproveDeploymentError;
-use crate::dpop::{self, DpopKey};
-use crate::error::{ApiError, Error};
+use crate::dpop::DpopKey;
+use crate::error::{ApiError, ApiFailure, CallError, Error};
+use crate::transport::{Auth, RuseTransport};
 
 pub use mttx_api::DeviceAuthorization as DeviceAuthorizationResponse;
 pub use mttx_api::SessionInfo as Session;
 
 /// Default server URL used when no server is configured (Mattrax Cloud).
 pub const CLOUD_URL: &str = "https://manage.mattrax.app";
-
-const DPOP: HeaderName = HeaderName::from_static("dpop");
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
@@ -51,16 +45,8 @@ pub struct Client {
     context: Context,
 }
 
-/// How a request proves who is calling.
-enum Auth {
-    /// A bearer token: an OIDC token from the environment or CI.
-    Bearer(String),
-    /// A stored session: the token, presented with a proof made by its key.
-    Dpop { token: String, key: DpopKey },
-}
-
 /// A granted device sign-in. The token is bound to the key that polled for it.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct DeviceGrant {
     pub access_token: String,
     #[serde(default)]
@@ -68,7 +54,7 @@ pub struct DeviceGrant {
 }
 
 /// One poll of the device sign-in.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceTokenOutcome {
     Granted(DeviceGrant),
     Pending,
@@ -76,8 +62,48 @@ pub enum DeviceTokenOutcome {
     Expired,
 }
 
+macro_rules! platform_ruse_client {
+    ($transport:expr, $base:expr) => {{
+        use mttx_api::access::{
+            ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite, DevicesManage,
+            DevicesRead, DevicesSelfEnroll, SecretsRead, SecretsWrite, Session, TenantAdmin,
+            TenantCreator, TenantPermission, TenantPermissionIncludingDeleted, TenantsWrite,
+        };
+        let empty = || Redacted::new(String::new());
+        let session_credentials = || Two::A(empty());
+        let tenant_credentials = || Three::A(empty());
+        RuseClient::new($transport)
+            .base_url($base)
+            .authenticate::<Session>(session_credentials())
+            .authenticate::<TenantCreator>(session_credentials())
+            .authenticate::<TenantAdmin>(tenant_credentials())
+            .authenticate::<TenantPermission<ApnsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<ApnsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesManage>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<TenantPermission<SecretsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<SecretsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<TenantsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<ApnsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<ApnsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesManage>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<SecretsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<SecretsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<TenantsWrite>>(tenant_credentials())
+    }};
+}
+
 impl Client {
-    /// A client for \`server\` that presents the session stored for it.
+    /// A client for `server` that presents the session stored for it.
     pub fn new(server: impl Into<String>, context: Context) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
         let credentials = Credentials::load(&context).map_err(Error::Credentials)?;
@@ -89,7 +115,7 @@ impl Client {
         })
     }
 
-    /// A client that presents \`stored\` (or no session) rather than the record on disk.
+    /// A client that presents `stored` (or no session) rather than the record on disk.
     pub fn with_credential(
         server: impl Into<String>,
         context: Context,
@@ -116,6 +142,10 @@ impl Client {
         self.stored.as_ref()
     }
 
+    fn api_base(&self) -> String {
+        format!("{}/api/v1", self.server)
+    }
+
     pub fn api_url(&self, path: &str) -> String {
         format!("{}/api/v1{path}", self.server)
     }
@@ -128,7 +158,7 @@ impl Client {
             .map_err(Error::Http)
     }
 
-    /// The credential the next request presents: \`MTTX_OIDC_TOKEN\`, then the
+    /// The credential the next request presents: `MTTX_OIDC_TOKEN`, then the
     /// GitHub Actions token, then the stored session.
     async fn current_auth(&self) -> Result<Auth, Error> {
         if let Some(token) = &self.context.oidc_token {
@@ -152,48 +182,6 @@ impl Client {
             token: stored.token.clone(),
             key,
         })
-    }
-
-    fn authorise(
-        &self,
-        request: &mut Request,
-        auth: &Auth,
-        method: &Method,
-        url: &str,
-    ) -> Result<(), Error> {
-        match auth {
-            Auth::Bearer(token) => {
-                request
-                    .headers
-                    .insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
-            }
-            Auth::Dpop { token, key } => {
-                let proof = self.proof(key, method, &parse_url(url)?, Some(token.as_str()))?;
-                request
-                    .headers
-                    .insert(AUTHORIZATION, header_value(&format!("DPoP {token}"))?);
-                request.headers.insert(DPOP, header_value(&proof)?);
-            }
-        }
-        Ok(())
-    }
-
-    fn proof(
-        &self,
-        key: &DpopKey,
-        method: &Method,
-        url: &Url,
-        access_token: Option<&str>,
-    ) -> Result<String, Error> {
-        dpop::proof(
-            key,
-            self.context.entropy.as_ref(),
-            self.context.clock.now().unix_millis(),
-            method.as_str(),
-            url,
-            access_token,
-        )
-        .map_err(Error::Other)
     }
 
     /// The OIDC token GitHub Actions issues for this job, for this server.
@@ -229,88 +217,52 @@ impl Client {
             .ok_or_else(|| Error::Other("GitHub OIDC response has no value".to_owned()))
     }
 
-    async fn send_authorised<B: Serialize + ?Sized>(
-        &self,
-        auth: &Auth,
-        method: Method,
-        url: &str,
-        body: Option<&B>,
-        accept: &'static str,
-    ) -> Result<Response, Error> {
-        let mut request = Request::new(method.clone(), parse_url(url)?);
-        request
-            .headers
-            .insert(ACCEPT, HeaderValue::from_static(accept));
-        self.authorise(&mut request, auth, &method, url)?;
-        if let Some(body) = body {
-            request
-                .headers
-                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            request.body = Bytes::from(serde_json::to_vec(body)?);
-        }
-        let response = self.send(request).await?;
-        if response.status.is_success() {
-            return Ok(response);
-        }
-        Err(api_error(response.status, &response.body))
-    }
-
-    /// Calls an endpoint that returns JSON, authenticated with the credential in use.
-    async fn call<T: DeserializeOwned, B: Serialize + ?Sized>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<T, Error> {
-        let auth = self.current_auth().await?;
-        let response = self
-            .send_authorised(&auth, method, &self.api_url(path), body, "application/json")
-            .await?;
-        decode(&response.body)
-    }
-
-    /// Calls an endpoint whose response has no body.
-    async fn call_empty<B: Serialize + ?Sized>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<(), Error> {
-        let auth = self.current_auth().await?;
-        self.send_authorised(&auth, method, &self.api_url(path), body, "application/json")
-            .await?;
-        Ok(())
+    /// Builds a Ruse client with placeholder credentials for every access
+    /// middleware. The real credential is applied by the transport, which
+    /// replaces these placeholder headers.
+    fn platform_client(&self, base: String, auth: Auth) -> PlatformClient {
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth,
+        };
+        platform_ruse_client!(transport, base)
     }
 
     /// Ends the stored session on the server. Always uses the stored key, even
     /// when another credential is in use for other requests.
     pub async fn sign_out_stored(&self) -> Result<(), Error> {
         let auth = self.stored_auth()?;
-        self.send_authorised::<()>(
-            &auth,
-            Method::DELETE,
-            &self.api_url("/auth/session"),
-            None,
-            "application/json",
-        )
-        .await?;
-        Ok(())
+        let client = self.platform_client(self.server.clone(), auth);
+        let endpoint = DELETE_SESSION;
+        match endpoint.call(&client, Args::new((), (), (), ruse::NoPayload)).await {
+            Ok(_) => Ok(()),
+            Err(error) => Err(map_ruse_error::<DeleteSessionError, _>(error).into_error()),
+        }
     }
 
     /// GET /health (no authentication).
     ///
-    /// Returns the report for both \`200\` and \`503\`. A \`503\` report means a
+    /// Returns the report for both `200` and `503`. A `503` report means a
     /// dependency is down, and its fields say which.
-    pub async fn health(&self) -> Result<Health, Error> {
-        let response = self
-            .send(json_request(Method::GET, &self.api_url("/health"))?)
-            .await?;
-        let status = response.status;
-        let unhealthy = status == StatusCode::SERVICE_UNAVAILABLE;
-        if status.is_success() || unhealthy {
-            return decode(&response.body);
+    pub async fn health(&self) -> Result<Health, CallError<CommonError>> {
+        let client = self.platform_client(self.api_base(), Auth::None);
+        match GET_HEALTH
+            .call(&client, Args::new((), (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => responses.take::<Health, _>().map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected health report".to_owned(),
+                ))
+            }),
+            Err(ClientError::Declared(errors)) => match errors.take::<HealthUnavailable, _>() {
+                Ok(HealthUnavailable(health)) => Ok(health),
+                Err(_) => Err(CallError::Other(Error::Other(
+                    "the server returned an unexpected health report".to_owned(),
+                ))),
+            },
+            Err(error) => Err(map_ruse_error_other(error)),
         }
-        Err(api_error(status, &response.body))
     }
 
     /// Starts a device sign-in. With a tenant, the approval offers that tenant's
@@ -318,40 +270,33 @@ impl Client {
     pub async fn device_authorization(
         &self,
         tenant: Option<&TenantId>,
-    ) -> Result<DeviceAuthorizationResponse, Error> {
-        let body = DeviceAuthorizationRequest {
+    ) -> Result<DeviceAuthorizationResponse, CallError<PostOAuthDeviceAuthorizationError>> {
+        let payload = DeviceAuthorizationRequest {
             tenant: tenant.cloned(),
         };
-        let mut request = json_request(
-            Method::POST,
-            &format!("{}/oauth/device_authorization", self.server),
-        )?;
-        request
-            .headers
-            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        request.body = Bytes::from(serde_json::to_vec(&body)?);
-        let response = self.send(request).await?;
-        if !response.status.is_success() {
-            return Err(api_error(response.status, &response.body));
+        let client = self.platform_client(self.server.clone(), Auth::None);
+        match POST_OAUTH_DEVICE_AUTHORIZATION
+            .call(&client, Args::new((), (), (), payload))
+            .await
+        {
+            Ok(responses) => responses.take::<DeviceAuthorization, _>().map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected device authorization".to_owned(),
+                ))
+            }),
+            Err(error) => Err(map_ruse_error::<PostOAuthDeviceAuthorizationError, _>(error)),
         }
-        decode(&response.body)
     }
 
-    /// Polls the device sign-in. The proof is made with the key the session
-    /// will be bound to.
-    pub async fn device_token(
+    /// Polls the device sign-in with the key the session will be bound to.
+    pub async fn device_token_typed(
         &self,
         key: &DpopKey,
         device_code: &str,
-    ) -> Result<DeviceTokenOutcome, Error> {
-        let url = format!("{}/oauth/token", self.server);
-        let proof = self.proof(key, &Method::POST, &parse_url(&url)?, None)?;
-        let mut request = json_request(Method::POST, &url)?;
-        request.headers.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/x-www-form-urlencoded"),
-        );
-        request.body = Bytes::from(
+    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+        let auth = Auth::ProofOnly { key: key.clone() };
+        let client = self.platform_client(self.server.clone(), auth);
+        let body = ruse::Body::from(
             url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs([
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -359,95 +304,206 @@ impl Client {
                 ])
                 .finish(),
         );
-        request.headers.insert(DPOP, header_value(&proof)?);
-        let response = self.send(request).await?;
-        if response.status.is_success() {
-            return Ok(DeviceTokenOutcome::Granted(decode(&response.body)?));
+        let response = match POST_OAUTH_TOKEN
+            .call_raw(&client, Args::new((), (), (), body))
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => return Err(map_ruse_error::<PostOAuthTokenError, _>(error)),
+        };
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|error| CallError::Other(Error::Other(format!("could not read response: {error}"))))?;
+        if status.is_success() {
+            return serde_json::from_slice::<DeviceGrant>(&bytes)
+                .map_err(|error| CallError::Other(Error::Json(error)));
         }
-        let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
-        match value.get("error").and_then(|value| value.as_str()) {
-            Some("authorization_pending") => Ok(DeviceTokenOutcome::Pending),
-            Some("access_denied") => Ok(DeviceTokenOutcome::Denied),
-            Some("expired_token") => Ok(DeviceTokenOutcome::Expired),
-            Some(other) => Err(Error::Other(format!(
-                "sign-in failed: {other}: {}",
-                value
-                    .get("error_description")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("the server refused the sign-in")
-            ))),
-            None => Err(Error::Other(format!(
-                "sign-in failed: the server answered {} without an error",
-                response.status
-            ))),
+        let problem = parse_problem_bytes(status, &bytes);
+        let error = serde_json::from_slice::<PostOAuthTokenError>(&bytes)
+            .unwrap_or(PostOAuthTokenError::Unrecognised);
+        Err(CallError::Api(Box::new(ApiFailure {
+            status,
+            problem,
+            error,
+        })))
+    }
+
+    /// Polls the device sign-in.
+    pub async fn device_token(
+        &self,
+        key: &DpopKey,
+        device_code: &str,
+    ) -> Result<DeviceTokenOutcome, Error> {
+        match self.device_token_typed(key, device_code).await {
+            Ok(grant) => Ok(DeviceTokenOutcome::Granted(grant)),
+            Err(CallError::Api(failure)) => match failure.error {
+                PostOAuthTokenError::AuthorizationPending => Ok(DeviceTokenOutcome::Pending),
+                PostOAuthTokenError::AccessDenied => Ok(DeviceTokenOutcome::Denied),
+                PostOAuthTokenError::ExpiredToken => Ok(DeviceTokenOutcome::Expired),
+                PostOAuthTokenError::InvalidGrant => Ok(DeviceTokenOutcome::Denied),
+                PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
+                    Err(failure.into_error())
+                }
+            },
+            Err(other) => Err(other.into_error()),
+        }
+    }
+
+    /// The signed-in session, as the stored credential presents it.
+    pub async fn session_typed(&self) -> Result<Session, CallError<GetSessionError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.server.clone(), auth);
+        match GET_SESSION
+            .call(&client, Args::new((), (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => responses.take::<SessionInfo, _>().map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected session".to_owned(),
+                ))
+            }),
+            Err(error) => Err(map_ruse_error::<GetSessionError, _>(error)),
         }
     }
 
     /// The signed-in session, as the stored credential presents it.
     pub async fn session(&self) -> Result<Session, Error> {
-        self.call::<SessionInfo, ()>(Method::GET, "/auth/session", None)
-            .await
+        self.session_typed().await.map_err(CallError::into_error)
     }
 
     /// The session a token and key would present, before it is stored.
-    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<Session, Error> {
+    pub async fn session_with_key_typed(
+        &self,
+        token: &str,
+        key: &DpopKey,
+    ) -> Result<Session, CallError<GetSessionError>> {
         let auth = Auth::Dpop {
             token: token.to_owned(),
             key: key.clone(),
         };
-        let response = self
-            .send_authorised::<()>(
-                &auth,
-                Method::GET,
-                &self.api_url("/auth/session"),
-                None,
-                "application/json",
-            )
-            .await?;
-        decode(&response.body)
+        let client = self.platform_client(self.server.clone(), auth);
+        match GET_SESSION
+            .call(&client, Args::new((), (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => responses.take::<SessionInfo, _>().map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected session".to_owned(),
+                ))
+            }),
+            Err(error) => Err(map_ruse_error::<GetSessionError, _>(error)),
+        }
+    }
+
+    /// The session a token and key would present, before it is stored.
+    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<Session, Error> {
+        self.session_with_key_typed(token, key)
+            .await
+            .map_err(CallError::into_error)
     }
 
     pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
-        let path = if deleted {
-            "/tenants?deleted=true"
-        } else {
-            "/tenants"
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let query = ListTenantsQuery {
+            deleted: deleted.then_some(true),
         };
-        self.call::<TenantList, ()>(Method::GET, path, None).await
+        match LIST_TENANTS
+            .call(&client, Args::new((), query, (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take_into_error::<TenantList, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<ListTenantsError, _>(error).into_error()),
+        }
     }
 
-    /// Creates a tenant under the client-chosen \`tenant_id\`. Retrying with the
+    /// Creates a tenant under the client-chosen `tenant_id`. Retrying with the
     /// same ID is recognised by the server.
+    pub async fn create_tenant_typed(
+        &self,
+        tenant_id: &TenantId,
+        name: &str,
+    ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.api_base(), auth);
+        let payload = CreateTenantRequest {
+            tenant_id: tenant_id.clone(),
+            name: name.to_owned(),
+            return_to: None,
+        };
+        match CREATE_TENANT
+            .call(&client, Args::new((), (), (), payload))
+            .await
+        {
+            Ok(responses) => take::<CreateTenantResponse, CreateTenantError, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<CreateTenantError, _>(error)),
+        }
+    }
+
+    /// Creates a tenant under the client-chosen `tenant_id`.
     pub async fn create_tenant(
         &self,
         tenant_id: &TenantId,
         name: &str,
     ) -> Result<CreateTenantResponse, Error> {
-        self.call(
-            Method::POST,
-            "/tenants",
-            Some(&CreateTenantRequest {
-                tenant_id: tenant_id.clone(),
-                name: name.to_owned(),
-                return_to: None,
-            }),
-        )
-        .await
+        self.create_tenant_typed(tenant_id, name)
+            .await
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn get_tenant_typed(
+        &self,
+        id: &TenantId,
+    ) -> Result<TenantView, CallError<GetTenantError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: id.clone(),
+        };
+        match GET_TENANT
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take::<TenantView, GetTenantError, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<GetTenantError, _>(error)),
+        }
     }
 
     pub async fn get_tenant(&self, id: &TenantId) -> Result<TenantView, Error> {
-        self.call::<TenantView, ()>(Method::GET, &format!("/tenants/{id}"), None)
-            .await
+        self.get_tenant_typed(id).await.map_err(CallError::into_error)
     }
 
     pub async fn delete_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
-        self.call::<Tenant, ()>(Method::DELETE, &format!("/tenants/{id}"), None)
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: id.clone(),
+        };
+        match DELETE_TENANT
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
             .await
+        {
+            Ok(responses) => take_into_error::<Tenant, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<DeleteTenantError, _>(error).into_error()),
+        }
     }
 
     pub async fn restore_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
-        self.call::<Tenant, ()>(Method::POST, &format!("/tenants/{id}/restore"), None)
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: id.clone(),
+        };
+        match RESTORE_TENANT
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
             .await
+        {
+            Ok(responses) => take_into_error::<Tenant, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<RestoreTenantError, _>(error).into_error()),
+        }
     }
 
     pub async fn list_secrets(
@@ -455,12 +511,21 @@ impl Client {
         tenant: &TenantId,
         include_deleted: bool,
     ) -> Result<SecretList, Error> {
-        let path = if include_deleted {
-            format!("/tenants/{tenant}/secrets?include_deleted=true")
-        } else {
-            format!("/tenants/{tenant}/secrets")
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
         };
-        self.call::<SecretList, ()>(Method::GET, &path, None).await
+        let query = ListSecretsQuery {
+            include_deleted: include_deleted.then_some(true),
+        };
+        match LIST_SECRETS
+            .call(&client, Args::new(path, query, (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take_into_error::<SecretList, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<ListSecretsError, _>(error).into_error()),
+        }
     }
 
     pub async fn put_secret(
@@ -469,19 +534,38 @@ impl Client {
         name: &SecretName,
         value: &str,
     ) -> Result<SecretVersionInfo, Error> {
-        self.call(
-            Method::PUT,
-            &format!("/tenants/{tenant}/secrets/{name}"),
-            Some(&PutSecretRequest {
-                value: value.to_owned(),
-            }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        let payload = PutSecretRequest {
+            value: value.to_owned(),
+        };
+        match PUT_SECRET
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => take_into_error::<SecretVersionInfo, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<PutSecretError, _>(error).into_error()),
+        }
     }
 
     pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
-        self.call_empty::<()>(Method::DELETE, &format!("/tenants/{tenant}/secrets/{name}"), None)
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        match DELETE_SECRET
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
             .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) => Err(map_ruse_error::<DeleteSecretError, _>(error).into_error()),
+        }
     }
 
     pub async fn create_deployment(
@@ -490,12 +574,19 @@ impl Client {
         config: ResolvedConfig,
         message: Option<String>,
     ) -> Result<Deployment, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments"),
-            Some(&CreateDeploymentRequest { config, message }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let payload = CreateDeploymentRequest { config, message };
+        match CREATE_DEPLOYMENT
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => take_into_error::<Deployment, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<CreateDeploymentError, _>(error).into_error()),
+        }
     }
 
     pub async fn list_deployments(
@@ -504,20 +595,19 @@ impl Client {
         limit: Option<u32>,
         cursor: Option<DeploymentVersion>,
     ) -> Result<DeploymentList, Error> {
-        let mut path = format!("/tenants/{tenant}/deployments");
-        let mut parts = Vec::new();
-        if let Some(limit) = limit {
-            parts.push(format!("limit={limit}"));
-        }
-        if let Some(cursor) = cursor {
-            parts.push(format!("cursor={cursor}"));
-        }
-        if !parts.is_empty() {
-            path.push('?');
-            path.push_str(&parts.join("&"));
-        }
-        self.call::<DeploymentList, ()>(Method::GET, &path, None)
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let query = ListDeploymentsQuery { limit, cursor };
+        match LIST_DEPLOYMENTS
+            .call(&client, Args::new(path, query, (), ruse::NoPayload))
             .await
+        {
+            Ok(responses) => take_into_error::<DeploymentList, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<ListDeploymentsError, _>(error).into_error()),
+        }
     }
 
     pub async fn get_deployment(
@@ -525,12 +615,19 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<DeploymentDetail, Error> {
-        self.call::<DeploymentDetail, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/deployments/{version}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        };
+        match GET_DEPLOYMENT
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take_into_error::<DeploymentDetail, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<GetDeploymentError, _>(error).into_error()),
+        }
     }
 
     pub async fn get_deployment_config(
@@ -538,67 +635,123 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<ResolvedConfig, Error> {
-        self.call::<ResolvedConfig, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/deployments/{version}/config"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        };
+        match GET_DEPLOYMENT_CONFIG
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<ResolvedConfig, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<GetDeploymentConfigError, _>(error).into_error()),
+        }
     }
 
     /// The deployment's configuration as the YAML a tenant repository holds.
-    /// The client adds \`tenant.id\` and \`tenant.server\`.
+    /// The client adds `tenant.id` and `tenant.server`.
+    pub async fn get_deployment_config_yaml_typed(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<String, CallError<GetDeploymentConfigYamlError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        };
+        match GET_DEPLOYMENT_CONFIG_YAML
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take::<String, GetDeploymentConfigYamlError, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<GetDeploymentConfigYamlError, _>(error)),
+        }
+    }
+
+    /// The deployment's configuration as YAML.
     pub async fn get_deployment_config_yaml(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<String, Error> {
-        let auth = self.current_auth().await?;
-        let response = self
-            .send_authorised::<()>(
-                &auth,
-                Method::GET,
-                &self.api_url(&format!(
-                    "/tenants/{tenant}/deployments/{version}/config.yaml"
-                )),
-                None,
-                "application/yaml",
-            )
-            .await?;
-        String::from_utf8(response.body.to_vec())
-            .map_err(|error| Error::Other(format!("configuration is not UTF-8: {error}")))
+        self.get_deployment_config_yaml_typed(tenant, version)
+            .await
+            .map_err(CallError::into_error)
+    }
+
+    /// Approves a deployment, returning the endpoint's typed error.
+    pub async fn approve_deployment_typed(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+        force: bool,
+    ) -> Result<Deployment, CallError<mttx_api::ApproveDeploymentError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeploymentPath {
+            tenant: tenant.clone(),
+            version,
+        };
+        let payload = ApproveDeploymentRequest {
+            force: force.then_some(true),
+        };
+        match APPROVE_DEPLOYMENT
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => take::<Deployment, mttx_api::ApproveDeploymentError, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<mttx_api::ApproveDeploymentError, _>(error)),
+        }
     }
 
     /// Approves a deployment, which activates it. The failures a caller can act
-    /// on are typed; see [\`ApproveDeploymentError\`].
+    /// on are typed; see [`ApproveDeploymentError`].
     pub async fn approve_deployment(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
         force: bool,
     ) -> Result<Deployment, ApproveDeploymentError> {
-        self.call::<Deployment, _>(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments/{version}/approve"),
-            Some(&ApproveDeploymentRequest {
-                force: force.then_some(true),
-            }),
-        )
-        .await
-        .map_err(ApproveDeploymentError::from_error)
+        match self.approve_deployment_typed(tenant, version, force).await {
+            Ok(deployment) => Ok(deployment),
+            Err(CallError::Api(failure)) => {
+                let failure = *failure;
+                let fallback = Error::Api(Box::new(ApiError {
+                    status: failure.status,
+                    problem: failure.problem,
+                }));
+                Err(ApproveDeploymentError::from_api(failure.error, fallback))
+            }
+            Err(CallError::Other(error)) => Err(ApproveDeploymentError::Failed(error)),
+        }
     }
 
     pub async fn create_file_uploads(
         &self,
         tenant: &TenantId,
-        files: Vec<mttx_api::FileUploadSpec>,
+        files: Vec<FileUploadSpec>,
     ) -> Result<CreateFileUploadsResponse, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads"),
-            Some(&CreateFileUploadsRequest { files }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let payload = CreateFileUploadsRequest { files };
+        match CREATE_FILE_UPLOADS
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<CreateFileUploadsResponse, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<CreateFileUploadsError, _>(error).into_error()),
+        }
     }
 
     pub async fn create_file_upload_parts(
@@ -607,12 +760,22 @@ impl Client {
         upload_id: &str,
         parts: Vec<u32>,
     ) -> Result<CreateFileUploadPartsResponse, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}/parts"),
-            Some(&CreateFileUploadPartsRequest { parts }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = UploadPath {
+            tenant: tenant.clone(),
+            upload_id: upload_id.to_owned(),
+        };
+        let payload = CreateFileUploadPartsRequest { parts };
+        match CREATE_FILE_UPLOAD_PARTS
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => take_into_error::<CreateFileUploadPartsResponse, _, _>(responses),
+            Err(error) => {
+                Err(map_ruse_error::<CreateFileUploadPartsError, _>(error).into_error())
+            }
+        }
     }
 
     pub async fn complete_file_upload(
@@ -621,21 +784,38 @@ impl Client {
         upload_id: &str,
         parts: Vec<UploadedPartInput>,
     ) -> Result<FileInfo, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}/complete"),
-            Some(&CompleteFileUploadRequest { parts }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = UploadPath {
+            tenant: tenant.clone(),
+            upload_id: upload_id.to_owned(),
+        };
+        let payload = CompleteFileUploadRequest { parts };
+        match COMPLETE_FILE_UPLOAD
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<FileInfo, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<CompleteFileUploadError, _>(error).into_error()),
+        }
     }
 
     pub async fn abort_file_upload(&self, tenant: &TenantId, upload_id: &str) -> Result<(), Error> {
-        self.call_empty::<()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = UploadPath {
+            tenant: tenant.clone(),
+            upload_id: upload_id.to_owned(),
+        };
+        match ABORT_FILE_UPLOAD
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) => Err(map_ruse_error::<AbortFileUploadError, _>(error).into_error()),
+        }
     }
 
     pub async fn create_file_downloads(
@@ -643,12 +823,19 @@ impl Client {
         tenant: &TenantId,
         hashes: Vec<Sha256>,
     ) -> Result<CreateFileDownloadsResponse, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/downloads"),
-            Some(&CreateFileDownloadsRequest { sha256: hashes }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let payload = CreateFileDownloadsRequest { sha256: hashes };
+        match CREATE_FILE_DOWNLOADS
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => take_into_error::<CreateFileDownloadsResponse, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<CreateFileDownloadsError, _>(error).into_error()),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -662,56 +849,42 @@ impl Client {
         limit: Option<u32>,
         cursor: Option<String>,
     ) -> Result<DeviceList, Error> {
-        let mut parts = Vec::new();
-        if let Some(platform) = platform {
-            let text = match platform {
-                DevicePlatform::Android => "android",
-                DevicePlatform::Apple => "apple",
-            };
-            parts.push(format!("platform={text}"));
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let query = ListDevicesQuery {
+            platform,
+            mode,
+            state,
+            search,
+            limit,
+            cursor,
+        };
+        match LIST_DEVICES
+            .call(&client, Args::new(path, query, (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take_into_error::<DeviceList, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<ListDevicesError, _>(error).into_error()),
         }
-        if let Some(mode) = mode {
-            let text = match mode {
-                DeviceMode::DeviceOwner => "device_owner",
-                DeviceMode::WorkProfile => "work_profile",
-            };
-            parts.push(format!("mode={text}"));
-        }
-        if let Some(state) = state {
-            let text = match state {
-                DeviceStatus::Enrolling => "enrolling",
-                DeviceStatus::Enrolled => "enrolled",
-                DeviceStatus::Unenrolling => "unenrolling",
-                DeviceStatus::Unenrolled => "unenrolled",
-                DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-                DeviceStatus::Revoked => "revoked",
-            };
-            parts.push(format!("state={text}"));
-        }
-        if let Some(search) = search {
-            parts.push(format!("search={}", url_escape(&search)));
-        }
-        if let Some(limit) = limit {
-            parts.push(format!("limit={limit}"));
-        }
-        if let Some(cursor) = cursor {
-            parts.push(format!("cursor={}", url_escape(&cursor)));
-        }
-        let mut path = format!("/tenants/{tenant}/devices");
-        if !parts.is_empty() {
-            path.push('?');
-            path.push_str(&parts.join("&"));
-        }
-        self.call::<DeviceList, ()>(Method::GET, &path, None).await
     }
 
     pub async fn get_device(&self, tenant: &TenantId, device: &str) -> Result<DeviceDetail, Error> {
-        self.call::<DeviceDetail, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/devices/{device}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DevicePath {
+            tenant: tenant.clone(),
+            device: device.to_owned(),
+        };
+        match GET_DEVICE
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => take_into_error::<DeviceDetail, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<GetDeviceError, _>(error).into_error()),
+        }
     }
 
     pub async fn create_device_action(
@@ -720,12 +893,21 @@ impl Client {
         device: &str,
         action_type: DeviceActionType,
     ) -> Result<DeviceAction, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/actions"),
-            Some(&action_type),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DevicePath {
+            tenant: tenant.clone(),
+            device: device.to_owned(),
+        };
+        match CREATE_DEVICE_ACTION
+            .call(&client, Args::new(path, (), (), action_type))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<DeviceAction, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<CreateDeviceActionError, _>(error).into_error()),
+        }
     }
 
     pub async fn get_device_action(
@@ -734,12 +916,22 @@ impl Client {
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        self.call::<DeviceAction, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeviceActionPath {
+            tenant: tenant.clone(),
+            device: device.to_owned(),
+            action: action.to_owned(),
+        };
+        match GET_DEVICE_ACTION
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<DeviceAction, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<GetDeviceActionError, _>(error).into_error()),
+        }
     }
 
     pub async fn cancel_device_action(
@@ -748,21 +940,38 @@ impl Client {
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        self.call::<DeviceAction, ()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DeviceActionPath {
+            tenant: tenant.clone(),
+            device: device.to_owned(),
+            action: action.to_owned(),
+        };
+        match CANCEL_DEVICE_ACTION
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<DeviceAction, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<CancelDeviceActionError, _>(error).into_error()),
+        }
     }
 
     pub async fn delete_device(&self, tenant: &TenantId, device: &str) -> Result<(), Error> {
-        self.call_empty::<()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/devices/{device}"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = DevicePath {
+            tenant: tenant.clone(),
+            device: device.to_owned(),
+        };
+        match DELETE_DEVICE
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) => Err(map_ruse_error::<DeleteDeviceError, _>(error).into_error()),
+        }
     }
 
     pub async fn start_apple_apns_request(
@@ -770,14 +979,23 @@ impl Client {
         tenant: &TenantId,
         apple_id: &str,
     ) -> Result<StartAppleApnsResponse, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/apple/apns/requests"),
-            Some(&StartAppleApnsRequest {
-                apple_id: apple_id.to_owned(),
-            }),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        let payload = StartAppleApnsRequest {
+            apple_id: apple_id.to_owned(),
+        };
+        match START_APPLE_APNS_REQUEST
+            .call(&client, Args::new(path, (), (), payload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<StartAppleApnsResponse, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<StartAppleApnsRequestError, _>(error).into_error()),
+        }
     }
 
     pub async fn import_apple_apns(
@@ -785,49 +1003,290 @@ impl Client {
         tenant: &TenantId,
         request: &ImportAppleApnsRequest,
     ) -> Result<AppleApnsCertificateSummary, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/apple/apns/import"),
-            Some(request),
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        match IMPORT_APPLE_APNS
+            .call(&client, Args::new(path, (), (), request.clone()))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<AppleApnsCertificateSummary, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<ImportAppleApnsError, _>(error).into_error()),
+        }
     }
 
     pub async fn get_apple_apns(&self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
-        self.call::<AppleApnsStatus, ()>(Method::GET, &format!("/tenants/{tenant}/apple/apns"), None)
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        match GET_APPLE_APNS
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
             .await
+        {
+            Ok(responses) => take_into_error::<AppleApnsStatus, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<GetAppleApnsError, _>(error).into_error()),
+        }
     }
 
-    /// Starts linking the tenant to Mattrax Cloud Services. Refused while the
-    /// link is active; the caller checks the tenant's link first.
+    /// Starts linking the tenant to Mattrax Cloud Services.
+    pub async fn start_tenant_services_link_typed(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<StartTenantLinkResponse, CallError<StartTenantServicesLinkError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        match START_TENANT_SERVICES_LINK
+            .call(&client, Args::new(path, (), (), StartTenantLinkRequest::default()))
+            .await
+        {
+            Ok(responses) => take::<StartTenantLinkResponse, StartTenantServicesLinkError, _, _>(responses),
+            Err(error) => Err(map_ruse_error::<StartTenantServicesLinkError, _>(error)),
+        }
+    }
+
+    /// Starts linking the tenant to Mattrax Cloud Services.
     pub async fn start_tenant_services_link(
         &self,
         tenant: &TenantId,
     ) -> Result<StartTenantLinkResponse, Error> {
-        self.call(
-            Method::POST,
-            &format!("/tenants/{tenant}/services/link"),
-            Some(&StartTenantLinkRequest::default()),
-        )
-        .await
+        self.start_tenant_services_link_typed(tenant)
+            .await
+            .map_err(CallError::into_error)
     }
 
     pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<Tenant, Error> {
-        self.call::<Tenant, ()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/services"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        match UNLINK_TENANT_SERVICES
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<Tenant, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<UnlinkTenantServicesError, _>(error).into_error()),
+        }
     }
 
     pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
-        self.call::<EnrollmentUrl, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/enrollment-token"),
-            None,
-        )
-        .await
+        let auth = self.current_auth().await?;
+        let client = self.platform_client(self.api_base(), auth);
+        let path = TenantPath {
+            tenant: tenant.clone(),
+        };
+        match ROTATE_ENROLLMENT_TOKEN
+            .call(&client, Args::new(path, (), (), ruse::NoPayload))
+            .await
+        {
+            Ok(responses) => {
+                take_into_error::<EnrollmentUrl, _, _>(responses)
+            }
+            Err(error) => Err(map_ruse_error::<RotateEnrollmentTokenError, _>(error).into_error()),
+        }
+    }
+}
+
+
+type PlatformClient = ruse::client::Client<
+    RuseTransport,
+    ruse::middleware::list::Cons<
+        TenantPermissionIncludingDeleted<TenantsWrite>,
+        ruse::middleware::list::Cons<
+            TenantPermissionIncludingDeleted<SecretsWrite>,
+            ruse::middleware::list::Cons<
+                TenantPermissionIncludingDeleted<SecretsRead>,
+                ruse::middleware::list::Cons<
+                    TenantPermissionIncludingDeleted<
+                        DevicesSelfEnroll,
+                    >,
+                    ruse::middleware::list::Cons<
+                        TenantPermissionIncludingDeleted<
+                            DevicesRead,
+                        >,
+                        ruse::middleware::list::Cons<
+                            TenantPermissionIncludingDeleted<
+                                DevicesManage,
+                            >,
+                            ruse::middleware::list::Cons<
+                                TenantPermissionIncludingDeleted<
+                                    DeploymentsWrite,
+                                >,
+                                ruse::middleware::list::Cons<
+                                    TenantPermissionIncludingDeleted<
+                                        DeploymentsRead,
+                                    >,
+                                    ruse::middleware::list::Cons<
+                                        TenantPermissionIncludingDeleted<
+                                            DeploymentsApprove,
+                                        >,
+                                        ruse::middleware::list::Cons<
+                                            TenantPermissionIncludingDeleted<
+                                                ApnsWrite,
+                                            >,
+                                            ruse::middleware::list::Cons<
+                                                TenantPermissionIncludingDeleted<
+                                                    ApnsRead,
+                                                >,
+                                                ruse::middleware::list::Cons<
+                                                    TenantPermission<
+                                                        TenantsWrite,
+                                                    >,
+                                                    ruse::middleware::list::Cons<
+                                                        TenantPermission<
+                                                            SecretsWrite,
+                                                        >,
+                                                        ruse::middleware::list::Cons<
+                                                            TenantPermission<
+                                                                SecretsRead,
+                                                            >,
+                                                            ruse::middleware::list::Cons<
+                                                                TenantPermission<
+                                                                    DevicesSelfEnroll,
+                                                                >,
+                                                                ruse::middleware::list::Cons<
+                                                                    TenantPermission<
+                                                                        DevicesRead,
+                                                                    >,
+                                                                    ruse::middleware::list::Cons<
+                                                                        TenantPermission<
+                                                                            DevicesManage,
+                                                                        >,
+                                                                        ruse::middleware::list::Cons<
+                                                                            TenantPermission<
+                                                                                DeploymentsWrite,
+                                                                            >,
+                                                                            ruse::middleware::list::Cons<
+                                                                                TenantPermission<
+                                                                                    DeploymentsRead,
+                                                                                >,
+                                                                                ruse::middleware::list::Cons<
+                                                                                    TenantPermission<
+                                                                                        DeploymentsApprove,
+                                                                                    >,
+                                                                                    ruse::middleware::list::Cons<
+                                                                                        TenantPermission<
+                                                                                            ApnsWrite,
+                                                                                        >,
+                                                                                        ruse::middleware::list::Cons<
+                                                                                            TenantPermission<
+                                                                                                ApnsRead,
+                                                                                            >,
+                                                                                            ruse::middleware::list::Cons<
+                                                                                                TenantAdmin,
+                                                                                                ruse::middleware::list::Cons<
+                                                                                                    TenantCreator,
+                                                                                                    ruse::middleware::list::Cons<
+                                                                                                        access::Session,
+                                                                                                        ruse::middleware::list::Nil,
+                                                                                                    >,
+                                                                                                >,
+                                                                                            >,
+                                                                                        >,
+                                                                                    >,
+                                                                                >,
+                                                                            >,
+                                                                        >,
+                                                                    >,
+                                                                >,
+                                                            >,
+                                                        >,
+                                                    >,
+                                                >,
+                                            >,
+                                        >,
+                                    >,
+                                >,
+                            >,
+                        >,
+                    >,
+                >,
+            >,
+        >,
+    >,
+>;
+
+fn take<T: 'static, E, Out, I>(
+    responses: ruse::Responses<Out>,
+) -> Result<T, CallError<E>>
+where
+    E: DeserializeOwned,
+    Out: ruse::ResponseSet + ruse::Contains<T, I>,
+{
+    responses.take::<T, _>().map_err(|_| {
+        CallError::Other(Error::Other(
+            "the server returned an unexpected response".to_owned(),
+        ))
+    })
+}
+
+fn take_into_error<T: 'static, Out, I>(
+    responses: ruse::Responses<Out>,
+) -> Result<T, Error>
+where
+    Out: ruse::ResponseSet + ruse::Contains<T, I>,
+{
+    responses.take::<T, _>().map_err(|_| {
+        Error::Other("the server returned an unexpected response".to_owned())
+    })
+}
+
+fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
+    error: ClientError<ruse::Errors<L>>,
+) -> CallError<E> {
+    match error {
+        ClientError::Unexpected {
+            status, body, ..
+        } => {
+            let problem = parse_problem_bytes(status, &body);
+            match serde_json::from_slice::<E>(&body) {
+                Ok(error) => CallError::Api(Box::new(ApiFailure {
+                    status,
+                    problem,
+                    error,
+                })),
+                Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
+            }
+        }
+        other => map_ruse_error_other(other),
+    }
+}
+
+fn map_ruse_error_other<L: ruse::ResponseSet, E>(
+    error: ClientError<ruse::Errors<L>>,
+) -> CallError<E> {
+    match error {
+        ClientError::Unexpected { status, body, .. } => {
+            let problem = parse_problem_bytes(status, &body);
+            CallError::Other(Error::Api(Box::new(ApiError { status, problem })))
+        }
+        ClientError::Transport(error) => match error.downcast::<mttx_egress::Error>() {
+            Ok(error) => CallError::Other(Error::Http(*error)),
+            Err(error) => CallError::Other(Error::Other(format!("request failed: {error}"))),
+        },
+        ClientError::Encode(message)
+        | ClientError::Decode(message)
+        | ClientError::Route(message) => CallError::Other(Error::Other(message)),
+        ClientError::DecodeFailed(error) => {
+            CallError::Other(Error::Other(format!("request decode failed: {error}")))
+        }
+        ClientError::TooLarge { limit } => CallError::Other(Error::Other(format!(
+            "the response is larger than the {limit} byte limit"
+        ))),
+        ClientError::Declared(_) => {
+            CallError::Other(Error::Other("the server returned an unexpected error".to_owned()))
+        }
     }
 }
 
@@ -860,30 +1319,13 @@ fn header_value(value: &str) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
 }
 
-/// Decodes a JSON body. An empty body decodes as \`null\`, for endpoints that
-/// answer without content.
-fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
-    if body.is_empty() {
-        return serde_json::from_slice(b"null").map_err(Error::Json);
-    }
-    serde_json::from_slice(body).map_err(Error::Json)
-}
-
 fn parse_json<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
     serde_json::from_slice(&response.body).map_err(Error::Json)
 }
 
-/// The error for a failed response, with the server's problem when it sent one.
-fn api_error(status: StatusCode, body: &[u8]) -> Error {
-    Error::Api(Box::new(ApiError {
-        status,
-        problem: parse_problem_bytes(status, body),
-    }))
-}
-
 /// Normalises a server address: trims blanks and trailing slashes, and drops a
-/// trailing \`/api/v1\`, so \`https://mdm.acme.com/api/v1/\` and
-/// \`https://mdm.acme.com\` name the same server.
+/// trailing `/api/v1`, so `https://mdm.acme.com/api/v1/` and
+/// `https://mdm.acme.com` name the same server.
 pub fn normalise_server(server: &str) -> String {
     let trimmed = server.trim().trim_end_matches('/');
     let base = trimmed.strip_suffix("/api/v1").unwrap_or(trimmed);

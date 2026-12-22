@@ -7,7 +7,7 @@ use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Lifecycle state of an enrolled device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, mttx_machine::StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceState {
     Enrolling,
@@ -19,29 +19,6 @@ pub enum DeviceState {
 }
 
 impl DeviceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Enrolling => "enrolling",
-            Self::Enrolled => "enrolled",
-            Self::Unenrolling => "unenrolling",
-            Self::Unenrolled => "unenrolled",
-            Self::UnenrollUnconfirmed => "unenroll_unconfirmed",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "enrolling" => Some(Self::Enrolling),
-            "enrolled" => Some(Self::Enrolled),
-            "unenrolling" => Some(Self::Unenrolling),
-            "unenrolled" => Some(Self::Unenrolled),
-            "unenroll_unconfirmed" => Some(Self::UnenrollUnconfirmed),
-            "revoked" => Some(Self::Revoked),
-            _ => None,
-        }
-    }
-
     /// Devices in these states count against `max_devices`.
     pub fn counts_toward_limit(self) -> bool {
         matches!(self, Self::Enrolled | Self::Unenrolling)

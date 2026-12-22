@@ -438,39 +438,51 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
     Ok(Finish::Linked)
 }
 
-/// Revokes a tenant's link at Cloud Services and removes it here. A revoked
-/// link is removed without a call. Returns an error, and changes nothing, when
-/// Cloud Services can't be reached.
-pub(crate) async fn unlink(state: &ApiState, tenant: &TenantId) -> Result<bool, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnlinkOutcome {
+    NotLinked,
+    LinkRevoked,
+    Unlinked,
+}
+
+pub(crate) async fn unlink(
+    state: &ApiState,
+    tenant: &TenantId,
+) -> Result<UnlinkOutcome, String> {
     let Some(mut link) = state
         .depot
         .tenant_service_link_get(tenant)
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Ok(false);
+        return Ok(UnlinkOutcome::NotLinked);
     };
-    if link.status == TenantServiceLinkStatus::Active {
+    let outcome = if link.status == TenantServiceLinkStatus::Active {
         let client = link_client(state, &link)?;
         match client.unlink().await {
-            Ok(()) => {}
+            Ok(()) => UnlinkOutcome::Unlinked,
             Err(error)
                 if matches!(
                     error.code(),
                     Some(ErrorCode::LinkRevoked | ErrorCode::LinkNotFound)
-                ) => {}
+                ) =>
+            {
+                UnlinkOutcome::LinkRevoked
+            }
             Err(error) => {
                 apply_signed_result(state, &mut link, Err(&error)).await?;
                 return Err(error.to_string());
             }
         }
-    }
+    } else {
+        UnlinkOutcome::LinkRevoked
+    };
     state
         .depot
         .tenant_service_link_delete(tenant)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok(outcome)
 }
 
 /// Signs an APNs CSR synchronously. Nothing is stored here unless it signs.

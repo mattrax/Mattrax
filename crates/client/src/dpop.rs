@@ -41,6 +41,12 @@ pub enum DpopKey {
     Software(SecretKey),
 }
 
+impl std::fmt::Debug for DpopKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DpopKey(<redacted>)")
+    }
+}
+
 impl DpopKey {
     /// Where this key's private part is held.
     pub fn protection(&self) -> KeyProtection {
@@ -51,9 +57,13 @@ impl DpopKey {
 
     /// A new software key, drawn from `entropy`.
     pub fn generate(entropy: &dyn Entropy) -> Result<Self, String> {
+        Self::generate_with(|dst| entropy.fill_bytes(dst))
+    }
+
+    pub fn generate_with(mut fill: impl FnMut(&mut [u8])) -> Result<Self, String> {
         for _ in 0..16 {
             let mut scalar = [0u8; 32];
-            entropy.fill_bytes(&mut scalar);
+            fill(&mut scalar);
             if let Ok(secret) = SecretKey::from_slice(&scalar) {
                 return Ok(Self::Software(secret));
             }

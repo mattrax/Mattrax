@@ -208,12 +208,12 @@ fn unlink(state: Arc<ApiState>) -> Handled<Services> {
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             match services::unlink(&state, tenant).await {
-                Ok(true) => Ok::<_, Errors<()>>(Responses::new(record)),
-                Ok(false) => Err(problem(
+                Ok(services::UnlinkOutcome::NotLinked) => Err(problem(
                     StatusCode::NOT_FOUND,
                     "services-not-linked",
                     "the tenant is not linked to Mattrax Cloud Services",
                 )),
+                Ok(_) => Ok::<_, Errors<()>>(Responses::new(record)),
                 Err(error) => {
                     tracing::error!(%tenant, %error, "services: unlink failed");
                     Err(problem(

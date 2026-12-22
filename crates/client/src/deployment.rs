@@ -222,6 +222,22 @@ pub enum ApproveDeploymentError {
 }
 
 impl ApproveDeploymentError {
+    pub fn from_api(error: mttx_api::ApproveDeploymentError, fallback: Error) -> Self {
+        match error {
+            mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {
+                Self::UnacknowledgedWarnings(issues)
+            }
+            mttx_api::ApproveDeploymentError::ApproverLockedOut { detail } => {
+                Self::ApproverLockedOut(detail)
+            }
+            mttx_api::ApproveDeploymentError::DomainUnverified { detail } => {
+                Self::DomainUnverified(detail)
+            }
+            mttx_api::ApproveDeploymentError::DomainTaken { detail } => Self::DomainTaken(detail),
+            _ => Self::Failed(fallback),
+        }
+    }
+
     pub fn from_error(error: Error) -> Self {
         let Error::Api(api) = &error else {
             return Self::Failed(error);

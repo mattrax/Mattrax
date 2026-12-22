@@ -305,7 +305,7 @@ pub fn opt_u32(value: Option<i64>, operation: &'static str) -> Result<Option<u32
 }
 
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AndroidPlatformState {
     #[serde(default)]
     pub created_at: Option<Timestamp>,
@@ -327,7 +327,7 @@ impl AndroidPlatformState {
     }
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplePlatformState {
     #[serde(default)]
     pub created_at: Option<Timestamp>,

@@ -6,7 +6,7 @@ use crate::android::EnrolledUser;
 use serde::{Deserialize, Serialize};
 
 /// Lifecycle state of an Apple device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, mttx_machine::StoredState)]
 #[serde(rename_all = "snake_case")]
 pub enum AppleDeviceState {
     Enrolling,
@@ -14,29 +14,6 @@ pub enum AppleDeviceState {
     Unenrolling,
     Unenrolled,
     Revoked,
-}
-
-impl AppleDeviceState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Enrolling => "enrolling",
-            Self::Enrolled => "enrolled",
-            Self::Unenrolling => "unenrolling",
-            Self::Unenrolled => "unenrolled",
-            Self::Revoked => "revoked",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "enrolling" => Some(Self::Enrolling),
-            "enrolled" => Some(Self::Enrolled),
-            "unenrolling" => Some(Self::Unenrolling),
-            "unenrolled" => Some(Self::Unenrolled),
-            "revoked" => Some(Self::Revoked),
-            _ => None,
-        }
-    }
 }
 
 impl AppleDeviceState {
@@ -273,7 +250,7 @@ pub struct AppleCommandRecord {
     pub user_id: Option<String>,
     pub command_type: String,
     pub payload: String,
-    pub state: String,
+    pub state: crate::AppleCommandStatus,
     pub state_data: String,
     pub version: u64,
     pub device_action_id: Option<String>,

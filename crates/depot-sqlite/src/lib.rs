@@ -304,50 +304,61 @@ async fn backend_apple_command_next(
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
     let mut tx = pool.begin().await.db(OP)?;
-    let row: Option<(String, Option<String>)> = mttx_sql::query_as(
-        "SELECT id, device_action_id FROM apple_commands
+    let sql = format!(
+        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
-         ORDER BY created_at ASC, id ASC LIMIT 1",
-    )
-    .bind(tenant.as_str())
-    .bind(device_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .db(OP)?;
-    let Some((command_id, device_action_id)) = row else {
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    );
+    let row = mttx_sql::query(sql.as_str())
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+    let Some(command) = row
+        .as_ref()
+        .map(|row| apple_command_from_row(row, OP))
+        .transpose()?
+    else {
         tx.rollback().await.db(OP)?;
         return Ok(None);
     };
-    let now_text = encode_ts(now);
-    let result = mttx_sql::query(
-        "UPDATE apple_commands SET state = 'delivered', delivered_at = ?, version = version + 1
-         WHERE tenant_id = ? AND id = ? AND state = 'queued'",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(command_id.as_str())
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    if result.rows_affected() == 0 {
-        tx.rollback().await.db(OP)?;
-        return Ok(None);
+    let state = apple_command_machine_state(&command)?;
+    let cx = mttx_depot::machines::machine_cx(now);
+    let transition = match mttx_depot::machines::machine_run::<mttx_depot::machines::apple_command::AppleCommand>(
+        Some(&state),
+        mttx_depot::machines::apple_command::Event::Deliver { at: now },
+        &cx,
+    ) {
+        Ok(transition) => transition,
+        Err(_) => {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        }
+    };
+    let next = transition
+        .to()
+        .ok_or_else(|| data_error(OP, "Apple command delivery produced no state".to_owned()))?
+        .clone();
+    write_apple_command_state(&mut *tx, &command, &next, OP).await?;
+    let action_id = command
+        .device_action_id
+        .as_deref()
+        .unwrap_or(command.id.as_str());
+    if let Some(action) =
+        load_device_action(&mut *tx, tenant, &command.device_id, action_id, OP).await?
+        && !action.state.is_terminal()
+    {
+        let event = mttx_depot::machines::device_action::Event::Delivered { at: now };
+        if let Some(action_transition) = step_device_action(&action, event, now)? {
+            let action_next = action_transition
+                .to()
+                .ok_or_else(|| data_error(OP, "device action delivery produced no state".to_owned()))?
+                .clone();
+            write_device_action_state(&mut *tx, &action, &action_next, OP).await?;
+        }
     }
-    let action_id = device_action_id.as_deref().unwrap_or(command_id.as_str());
-    mttx_sql::query(
-        "UPDATE device_actions
-         SET version = version + CASE WHEN state = 'queued' THEN 1 ELSE 0 END,
-             delivered_at = COALESCE(delivered_at, ?),
-             state = CASE WHEN state = 'queued' THEN 'delivered' ELSE state END
-         WHERE tenant_id = ? AND id = ? AND state NOT IN ('completed', 'failed', 'cancelled')",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(action_id)
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    let record = load_apple_command(&mut *tx, tenant, &command_id, OP).await?;
+    let record = load_apple_command(&mut *tx, tenant, &command.id, OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
 }
@@ -588,6 +599,14 @@ mod tests {
         assert!(!tenants.is_empty());
         for id in tenants {
             let id = TenantId::parse(&id).expect("tenant id");
+            if depot
+                .tenant_get_any(&id)
+                .await
+                .expect("read tenant")
+                .is_some_and(|tenant| tenant.deleted_at.is_none())
+            {
+                depot.tenant_delete(&id).await.expect("delete tenant");
+            }
             assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
         }
         let tables: Vec<String> = mttx_sql::query_scalar(

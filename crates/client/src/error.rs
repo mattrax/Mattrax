@@ -21,6 +21,58 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// A typed API error response, with its problem body and status.
+#[derive(Debug)]
+pub struct ApiFailure<E> {
+    pub status: StatusCode,
+    pub problem: Problem,
+    pub error: E,
+}
+
+impl<E> ApiFailure<E> {
+    pub fn into_error(self) -> Error {
+        Error::Api(Box::new(ApiError {
+            status: self.status,
+            problem: self.problem,
+        }))
+    }
+}
+
+/// The result of a typed client call: the endpoint's typed error, or another
+/// client failure such as transport.
+#[derive(Debug)]
+pub enum CallError<E> {
+    Api(Box<ApiFailure<E>>),
+    Other(Error),
+}
+
+impl<E> CallError<E> {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Api(failure) => failure.into_error(),
+            Self::Other(error) => error,
+        }
+    }
+
+    pub fn api(&self) -> Option<&E> {
+        match self {
+            Self::Api(failure) => Some(&failure.error),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for CallError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(failure) => write!(f, "{}: {}", failure.problem.code, failure.error),
+            Self::Other(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl<E: fmt::Debug + fmt::Display> std::error::Error for CallError<E> {}
+
 /// Anything that can go wrong in a client call.
 #[derive(Debug)]
 pub enum Error {
@@ -36,6 +88,17 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn session_expired() -> Self {
+        Self::Api(Box::new(ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            problem: Problem::new(
+                StatusCode::UNAUTHORIZED,
+                "session-expired",
+                "this sign-in has expired; sign in again",
+            ),
+        }))
+    }
+
     /// The server refused the session because it expired. Signing in again
     /// fixes it, so `mttx` does that and retries the command.
     pub fn is_session_expired(&self) -> bool {

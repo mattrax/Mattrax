@@ -206,7 +206,17 @@ pub async fn push_device(
         }
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let now = state.now();
+            if let Err(error) = state
+                .depot
+                .apple_device_mark_woken(tenant, &device.id, now)
+                .await
+            {
+                tracing::error!(%tenant, device = %device.id, %error, "apple push: could not record wake time");
+            }
+            Ok(())
+        }
         Err(error @ PushError::Rejected(_)) => {
             tracing::warn!(%tenant, device = %device.id, %error, "apple push: clearing rejected token");
             if let Err(error) = state

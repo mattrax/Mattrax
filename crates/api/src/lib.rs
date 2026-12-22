@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub mod access;
+pub mod errors;
 pub use access::*;
+pub use errors::*;
 
 /// Build an endpoint with its OpenAPI summary, description and success response description.
 const fn described<In, S, B, H, Err, G>(
@@ -42,6 +44,8 @@ where
         .annotate(OpenAPI::Summary(summary))
         .annotate(OpenAPI::Description(description))
         .responses(Response::new().annotate(OpenAPI::Description(response)))
+        .annotate(OpenAPI::Transform(apply_openapi_errors))
+        .annotate(OpenAPI::AdditionalSchemas(ERROR_SCHEMAS))
 }
 
 type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
@@ -249,7 +253,9 @@ pub const GET_HEALTH: Endpoint<
     )))
     .errors(Response::new().annotate(OpenAPI::Description(
         "A dependency is unavailable.",
-    )));
+    )))
+    .annotate(OpenAPI::Transform(apply_openapi_errors))
+    .annotate(OpenAPI::AdditionalSchemas(ERROR_SCHEMAS));
 
 /// Path addressing one tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
