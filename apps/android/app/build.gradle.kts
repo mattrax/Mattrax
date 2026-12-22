@@ -17,7 +17,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = (findProperty("mattraxVersionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (findProperty("mattraxVersionName") as String?) ?: "0.1.0"
+        versionName = (findProperty("mattraxVersionName") as String?) ?: "0.0.0"
     }
     signingConfigs {
         if (hasReleaseSigning) create("release") {

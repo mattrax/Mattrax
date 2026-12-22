@@ -66,7 +66,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "android-dm-declarations"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "mttx-domain",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "android-dm-engine"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "android-dm-jni"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-engine",
  "async-trait",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "android-dm-policy"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "mttx-domain",
  "serde",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "android-dm-protocol"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -176,7 +176,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "apple-certs"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "aes",
  "base64",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "apple-dm-policy"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "apple-certs",
  "mttx-domain",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "apple-dm-protocol"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "plist",
  "serde",
@@ -1543,7 +1543,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mattrax"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "dotenvy",
  "http",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "mattraxd"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "lexopt",
  "mttx-version",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "mttx"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "base64",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-api"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "mttx-config-schema",
@@ -1648,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-api-backend"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-client"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-config"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "annotate-snippets",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-config-schema"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "apple-dm-policy",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-depot"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-depot-mysql"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-depot-sqlite"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-domain"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde",
  "specta",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-services-sdk"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-storage"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-storage-fs"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-storage-s3"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-testkit"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "android-dm-protocol",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "mttx-version"
-version = "0.1.0"
+version = "0.0.0"
 
 [[package]]
 name = "nom"
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "scep"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "apple-certs",
  "base64",

@@ -34,7 +34,7 @@ export default function SelfHostTile() {
             Self-hosting guide
           </span>
           <code class="overflow-hidden font-mono text-[12.5px] leading-[1.2] text-ink text-ellipsis whitespace-nowrap">
-            ghcr.io/mattrax/mattrax
+            ghcr.io/mattrax/mattrax:latest
           </code>
         </span>
         <ArrowRightIcon class="size-4 flex-none text-ink-muted [transition:color_140ms_ease-out,transform_160ms_var(--ease-swift)] motion-reduce:[transition:color_140ms_ease-out] [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-ink motion-safe:[@media(hover:hover)_and_(pointer:fine)]:group-hover:[transform:translateX(2px)]" />
