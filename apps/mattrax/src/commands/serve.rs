@@ -1,8 +1,10 @@
 //! mattrax serve: run the HTTP server against a storage backend.
 
 use std::env;
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use lexopt::prelude::*;
 use mttx_api_backend::{
@@ -12,8 +14,8 @@ use mttx_api_backend::{
 use mttx_depot::Depot;
 use mttx_storage::Storage;
 use ruse::{
-    Body, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture, ServerLayer,
-    ServerRequest, StatusCode, status,
+    Body, Compression, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture,
+    ServerLayer, ServerRequest, StatusCode, status,
 };
 use ruse_openapi::{ExternalDocs, OpenAPI};
 use ruse_static::StaticAssets;
@@ -33,6 +35,13 @@ pub const COMMAND: Command = Command {
     usage: "mattrax serve [--listen <addr>] [--data-dir <path>] [<storage-url>]",
     run,
 };
+
+/// Let CloudFront serve responses from its edge cache for a minute, then
+/// serve stale while it revalidates in the background. Browsers still
+/// revalidate every time (`max-age=0`), so they get a fast `304 Not Modified`
+/// from the edge while the ETag stays authoritative.
+const SHARED_REVALIDATE_CACHE: &str =
+    "public, max-age=0, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400";
 
 struct SecurityHeaders;
 
@@ -63,15 +72,15 @@ impl ServerLayer for SecurityHeaders {
                         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
                     )
                 });
-            let auth_path = path.starts_with("/auth")
-                || path.starts_with("/oauth")
-                || path == "/enroll"
-                || path.starts_with("/enroll/");
-            if auth_path && !headers.contains_key(http::header::CACHE_CONTROL) {
+            if path == "/api/docs" || path == "/api/openapi.json" {
                 headers.insert(
                     http::header::CACHE_CONTROL,
-                    http::HeaderValue::from_static("no-store"),
+                    http::HeaderValue::from_static(SHARED_REVALIDATE_CACHE),
                 );
+            } else {
+                headers
+                    .entry(http::header::CACHE_CONTROL)
+                    .or_insert_with(|| http::HeaderValue::from_static("no-store"));
             }
             response
         })
@@ -179,6 +188,9 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                     "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
                 );
                 println!(
+                    "The restart handoff directory can also be set with MATTRAX_RESTART_STATE_DIR (default <data-dir>/run)."
+                );
+                println!(
                     "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://<data-dir>/mattrax.db)."
                 );
                 return Ok(());
@@ -234,6 +246,10 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let database_url =
         env_value("MATTRAX_DATABASE_URL").unwrap_or_else(|| default_database_url(&data_dir));
 
+    let restart_state_dir = env_value("MATTRAX_RESTART_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("run"));
+
     let telemetry = crate::telemetry::init()?;
 
     tokio::runtime::Builder::new_multi_thread()
@@ -260,7 +276,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
-            serve(state, &listen).await
+            serve(state, &listen, &restart_state_dir).await
         })?;
 
     // Flush any queued spans before the process exits.
@@ -311,7 +327,7 @@ fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
     }
 }
 
-async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
+async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> Result<(), Error> {
     // Fail before opening a socket if either backend is unreachable.
     state
         .storage
@@ -354,6 +370,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
 
     let mut router = router
         .layer(SecurityHeaders)
+        .layer(Compression::new())
         .with(ruse_openapi::json_endpoint("/api/openapi.json", spec))
         .merge(ruse_openapi::scalar::docs("/api/docs", "/api/openapi.json"))
         .with(well_known(Arc::clone(&state)))
@@ -383,33 +400,69 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
         }
     });
     router = router.nest("/mdm/v1", android);
-    let router = static_assets().attach(router);
+    let assets = static_assets();
+    let router = router.fallback(move |request| {
+        let mut response = assets.serve(&request);
+        let headers = response.headers_mut();
+        if headers.get(http::header::CACHE_CONTROL)
+            == Some(&http::HeaderValue::from_static("no-cache"))
+        {
+            headers.insert(
+                http::header::CACHE_CONTROL,
+                http::HeaderValue::from_static(SHARED_REVALIDATE_CACHE),
+            );
+        }
+        async move { response }
+    });
 
-    // Bind first so a bad address fails before the startup banner.
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .map_err(|error| format!("could not listen on '{listen}': {error}"))?;
+    // Resolve before the startup banner so a malformed address fails clearly.
+    let address = listen
+        .to_socket_addrs()
+        .map_err(|error| format!("could not resolve listen address '{listen}': {error}"))?
+        .next()
+        .ok_or_else(|| format!("listen address '{listen}' did not resolve"))?;
 
     println!(
-        "Started Mattrax({}) using {} {}, listening at http://{listen}",
+        "Started Mattrax({}) using {} {}, listening on {address}",
         mttx_version::version!(),
         state.storage.kind(),
         state.depot.kind(),
     );
-
+    println!("restart state: {}", restart_state_dir.display());
     println!("listening on http://{listen}");
     println!("login: http://{listen}/login");
     println!("docs: http://{listen}/api/docs");
 
-    tokio::select! {
-        result = ruse_hyper::serve(listener, router) => result?,
-        signal = tokio::signal::ctrl_c() => {
-            signal.map_err(|error| format!("could not listen for Ctrl-C: {error}"))?;
-            println!("shutting down");
+    ruse_hyper::serve(
+        ruse_restart::handoff(address).state_dir(restart_state_dir),
+        router,
+    )
+    .graceful_shutdown(shutdown_signal())
+    .upgrades(ruse_hyper::UpgradeDrain::Timeout(Duration::from_secs(10)))
+    .connection_timeout(Duration::from_secs(30))
+    .await
+    .map_err(|error| format!("server failed on '{listen}': {error}").into())
+}
+
+/// Resolves on Ctrl-C or SIGTERM and starts a graceful drain.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
         }
     }
-
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+    println!("shutting down");
 }
 
 /// Read an environment variable, treating unset, blank and non-UTF-8 as absent.

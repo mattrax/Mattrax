@@ -55,6 +55,7 @@ mttx-version = { path = "crates/version" }
 ruse = { version = "0.2.10", default-features = false }
 ruse-hyper = { version = "0.2.10", default-features = false }
 ruse-openapi = { version = "0.2.10", features = ["scalar-bundled"] }
+ruse-restart = "0.2.10"
 ruse-static = "0.2.10"
 ruse-static-build = "0.2.10"
 ruse-tracing = "0.2.10"

@@ -13,6 +13,7 @@ address from arguments or the environment:
 | Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
 | Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
 | Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
+| Restart handoff directory | — | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
 | Cloud platform key (with `cloud` feature) | — | `MATTRAX_CLOUD_PLATFORM_KEY` | Required with `cloud` |
 | Cloud platform key ID | — | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | `platform:1` |
 
@@ -58,6 +59,24 @@ and the depot is pinged before the listener binds; the server exits with a clear
 error if either is unreachable. `GET /api/v1/health` checks both again on every
 request and answers `503 Service Unavailable` with the reason when a check
 fails.
+
+## Zero-downtime restarts
+
+`mattrax serve` uses `ruse-restart`: the active process owns the public
+listener and passes a duplicate to a new process over a Unix socket. Start the
+new binary with the same `MATTRAX_LISTEN_ADDR` and `MATTRAX_RESTART_STATE_DIR`
+while the old one runs; the old process keeps serving until the new process is
+ready, then drains and exits. Keep the state directory short (for example
+`/opt/mattrax/run`) because it holds a Unix control socket, and make it
+writable by the server user with mode `0700`.
+
+SQLite uses WAL and a busy timeout, so the overlapping old/new processes can
+share the database during a handoff.
+
+## Mattrax Cloud
+
+`apps/mattrax/cloud/deploy.sh` builds and deploys the production server. See
+[`cloud/README.md`](cloud/README.md) for how it works and the CloudFront setup.
 
 ## Tracing
 

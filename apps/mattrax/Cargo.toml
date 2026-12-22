@@ -36,9 +36,10 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = [
     "internal-logs",
     "trace",
 ] }
-ruse.workspace = true
+ruse = { workspace = true, features = ["compression"] }
 ruse-hyper.workspace = true
 ruse-openapi.workspace = true
+ruse-restart.workspace = true
 ruse-static.workspace = true
 ruse-tracing.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }

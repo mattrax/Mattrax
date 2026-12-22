@@ -1,0 +1,74 @@
+# Mattrax Cloud
+
+Mattrax Cloud runs one Mattrax server on EC2 behind CloudFront
+(`manage.mattrax.app`). The server serves everything, including the embedded
+web UI, the API docs and `openapi.json`. CloudFront caches responses at the
+edge based on the server's `Cache-Control` headers.
+
+## Deploying
+
+```sh
+apps/mattrax/cloud/deploy.sh
+```
+
+The script checks everything it needs before building, so a deploy can't fail
+partway because of access:
+
+- the local tools (`cargo`, `cargo-zigbuild`, `zig`, `pnpm`, `aws`, `ssh`) and
+  the `aarch64-unknown-linux-musl` Rust target
+- SSH to the server with passwordless `sudo`, the `mattrax` user and
+  `/etc/mattrax/mattrax.env`
+- AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
+  and read access to the distribution
+
+It then builds the web UI and the aarch64 server, copies the binary and
+`mattrax@.service` to the server, and starts a new `mattrax@<revision>.service`
+next to the running one. `ruse-restart` hands the listener to the new process,
+and the old one drains and exits. The script fails if the new process exits,
+doesn't become the only running server, or fails `/api/v1/health` within 30
+seconds. Finally it invalidates CloudFront and checks health through it.
+
+The previous binary is kept at `/usr/local/bin/mattrax.prev`.
+
+| Variable | Default |
+| --- | --- |
+| `MATTRAX_DEPLOY_HOST` | `ec2-user@mattrax2` (Tailscale) |
+| `MATTRAX_PUBLIC_URL` | `https://manage.mattrax.app` |
+| `MATTRAX_CLOUDFRONT_DISTRIBUTION_ID` | `ESAMVKL7TRRW2` |
+| `AWS_PROFILE` | `mattrax` |
+
+If no server is running, the script restarts the persistent `mattrax.service`
+instead of handing off. `mattrax.service` is the unit started on boot.
+
+## CloudFront
+
+Distribution `ESAMVKL7TRRW2` has one origin and one behavior, so it doesn't
+need to know which paths are dynamic:
+
+- The origin is VPC origin `vo_AKeW0KZfJAMCEGzMyWGvRb` to EC2
+  `i-0063ca4c222078114` on port 9005, with Origin Shield in `us-east-1`.
+- The default behavior allows every method and caches `GET` and `HEAD`.
+- The `MattraxOriginCacheControl` cache policy honors the server's
+  `Cache-Control` (minimum and default TTL 0). It keys on query strings and
+  normalized `Accept-Encoding` only.
+- The `AllViewer` origin request policy forwards every header, cookie and
+  query string, including `Authorization` and `Host`, without adding them to
+  the cache key.
+
+The server decides what the edge caches, and CloudFront doesn't vary on
+cookies or `Authorization`. So a response that depends on the caller must
+never be shared-cacheable. `mattrax serve` enforces this: every response gets
+`Cache-Control: no-store` unless it sets its own. The only responses that set
+a shared-cacheable `Cache-Control` are:
+
+- hashed `/assets/*` files and `/api/docs/scalar.js`, `immutable` for a year
+- the web UI's HTML, `/api/docs` and `/api/openapi.json`, with
+  `public, max-age=0, s-maxage=60, stale-while-revalidate=86400, stale-if-error=86400`,
+  so browsers revalidate against the edge and the edge refreshes from the server
+  every minute
+- other files in the web UI build, `public, max-age=3600`
+
+The server also sends the security headers and `Vary: Accept-Encoding` itself.
+
+The CloudFront account must be on the pay-as-you-go plan for VPC origins,
+Origin Shield, custom cache policies and more than five cache behaviors.

@@ -1,0 +1,23 @@
+[Unit]
+Description=Mattrax server (%i)
+Documentation=https://mattrax.app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mattrax
+Group=mattrax
+WorkingDirectory=/opt/mattrax
+EnvironmentFile=/etc/mattrax/mattrax.env
+ExecStart=/usr/local/bin/mattrax serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/mattrax
+
+[Install]
+WantedBy=multi-user.target
