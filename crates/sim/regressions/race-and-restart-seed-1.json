@@ -1,0 +1,191 @@
+{
+  "seed": 1,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "grants": []
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 0,
+      "first": 2,
+      "second": 1,
+      "replicas": [
+        0,
+        2
+      ]
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "version": 2,
+      "force": false
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "administrator"
+        }
+      ]
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2
+    },
+    {
+      "op": "cross_site_write",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "index": 2
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "restart",
+      "replica": 0
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "grants": []
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2
+    },
+    {
+      "op": "cross_site_write",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 2,
+      "index": 0
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 1,
+      "first": 2,
+      "second": 1,
+      "replicas": [
+        1,
+        0
+      ]
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 1,
+      "first": 1,
+      "second": 2,
+      "replicas": [
+        2,
+        1
+      ]
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 2,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ]
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 1,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 1,
+      "grants": []
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0,
+      "grants": []
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2,
+      "grants": []
+    }
+  ]
+}

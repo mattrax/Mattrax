@@ -114,7 +114,12 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         println!("Account: {}", session.email.as_ref().map_or_else(|| session.subject.clone(), ToString::to_string));
         println!("Provider: {}", session.provider);
         if let Some(stored) = client.stored() {
-            println!("Key: {}", stored.key.protection().name());
+            let protection = stored.key.protection();
+            if protection.hardware_backed() {
+                println!("Key: {} (hardware-backed)", protection.name());
+            } else {
+                println!("Key: {} (not hardware-backed; the private key is in the credentials file)", protection.name());
+            }
         }
         println!(
             "Server sign-in: {}",

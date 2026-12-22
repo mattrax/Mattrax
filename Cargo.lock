@@ -2136,6 +2136,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-sim"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
+ "http",
+ "mttx-api-backend",
+ "mttx-depot",
+ "mttx-depot-sqlite",
+ "mttx-domain",
+ "mttx-egress",
+ "mttx-storage",
+ "mttx-testkit",
+ "ruse",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "mttx-sql"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,27 @@
+[package]
+name = "mttx-sim"
+description = "Deterministic in-process Mattrax world: server replicas on one depot, actors, properties and replayable traces"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+mttx-api-backend.workspace = true
+mttx-depot.workspace = true
+mttx-depot-sqlite.workspace = true
+mttx-domain.workspace = true
+mttx-egress.workspace = true
+mttx-storage.workspace = true
+mttx-testkit.workspace = true
+ruse.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = "0.3"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "test-util"] }

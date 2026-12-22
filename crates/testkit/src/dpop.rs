@@ -24,6 +24,13 @@ impl DpopKey {
         }
     }
 
+    /// A key drawn from `entropy`, so a simulation can replay it.
+    pub fn generate_from(entropy: &dyn mttx_domain::Entropy) -> Self {
+        Self {
+            signing_key: SigningKey::generate_from_rng(&mut EntropyRng::new(entropy)),
+        }
+    }
+
     /// The public key as a JWK, the `jwk` header of every proof.
     pub fn jwk(&self) -> Value {
         let point = self.signing_key.verifying_key().to_sec1_point(false);
@@ -50,12 +57,25 @@ impl DpopKey {
     /// A DPoP proof for `method` on `url`. With `access_token`, the proof
     /// carries its hash (`ath`), as a resource request needs.
     pub fn proof(&self, method: &str, url: &str, access_token: Option<&str>) -> String {
+        self.proof_at(method, url, access_token, now().unix_timestamp(), &new_ulid().to_string())
+    }
+
+    /// A DPoP proof issued at `iat` (Unix seconds) with the given `jti`, so a
+    /// caller that controls the clock and entropy can build the same proof twice.
+    pub fn proof_at(
+        &self,
+        method: &str,
+        url: &str,
+        access_token: Option<&str>,
+        iat: i64,
+        jti: &str,
+    ) -> String {
         let header = json!({ "typ": "dpop+jwt", "alg": "ES256", "jwk": self.jwk() });
         let mut claims = json!({
-            "jti": new_ulid().to_string(),
+            "jti": jti,
             "htm": method,
             "htu": url,
-            "iat": now().unix_timestamp(),
+            "iat": iat,
         });
         if let Some(access_token) = access_token {
             claims["ath"] = json!(URL_SAFE_NO_PAD.encode(Sha256::digest(access_token)));

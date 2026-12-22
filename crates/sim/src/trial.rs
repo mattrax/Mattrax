@@ -1,0 +1,273 @@
+//! Running trials: a seeded generator picks actions from the state the world is
+//! in, the executor runs them on a paused current-thread runtime, and a failing
+//! trace shrinks to the shortest prefix-free sequence that still fails the same
+//! property. A trace is a seed and its actions, so it replays exactly.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::actions::{Action, Actor, Grant, Role};
+use crate::seams::splitmix;
+use crate::world::{Failure, World};
+
+/// Replicas per world. Two are enough to race approvals; a third adds a cache
+/// that restarts independently.
+pub const REPLICAS: usize = 3;
+
+/// How long one step may take in virtual time. A step that waits on a permit
+/// it already holds sits idle, so the runtime jumps here and the step fails.
+const STEP_DEADLINE: Duration = Duration::from_secs(600);
+
+/// A recorded trial: enough to replay it under `cargo test`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trace {
+    pub seed: u64,
+    /// The property the trace failed, or `None` for a trace that passes.
+    pub property: Option<String>,
+    pub actions: Vec<Action>,
+}
+
+/// The result of one trial.
+pub struct Explored {
+    pub actions: Vec<Action>,
+    pub result: Result<(), Failure>,
+    pub coverage: BTreeSet<&'static str>,
+}
+
+/// Runs `future` to completion on a fresh paused current-thread runtime. Nothing
+/// in the world starts threads or other runtimes, so the runtime is the whole
+/// world's scheduler.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("the simulation runtime starts")
+        .block_on(future)
+}
+
+/// A small deterministic generator for choosing actions.
+#[derive(Debug)]
+pub struct Prng(u64);
+
+impl Prng {
+    pub fn new(seed: u64) -> Self {
+        Self(splitmix(seed ^ 0xA5A5_5A5A_1234_5678))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(crate::seams::GAMMA);
+        splitmix(self.0)
+    }
+
+    /// A number in `0..n`. `n` must be positive.
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+
+    /// True with probability `percent` / 100.
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.next_u64() % 100 < percent
+    }
+
+    pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+}
+
+/// Chooses the next action from what the world allows. The choices are weighted
+/// toward valid actions, and valid-looking invalid ones (stale versions, other
+/// people's tenants, signed-out sessions) come up on purpose.
+fn generate(prng: &mut Prng, world: &World) -> Action {
+    let actor = prng.pick(&Actor::ALL);
+    let replica = prng.below(world.replicas());
+    let tenants = world.tenants.len();
+    let create = |prng: &mut Prng| {
+        let tenant = if tenants == 0 || prng.chance(60) {
+            tenants
+        } else {
+            prng.below(tenants)
+        };
+        Action::CreateTenant {
+            actor,
+            replica,
+            tenant,
+        }
+    };
+    let roll = prng.below(100);
+    if tenants == 0 && roll >= 8 {
+        return create(prng);
+    }
+    match roll {
+        0..=7 => {
+            if world.credentials(actor).len() >= 3 {
+                Action::Advance { seconds: 60 }
+            } else {
+                Action::SignIn { actor }
+            }
+        }
+        8..=15 => Action::SignOut {
+            actor,
+            replica,
+            index: prng.below(4),
+        },
+        16..=27 => create(prng),
+        28..=49 => {
+            let tenant = prng.below(tenants);
+            let creator = world.tenants[tenant].creator;
+            let mut grants = Vec::new();
+            for other in [Actor::Bob, Actor::Mallory] {
+                if other != creator && prng.chance(40) {
+                    let role = prng.pick(&[Role::Administrator, Role::SelfEnrollment]);
+                    grants.push(Grant { actor: other, role });
+                }
+            }
+            let actor = if prng.chance(50) { creator } else { actor };
+            Action::Deploy {
+                actor,
+                replica,
+                tenant,
+                grants,
+            }
+        }
+        50..=73 => {
+            let tenant = prng.below(tenants);
+            let model = &world.tenants[tenant];
+            let versions: Vec<u32> = model.deployments.iter().map(|deployment| deployment.version).collect();
+            let version = if prng.chance(15) {
+                versions.iter().max().copied().unwrap_or(0) + 1
+            } else {
+                prng.pick(&versions)
+            };
+            let actor = if prng.chance(60) { model.creator } else { actor };
+            Action::Approve {
+                actor,
+                replica,
+                tenant,
+                version,
+                force: prng.chance(50),
+            }
+        }
+        74..=79 => {
+            let racing: Vec<usize> = (0..tenants)
+                .filter(|&tenant| world.tenants[tenant].deployments.len() >= 2)
+                .collect();
+            if racing.is_empty() {
+                return create(prng);
+            }
+            let tenant = prng.pick(&racing);
+            let versions: Vec<u32> = world.tenants[tenant].deployments.iter().map(|deployment| deployment.version).collect();
+            let first = prng.pick(&versions);
+            let mut second = prng.pick(&versions);
+            if second == first {
+                second = versions[(versions.iter().position(|&v| v == first).unwrap_or(0) + 1) % versions.len()];
+            }
+            let other_replica = (replica + 1 + prng.below(world.replicas().max(2) - 1)) % world.replicas().max(1);
+            Action::ConcurrentApprove {
+                tenant,
+                first,
+                second,
+                replicas: (replica, other_replica),
+            }
+        }
+        80..=87 => {
+            let tenant = prng.below(tenants);
+            let index = prng.below(4);
+            Action::CrossSiteWrite {
+                actor,
+                replica,
+                tenant,
+                index,
+            }
+        }
+        88..=93 => Action::Restart { replica },
+        _ => Action::Advance {
+            seconds: 1 + prng.next_u64() % 240,
+        },
+    }
+}
+
+/// Runs steps until `next` returns `None`, checking the properties after each.
+async fn drive(
+    seed: u64,
+    mut next: impl FnMut(&World, usize) -> Option<Action>,
+) -> Explored {
+    let mut world = match World::new(seed, REPLICAS).await {
+        Ok(world) => world,
+        Err(failure) => {
+            return Explored {
+                actions: Vec::new(),
+                result: Err(failure),
+                coverage: BTreeSet::new(),
+            };
+        }
+    };
+    let mut actions = Vec::new();
+    let mut result = world.check().await;
+    let mut step = 0;
+    while result.is_ok() {
+        let Some(action) = next(&world, step) else {
+            break;
+        };
+        actions.push(action.clone());
+        let acted = tokio::time::timeout(STEP_DEADLINE, world.act(&action)).await;
+        result = match acted {
+            Ok(Ok(_)) => world.check().await,
+            Ok(Err(failure)) => Err(failure),
+            Err(_) => Err(Failure::new(
+                "no-quiet",
+                "a step did not finish within its virtual-time deadline",
+            )),
+        };
+        if let Err(failure) = &mut result {
+            failure.step = Some(step);
+        }
+        step += 1;
+    }
+    Explored {
+        actions,
+        result,
+        coverage: world.coverage().clone(),
+    }
+}
+
+/// A random trial of `steps` steps. Returns the actions it took, so a failure
+/// can be recorded and shrunk.
+pub fn explore(seed: u64, steps: usize) -> Explored {
+    block_on(async move {
+        let mut prng = Prng::new(seed);
+        drive(seed, move |world, step| {
+            (step < steps).then(|| generate(&mut prng, world))
+        })
+        .await
+    })
+}
+
+/// Replays `actions` from `seed`. Fails with the same property the recording did.
+pub fn replay(seed: u64, actions: &[Action]) -> Result<(), Failure> {
+    block_on(async move {
+        let mut remaining = actions.iter();
+        drive(seed, move |_, _| remaining.next().cloned()).await.result
+    })
+}
+
+/// Removes steps while the trace still fails `property`, from the end back.
+pub fn shrink(seed: u64, actions: &[Action], property: &str) -> Vec<Action> {
+    let mut best = actions.to_vec();
+    let mut index = best.len();
+    while index > 0 {
+        index -= 1;
+        if index >= best.len() {
+            continue;
+        }
+        let mut candidate = best.clone();
+        candidate.remove(index);
+        if matches!(replay(seed, &candidate), Err(failure) if failure.property == property) {
+            best = candidate;
+        }
+    }
+    best
+}

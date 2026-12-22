@@ -32,6 +32,13 @@ impl KeyProtection {
             Self::Software => "software",
         }
     }
+
+    /// Whether the private key is held by hardware that won't export it.
+    pub fn hardware_backed(self) -> bool {
+        match self {
+            Self::Software => false,
+        }
+    }
 }
 
 /// A key that signs DPoP proofs.

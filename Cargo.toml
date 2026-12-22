@@ -33,6 +33,7 @@ members = [
     "crates/scep",
     "crates/version",
     "crates/testkit",
+    "crates/sim",
 ]
 
 [workspace.package]

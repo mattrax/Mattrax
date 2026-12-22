@@ -64,14 +64,25 @@ impl SqliteDepot {
     ///
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
     /// database files are created. `clock` stamps the rows the depot writes.
+    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+        Self::connect_with(url, clock, false).await
+    }
+
+    /// Like [`connect`](Self::connect), but every connection runs on the calling
+    /// task instead of its own thread. The deterministic simulation uses this.
+    pub async fn connect_same_thread(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+        Self::connect_with(url, clock, true).await
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "file-mode setup creates the database directory before the pool opens it"
     )]
-    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    async fn connect_with(url: &str, clock: Arc<dyn Clock>, same_thread: bool) -> Result<Self, Error> {
         let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
         let is_memory = options.is_memory();
         let options = options
+            .same_thread(same_thread)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5))
             .statement_cache_capacity(256)
@@ -585,6 +596,15 @@ mod tests {
         let depot = SqliteDepot::connect("sqlite::memory:", system_clock())
             .await
             .expect("connect sqlite depot");
+        mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot).await;
+    }
+
+    #[tokio::test]
+    async fn conformance_same_thread() {
+        let depot = SqliteDepot::connect_same_thread("sqlite::memory:", system_clock())
+            .await
+            .expect("connect same-thread sqlite depot");
         mttx_depot::conformance::run(&depot).await;
         purge_leaves_no_tenant_rows(&depot).await;
     }
