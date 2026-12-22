@@ -79,8 +79,7 @@ async fn stale_and_missing_secret_references_are_reported_by_pointer() {
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secrets")
         .json_value();
     assert!(stale["issues"].as_array().unwrap().iter().any(|issue| {
-        issue["code"] == "stale-secret"
-            && issue["message"].as_str().unwrap().contains("sso-secret")
+        issue["code"] == "stale-secret" && issue["message"].as_str().unwrap().contains("sso-secret")
     }));
 
     let missing = try_create(&server, &tenant, &with_support(2, "missing-secret"))
@@ -89,7 +88,10 @@ async fn stale_and_missing_secret_references_are_reported_by_pointer() {
         .json_value();
     assert!(missing["issues"].as_array().unwrap().iter().any(|issue| {
         issue["code"] == "missing-secret"
-            && issue["message"].as_str().unwrap().contains("missing-secret")
+            && issue["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing-secret")
     }));
 }
 
@@ -147,7 +149,10 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         .await
         .assert_status(StatusCode::OK)
         .json();
-    assert_eq!(stored, serde_json::from_value::<ResolvedConfig>(config).unwrap());
+    assert_eq!(
+        stored,
+        serde_json::from_value::<ResolvedConfig>(config).unwrap()
+    );
 
     for path in ["/deployments/99", "/deployments/99/config"] {
         server

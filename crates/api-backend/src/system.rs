@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, ServicesMode, System, Version};
+use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -34,18 +34,11 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                     HealthStatus::Unavailable
                 }
             };
-            let services = if !state.services_enabled() {
-                ServicesMode::Off
-            } else if state.cloud.is_some() {
-                ServicesMode::Cloud
-            } else {
-                ServicesMode::SelfHosted
-            };
             let health = Health {
                 version,
                 storage,
                 depot,
-                services,
+                services: state.services_mode(),
             };
             if storage == HealthStatus::Ok && depot == HealthStatus::Ok {
                 Ok(Responses::new(health))

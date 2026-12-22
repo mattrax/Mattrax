@@ -8,7 +8,7 @@ use mttx_domain::{Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde_json::Value;
 
-use crate::access::{Identity, SessionRef, Who, SERVER_KEY};
+use crate::access::{Identity, SERVER_KEY, SessionRef, Who};
 use crate::auth::{TenantContext, internal, problem, unauthorized, unauthorized_code};
 use crate::crypto;
 use crate::oidc::{self, BearerError};
@@ -41,14 +41,24 @@ pub fn identity_of(record: &SessionRecord, server_identity: &str) -> Identity {
 
 /// The identity from verified claims. Email counts only when the provider
 /// marks it verified, and the subject is `sub`.
-pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value, via_server: bool) -> Identity {
+pub fn identity_from_claims(
+    provider: &str,
+    subject: &str,
+    claims: &Value,
+    via_server: bool,
+) -> Identity {
     let email = (claims.get("email_verified").and_then(Value::as_bool) == Some(true))
         .then(|| claims.get("email").and_then(Value::as_str))
         .flatten()
         .map(str::to_ascii_lowercase);
     let claims_map = claims
         .as_object()
-        .map(|object| object.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+        .map(|object| {
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
         .unwrap_or_default();
     Identity {
         provider: provider.to_owned(),
@@ -91,7 +101,10 @@ pub async fn create(
             provider: identity.provider.clone(),
             origin: origin.to_owned(),
             subject: identity.subject.clone(),
-            email: identity.email.as_deref().and_then(|email| Email::parse(email).ok()),
+            email: identity
+                .email
+                .as_deref()
+                .and_then(|email| Email::parse(email).ok()),
             claims,
             claims_checked_at: now,
             idp_refresh_token: refresh,
@@ -104,7 +117,11 @@ pub async fn create(
 
 /// Revokes a session by id. Returns whether it was live.
 pub async fn revoke(state: &ApiState, id: &SessionId) -> Result<bool, Errors<()>> {
-    state.depot.session_revoke(id, state.now()).await.map_err(internal)
+    state
+        .depot
+        .session_revoke(id, state.now())
+        .await
+        .map_err(internal)
 }
 
 /// Looks up a session by its secret and checks it. A session must be
@@ -121,11 +138,17 @@ pub async fn authenticate(
         .await
         .map_err(internal)?
         .filter(|record| record.revoked_at.is_none())
-        .ok_or_else(|| unauthorized_code("session-revoked", "this session has ended; sign in again"))?;
+        .ok_or_else(|| {
+            unauthorized_code("session-revoked", "this session has ended; sign in again")
+        })?;
     match (record.jkt.as_deref(), jkt) {
         (None, None) => {}
         (Some(bound), Some(presented)) if bound == presented => {}
-        _ => return Err(unauthorized("this session isn't for the key that signed the request")),
+        _ => {
+            return Err(unauthorized(
+                "this session isn't for the key that signed the request",
+            ));
+        }
     }
     let record = check_origin(state, record).await?;
     let identity = identity_of(&record, &state.server_provider.identity);
@@ -145,7 +168,10 @@ pub async fn authenticate(
 
 /// The provider a session's origin names: `server`, `server@<tenant>` or
 /// `<tenant>/<provider>`.
-pub async fn origin_provider(state: &ApiState, origin: &str) -> Result<ProviderRuntime, Errors<()>> {
+pub async fn origin_provider(
+    state: &ApiState,
+    origin: &str,
+) -> Result<ProviderRuntime, Errors<()>> {
     if origin == SERVER_KEY || origin.starts_with("server@") {
         return Ok(state.server_provider.clone());
     }
@@ -155,13 +181,20 @@ pub async fn origin_provider(state: &ApiState, origin: &str) -> Result<ProviderR
     let tenant = mttx_domain::TenantId::parse(tenant_raw)
         .map_err(|_| unauthorized_code("session-expired", "this session's origin is unknown"))?;
     let context = state.tenant_context(&tenant, false).await?;
-    sso::tenant_provider(state, &context, provider_id)?
-        .ok_or_else(|| unauthorized_code("session-expired", "this session's provider was removed; sign in again"))
+    sso::tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
+        unauthorized_code(
+            "session-expired",
+            "this session's provider was removed; sign in again",
+        )
+    })
 }
 
 /// Checks a session against its origin provider: the same provider, within
 /// its `max_session_age`. Refreshes OIDC claims when they're stale.
-async fn check_origin(state: &ApiState, record: SessionRecord) -> Result<SessionRecord, Errors<()>> {
+async fn check_origin(
+    state: &ApiState,
+    record: SessionRecord,
+) -> Result<SessionRecord, Errors<()>> {
     let provider = origin_provider(state, &record.origin).await?;
     if provider.identity != record.provider {
         return Err(unauthorized_code(
@@ -174,7 +207,8 @@ async fn check_origin(state: &ApiState, record: SessionRecord) -> Result<Session
     if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
         return Err(session_expired(&record));
     }
-    if age > REFRESH_AFTER_SECONDS && record.idp_refresh_token.is_some() && provider.oidc.is_some() {
+    if age > REFRESH_AFTER_SECONDS && record.idp_refresh_token.is_some() && provider.oidc.is_some()
+    {
         return refresh(state, &provider, record).await;
     }
     Ok(record)
@@ -200,7 +234,13 @@ async fn refresh(
     let claim_key = record.id.to_string();
     let claimed = state
         .depot
-        .ephemeral_insert("session-refresh", &claim_key, &[], state.now().add_seconds(30), state.now())
+        .ephemeral_insert(
+            "session-refresh",
+            &claim_key,
+            &[],
+            state.now().add_seconds(30),
+            state.now(),
+        )
         .await
         .map_err(internal)?;
     if !claimed {
@@ -212,7 +252,10 @@ async fn refresh(
         .ok_or_else(|| session_expired(&record))?;
     let token = state
         .crypto
-        .decrypt_string(SECRET_PURPOSE, std::str::from_utf8(&encrypted).map_err(internal)?)
+        .decrypt_string(
+            SECRET_PURPOSE,
+            std::str::from_utf8(&encrypted).map_err(internal)?,
+        )
         .map_err(internal)?;
     match sso::refresh_claims(state, provider, &record, &token).await {
         Ok(outcome) => {
@@ -222,7 +265,12 @@ async fn refresh(
                 idp_refresh_token: outcome
                     .refresh_token
                     .as_deref()
-                    .map(|token| state.crypto.encrypt_string(SECRET_PURPOSE, token).map(String::into_bytes))
+                    .map(|token| {
+                        state
+                            .crypto
+                            .encrypt_string(SECRET_PURPOSE, token)
+                            .map(String::into_bytes)
+                    })
                     .transpose()
                     .map_err(internal)?,
             };
@@ -254,12 +302,18 @@ async fn refresh(
 /// Checks a bearer token against the tenant's token providers. A token is
 /// accepted by the first provider whose issuer it names and whose audience
 /// verifies it.
-pub async fn bearer(state: &ApiState, context: &TenantContext, token: &str) -> Result<Who, Errors<()>> {
+pub async fn bearer(
+    state: &ApiState,
+    context: &TenantContext,
+    token: &str,
+) -> Result<Who, Errors<()>> {
     let issuer = oidc::unverified_issuer(token)
         .ok_or_else(|| unauthorized("the bearer token is malformed"))?;
     let providers = sso::token_providers(state, context, &issuer)?;
     if providers.is_empty() {
-        return Err(unauthorized("no token provider of this tenant accepts this token"));
+        return Err(unauthorized(
+            "no token provider of this tenant accepts this token",
+        ));
     }
     let now = state.now();
     let mut last = BearerError::NoKey;

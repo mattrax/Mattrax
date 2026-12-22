@@ -161,82 +161,30 @@ CREATE TABLE deployment_android (
     FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE enrollment_tokens (
-  token_sha256 VARBINARY(64) NOT NULL,
-  tenant_id    VARCHAR(64) NOT NULL,
-  mode         VARCHAR(32) NULL,
-  expires_at   VARCHAR(40) NOT NULL,
-  consumed_at  VARCHAR(40) NULL,
-  created_at   VARCHAR(40) NOT NULL,
-  PRIMARY KEY (token_sha256),
-  CONSTRAINT fk_enrollment_tokens_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE enrollment_sessions (
+CREATE TABLE devices (
   id                     VARCHAR(128) NOT NULL,
   tenant_id              VARCHAR(64) NOT NULL,
   mode                   VARCHAR(32) NOT NULL,
+  state                  VARCHAR(32) NOT NULL,
+  facts                  LONGTEXT NOT NULL,
+  manifest_token         VARCHAR(64) NULL,
+  last_status_token      VARCHAR(64) NULL,
+  statuses               LONGTEXT NOT NULL,
+  last_error             TEXT NULL,
   device_public_key_spki VARCHAR(512) NOT NULL,
-  pkce_challenge         VARCHAR(512) NOT NULL,
-  state                  VARCHAR(512) NOT NULL,
-  token_sha256           VARBINARY(64) NULL,
-  email                  VARCHAR(320) NULL,
-  code_sha256            VARBINARY(64) NULL,
-  approver               VARCHAR(320) NULL,
-  expires_at             VARCHAR(40) NOT NULL,
-  approved_at            VARCHAR(40) NULL,
-  consumed_at            VARCHAR(40) NULL,
-  device_id              VARCHAR(128) NULL,
-  certificate_id         VARCHAR(128) NULL,
+  approval_id            VARCHAR(128) NOT NULL,
+  request_sequence       BIGINT NOT NULL DEFAULT 0,
+  enrolled_user          TEXT NULL,
+  enrolled_at            VARCHAR(40) NOT NULL,
+  last_check_in_at       VARCHAR(40) NULL,
   created_at             VARCHAR(40) NOT NULL,
   PRIMARY KEY (id),
-  CONSTRAINT fk_enrollment_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX idx_enrollment_sessions_token_key (token_sha256, device_public_key_spki(191))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE devices (
-  id                       VARCHAR(128) NOT NULL,
-  tenant_id                VARCHAR(64) NOT NULL,
-  mode                     VARCHAR(32) NOT NULL,
-  state                    VARCHAR(32) NOT NULL,
-  facts                    LONGTEXT NOT NULL,
-  manifest_token           VARCHAR(64) NULL,
-  last_status_token        VARCHAR(64) NULL,
-  statuses                 LONGTEXT NOT NULL,
-  last_error               TEXT NULL,
-  current_certificate_id   VARCHAR(128) NULL,
-  pending_certificate_id   VARCHAR(128) NULL,
-  device_public_key_spki   VARCHAR(512) NULL,
-  request_sequence         BIGINT NOT NULL DEFAULT 0,
-  approved_by              VARCHAR(320) NULL,
-  enrolled_at              VARCHAR(40) NOT NULL,
-  last_check_in_at         VARCHAR(40) NULL,
-  created_at               VARCHAR(40) NOT NULL,
-  PRIMARY KEY (id),
   CONSTRAINT fk_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
+  CONSTRAINT uq_devices_tenant_key UNIQUE (tenant_id, device_public_key_spki),
   INDEX idx_devices_tenant_mode_state (tenant_id, mode, state),
   INDEX idx_devices_tenant_id (tenant_id, id),
-  INDEX idx_devices_tenant_manifest_token (tenant_id, manifest_token)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE issued_certificates (
-  id                     VARCHAR(128) NOT NULL,
-  tenant_id              VARCHAR(64) NOT NULL,
-  device_id              VARCHAR(128) NULL,
-  serial                 VARCHAR(255) NOT NULL,
-  issuer_id              VARCHAR(255) NOT NULL,
-  kind                   VARCHAR(32) NOT NULL,
-  certificate_chain_pem  LONGTEXT NOT NULL,
-  csr_public_key_sha256  VARCHAR(128) NULL,
-  issued_at              VARCHAR(40) NOT NULL,
-  expires_at             VARCHAR(40) NOT NULL,
-  activated_at           VARCHAR(40) NULL,
-  retired_at             VARCHAR(40) NULL,
-  revoked_at             VARCHAR(40) NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_issued_certificates_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  CONSTRAINT uq_issued_certificates_issuer_serial UNIQUE (issuer_id, serial),
-  INDEX idx_issued_certificates_tenant_device (tenant_id, device_id)
+  INDEX idx_devices_tenant_manifest_token (tenant_id, manifest_token),
+  INDEX idx_devices_tenant_approval (tenant_id, approval_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE wake_rows (
@@ -268,7 +216,6 @@ CREATE TABLE apple_devices (
   id               VARCHAR(128) NOT NULL,
   tenant_id        VARCHAR(64) NOT NULL,
   udid             VARCHAR(128) NOT NULL,
-  enrollment_id    VARCHAR(128) NULL,
   serial_number    VARCHAR(255) NULL,
   device_name      VARCHAR(255) NULL,
   model            VARCHAR(255) NULL,
@@ -290,20 +237,18 @@ CREATE TABLE apple_devices (
   unenrolled_at    VARCHAR(40) NULL,
   created_at       VARCHAR(40) NOT NULL,
   supervised       TINYINT NULL,
-  enrollment_link_id VARCHAR(128) NULL,
+  enrolled_user    TEXT NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_apple_devices_tenant_udid UNIQUE (tenant_id, udid),
   CONSTRAINT fk_apple_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   INDEX idx_apple_devices_tenant_id (tenant_id, id),
-  INDEX idx_apple_devices_certificate_id (certificate_id),
-  INDEX idx_apple_devices_enrollment_link (tenant_id, enrollment_link_id)
+  INDEX idx_apple_devices_certificate_id (certificate_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE apple_user_channels (
   tenant_id       VARCHAR(64) NOT NULL,
   device_id       VARCHAR(128) NOT NULL,
   user_id         VARCHAR(255) NOT NULL,
-  enrollment_id   VARCHAR(128) NULL,
   user_short_name VARCHAR(255) NULL,
   user_long_name  VARCHAR(255) NULL,
   topic           VARCHAR(512) NULL,
@@ -313,30 +258,6 @@ CREATE TABLE apple_user_channels (
   updated_at      VARCHAR(40) NOT NULL,
   created_at      VARCHAR(40) NOT NULL,
   PRIMARY KEY (tenant_id, device_id, user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE apple_enrollments (
-  id           VARCHAR(128) NOT NULL,
-  tenant_id    VARCHAR(64) NOT NULL,
-  token_sha256 VARBINARY(64) NOT NULL,
-  expires_at   VARCHAR(40) NOT NULL,
-  max_devices  INT NULL,
-  created_at   VARCHAR(40) NOT NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT uq_apple_enrollments_token UNIQUE (token_sha256),
-  CONSTRAINT fk_apple_enrollments_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE apple_scep_challenges (
-  challenge_sha256 VARBINARY(64) NOT NULL,
-  tenant_id        VARCHAR(64) NOT NULL,
-  enrollment_id    VARCHAR(128) NOT NULL,
-  udid             VARCHAR(128) NOT NULL,
-  serial_number    VARCHAR(255) NOT NULL,
-  expires_at       VARCHAR(40) NOT NULL,
-  consumed_at      VARCHAR(40) NULL,
-  created_at       VARCHAR(40) NOT NULL,
-  PRIMARY KEY (challenge_sha256)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE apple_ca (
@@ -362,9 +283,9 @@ CREATE TABLE apple_issued_certificates (
   issued_at             VARCHAR(40) NOT NULL,
   expires_at            VARCHAR(40) NOT NULL,
   revoked_at            VARCHAR(40) NULL,
-  enrollment_id         VARCHAR(128) NOT NULL,
   udid                  VARCHAR(128) NOT NULL,
   serial_number         VARCHAR(255) NOT NULL,
+  enrolled_user         TEXT NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_apple_issued_certificates_serial UNIQUE (serial),
   CONSTRAINT fk_apple_issued_certificates_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
@@ -436,38 +357,14 @@ CREATE TABLE tenant_service_links (
   tenant_id               VARCHAR(64) NOT NULL,
   link_id                 VARCHAR(128) NOT NULL,
   status                  VARCHAR(32) NOT NULL,
-  encrypted_private_key   LONGBLOB NULL,
-  next_private_key        LONGBLOB NULL,
+  encrypted_private_key   LONGBLOB NOT NULL,
   billing_status          VARCHAR(64) NULL,
-  last_success_at         VARCHAR(40) NULL,
-  last_error_code         VARCHAR(128) NULL,
-  last_error_message      TEXT NULL,
-  last_error_at           VARCHAR(40) NULL,
-  apns_expiry_notice      VARCHAR(128) NULL,
-  created_at              VARCHAR(40) NOT NULL,
+  billing_url             TEXT NULL,
+  last_heartbeat_at       VARCHAR(40) NULL,
+  last_error              TEXT NULL,
   PRIMARY KEY (tenant_id),
   CONSTRAINT uq_tenant_service_links_link_id UNIQUE (link_id),
   CONSTRAINT fk_tenant_service_links_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE service_outbox (
-  id              VARCHAR(128) NOT NULL,
-  tenant_id       VARCHAR(64) NOT NULL,
-  kind            VARCHAR(32) NOT NULL,
-  payload         LONGTEXT NOT NULL,
-  state           VARCHAR(32) NOT NULL,
-  attempts        BIGINT NOT NULL DEFAULT 0,
-  next_attempt_at VARCHAR(40) NOT NULL,
-  locked_until    VARCHAR(40) NULL,
-  expires_at      VARCHAR(40) NOT NULL,
-  last_error      TEXT NULL,
-  result          LONGTEXT NULL,
-  completed_at    VARCHAR(40) NULL,
-  created_at      VARCHAR(40) NOT NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_service_outbox_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX service_outbox_due (state, next_attempt_at),
-  INDEX service_outbox_tenant (tenant_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 

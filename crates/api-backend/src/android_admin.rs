@@ -159,10 +159,23 @@ fn summary(
     }
 }
 
+/// The person a device is recorded against, for the API.
+pub(crate) fn device_user_view(
+    user: Option<&mttx_depot::EnrolledUser>,
+) -> Option<mttx_api::DeviceUserView> {
+    user.map(|user| mttx_api::DeviceUserView {
+        provider: user.provider.clone(),
+        subject: user.subject.clone(),
+        email: user
+            .email
+            .as_deref()
+            .and_then(|email| mttx_domain::Email::parse(email).ok()),
+    })
+}
+
 fn detail(
     device: &DeviceRecord,
     desired_manifest: Option<&mttx_domain::Sha256>,
-    certificate: Option<mttx_depot::IssuedCertificateRecord>,
     actions: Vec<DeviceAction>,
 ) -> DeviceDetail {
     let facts = DeviceFactsReport {
@@ -180,24 +193,12 @@ fn detail(
         udid: None,
         supervised: None,
     };
-    let certificate = certificate.map(|cert| mttx_api::DeviceCertificateInfo {
-        certificate_id: cert.id.to_string(),
-        serial: cert.serial,
-        issued_at: cert.issued_at,
-        expires_at: cert.expires_at,
-        revoked_at: cert.revoked_at,
-        retired_at: cert.retired_at,
-        pending_certificate_id: device
-            .pending_certificate_id
-            .as_ref()
-            .map(ToString::to_string),
-    });
     DeviceDetail {
         summary: summary(device, desired_manifest, actions),
         facts,
         declarations: declaration_reports(device),
-        certificate,
-        approved_by: device.approved_by.clone(),
+        certificate: None,
+        user: device_user_view(device.enrolled_user.as_ref()),
         available_actions: available_actions(&android_capabilities(device)),
     }
 }
@@ -226,7 +227,7 @@ async fn load_detail<L: ruse::ResponseSet>(
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let desired = desired_manifest_token(state, tenant).await?;
     let actions = load_actions(state, tenant, device.id.as_str()).await?;
-    Ok(detail(device, desired.as_ref(), None, actions))
+    Ok(detail(device, desired.as_ref(), actions))
 }
 
 fn apple_state_to_wire(state: AppleDeviceState) -> DeviceStatus {
@@ -305,7 +306,7 @@ async fn load_apple_detail<L: ruse::ResponseSet>(
         facts: crate::apple_deploy::device_facts_report(device),
         declarations: Vec::new(),
         certificate,
-        approved_by: None,
+        user: device_user_view(device.enrolled_user.as_ref()),
         available_actions: available_actions(&apple_capabilities(device)),
     })
 }

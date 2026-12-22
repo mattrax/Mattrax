@@ -34,7 +34,12 @@ impl Clock for TestClock {
 
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(&server.state.server_provider.identity, email, &claims, true);
+    let identity = sessions::identity_from_claims(
+        &server.state.server_provider.identity,
+        email,
+        &claims,
+        true,
+    );
     sessions::create(&server.state, &identity, "server", None, None)
         .await
         .expect("session")
@@ -57,7 +62,10 @@ async fn routes_for_removed_features_are_not_served() {
     let server = TestServer::builder().build().await;
     for (method, path) in [
         (Method::GET, "/api/v1/me"),
-        (Method::GET, "/api/v1/auth/sso/providers?email=alice@acme.example"),
+        (
+            Method::GET,
+            "/api/v1/auth/sso/providers?email=alice@acme.example",
+        ),
         (Method::GET, "/api/v1/auth/sso/okta/start"),
         (Method::POST, "/api/v1/auth/email/code"),
         (Method::POST, "/api/v1/auth/passkey/register/start"),
@@ -85,14 +93,26 @@ async fn every_non_public_route_refuses_requests_without_a_credential() {
         .filter(|endpoint| endpoint.path().starts_with("/api/v1/"))
         .filter(|endpoint| !endpoint.middleware().any(|name| name.ends_with("::Public")))
         .collect();
-    assert!(protected.len() > 30, "found {} protected routes", protected.len());
+    assert!(
+        protected.len() > 30,
+        "found {} protected routes",
+        protected.len()
+    );
 
     for endpoint in protected {
         let method: Method = endpoint.method().as_str().parse().unwrap();
         let path = fill_path(endpoint.path(), &tenant.id);
         let response = server.request(method.clone(), path.clone()).send().await;
-        assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{method} {path}: {}", response.text());
-        assert!(response.header("www-authenticate").is_some(), "{method} {path} has no challenge");
+        assert_eq!(
+            response.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}: {}",
+            response.text()
+        );
+        assert!(
+            response.header("www-authenticate").is_some(),
+            "{method} {path} has no challenge"
+        );
     }
 }
 
@@ -105,10 +125,25 @@ async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_an
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
 
     let unsigned = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4IiwiaXNzIjoiaHR0cHM6Ly9pZHAudGVzdCJ9.c2ln";
-    server.get("/api/v1/auth/session").bearer(unsigned).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
-    server.get(devices.clone()).bearer(unsigned).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get("/api/v1/auth/session")
+        .bearer(unsigned)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get(devices.clone())
+        .bearer(unsigned)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 
-    server.get(devices).bearer(&session.secret).send().await.assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    server
+        .get(devices)
+        .bearer(&session.secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 }
 
 #[tokio::test]
@@ -135,7 +170,12 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
             .await
             .assert_status(StatusCode::CREATED)
             .json_value();
-        tenants.push(created["tenant"]["id"].as_str().expect("tenant id").to_owned());
+        tenants.push(
+            created["tenant"]["id"]
+                .as_str()
+                .expect("tenant id")
+                .to_owned(),
+        );
     }
 
     let deleted = tenants[0].clone();
@@ -146,7 +186,10 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(body["deleted_at"], json!(clock.now().to_string()));
-    assert_eq!(body["restore_by"], json!(clock.now().add_days(30).to_string()));
+    assert_eq!(
+        body["restore_by"],
+        json!(clock.now().add_days(30).to_string())
+    );
 
     let active = server
         .get_as("/api/v1/tenants", &alice_session)
@@ -155,7 +198,13 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(active["items"].as_array().unwrap().len(), 4);
-    assert!(active["items"].as_array().unwrap().iter().all(|entry| entry["tenant"]["id"] != json!(deleted)));
+    assert!(
+        active["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["tenant"]["id"] != json!(deleted))
+    );
     let deleted_list = server
         .get_as("/api/v1/tenants?deleted=true", &alice_session)
         .send()
@@ -163,7 +212,14 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(deleted_list["items"].as_array().unwrap().len(), 1);
-    assert!(deleted_list["items"].as_array().unwrap().iter().any(|entry| entry["tenant"]["id"] == json!(deleted) && entry["tenant"]["deleted_at"].is_string()));
+    assert!(
+        deleted_list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["tenant"]["id"] == json!(deleted)
+                && entry["tenant"]["deleted_at"].is_string())
+    );
 
     server
         .get_as(format!("/api/v1/tenants/{deleted}"), &bob_session)

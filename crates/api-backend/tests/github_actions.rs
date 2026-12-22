@@ -6,8 +6,8 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use mttx_config_schema::ResolvedConfig;
 use http::StatusCode;
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::TenantId;
 use mttx_testkit::{OidcIssuer, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
@@ -21,7 +21,8 @@ fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec
 }
 
 fn ci_config(tenant: &TenantId, owner: &str, providers: Value, access: Value) -> ResolvedConfig {
-    let mut entries = vec![json!({ "provider": "server", "email": owner, "role": "administrator" })];
+    let mut entries =
+        vec![json!({ "provider": "server", "email": owner, "role": "administrator" })];
     entries.extend(access.as_array().cloned().unwrap_or_default());
     serde_json::from_value(json!({
         "tenant": {
@@ -63,7 +64,10 @@ async fn token_provider_entries_pin_a_subject_and_may_match_nested_claims() {
         json!([{ "provider": "github", "claims": { "ref": "refs/heads/main" }, "role": "ci" }]),
     );
     let issues = compile_codes(&server, &without_subject).expect_err("no subject");
-    assert!(issues.contains(&"token-provider-needs-subject"), "{issues:?}");
+    assert!(
+        issues.contains(&"token-provider-needs-subject"),
+        "{issues:?}"
+    );
 
     let nested = ci_config(
         &tenant,
@@ -84,7 +88,12 @@ async fn a_bearer_token_from_an_issuer_no_token_provider_declares_is_refused() {
     let server = TestServer::builder().build().await;
     let tenant = server.tenant().await;
     let issuer = OidcIssuer::start().await;
-    let token = sign(&issuer, "https://other.test", PUBLIC_URL, "repo:acme/fleet:ref:refs/heads/main");
+    let token = sign(
+        &issuer,
+        "https://other.test",
+        PUBLIC_URL,
+        "repo:acme/fleet:ref:refs/heads/main",
+    );
     server
         .get(format!("/api/v1/tenants/{}/devices", tenant.id))
         .bearer(&token)
@@ -135,7 +144,12 @@ async fn a_token_provider_on_a_private_address_is_never_fetched() {
         json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
     );
     server.activate_config(&tenant.id, &config).await;
-    let token = sign(&issuer, issuer.issuer(), PUBLIC_URL, "repo:acme/fleet:ref:refs/heads/main");
+    let token = sign(
+        &issuer,
+        issuer.issuer(),
+        PUBLIC_URL,
+        "repo:acme/fleet:ref:refs/heads/main",
+    );
     server
         .post(format!("/api/v1/tenants/{}/deployments", tenant.id))
         .bearer(&token)
@@ -147,7 +161,10 @@ async fn a_token_provider_on_a_private_address_is_never_fetched() {
 
 #[tokio::test]
 async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
-    let server = TestServer::builder().server_oidc("https://idp.test", PUBLIC_URL).build().await;
+    let server = TestServer::builder()
+        .server_oidc("https://idp.test", PUBLIC_URL)
+        .build()
+        .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
     let config = ci_config(
@@ -157,5 +174,8 @@ async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
         json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
     );
     let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
-    assert!(issues.contains(&"token-provider-overlaps-sign-in"), "{issues:?}");
+    assert!(
+        issues.contains(&"token-provider-overlaps-sign-in"),
+        "{issues:?}"
+    );
 }

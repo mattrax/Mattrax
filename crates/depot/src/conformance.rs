@@ -15,34 +15,26 @@ use android_dm_declarations::{
     PolicyId,
 };
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{
-    CertificateId, Command, CommandAck, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId,
-    WakeReason,
-};
+use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
     Actor, Clock, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo,
-    Identifier, Issue, SecretName, SecretRef, SessionId,
-    Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
+    Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
+    TenantId, Timestamp,
 };
 
+use crate::android::EnrolledUser;
 use crate::apple::{
     AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
     AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate,
-    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use crate::services::{
-    NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxState, TenantServiceLink,
-    TenantServiceLinkStatus,
-};
+use crate::services::{TenantServiceLink, TenantServiceLinkStatus};
 use crate::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
-    DeploymentApprove, DeploymentCreate, ActivationPlan, Depot, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceFilter, DevicePlatform, DeviceRecord,
-    DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    NewDeployment, NewDeviceAction, NewEnrollmentSession, NewEnrollmentToken, NewIssuedCertificate,
-    NewSession, NewTenant, Page,
-    TenantCreate, TenantDelete, TenantRestore,
+    ActivationPlan, DeploymentApprove, DeploymentCreate, Depot, DeviceActionCancelOutcome,
+    DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter,
+    DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
+    NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
 };
 
 fn test_now() -> Timestamp {
@@ -125,11 +117,10 @@ pub async fn run(depot: &dyn Depot) {
     test_deployments(depot).await;
     test_secret_versions_are_never_reused(depot).await;
     test_android_policies_and_domains(depot).await;
-    test_android_enrollment(depot).await;
+    test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
     test_device_delete(depot).await;
-    test_android_certificates(depot).await;
     test_android_pki_and_leases(depot).await;
     test_android_wake_rows(depot).await;
     test_android_cleanup(depot).await;
@@ -209,9 +200,15 @@ async fn test_tenants(depot: &dyn Depot) {
         TenantCreate::Exists { created_by } => assert_eq!(created_by, actor_for(owner.clone())),
         TenantCreate::Created(_) => panic!("another requester took the id"),
     }
-    assert_eq!(ok(depot.tenant_get(&id).await).map(|tenant| tenant.name), Some("Acme".to_owned()));
+    assert_eq!(
+        ok(depot.tenant_get(&id).await).map(|tenant| tenant.name),
+        Some("Acme".to_owned())
+    );
 
-    let genesis = some(ok(depot.deployment_get(&id, version(1)).await), "genesis deployment");
+    let genesis = some(
+        ok(depot.deployment_get(&id, version(1)).await),
+        "genesis deployment",
+    );
     assert_eq!(genesis.deployment.status, DeploymentStatus::Active);
     assert_eq!(genesis.deployment.base, None);
     assert_eq!(genesis.deployment.created_by, actor_for(owner.clone()));
@@ -253,7 +250,10 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     assert_eq!(restored.deleted_at, None);
     assert_eq!(restored.active_deployment, Some(version(1)));
     assert_eq!(ok(depot.tenant_get(&id).await), Some(restored));
-    assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotDeleted);
+    assert_eq!(
+        ok(depot.tenant_restore(&id).await),
+        TenantRestore::NotDeleted
+    );
 
     ok(depot.tenant_delete(&id).await);
     assert!(ok(depot.tenant_purge_finish(&id).await));
@@ -273,21 +273,41 @@ async fn test_deployments(depot: &dyn Depot) {
     let file1 = sha("file-1");
     let file2 = sha("file-2");
     for (hash, size) in [(&file1, 10), (&file2, 20)] {
-        ok(depot.file_record(&tenant_id, &FileInfo { sha256: hash.clone(), size }).await);
+        ok(depot
+            .file_record(
+                &tenant_id,
+                &FileInfo {
+                    sha256: hash.clone(),
+                    size,
+                },
+            )
+            .await);
     }
     let missing_file = sha("missing-file");
     assert_eq!(
-        ok(depot.missing_files(&tenant_id, &[file1.clone(), missing_file.clone()]).await),
+        ok(depot
+            .missing_files(&tenant_id, &[file1.clone(), missing_file.clone()])
+            .await),
         vec![missing_file.clone()]
     );
 
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
-    let info1 = ok(depot.secret_create(&tenant_id, &secret1, &envelope("cipher-1")).await);
+    let info1 = ok(depot
+        .secret_create(&tenant_id, &secret1, &envelope("cipher-1"))
+        .await);
     assert_eq!((info1.name.clone(), info1.version), (secret1.clone(), 1));
-    ok(depot.secret_create(&tenant_id, &secret2, &envelope("cipher-2")).await);
-    let ref1 = SecretRef { name: secret1.clone(), version: 1 };
-    let missing_ref = SecretRef { name: secret("missing-secret"), version: 1 };
+    ok(depot
+        .secret_create(&tenant_id, &secret2, &envelope("cipher-2"))
+        .await);
+    let ref1 = SecretRef {
+        name: secret1.clone(),
+        version: 1,
+    };
+    let missing_ref = SecretRef {
+        name: secret("missing-secret"),
+        version: 1,
+    };
     assert_eq!(
         ok(depot
             .deployment_create(
@@ -354,14 +374,22 @@ async fn test_deployments(depot: &dyn Depot) {
             warnings: Vec::new(),
         }
     );
-    let detail2 = some(ok(depot.deployment_get(&tenant_id, version(2)).await), "version 2");
+    let detail2 = some(
+        ok(depot.deployment_get(&tenant_id, version(2)).await),
+        "version 2",
+    );
     assert_eq!(detail2.secrets, vec![ref1.clone()]);
     assert_eq!(detail2.files.len(), 1);
 
     // Activating it logs who did it, moves the index and the active version.
     let grant2 = unique_bytes();
     let approved2 = match ok(depot
-        .deployment_approve(&tenant_id, version(2), &actor_other, plan(false, vec![grant2], None))
+        .deployment_approve(
+            &tenant_id,
+            version(2),
+            &actor_other,
+            plan(false, vec![grant2], None),
+        )
         .await)
     {
         DeploymentApprove::Approved(deployment) => deployment,
@@ -371,15 +399,32 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(approved2.activations.len(), 1);
     assert_eq!(approved2.activations[0].seq, 2);
     assert_eq!(approved2.activations[0].actor, actor_other);
-    assert_eq!(some(ok(depot.tenant_get(&tenant_id).await), "tenant").active_deployment, Some(version(2)));
+    assert_eq!(
+        some(ok(depot.tenant_get(&tenant_id).await), "tenant").active_deployment,
+        Some(version(2))
+    );
     assert!(ok(depot.tenant_grants_lookup(&[grant2]).await).contains(&tenant_id));
     assert!(!ok(depot.tenant_grants_lookup(&[genesis_grant]).await).contains(&tenant_id));
     assert_eq!(
-        ok(depot.deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None)).await),
+        ok(depot
+            .deployment_approve(
+                &tenant_id,
+                version(2),
+                &actor_owner,
+                plan(false, vec![], None)
+            )
+            .await),
         DeploymentApprove::AlreadyActive
     );
     assert_eq!(
-        ok(depot.deployment_approve(&tenant_id, version(99), &actor_owner, plan(false, vec![], None)).await),
+        ok(depot
+            .deployment_approve(
+                &tenant_id,
+                version(99),
+                &actor_owner,
+                plan(false, vec![], None)
+            )
+            .await),
         DeploymentApprove::NotFound
     );
 
@@ -387,7 +432,13 @@ async fn test_deployments(depot: &dyn Depot) {
     let dep3 = match ok(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment { config: sha("config-3"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            NewDeployment {
+                config: sha("config-3"),
+                message: None,
+                secrets: vec![],
+                files: vec![],
+                warnings: vec![],
+            },
             &actor_owner,
         )
         .await)
@@ -399,12 +450,23 @@ async fn test_deployments(depot: &dyn Depot) {
     ok(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment { config: sha("config-4"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            NewDeployment {
+                config: sha("config-4"),
+                message: None,
+                secrets: vec![],
+                files: vec![],
+                warnings: vec![],
+            },
             &actor_owner,
         )
         .await);
     let approved4 = match ok(depot
-        .deployment_approve(&tenant_id, version(4), &actor_owner, plan(false, vec![], None))
+        .deployment_approve(
+            &tenant_id,
+            version(4),
+            &actor_owner,
+            plan(false, vec![], None),
+        )
         .await)
     {
         DeploymentApprove::Approved(deployment) => deployment,
@@ -412,7 +474,12 @@ async fn test_deployments(depot: &dyn Depot) {
     };
     assert_eq!(approved4.status, DeploymentStatus::Active);
     match ok(depot
-        .deployment_approve(&tenant_id, version(3), &actor_owner, plan(false, vec![], None))
+        .deployment_approve(
+            &tenant_id,
+            version(3),
+            &actor_owner,
+            plan(false, vec![], None),
+        )
         .await)
     {
         DeploymentApprove::Warnings(warnings) => {
@@ -422,7 +489,12 @@ async fn test_deployments(depot: &dyn Depot) {
         other => panic!("a stale pending deployment needs force: {other:?}"),
     }
     let approved3 = match ok(depot
-        .deployment_approve(&tenant_id, version(3), &actor_owner, plan(true, vec![], None))
+        .deployment_approve(
+            &tenant_id,
+            version(3),
+            &actor_owner,
+            plan(true, vec![], None),
+        )
         .await)
     {
         DeploymentApprove::Approved(deployment) => deployment,
@@ -432,7 +504,12 @@ async fn test_deployments(depot: &dyn Depot) {
 
     // Rolling back to version 2 needs no force: it was activated before, so it is not stale.
     let rolled_back = match ok(depot
-        .deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None))
+        .deployment_approve(
+            &tenant_id,
+            version(2),
+            &actor_owner,
+            plan(false, vec![], None),
+        )
         .await)
     {
         DeploymentApprove::Approved(deployment) => deployment,
@@ -440,7 +517,15 @@ async fn test_deployments(depot: &dyn Depot) {
     };
     assert_eq!(rolled_back.status, DeploymentStatus::Active);
     assert_eq!(rolled_back.activations.len(), 2);
-    let page = ok(depot.deployment_list(&tenant_id, Page { limit: 20, cursor: None }).await);
+    let page = ok(depot
+        .deployment_list(
+            &tenant_id,
+            Page {
+                limit: 20,
+                cursor: None,
+            },
+        )
+        .await);
     assert_eq!(page.active, Some(version(2)));
     let statuses: Vec<(u32, DeploymentStatus)> = page
         .items
@@ -481,11 +566,23 @@ async fn test_deployments(depot: &dyn Depot) {
         other => panic!("unexpected create outcome: {other:?}"),
     };
     assert_eq!(
-        ok(depot.deployment_approve(&tenant_id, dep5.version, &actor_owner, plan(false, vec![], None)).await),
+        ok(depot
+            .deployment_approve(
+                &tenant_id,
+                dep5.version,
+                &actor_owner,
+                plan(false, vec![], None)
+            )
+            .await),
         DeploymentApprove::Warnings(vec![warned.clone()])
     );
     let forced = match ok(depot
-        .deployment_approve(&tenant_id, dep5.version, &actor_owner, plan(true, vec![], None))
+        .deployment_approve(
+            &tenant_id,
+            dep5.version,
+            &actor_owner,
+            plan(true, vec![], None),
+        )
         .await)
     {
         DeploymentApprove::Approved(deployment) => deployment,
@@ -498,7 +595,13 @@ async fn test_deployments(depot: &dyn Depot) {
     let dep6 = match ok(depot
         .deployment_create(
             &tenant_id,
-            NewDeployment { config: sha("config-6"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            NewDeployment {
+                config: sha("config-6"),
+                message: None,
+                secrets: vec![],
+                files: vec![],
+                warnings: vec![],
+            },
             &actor_owner,
         )
         .await)
@@ -506,9 +609,20 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::Created(deployment) => deployment,
         other => panic!("unexpected create outcome: {other:?}"),
     };
-    ok(depot.deployment_approve(&tenant_id, dep6.version, &actor_owner, plan(false, vec![], Some(domain))).await);
+    ok(depot
+        .deployment_approve(
+            &tenant_id,
+            dep6.version,
+            &actor_owner,
+            plan(false, vec![], Some(domain)),
+        )
+        .await);
     assert_eq!(
-        some(ok(depot.tenant_find_by_domain(domain).await), "domain holder").id,
+        some(
+            ok(depot.tenant_find_by_domain(domain).await),
+            "domain holder"
+        )
+        .id,
         tenant_id
     );
     let rival = new_id::<TenantId>();
@@ -516,7 +630,13 @@ async fn test_deployments(depot: &dyn Depot) {
     let rival_deployment = match ok(depot
         .deployment_create(
             &rival,
-            NewDeployment { config: sha("config-rival"), message: None, secrets: vec![], files: vec![], warnings: vec![] },
+            NewDeployment {
+                config: sha("config-rival"),
+                message: None,
+                secrets: vec![],
+                files: vec![],
+                warnings: vec![],
+            },
             &actor_other,
         )
         .await)
@@ -525,11 +645,28 @@ async fn test_deployments(depot: &dyn Depot) {
         other => panic!("unexpected create outcome: {other:?}"),
     };
     assert_eq!(
-        ok(depot.deployment_approve(&rival, rival_deployment.version, &actor_other, plan(false, vec![], Some(domain))).await),
+        ok(depot
+            .deployment_approve(
+                &rival,
+                rival_deployment.version,
+                &actor_other,
+                plan(false, vec![], Some(domain))
+            )
+            .await),
         DeploymentApprove::DomainTaken
     );
-    assert_eq!(some(ok(depot.tenant_get(&rival).await), "rival").active_deployment, Some(version(1)));
-    ok(depot.deployment_approve(&tenant_id, version(2), &actor_owner, plan(false, vec![], None)).await);
+    assert_eq!(
+        some(ok(depot.tenant_get(&rival).await), "rival").active_deployment,
+        Some(version(1))
+    );
+    ok(depot
+        .deployment_approve(
+            &tenant_id,
+            version(2),
+            &actor_owner,
+            plan(false, vec![], None),
+        )
+        .await);
     assert_eq!(ok(depot.tenant_find_by_domain(domain).await), None);
 }
 
@@ -716,81 +853,6 @@ async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
     id
 }
 
-fn new_device_certificate(
-    tenant: &TenantId,
-    device: &DeviceId,
-    csr: &str,
-    now: Timestamp,
-) -> NewIssuedCertificate {
-    NewIssuedCertificate {
-        id: CertificateId::generate(&SystemClock, &SystemEntropy),
-        tenant_id: tenant.clone(),
-        device_id: Some(device.clone()),
-        serial: format!(
-            "serial-{}",
-            CertificateId::generate(&SystemClock, &SystemEntropy)
-        ),
-        issuer_id: format!("issuer-{}", new_id::<TenantId>()),
-        kind: CertificateKind::Device,
-        certificate_chain_pem: "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
-            .to_owned(),
-        csr_public_key_sha256: Some(csr.to_owned()),
-        issued_at: now,
-        expires_at: now.add_days(90),
-        activated_at: Some(now),
-    }
-}
-
-async fn create_enrolled_device_with_token(
-    depot: &dyn Depot,
-    tenant: &TenantId,
-    mode: ManagementMode,
-    token_sha256: Option<[u8; 32]>,
-) -> DeviceRecord {
-    let now = test_now();
-    let session_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let device_key = format!(
-        "spki-{}",
-        EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
-    );
-    ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: session_id.clone(),
-            tenant_id: tenant.clone(),
-            mode,
-            device_public_key_spki: device_key.clone(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256,
-            email: None,
-            expires_at: now.add_minutes(10),
-            created_at: now,
-        })
-        .await);
-    let device_id = DeviceId::generate(&SystemClock, &SystemEntropy);
-    let completion = EnrollmentCompletion {
-        session_id,
-        device_id,
-        mode,
-        device_public_key_spki: device_key,
-        approved_by: None,
-        token_sha256,
-        now,
-    };
-    match ok(depot.enrollment_complete(completion).await) {
-        EnrollmentCompleteOutcome::Enrolled { device } => device,
-        other => panic!("unexpected enrollment outcome: {other:?}"),
-    }
-}
-
-async fn create_enrolled_device(
-    depot: &dyn Depot,
-    tenant: &TenantId,
-    mode: ManagementMode,
-) -> DeviceRecord {
-    create_enrolled_device_with_token(depot, tenant, mode, None).await
-}
-
 /// Creates a deployment and activates it, setting the tenant's domain.
 async fn activate_with_domain(
     depot: &dyn Depot,
@@ -817,7 +879,12 @@ async fn activate_with_domain(
         other => panic!("unexpected create outcome: {other:?}"),
     };
     match ok(depot
-        .deployment_approve(tenant, created.version, &account(owner), plan(false, Vec::new(), domain))
+        .deployment_approve(
+            tenant,
+            created.version,
+            &account(owner),
+            plan(false, Vec::new(), domain),
+        )
         .await)
     {
         DeploymentApprove::Approved(_) => {}
@@ -940,285 +1007,109 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
     assert_eq!(ok(depot.tenant_find_by_domain(&domain2).await), None);
 }
 
-async fn test_android_enrollment(depot: &dyn Depot) {
-    use crate::android::EnrollmentTokenRecord;
-
-    let tenant = create_test_tenant(depot, "Android Enrollment").await;
-    let now = test_now();
-    let token_bytes = unique_bytes();
-    let token_expires = now.add_minutes(10);
-    ok(depot
-        .enrollment_token_create(NewEnrollmentToken {
-            token_sha256: token_bytes,
-            tenant_id: tenant.clone(),
-            mode: Some(ManagementMode::WorkProfile),
-            expires_at: token_expires,
-            created_at: now,
-        })
-        .await);
-    assert_eq!(
-        ok(depot.enrollment_token_get(&token_bytes).await),
-        Some(EnrollmentTokenRecord {
-            token_sha256: token_bytes.to_vec(),
-            tenant_id: tenant.clone(),
-            mode: Some(ManagementMode::WorkProfile),
-            expires_at: token_expires,
-            consumed_at: None,
-            created_at: now,
-        })
+async fn create_enrolled_device(
+    depot: &dyn Depot,
+    tenant: &TenantId,
+    mode: ManagementMode,
+) -> DeviceRecord {
+    let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
+    let approval = format!(
+        "approval-{}",
+        DeviceId::generate(&SystemClock, &SystemEntropy)
     );
-    assert_eq!(ok(depot.enrollment_token_get(&unique_bytes()).await), None);
-
-    let session_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let device_key = format!(
-        "spki-{}",
-        EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
-    );
-    let expires_at = now.add_minutes(10);
-    ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: session_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::DeviceOwner,
-            device_public_key_spki: device_key.clone(),
-            pkce_challenge: "pkce-challenge".to_owned(),
-            state: "state-value".to_owned(),
-            token_sha256: Some(token_bytes),
-            email: None,
-            expires_at,
-            created_at: now,
-        })
-        .await);
-    let session = some(
-        ok(depot.enrollment_session_get(&session_id).await),
-        "enrollment session",
-    );
-    assert_eq!(session.id, session_id);
-    assert_eq!(session.tenant_id, tenant);
-    assert_eq!(session.mode, ManagementMode::DeviceOwner);
-    assert_eq!(session.device_public_key_spki, device_key);
-    assert_eq!(session.pkce_challenge, "pkce-challenge");
-    assert_eq!(session.state, "state-value");
-    assert_eq!(session.token_sha256, Some(token_bytes.to_vec()));
-    assert_eq!(session.email, None);
-    assert_eq!(session.code_sha256, None);
-    assert_eq!(session.approver, None);
-    assert_eq!(session.expires_at, expires_at);
-    assert_eq!(session.approved_at, None);
-    assert_eq!(session.consumed_at, None);
-    assert_eq!(session.device_id, None);
-    assert_eq!(session.certificate_id, None);
-    assert_eq!(session.created_at, now);
-    assert_eq!(
-        some(
-            ok(depot
-                .enrollment_session_find_by_token_key(&token_bytes, &device_key)
-                .await),
-            "session by token key"
-        ),
-        session
-    );
-
-    let approver = email("android-approver");
-    let authorized = some(
-        ok(depot
-            .enrollment_session_authorize(&session_id, [9; 32], &approver, now)
-            .await),
-        "authorized session",
-    );
-    assert_eq!(authorized.code_sha256, Some(vec![9; 32]));
-    assert_eq!(authorized.approver, Some(approver.clone()));
-    assert_eq!(authorized.approved_at, Some(now));
-    assert_eq!(
-        ok(depot
-            .enrollment_session_authorize(&session_id, [8; 32], &approver, now.add_seconds(1))
-            .await),
-        None
-    );
-
-    let device_id = DeviceId::generate(&SystemClock, &SystemEntropy);
-    let completion = EnrollmentCompletion {
-        session_id: session_id.clone(),
-        device_id: device_id.clone(),
-        mode: ManagementMode::DeviceOwner,
-        device_public_key_spki: device_key.clone(),
-        approved_by: Some(approver.clone()),
-        token_sha256: Some(token_bytes),
-        now,
-    };
-    let device = match ok(depot.enrollment_complete(completion.clone()).await) {
-        EnrollmentCompleteOutcome::Enrolled { device } => device,
-        other => panic!("unexpected completion outcome: {other:?}"),
-    };
-    assert_eq!(device.id, device_id);
-    assert_eq!(device.tenant_id, tenant);
-    assert_eq!(device.mode, ManagementMode::DeviceOwner);
-    assert_eq!(device.state, DeviceState::Enrolled);
-    assert_eq!(device.facts, DeviceFacts::default());
-    assert_eq!(device.manifest_token, None);
-    assert_eq!(device.last_status_token, None);
-    assert!(device.statuses.is_empty());
-    assert_eq!(device.last_error, None);
-    assert_eq!(device.current_certificate_id, None);
-    assert_eq!(device.pending_certificate_id, None);
-    assert_eq!(device.device_public_key_spki, Some(device_key.clone()));
-    assert_eq!(device.request_sequence, 0);
-    assert_eq!(device.approved_by, Some(approver.clone()));
-    assert_eq!(device.enrolled_at, now);
-    assert_eq!(device.last_check_in_at, None);
-    assert_eq!(device.created_at, now);
-
-    let token = some(
-        ok(depot.enrollment_token_get(&token_bytes).await),
-        "consumed token",
-    );
-    assert_eq!(token.consumed_at, Some(now));
-    let consumed_session = some(
-        ok(depot.enrollment_session_get(&session_id).await),
-        "consumed session",
-    );
-    assert_eq!(consumed_session.consumed_at, Some(now));
-    assert_eq!(consumed_session.device_id, Some(device_id.clone()));
-    assert_eq!(consumed_session.certificate_id, None);
-
-    match ok(depot.enrollment_complete(completion.clone()).await) {
-        EnrollmentCompleteOutcome::AlreadyEnrolled {
-            device: repeated_device,
-        } => assert_eq!(repeated_device, device),
-        other => panic!("expected idempotent completion, got {other:?}"),
+    match ok(depot
+        .device_enroll(new_enrollment(tenant, mode, &key, &approval, None))
+        .await)
+    {
+        DeviceEnrollOutcome::Enrolled(device) => device,
+        other => panic!("unexpected enrollment outcome: {other:?}"),
     }
-    let mut different_device = completion.clone();
-    different_device.device_id = DeviceId::generate(&SystemClock, &SystemEntropy);
-    assert_eq!(
-        ok(depot.enrollment_complete(different_device).await),
-        EnrollmentCompleteOutcome::SessionConsumed
-    );
+}
 
-    let second_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let second_key = format!(
-        "spki-{}",
-        EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
-    );
-    ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: second_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::DeviceOwner,
-            device_public_key_spki: second_key.clone(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256: Some(token_bytes),
-            email: None,
-            expires_at: now.add_minutes(10),
-            created_at: now,
-        })
-        .await);
-    let second_device = DeviceId::generate(&SystemClock, &SystemEntropy);
-    assert_eq!(
-        ok(depot
-            .enrollment_complete(EnrollmentCompletion {
-                session_id: second_id.clone(),
-                device_id: second_device.clone(),
-                mode: ManagementMode::DeviceOwner,
-                device_public_key_spki: second_key,
-                approved_by: None,
-                token_sha256: Some(token_bytes),
-                now,
-            })
-            .await),
-        EnrollmentCompleteOutcome::TokenConsumed
-    );
-    assert_eq!(ok(depot.device_get(&tenant, &second_device).await), None);
-    assert_eq!(
-        some(
-            ok(depot.enrollment_session_get(&second_id).await),
-            "unconsumed session"
-        )
-        .consumed_at,
-        None
-    );
+/// An approved enrollment for one device key.
+fn new_enrollment(
+    tenant: &TenantId,
+    mode: ManagementMode,
+    key: &str,
+    approval: &str,
+    max_devices: Option<u32>,
+) -> NewDeviceEnrollment {
+    NewDeviceEnrollment {
+        tenant_id: tenant.clone(),
+        device_id: DeviceId::generate(&SystemClock, &SystemEntropy),
+        mode,
+        device_public_key_spki: key.to_owned(),
+        approval_id: approval.to_owned(),
+        enrolled_user: None,
+        max_devices,
+        now: test_now(),
+    }
+}
 
-    let expired_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let expired_key = format!(
-        "spki-{}",
-        EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
+async fn test_android_device_enrollment(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "enrollment").await;
+    let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
+    let mut first = new_enrollment(
+        &tenant,
+        ManagementMode::WorkProfile,
+        &key,
+        "approval-a",
+        None,
     );
-    ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: expired_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::WorkProfile,
-            device_public_key_spki: expired_key.clone(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256: None,
-            email: None,
-            expires_at: now.add_seconds(-1),
-            created_at: now.add_minutes(-10),
-        })
-        .await);
-    let expired_device = DeviceId::generate(&SystemClock, &SystemEntropy);
-    let expired_completion = EnrollmentCompletion {
-        session_id: expired_id,
-        device_id: expired_device,
-        mode: ManagementMode::WorkProfile,
-        device_public_key_spki: expired_key,
-        approved_by: None,
-        token_sha256: None,
-        now,
+    first.enrolled_user = Some(EnrolledUser {
+        provider: "provider".to_owned(),
+        subject: "subject".to_owned(),
+        email: Some("owner@example.com".to_owned()),
+    });
+    let device = match ok(depot.device_enroll(first.clone()).await) {
+        DeviceEnrollOutcome::Enrolled(device) => device,
+        other => panic!("unexpected outcome: {other:?}"),
     };
+    assert_eq!(device.enrolled_user, first.enrolled_user);
+    assert_eq!(device.approval_id, "approval-a");
     assert_eq!(
-        ok(depot.enrollment_complete(expired_completion).await),
-        EnrollmentCompleteOutcome::SessionExpired
+        ok(depot.device_by_key(&tenant, &key).await).map(|found| found.id),
+        Some(device.id.clone())
     );
 
-    let mismatch_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let mismatch_key = format!(
-        "spki-{}",
-        EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
+    // A retry of the same approval returns the device it created.
+    let retry = new_enrollment(
+        &tenant,
+        ManagementMode::WorkProfile,
+        &key,
+        "approval-a",
+        None,
     );
-    ok(depot
-        .enrollment_session_create(NewEnrollmentSession {
-            id: mismatch_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::DeviceOwner,
-            device_public_key_spki: mismatch_key.clone(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256: None,
-            email: None,
-            expires_at: now.add_minutes(10),
-            created_at: now,
-        })
-        .await);
-    let mismatch_device = DeviceId::generate(&SystemClock, &SystemEntropy);
-    let mismatch_completion = EnrollmentCompletion {
-        session_id: mismatch_id.clone(),
-        device_id: mismatch_device.clone(),
-        mode: ManagementMode::DeviceOwner,
-        device_public_key_spki: mismatch_key,
-        approved_by: None,
-        token_sha256: None,
-        now,
-    };
-    let mut wrong_key = mismatch_completion.clone();
-    wrong_key.device_public_key_spki = "wrong-spki".to_owned();
-    assert_eq!(
-        ok(depot.enrollment_complete(wrong_key).await),
-        EnrollmentCompleteOutcome::CsrMismatch
+    match ok(depot.device_enroll(retry).await) {
+        DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id),
+        other => panic!("unexpected retry outcome: {other:?}"),
+    }
+
+    // Another approval for the same key is refused, and creates nothing.
+    let other = new_enrollment(
+        &tenant,
+        ManagementMode::WorkProfile,
+        &key,
+        "approval-b",
+        None,
     );
-    let mut wrong_mode = mismatch_completion.clone();
-    wrong_mode.mode = ManagementMode::WorkProfile;
-    assert_eq!(
-        ok(depot.enrollment_complete(wrong_mode).await),
-        EnrollmentCompleteOutcome::ModeMismatch
+    assert!(matches!(
+        ok(depot.device_enroll(other).await),
+        DeviceEnrollOutcome::Retired(_)
+    ));
+
+    // The tenant's device limit counts enrolled devices.
+    let full = new_enrollment(
+        &tenant,
+        ManagementMode::WorkProfile,
+        &format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy)),
+        "approval-c",
+        Some(1),
     );
-    let mut unknown_session = mismatch_completion;
-    unknown_session.session_id = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    assert_eq!(
-        ok(depot.enrollment_complete(unknown_session).await),
-        EnrollmentCompleteOutcome::SessionNotFound
-    );
+    assert!(matches!(
+        ok(depot.device_enroll(full).await),
+        DeviceEnrollOutcome::LimitReached
+    ));
 }
 
 async fn test_android_devices(depot: &dyn Depot) {
@@ -2123,9 +2014,7 @@ async fn test_device_actions(depot: &dyn Depot) {
             new_device_id: "apple-action-device".to_owned(),
             udid: "UDID-ACTION".to_owned(),
             certificate_id: "cert-action".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: None,
             model: None,
             model_identifier: None,
@@ -2340,9 +2229,7 @@ async fn test_device_delete(depot: &dyn Depot) {
             new_device_id: "apple-enrolling-delete".to_owned(),
             udid: "UDID-DELETE-1".to_owned(),
             certificate_id: "cert-delete-1".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: None,
             model: None,
             model_identifier: None,
@@ -2372,9 +2259,7 @@ async fn test_device_delete(depot: &dyn Depot) {
             new_device_id: "apple-enrolled-delete".to_owned(),
             udid: "UDID-DELETE-2".to_owned(),
             certificate_id: "cert-delete-2".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: None,
             model: None,
             model_identifier: None,
@@ -2419,176 +2304,6 @@ async fn test_device_delete(depot: &dyn Depot) {
     assert!(ok(depot.apple_command_list(&tenant, &apple.id).await).is_empty());
 }
 
-async fn test_android_certificates(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Android Certificates").await;
-    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let now = test_now();
-    let first_input = new_device_certificate(&tenant, &device.id, "csr-1", now);
-    let first_pending = match ok(depot
-        .certificate_set_pending(&tenant, &device.id, first_input, now)
-        .await)
-    {
-        CertificatePending::Set(certificate) => certificate,
-        other => panic!("unexpected set pending outcome: {other:?}"),
-    };
-    let current = match ok(depot
-        .certificate_activate(&tenant, &device.id, &first_pending.id, now)
-        .await)
-    {
-        CertificateActivate::Activated(certificate) => certificate,
-        other => panic!("unexpected activate outcome: {other:?}"),
-    };
-    assert_eq!(
-        ok(depot
-            .certificate_lookup(&current.issuer_id, &current.serial)
-            .await),
-        CertificateLookup::Found(current.clone())
-    );
-    assert_eq!(
-        ok(depot
-            .certificate_lookup(&current.issuer_id, "missing-serial")
-            .await),
-        CertificateLookup::NotFound
-    );
-    assert_eq!(
-        ok(depot.certificate_get(&tenant, &current.id).await),
-        Some(current.clone())
-    );
-    assert_eq!(
-        ok(depot
-            .certificate_get(
-                &tenant,
-                &CertificateId::generate(&SystemClock, &SystemEntropy)
-            )
-            .await),
-        None
-    );
-
-    let pending2_input = new_device_certificate(&tenant, &device.id, "csr-2", now.add_seconds(0));
-    let pending2 = match ok(depot
-        .certificate_set_pending(&tenant, &device.id, pending2_input, now.add_seconds(0))
-        .await)
-    {
-        CertificatePending::Set(certificate) => certificate,
-        other => panic!("unexpected set pending outcome: {other:?}"),
-    };
-    assert_eq!(pending2.kind, CertificateKind::PendingDevice);
-    assert_eq!(pending2.activated_at, None);
-    assert_eq!(pending2.retired_at, None);
-    assert_eq!(pending2.device_id, Some(device.id.clone()));
-    assert_eq!(
-        ok(depot.certificate_get(&tenant, &pending2.id).await),
-        Some(pending2.clone())
-    );
-    let reloaded = some(
-        ok(depot.device_get(&tenant, &device.id).await),
-        "device with pending",
-    );
-    assert_eq!(reloaded.pending_certificate_id, Some(pending2.id.clone()));
-    assert_eq!(reloaded.current_certificate_id, Some(current.id.clone()));
-
-    let now1 = now.add_seconds(1);
-    let pending3_input = new_device_certificate(&tenant, &device.id, "csr-3", now1);
-    let pending3 = match ok(depot
-        .certificate_set_pending(&tenant, &device.id, pending3_input, now1)
-        .await)
-    {
-        CertificatePending::Set(certificate) => certificate,
-        other => panic!("unexpected set pending outcome: {other:?}"),
-    };
-    let retired2 = some(
-        ok(depot.certificate_get(&tenant, &pending2.id).await),
-        "retired pending certificate",
-    );
-    assert_eq!(retired2.retired_at, Some(now1));
-    let reloaded = some(
-        ok(depot.device_get(&tenant, &device.id).await),
-        "device with replaced pending",
-    );
-    assert_eq!(reloaded.pending_certificate_id, Some(pending3.id.clone()));
-
-    let now2 = now.add_seconds(2);
-    assert_eq!(
-        ok(depot
-            .certificate_activate(&tenant, &device.id, &pending2.id, now2)
-            .await),
-        CertificateActivate::InvalidState
-    );
-    let activated = match ok(depot
-        .certificate_activate(&tenant, &device.id, &pending3.id, now2)
-        .await)
-    {
-        CertificateActivate::Activated(certificate) => certificate,
-        other => panic!("unexpected activate outcome: {other:?}"),
-    };
-    assert_eq!(activated.kind, CertificateKind::Device);
-    assert_eq!(activated.activated_at, Some(now2));
-    assert_eq!(activated.retired_at, None);
-    let retired_current = some(
-        ok(depot.certificate_get(&tenant, &current.id).await),
-        "retired current certificate",
-    );
-    assert_eq!(retired_current.retired_at, Some(now2));
-    let activated_device = some(
-        ok(depot.device_get(&tenant, &device.id).await),
-        "device with active certificate",
-    );
-    assert_eq!(
-        activated_device.current_certificate_id,
-        Some(pending3.id.clone())
-    );
-    assert_eq!(activated_device.pending_certificate_id, None);
-    assert_eq!(
-        ok(depot
-            .certificate_lookup(&pending3.issuer_id, &pending3.serial)
-            .await),
-        CertificateLookup::Found(activated.clone())
-    );
-    assert_eq!(
-        ok(depot
-            .certificate_activate(&tenant, &device.id, &pending3.id, now.add_seconds(3))
-            .await),
-        CertificateActivate::AlreadyActive(activated)
-    );
-    assert_eq!(
-        ok(depot
-            .certificate_activate(
-                &tenant,
-                &device.id,
-                &CertificateId::generate(&SystemClock, &SystemEntropy),
-                now.add_seconds(4)
-            )
-            .await),
-        CertificateActivate::NotFound
-    );
-
-    assert_eq!(
-        ok(depot
-            .certificate_set_pending(
-                &tenant,
-                &DeviceId::generate(&SystemClock, &SystemEntropy),
-                new_device_certificate(
-                    &tenant,
-                    &DeviceId::generate(&SystemClock, &SystemEntropy),
-                    "csr-missing",
-                    now
-                ),
-                now
-            )
-            .await),
-        CertificatePending::NotFound
-    );
-    ok(depot
-        .device_user_unenroll(&tenant, &device.id, None, now.add_seconds(5))
-        .await);
-    let unenrolled_input = new_device_certificate(&tenant, &device.id, "csr-unenrolled", now);
-    assert_eq!(
-        ok(depot
-            .certificate_set_pending(&tenant, &device.id, unenrolled_input, now.add_seconds(5))
-            .await),
-        CertificatePending::InvalidState
-    );
-}
 async fn test_android_pki_and_leases(depot: &dyn Depot) {
     let key = format!("pki-{}", new_id::<TenantId>());
     let now = test_now();
@@ -2712,91 +2427,6 @@ async fn test_android_cleanup(depot: &dyn Depot) {
     let now = test_now();
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
 
-    let expired_token = unique_bytes();
-    ok(depot
-        .enrollment_token_create(NewEnrollmentToken {
-            token_sha256: expired_token,
-            tenant_id: tenant.clone(),
-            mode: None,
-            expires_at: now.add_seconds(-1),
-            created_at: now.add_minutes(-10),
-        })
-        .await);
-    let live_token = unique_bytes();
-    ok(depot
-        .enrollment_token_create(NewEnrollmentToken {
-            token_sha256: live_token,
-            tenant_id: tenant.clone(),
-            mode: Some(ManagementMode::DeviceOwner),
-            expires_at: now.add_days(1),
-            created_at: now,
-        })
-        .await);
-    let consumed_token = unique_bytes();
-    ok(depot
-        .enrollment_token_create(NewEnrollmentToken {
-            token_sha256: consumed_token,
-            tenant_id: tenant.clone(),
-            mode: Some(ManagementMode::DeviceOwner),
-            expires_at: now.add_days(1),
-            created_at: now,
-        })
-        .await);
-    let _ = create_enrolled_device_with_token(
-        depot,
-        &tenant,
-        ManagementMode::DeviceOwner,
-        Some(consumed_token),
-    )
-    .await;
-    assert!(
-        some(
-            ok(depot.enrollment_token_get(&consumed_token).await),
-            "consumed token before cleanup"
-        )
-        .consumed_at
-        .is_some()
-    );
-
-    let expired_session = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    let live_session = EnrollmentSessionId::generate(&SystemClock, &SystemEntropy);
-    for (id, expires_at, created_at) in [
-        (
-            expired_session.clone(),
-            now.add_seconds(-1),
-            now.add_minutes(-10),
-        ),
-        (live_session.clone(), now.add_days(1), now),
-    ] {
-        ok(depot
-            .enrollment_session_create(NewEnrollmentSession {
-                id,
-                tenant_id: tenant.clone(),
-                mode: ManagementMode::WorkProfile,
-                device_public_key_spki: format!(
-                    "spki-{}",
-                    EnrollmentSessionId::generate(&SystemClock, &SystemEntropy)
-                ),
-                pkce_challenge: "challenge".to_owned(),
-                state: "state".to_owned(),
-                token_sha256: None,
-                email: None,
-                expires_at,
-                created_at,
-            })
-            .await);
-    }
-
-    let pending_input =
-        new_device_certificate(&tenant, &device.id, "csr-cleanup", now.add_minutes(-5));
-    let pending = match ok(depot
-        .certificate_set_pending(&tenant, &device.id, pending_input, now)
-        .await)
-    {
-        CertificatePending::Set(certificate) => certificate,
-        other => panic!("unexpected set pending outcome: {other:?}"),
-    };
-
     let unref_manifest = Manifest::from_declarations(&[Declaration::activation(
         declaration_id("cleanup-unref"),
         None,
@@ -2854,19 +2484,8 @@ async fn test_android_cleanup(depot: &dyn Depot) {
     let counts = ok(depot
         .android_cleanup(now, now.add_days(1), now.add_days(-1))
         .await);
-    assert!(counts.enrollment_sessions >= 1);
-    assert!(counts.enrollment_tokens >= 2);
-    assert!(counts.pending_certificates >= 1);
     assert!(counts.manifests >= 1);
 
-    assert_eq!(ok(depot.enrollment_token_get(&expired_token).await), None);
-    assert_eq!(ok(depot.enrollment_token_get(&consumed_token).await), None);
-    assert!(ok(depot.enrollment_token_get(&live_token).await).is_some());
-    assert_eq!(
-        ok(depot.enrollment_session_get(&expired_session).await),
-        None
-    );
-    assert!(ok(depot.enrollment_session_get(&live_session).await).is_some());
     let device_manifest_token = device_manifest.token.clone();
     assert_eq!(
         ok(depot.manifest_get(&tenant, &unref_manifest.token).await),
@@ -2882,16 +2501,10 @@ async fn test_android_cleanup(depot: &dyn Depot) {
         ok(depot.manifest_get(&tenant, &device_manifest.token).await),
         Some(device_manifest)
     );
-    let retired = some(
-        ok(depot.certificate_get(&tenant, &pending.id).await),
-        "retired pending certificate",
-    );
-    assert_eq!(retired.retired_at, Some(now));
     let cleaned_device = some(
         ok(depot.device_get(&tenant, &device.id).await),
         "cleaned device",
     );
-    assert_eq!(cleaned_device.pending_certificate_id, None);
     assert_eq!(cleaned_device.manifest_token, Some(device_manifest_token));
 }
 
@@ -3000,11 +2613,9 @@ fn apple_timestamp(value: &str) -> Timestamp {
     }
 }
 
-const APPLE_LINK: &str = "apple-link";
-
 fn apple_binding() -> AppleCertificateBinding {
     AppleCertificateBinding {
-        enrollment_id: APPLE_LINK.to_owned(),
+        enrolled_user: None,
         udid: "UDID-BOUND".to_owned(),
         serial_number: "SER-BOUND".to_owned(),
     }
@@ -3023,9 +2634,7 @@ fn apple_input(
         new_device_id: format!("apd-{}", new_id::<TenantId>()),
         udid: udid.to_owned(),
         certificate_id: certificate_id.to_owned(),
-        enrollment_link_id: APPLE_LINK.to_owned(),
         tenant_max_devices: None,
-        enrollment_id: None,
         device_name: None,
         model: None,
         model_identifier: None,
@@ -3082,7 +2691,6 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_devices(depot).await;
     test_apple_certificate_stays_with_its_device(depot).await;
     test_apple_device_limits(depot).await;
-    test_apple_enrollment_scep(depot).await;
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
@@ -3123,55 +2731,21 @@ async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
 async fn test_apple_device_limits(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Apple Device Limits").await;
     let now = test_now();
-    let small_link = format!("apple-link-small-{}", new_id::<TenantId>());
-    let open_link = format!("apple-link-open-{}", new_id::<TenantId>());
-    for (id, max_devices) in [(&small_link, Some(1)), (&open_link, None)] {
-        ok(depot
-            .apple_enrollment_create(NewAppleEnrollment {
-                id: id.clone(),
-                tenant_id: tenant.clone(),
-                token_sha256: unique_bytes(),
-                expires_at: now.add_days(1),
-                max_devices,
-                created_at: now,
-            })
-            .await);
-    }
-    let through = |link: &str, udid: &str| {
+    let through = |udid: &str| {
         let mut input = apple_input(&tenant, udid, &unique_certificate(), now);
-        input.enrollment_link_id = link.to_owned();
-        input.tenant_max_devices = Some(3);
+        input.tenant_max_devices = Some(2);
         input
     };
 
-    apple_authenticated(depot, through(&small_link, "LIMIT-1")).await;
+    let first = apple_authenticated(depot, through("LIMIT-1")).await;
+    apple_authenticated(depot, through("LIMIT-2")).await;
     assert_eq!(
-        apple_authenticate(depot, through(&small_link, "LIMIT-2")).await,
-        AppleAuthenticateOutcome::DeviceLimitReached
-    );
-    apple_authenticated(depot, through(&open_link, "LIMIT-2")).await;
-    let third = apple_authenticated(depot, through(&open_link, "LIMIT-3")).await;
-    assert_eq!(
-        apple_authenticate(depot, through(&open_link, "LIMIT-4")).await,
+        apple_authenticate(depot, through("LIMIT-3")).await,
         AppleAuthenticateOutcome::DeviceLimitReached
     );
 
-    assert_eq!(
-        ok(depot
-            .apple_enrollment_device_count(&tenant, &small_link)
-            .await),
-        1
-    );
-    assert_eq!(
-        ok(depot
-            .apple_enrollment_device_count(&tenant, &open_link)
-            .await),
-        2
-    );
-
-    apple_authenticated(depot, through(&small_link, "LIMIT-1")).await;
-    ok(depot.apple_device_checkout(&tenant, &third.id, now).await);
-    apple_authenticated(depot, through(&open_link, "LIMIT-4")).await;
+    ok(depot.apple_device_checkout(&tenant, &first.id, now).await);
+    apple_authenticated(depot, through("LIMIT-3")).await;
 }
 
 async fn test_apple_devices(depot: &dyn Depot) {
@@ -3202,9 +2776,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             new_device_id: "apple-dev-1".to_owned(),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: cert.id.clone(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: Some("enroll-1".to_owned()),
             device_name: Some("Bob iPad".to_owned()),
             model: Some("iPad14,3".to_owned()),
             model_identifier: Some("iPad14,3".to_owned()),
@@ -3219,7 +2791,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(first.id, "apple-dev-1");
     assert_eq!(first.tenant_id, tenant);
     assert_eq!(first.udid, "UDID-APPLE-1");
-    assert_eq!(first.enrollment_id, Some("enroll-1".to_owned()));
     assert_eq!(first.serial_number, Some("SER-ONE".to_owned()));
     assert_eq!(first.device_name, Some("Bob iPad".to_owned()));
     assert_eq!(first.model, Some("iPad14,3".to_owned()));
@@ -3346,9 +2917,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             new_device_id: "apple-dev-2".to_owned(),
             udid: "UDID-APPLE-2".to_owned(),
             certificate_id: "cert-other".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: Some("enroll-2".to_owned()),
             device_name: Some("Alice Café iPhone".to_owned()),
             model: Some("iPhone15,2".to_owned()),
             model_identifier: None,
@@ -3610,9 +3179,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
             new_device_id: "should-not-be-used".to_owned(),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: "cert-reenroll".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: Some("enroll-1b".to_owned()),
             device_name: Some("Bob iPad 2".to_owned()),
             model: Some("iPad14,3".to_owned()),
             model_identifier: None,
@@ -3631,7 +3198,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
         reauthenticated.certificate_id,
         Some("cert-reenroll".to_owned())
     );
-    assert_eq!(reauthenticated.enrollment_id, Some("enroll-1b".to_owned()));
     assert_eq!(reauthenticated.device_name, Some("Bob iPad 2".to_owned()));
     assert_eq!(reauthenticated.os_version, Some("18.2".to_owned()));
     assert_eq!(reauthenticated.model_identifier, None);
@@ -3660,7 +3226,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
             tenant_id: tenant.clone(),
             device_id: "apple-dev-1".to_owned(),
             user_id: "user-1".to_owned(),
-            enrollment_id: Some("enroll-1".to_owned()),
             user_short_name: Some("bob".to_owned()),
             user_long_name: Some("Bob iPad".to_owned()),
             topic: Some("com.apple.mgmt.User.topic".to_owned()),
@@ -3673,7 +3238,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(channel.tenant_id, tenant);
     assert_eq!(channel.device_id, "apple-dev-1");
     assert_eq!(channel.user_id, "user-1");
-    assert_eq!(channel.enrollment_id, Some("enroll-1".to_owned()));
     assert_eq!(channel.user_short_name, Some("bob".to_owned()));
     assert_eq!(channel.user_long_name, Some("Bob iPad".to_owned()));
     assert_eq!(channel.topic, Some("com.apple.mgmt.User.topic".to_owned()));
@@ -3689,7 +3253,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
             tenant_id: tenant.clone(),
             device_id: "apple-dev-1".to_owned(),
             user_id: "user-1".to_owned(),
-            enrollment_id: Some("enroll-1b".to_owned()),
             user_short_name: Some("bobby".to_owned()),
             user_long_name: Some("Bob iPad 2".to_owned()),
             topic: Some("com.apple.mgmt.User.topic2".to_owned()),
@@ -3701,7 +3264,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
         .await);
     assert_eq!(updated_channel.created_at, channel_time);
     assert_eq!(updated_channel.updated_at, channel_time2);
-    assert_eq!(updated_channel.enrollment_id, Some("enroll-1b".to_owned()));
     assert_eq!(updated_channel.user_short_name, Some("bobby".to_owned()));
     assert_eq!(
         updated_channel.user_long_name,
@@ -3720,7 +3282,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
             tenant_id: tenant.clone(),
             device_id: "apple-dev-1".to_owned(),
             user_id: "user-2".to_owned(),
-            enrollment_id: None,
             user_short_name: Some("alice".to_owned()),
             user_long_name: None,
             topic: None,
@@ -3762,99 +3323,6 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert!(!ok(depot
         .apple_user_channel_clear_push(&tenant, "apple-dev-1", "missing")
         .await));
-}
-
-async fn test_apple_enrollment_scep(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Apple Enrollment").await;
-    let now = apple_timestamp("2026-03-02T00:00:00Z");
-    let token_sha256 = unique_bytes();
-    let enrollment = ok(depot
-        .apple_enrollment_create(NewAppleEnrollment {
-            id: "apple-enrollment-1".to_owned(),
-            tenant_id: tenant.clone(),
-            token_sha256,
-            expires_at: now.add_days(7),
-            max_devices: Some(25),
-            created_at: now,
-        })
-        .await);
-    assert_eq!(enrollment.id, "apple-enrollment-1");
-    assert_eq!(enrollment.tenant_id, tenant);
-    assert_eq!(enrollment.token_sha256, token_sha256.to_vec());
-    assert_eq!(enrollment.expires_at, now.add_days(7));
-    assert_eq!(enrollment.max_devices, Some(25));
-    assert_eq!(enrollment.created_at, now);
-    assert_eq!(
-        ok(depot.apple_enrollment_get_by_token(&token_sha256).await),
-        Some(enrollment)
-    );
-    assert_eq!(
-        ok(depot.apple_enrollment_get_by_token(&unique_bytes()).await),
-        None
-    );
-    assert!(ok(depot
-        .apple_enrollment_delete(&tenant, "apple-enrollment-1")
-        .await));
-    assert!(!ok(depot
-        .apple_enrollment_delete(&tenant, "apple-enrollment-1")
-        .await));
-    assert_eq!(
-        ok(depot.apple_enrollment_get_by_token(&token_sha256).await),
-        None
-    );
-
-    let challenge = unique_bytes();
-    let expires_at = now.add_minutes(10);
-    ok(depot
-        .apple_scep_challenge_create(NewAppleScepChallenge {
-            challenge_sha256: challenge,
-            tenant_id: tenant.clone(),
-            enrollment_id: "apple-enrollment-1".to_owned(),
-            udid: "UDID-SCEP".to_owned(),
-            serial_number: "SER-SCEP".to_owned(),
-            expires_at,
-            created_at: now,
-        })
-        .await);
-    let consumed = some(
-        ok(depot.apple_scep_challenge_consume(&challenge, now).await),
-        "consumed SCEP challenge",
-    );
-    assert_eq!(consumed.challenge_sha256, challenge.to_vec());
-    assert_eq!(consumed.tenant_id, tenant);
-    assert_eq!(consumed.enrollment_id, "apple-enrollment-1");
-    assert_eq!(consumed.expires_at, expires_at);
-    assert_eq!(consumed.consumed_at, Some(now));
-    assert_eq!(consumed.created_at, now);
-    assert_eq!(
-        ok(depot
-            .apple_scep_challenge_consume(&challenge, now.add_seconds(1))
-            .await),
-        None
-    );
-
-    let expired = unique_bytes();
-    ok(depot
-        .apple_scep_challenge_create(NewAppleScepChallenge {
-            challenge_sha256: expired,
-            tenant_id: tenant.clone(),
-            enrollment_id: "apple-enrollment-1".to_owned(),
-            udid: "UDID-SCEP".to_owned(),
-            serial_number: "SER-SCEP".to_owned(),
-            expires_at: now.add_minutes(-1),
-            created_at: now.add_minutes(-2),
-        })
-        .await);
-    assert_eq!(
-        ok(depot.apple_scep_challenge_consume(&expired, now).await),
-        None
-    );
-    assert_eq!(
-        ok(depot
-            .apple_scep_challenge_consume(&unique_bytes(), now)
-            .await),
-        None
-    );
 }
 
 async fn test_apple_ca_certs(depot: &dyn Depot) {
@@ -4091,9 +3559,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             new_device_id: "apple-notnow-device".to_owned(),
             udid: "UDID-NOTNOW".to_owned(),
             certificate_id: "cert-notnow".to_owned(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: None,
             model: None,
             model_identifier: None,
@@ -4212,11 +3678,12 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
             apple_id: "apple-id-1".to_owned(),
             encrypted_key: "encrypted-key".to_owned(),
             csr_der: Some(vec![0x30, 0x82, 0x01]),
+            plist: None,
             created_by: creator.clone(),
             created_at: now,
         })
         .await);
-    assert_eq!(created.state, "pending");
+    assert_eq!(created.state, "signed");
     assert_eq!(created.created_by, creator);
     assert_eq!(created.imported_by, None);
     assert_eq!(
@@ -4242,6 +3709,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
             apple_id: "apple-id-2".to_owned(),
             encrypted_key: "encrypted-key-2".to_owned(),
             csr_der: None,
+            plist: None,
             created_by: creator.clone(),
             created_at: now2,
         })
@@ -4304,140 +3772,47 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
 }
 
 async fn test_tenant_services(depot: &dyn Depot) {
-    let owner = email("services-owner");
-    let tenant = new_id::<TenantId>();
-    let now = ok(Timestamp::parse("2026-06-01T00:00:00Z"));
-    create_tenant(depot, &tenant, &"Services".to_owned(), &owner, &[]).await;
-
+    let tenant = create_test_tenant(depot, "Services").await;
+    let now = apple_timestamp("2026-03-05T00:00:00Z");
     let link = TenantServiceLink {
         tenant_id: tenant.clone(),
-        link_id: format!("tl_{}", new_id::<TenantId>()),
-        status: TenantServiceLinkStatus::Pending,
-        encrypted_private_key: Some(b"encrypted-key".to_vec()),
-        next_private_key: None,
-        billing_status: None,
-        last_success_at: None,
-        last_error_code: None,
-        last_error_message: None,
-        last_error_at: None,
-        apns_expiry_notice: None,
-        created_at: now,
+        link_id: "tl_conformance_link".to_owned(),
+        status: TenantServiceLinkStatus::Active,
+        encrypted_private_key: vec![1, 2, 3],
+        billing_status: Some("free".to_owned()),
+        billing_url: None,
+        last_heartbeat_at: Some(now),
+        last_error: None,
     };
     ok(depot.tenant_service_link_save(&link).await);
     assert_eq!(
         ok(depot.tenant_service_link_get(&tenant).await),
         Some(link.clone())
     );
-    assert!(
-        ok(depot.tenant_service_link_list().await)
-            .iter()
-            .any(|item| item.tenant_id == tenant)
+    assert_eq!(
+        ok(depot.tenant_service_link_list_active().await),
+        vec![link.clone()]
     );
-    let active = TenantServiceLink {
-        status: TenantServiceLinkStatus::Active,
-        billing_status: Some("trialing".to_owned()),
-        last_success_at: Some(now),
-        last_error_code: Some("billing_required".to_owned()),
-        last_error_message: Some("fix billing".to_owned()),
-        last_error_at: Some(now),
-        next_private_key: Some(b"next-key".to_vec()),
-        apns_expiry_notice: Some("123:30".to_owned()),
+
+    let lapsed = TenantServiceLink {
+        status: TenantServiceLinkStatus::Revoked,
+        billing_status: Some("lapsed".to_owned()),
+        billing_url: Some("https://mattrax.app/services/billing".to_owned()),
+        last_error: Some(
+            r#"{"code":"link_revoked","message":"revoked","at":"2026-03-05T00:00:00Z"}"#.to_owned(),
+        ),
         ..link.clone()
     };
-    ok(depot.tenant_service_link_save(&active).await);
+    ok(depot.tenant_service_link_save(&lapsed).await);
     assert_eq!(
         ok(depot.tenant_service_link_get(&tenant).await),
-        Some(active.clone())
+        Some(lapsed.clone())
     );
-
-    let id = format!("so_{}", new_id::<TenantId>());
-    let row = ok(depot
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: id.clone(),
-            tenant_id: tenant.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload: "encrypted payload".to_owned(),
-            next_attempt_at: now,
-            expires_at: now.add_days(1),
-            created_at: now,
-        })
-        .await);
-    assert_eq!(row.state, ServiceOutboxState::Pending);
-    assert_eq!(
-        ok(depot.service_outbox_get(&tenant, &id).await),
-        Some(row.clone())
-    );
-    assert_eq!(
-        ok(depot.service_outbox_list_for_tenant(&tenant).await),
-        vec![row.clone()]
-    );
-    let claimed = ok(depot
-        .service_outbox_claim_due(now, now.add_minutes(2), 10)
-        .await);
-    assert!(claimed.iter().any(|item| item.id == id));
-    let claimed_again = ok(depot
-        .service_outbox_claim_due(now, now.add_minutes(2), 10)
-        .await);
-    assert!(!claimed_again.iter().any(|item| item.id == id));
-    let mut done = row.clone();
-    done.state = ServiceOutboxState::Done;
-    done.attempts = 1;
-    done.result = Some("message-id".to_owned());
-    done.completed_at = Some(now);
-    assert!(ok(depot.service_outbox_save(&done).await));
-    assert_eq!(ok(depot.service_outbox_get(&tenant, &id).await), Some(done));
-
-    let failed_id = format!("so_{}", new_id::<TenantId>());
-    ok(depot
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: failed_id.clone(),
-            tenant_id: tenant.clone(),
-            kind: ServiceOutboxKind::ApnsSign,
-            payload: "encrypted payload".to_owned(),
-            next_attempt_at: now.add_days(2),
-            expires_at: now.add_seconds(30),
-            created_at: now,
-        })
-        .await);
-    assert_eq!(ok(depot.service_outbox_make_due(&tenant, now).await), 1);
-    let expired = ok(depot.service_outbox_expire(now.add_minutes(1)).await);
-    assert_eq!(expired.len(), 1);
-    assert_eq!(expired[0].id, failed_id);
-    let stored = some(
-        ok(depot.service_outbox_get(&tenant, &failed_id).await),
-        "expired row",
-    );
-    assert_eq!(stored.state, ServiceOutboxState::Failed);
-    assert_eq!(stored.last_error.as_deref(), Some("expired"));
-
-    let pending_id = format!("so_{}", new_id::<TenantId>());
-    ok(depot
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: pending_id.clone(),
-            tenant_id: tenant.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload: "payload".to_owned(),
-            next_attempt_at: now,
-            expires_at: now.add_days(1),
-            created_at: now,
-        })
-        .await);
-    assert_eq!(
-        ok(depot
-            .service_outbox_fail_pending(&tenant, "revoked", now)
-            .await),
-        1
-    );
-    let stored = some(
-        ok(depot.service_outbox_get(&tenant, &pending_id).await),
-        "failed row",
-    );
-    assert_eq!(stored.state, ServiceOutboxState::Failed);
-    assert!(ok(depot.service_outbox_prune(now.add_days(31)).await) >= 1);
-    assert_eq!(ok(depot.service_outbox_get(&tenant, &id).await), None);
+    assert!(ok(depot.tenant_service_link_list_active().await).is_empty());
 
     assert!(ok(depot.tenant_service_link_delete(&tenant).await));
     assert_eq!(ok(depot.tenant_service_link_get(&tenant).await), None);
+    assert!(!ok(depot.tenant_service_link_delete(&tenant).await));
 }
 
 async fn test_tenant_active_device_count(depot: &dyn Depot) {
@@ -4501,9 +3876,7 @@ async fn test_tenant_active_device_count(depot: &dyn Depot) {
                 new_device_id: format!("active-apple-{}", new_id::<TenantId>()),
                 udid: format!("ACTIVE-UDID-{}", new_id::<TenantId>()),
                 certificate_id: cert.id,
-                enrollment_link_id: APPLE_LINK.to_owned(),
                 tenant_max_devices: None,
-                enrollment_id: None,
                 device_name: None,
                 model: None,
                 model_identifier: None,
@@ -4548,8 +3921,6 @@ async fn test_apple_purge(depot: &dyn Depot) {
     let now = test_now();
     create_tenant(depot, &tenant, &"Apple Purge".to_owned(), &owner, &[]).await;
 
-    let token_sha256 = unique_bytes();
-    let challenge = unique_bytes();
     let certificate = ok(depot
         .apple_certificate_create(NewAppleIssuedCertificate {
             id: "apple-purge-cert".to_owned(),
@@ -4570,9 +3941,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
             new_device_id: "apple-purge-device".to_owned(),
             udid: "apple-purge-udid".to_owned(),
             certificate_id: certificate.id.clone(),
-            enrollment_link_id: APPLE_LINK.to_owned(),
             tenant_max_devices: None,
-            enrollment_id: Some("apple-purge-enrollment".to_owned()),
             device_name: Some("Purge Device".to_owned()),
             model: None,
             model_identifier: None,
@@ -4589,7 +3958,6 @@ async fn test_apple_purge(depot: &dyn Depot) {
             tenant_id: tenant.clone(),
             device_id: "apple-purge-device".to_owned(),
             user_id: "apple-purge-user".to_owned(),
-            enrollment_id: Some("apple-purge-enrollment".to_owned()),
             user_short_name: Some("purge".to_owned()),
             user_long_name: None,
             topic: Some("topic".to_owned()),
@@ -4597,27 +3965,6 @@ async fn test_apple_purge(depot: &dyn Depot) {
             push_magic: Some("magic".to_owned()),
             configured: true,
             now,
-        })
-        .await);
-    ok(depot
-        .apple_enrollment_create(NewAppleEnrollment {
-            id: "apple-purge-enrollment".to_owned(),
-            tenant_id: tenant.clone(),
-            token_sha256,
-            expires_at: now.add_days(7),
-            max_devices: None,
-            created_at: now,
-        })
-        .await);
-    ok(depot
-        .apple_scep_challenge_create(NewAppleScepChallenge {
-            challenge_sha256: challenge,
-            tenant_id: tenant.clone(),
-            enrollment_id: "apple-purge-enrollment".to_owned(),
-            udid: "UDID-SCEP".to_owned(),
-            serial_number: "SER-SCEP".to_owned(),
-            expires_at: now.add_minutes(10),
-            created_at: now,
         })
         .await);
     ok(depot
@@ -4649,6 +3996,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
             apple_id: "apple-id".to_owned(),
             encrypted_key: "encrypted".to_owned(),
             csr_der: None,
+            plist: None,
             created_by: account(&owner),
             created_at: now,
         })
@@ -4695,14 +4043,6 @@ async fn test_apple_purge(depot: &dyn Depot) {
             .apple_user_channel_list(&tenant, "apple-purge-device")
             .await)
         .is_empty()
-    );
-    assert_eq!(
-        ok(depot.apple_enrollment_get_by_token(&token_sha256).await),
-        None
-    );
-    assert_eq!(
-        ok(depot.apple_scep_challenge_consume(&challenge, now).await),
-        None
     );
     assert_eq!(ok(depot.apple_ca_current(&tenant).await), None);
     assert!(ok(depot.apple_ca_history(&tenant).await).is_empty());

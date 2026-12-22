@@ -142,9 +142,13 @@ mod tests {
             "kty": "EC", "crv": "P-256", "x": "abc", "y": "def", "d": "secret-must-not-matter"
         });
         let first = thumbprint(&jwk).unwrap();
-        let without_private = serde_json::json!({ "kty": "EC", "crv": "P-256", "x": "abc", "y": "def" });
+        let without_private =
+            serde_json::json!({ "kty": "EC", "crv": "P-256", "x": "abc", "y": "def" });
         assert_eq!(thumbprint(&without_private).unwrap(), first);
-        assert_eq!(thumbprint(&serde_json::json!({"kty": "RSA", "n": "x", "e": "y"})), None);
+        assert_eq!(
+            thumbprint(&serde_json::json!({"kty": "RSA", "n": "x", "e": "y"})),
+            None
+        );
     }
 
     #[test]

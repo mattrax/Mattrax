@@ -143,77 +143,31 @@ CREATE TABLE deployment_android (
   FOREIGN KEY (tenant_id, version) REFERENCES deployments(tenant_id, version)
 );
 
-CREATE TABLE enrollment_tokens (
-  token_sha256 BLOB PRIMARY KEY,
-  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
-  mode         TEXT NULL,
-  expires_at   TEXT NOT NULL,
-  consumed_at  TEXT NULL,
-  created_at   TEXT NOT NULL
-);
 
-CREATE TABLE enrollment_sessions (
+CREATE TABLE devices (
   id                     TEXT PRIMARY KEY,
   tenant_id              TEXT NOT NULL REFERENCES tenants(id),
   mode                   TEXT NOT NULL,
-  device_public_key_spki TEXT NOT NULL,
-  pkce_challenge         TEXT NOT NULL,
   state                  TEXT NOT NULL,
-  token_sha256           BLOB NULL,
-  email                  TEXT NULL,
-  code_sha256            BLOB NULL,
-  approver               TEXT NULL,
-  expires_at             TEXT NOT NULL,
-  approved_at            TEXT NULL,
-  consumed_at            TEXT NULL,
-  device_id              TEXT NULL,
-  certificate_id         TEXT NULL,
-  created_at             TEXT NOT NULL
-);
-CREATE INDEX idx_enrollment_sessions_token_key
-  ON enrollment_sessions(token_sha256, device_public_key_spki);
-
-CREATE TABLE devices (
-  id                       TEXT PRIMARY KEY,
-  tenant_id                TEXT NOT NULL REFERENCES tenants(id),
-  mode                     TEXT NOT NULL,
-  state                    TEXT NOT NULL,
-  facts                    TEXT NOT NULL,
-  manifest_token           TEXT NULL,
-  last_status_token        TEXT NULL,
-  statuses                 TEXT NOT NULL,
-  last_error               TEXT NULL,
-  current_certificate_id   TEXT NULL,
-  pending_certificate_id   TEXT NULL,
-  device_public_key_spki   TEXT NULL,
-  request_sequence         INTEGER NOT NULL DEFAULT 0,
-  approved_by              TEXT NULL,
-  enrolled_at              TEXT NOT NULL,
-  last_check_in_at         TEXT NULL,
-  created_at               TEXT NOT NULL
+  facts                  TEXT NOT NULL,
+  manifest_token         TEXT NULL,
+  last_status_token      TEXT NULL,
+  statuses               TEXT NOT NULL,
+  last_error             TEXT NULL,
+  device_public_key_spki TEXT NOT NULL,
+  approval_id            TEXT NOT NULL,
+  request_sequence       INTEGER NOT NULL DEFAULT 0,
+  enrolled_user          TEXT NULL,
+  enrolled_at            TEXT NOT NULL,
+  last_check_in_at       TEXT NULL,
+  created_at             TEXT NOT NULL,
+  UNIQUE (tenant_id, device_public_key_spki)
 );
 CREATE INDEX idx_devices_tenant_mode_state ON devices(tenant_id, mode, state);
 CREATE INDEX idx_devices_tenant_id ON devices(tenant_id, id);
 CREATE INDEX idx_devices_tenant_manifest_token ON devices(tenant_id, manifest_token);
+CREATE INDEX idx_devices_tenant_approval ON devices(tenant_id, approval_id);
 
-CREATE TABLE issued_certificates (
-  id                     TEXT PRIMARY KEY,
-  tenant_id              TEXT NOT NULL REFERENCES tenants(id),
-  device_id              TEXT NULL,
-  serial                 TEXT NOT NULL,
-  issuer_id              TEXT NOT NULL,
-  kind                   TEXT NOT NULL,
-  certificate_chain_pem  TEXT NOT NULL,
-  csr_public_key_sha256  TEXT NULL,
-  issued_at              TEXT NOT NULL,
-  expires_at             TEXT NOT NULL,
-  activated_at           TEXT NULL,
-  retired_at             TEXT NULL,
-  revoked_at             TEXT NULL,
-  UNIQUE (issuer_id, serial)
-);
-CREATE INDEX idx_issued_certificates_tenant_device
-  ON issued_certificates(tenant_id, device_id);
 
 CREATE TABLE wake_rows (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -241,7 +195,6 @@ CREATE TABLE apple_devices (
   id               TEXT PRIMARY KEY,
   tenant_id        TEXT NOT NULL REFERENCES tenants(id),
   udid             TEXT NOT NULL,
-  enrollment_id    TEXT NULL,
   serial_number    TEXT NULL,
   device_name      TEXT NULL,
   model            TEXT NULL,
@@ -263,18 +216,16 @@ CREATE TABLE apple_devices (
   unenrolled_at    TEXT NULL,
   created_at       TEXT NOT NULL,
   supervised       INTEGER NULL,
-  enrollment_link_id TEXT NULL,
+  enrolled_user    TEXT NULL,
   UNIQUE (tenant_id, udid)
 );
 CREATE INDEX idx_apple_devices_tenant_id ON apple_devices(tenant_id, id);
-CREATE INDEX idx_apple_devices_enrollment_link ON apple_devices(tenant_id, enrollment_link_id);
 CREATE INDEX idx_apple_devices_certificate_id ON apple_devices(certificate_id);
 
 CREATE TABLE apple_user_channels (
   tenant_id       TEXT NOT NULL,
   device_id       TEXT NOT NULL,
   user_id         TEXT NOT NULL,
-  enrollment_id   TEXT NULL,
   user_short_name TEXT NULL,
   user_long_name  TEXT NULL,
   topic           TEXT NULL,
@@ -284,26 +235,6 @@ CREATE TABLE apple_user_channels (
   updated_at      TEXT NOT NULL,
   created_at      TEXT NOT NULL,
   PRIMARY KEY (tenant_id, device_id, user_id)
-);
-
-CREATE TABLE apple_enrollments (
-  id           TEXT PRIMARY KEY,
-  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
-  token_sha256 BLOB NOT NULL UNIQUE,
-  expires_at   TEXT NOT NULL,
-  max_devices  INTEGER NULL,
-  created_at   TEXT NOT NULL
-);
-
-CREATE TABLE apple_scep_challenges (
-  challenge_sha256 BLOB PRIMARY KEY,
-  tenant_id        TEXT NOT NULL,
-  enrollment_id    TEXT NOT NULL,
-  udid             TEXT NOT NULL,
-  serial_number    TEXT NOT NULL,
-  expires_at       TEXT NOT NULL,
-  consumed_at      TEXT NULL,
-  created_at       TEXT NOT NULL
 );
 
 CREATE TABLE apple_ca (
@@ -329,9 +260,9 @@ CREATE TABLE apple_issued_certificates (
   issued_at             TEXT NOT NULL,
   expires_at            TEXT NOT NULL,
   revoked_at            TEXT NULL,
-  enrollment_id         TEXT NOT NULL,
   udid                  TEXT NOT NULL,
-  serial_number         TEXT NOT NULL
+  serial_number         TEXT NOT NULL,
+  enrolled_user         TEXT NULL
 );
 
 CREATE TABLE apple_commands (
@@ -393,39 +324,17 @@ CREATE INDEX idx_device_actions_device
 CREATE INDEX idx_device_actions_type
   ON device_actions(tenant_id, device_id, action_type);
 
--- Tenant links to Mattrax Services and their outbox
+-- Tenant links to Mattrax Services. One row per tenant, keyed by the link ID.
 CREATE TABLE tenant_service_links (
   tenant_id             TEXT PRIMARY KEY REFERENCES tenants(id),
   link_id               TEXT NOT NULL UNIQUE,
-  status                TEXT NOT NULL CHECK (status IN ('pending','active','revoked','replaced')),
-  encrypted_private_key BLOB NULL,
-  next_private_key      BLOB NULL,
+  status                TEXT NOT NULL CHECK (status IN ('active','revoked')),
+  encrypted_private_key BLOB NOT NULL,
   billing_status        TEXT NULL,
-  last_success_at       TEXT NULL,
-  last_error_code       TEXT NULL,
-  last_error_message    TEXT NULL,
-  last_error_at         TEXT NULL,
-  apns_expiry_notice    TEXT NULL,
-  created_at            TEXT NOT NULL
+  billing_url           TEXT NULL,
+  last_heartbeat_at     TEXT NULL,
+  last_error            TEXT NULL
 );
-
-CREATE TABLE service_outbox (
-  id              TEXT PRIMARY KEY,
-  tenant_id       TEXT NOT NULL REFERENCES tenants(id),
-  kind            TEXT NOT NULL CHECK (kind IN ('email','apns_sign')),
-  payload         TEXT NOT NULL,
-  state           TEXT NOT NULL CHECK (state IN ('pending','done','failed')),
-  attempts        INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at TEXT NOT NULL,
-  locked_until    TEXT NULL,
-  expires_at      TEXT NOT NULL,
-  last_error      TEXT NULL,
-  result          TEXT NULL,
-  completed_at    TEXT NULL,
-  created_at      TEXT NOT NULL
-);
-CREATE INDEX service_outbox_due ON service_outbox (state, next_attempt_at);
-CREATE INDEX service_outbox_tenant ON service_outbox (tenant_id, state);
 
 CREATE TABLE ephemeral_values (
   kind       TEXT NOT NULL,

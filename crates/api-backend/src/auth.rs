@@ -7,8 +7,11 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use mttx_api::access::{Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller, TenantCreator, TenantPermission, TenantPermissionIncludingDeleted};
 use mttx_api::Problem;
+use mttx_api::access::{
+    Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller,
+    TenantCreator, TenantPermission, TenantPermissionIncludingDeleted,
+};
 use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
@@ -57,7 +60,11 @@ pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &s
     Errors::raw(build(status, &headers, body))
 }
 
-pub fn problem<L: ruse::ResponseSet>(status: StatusCode, code: &str, detail: impl Into<String>) -> Errors<L> {
+pub fn problem<L: ruse::ResponseSet>(
+    status: StatusCode,
+    code: &str,
+    detail: impl Into<String>,
+) -> Errors<L> {
     problem_with(Problem::new(status, code, detail), &[])
 }
 
@@ -71,12 +78,20 @@ pub fn unauthorized<L: ruse::ResponseSet>(detail: impl Into<String>) -> Errors<L
 
 /// A 500 problem for an unexpected infrastructure error.
 pub fn internal<L: ruse::ResponseSet>(error: impl std::fmt::Display) -> Errors<L> {
-    problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error.to_string())
+    problem(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal-error",
+        error.to_string(),
+    )
 }
 
 /// A 404 problem for a missing or inaccessible tenant.
 pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
-    problem(StatusCode::NOT_FOUND, "tenant-not-found", "tenant not found")
+    problem(
+        StatusCode::NOT_FOUND,
+        "tenant-not-found",
+        "tenant not found",
+    )
 }
 
 pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
@@ -152,8 +167,9 @@ pub fn present(
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| unauthorized("a DPoP proof is required with a DPoP token"))?;
             let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
-            let verified = crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
-                .map_err(|error| unauthorized(error.to_string()))?;
+            let verified =
+                crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
+                    .map_err(|error| unauthorized(error.to_string()))?;
             return Ok(Presented::Dpop {
                 secret: token.to_owned(),
                 jkt: verified.jkt,
@@ -226,8 +242,9 @@ impl ApiState {
                 sessions::authenticate(self, &secret, Some(&jkt)).await?
             }
             Presented::Bearer(token) => {
-                let context = tenant
-                    .ok_or_else(|| unauthorized("bearer tokens are only accepted by tenant routes"))?;
+                let context = tenant.ok_or_else(|| {
+                    unauthorized("bearer tokens are only accepted by tenant routes")
+                })?;
                 sessions::bearer(self, context, &token).await?
             }
         };
@@ -250,11 +267,20 @@ impl ApiState {
         if record.deleted_at.is_some() && !include_deleted {
             return Err(tenant_not_found());
         }
-        let (access, config) = match self.active_config_and_version(tenant).await.map_err(internal)? {
+        let (access, config) = match self
+            .active_config_and_version(tenant)
+            .await
+            .map_err(internal)?
+        {
             Some((config, _)) => {
                 let access = self
                     .compile_access(&config.config, &config.secrets)
-                    .map_err(|issues| internal_code("invalid-config", format!("{} issue(s) in the active configuration", issues.len())))?;
+                    .map_err(|issues| {
+                        internal_code(
+                            "invalid-config",
+                            format!("{} issue(s) in the active configuration", issues.len()),
+                        )
+                    })?;
                 (access, Some(config))
             }
             None => (self.no_access(), None),
@@ -342,7 +368,10 @@ impl ruse::Layer for ApprovalLayer {
         let tenant = tenant_from_path(&request)?;
         let (headers, method, uri) = parts(&request);
         let context = self.state.tenant_context(&tenant, false).await?;
-        let authenticated = self.state.authenticate(&headers, &method, &uri, Some(&context)).await?;
+        let authenticated = self
+            .state
+            .authenticate(&headers, &method, &uri, Some(&context))
+            .await?;
         let who = &authenticated.who;
         let now = self.state.now();
         if !context.access.accepts(who, now) {
@@ -358,12 +387,15 @@ impl ruse::Layer for ApprovalLayer {
                 "this sign-in lacks the 'deployments:approve' permission in this tenant",
             ));
         }
-        let raw_version = request
-            .path_param("version")
-            .ok_or_else(|| bad_request("invalid-version", "the version path parameter is missing"))?;
-        let version: DeploymentVersion = raw_version
-            .parse()
-            .map_err(|error: mttx_domain::ParseError| bad_request("invalid-version", error.to_string()))?;
+        let raw_version = request.path_param("version").ok_or_else(|| {
+            bad_request("invalid-version", "the version path parameter is missing")
+        })?;
+        let version: DeploymentVersion =
+            raw_version
+                .parse()
+                .map_err(|error: mttx_domain::ParseError| {
+                    bad_request("invalid-version", error.to_string())
+                })?;
         let target = self
             .state
             .active_config(&tenant, version)
@@ -373,7 +405,12 @@ impl ruse::Layer for ApprovalLayer {
         let target_access = self
             .state
             .compile_access(&target.config, &target.secrets)
-            .map_err(|_| internal_code("invalid-config", "the deployment's configuration does not compile"))?;
+            .map_err(|_| {
+                internal_code(
+                    "invalid-config",
+                    "the deployment's configuration does not compile",
+                )
+            })?;
         if !target_access.accepts(who, now)
             || !target_access
                 .permissions(who)
@@ -385,7 +422,9 @@ impl ruse::Layer for ApprovalLayer {
             ));
         }
         let caller = authenticated.caller();
-        Ok(next.run(request, (TenantCaller::__new(caller, permissions),)).await)
+        Ok(next
+            .run(request, (TenantCaller::__new(caller, permissions),))
+            .await)
     }
 }
 
@@ -413,7 +452,10 @@ impl ruse::Layer for SessionLayer {
         next: Next<Session>,
     ) -> Result<http::Response<Body>, Errors<()>> {
         let (headers, method, uri) = parts(&request);
-        let authenticated = self.state.authenticate(&headers, &method, &uri, None).await?;
+        let authenticated = self
+            .state
+            .authenticate(&headers, &method, &uri, None)
+            .await?;
         let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }
@@ -428,7 +470,10 @@ impl ruse::Layer for TenantCreatorLayer {
         next: Next<TenantCreator>,
     ) -> Result<http::Response<Body>, Errors<()>> {
         let (headers, method, uri) = parts(&request);
-        let authenticated = self.state.authenticate(&headers, &method, &uri, None).await?;
+        let authenticated = self
+            .state
+            .authenticate(&headers, &method, &uri, None)
+            .await?;
         if !self.state.can_create_tenants(&authenticated.who) {
             return Err(forbidden(
                 "tenant-creation-denied",
@@ -450,9 +495,9 @@ fn parts(request: &LayerRequest) -> (http::HeaderMap, http::Method, http::Uri) {
 }
 
 fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
-    let raw = request.path_param("tenant").ok_or_else(|| {
-        bad_request("invalid-tenant", "the tenant path parameter is missing")
-    })?;
+    let raw = request
+        .path_param("tenant")
+        .ok_or_else(|| bad_request("invalid-tenant", "the tenant path parameter is missing"))?;
     TenantId::parse(raw).map_err(|error| bad_request("invalid-tenant", error.to_string()))
 }
 
@@ -465,7 +510,9 @@ async fn tenant_caller(
     include_deleted: bool,
 ) -> Result<(TenantCaller, PermissionSet), Errors<()>> {
     let context = state.tenant_context(&tenant, include_deleted).await?;
-    let authenticated = state.authenticate(&headers, &method, &uri, Some(&context)).await?;
+    let authenticated = state
+        .authenticate(&headers, &method, &uri, Some(&context))
+        .await?;
     let who = &authenticated.who;
     if !context.access.accepts(who, state.now()) {
         return Err(unauthorized_code(
@@ -475,7 +522,10 @@ async fn tenant_caller(
     }
     let permissions = context.access.permissions(who);
     let caller = authenticated.caller();
-    Ok((TenantCaller::__new(caller, permissions.clone()), permissions))
+    Ok((
+        TenantCaller::__new(caller, permissions.clone()),
+        permissions,
+    ))
 }
 
 impl ruse::Layer for TenantAdminLayer {
@@ -486,12 +536,21 @@ impl ruse::Layer for TenantAdminLayer {
         request: LayerRequest,
         next: Next<TenantAdmin>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), false).await?;
+        let (caller, permissions) = tenant_caller(
+            &self.state,
+            tenant_from_path(&request)?,
+            parts(&request),
+            false,
+        )
+        .await?;
         if !permissions
             .iter()
             .any(|permission| *permission != Permission::DevicesSelfEnroll)
         {
-            return Err(forbidden("insufficient-permission", "this sign-in can only enroll its own devices in this tenant"));
+            return Err(forbidden(
+                "insufficient-permission",
+                "this sign-in can only enroll its own devices in this tenant",
+            ));
         }
         Ok(next.run(request, (caller,)).await)
     }
@@ -505,11 +564,20 @@ impl<P: PermissionMarker> ruse::Layer for TenantPermissionLayer<P> {
         request: LayerRequest,
         next: Next<TenantPermission<P>>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), false).await?;
+        let (caller, permissions) = tenant_caller(
+            &self.state,
+            tenant_from_path(&request)?,
+            parts(&request),
+            false,
+        )
+        .await?;
         if !permissions.contains(&P::PERMISSION) {
             return Err(forbidden(
                 "insufficient-permission",
-                format!("this sign-in lacks the '{}' permission in this tenant", P::PERMISSION.name()),
+                format!(
+                    "this sign-in lacks the '{}' permission in this tenant",
+                    P::PERMISSION.name()
+                ),
             ));
         }
         Ok(next.run(request, (caller,)).await)
@@ -524,11 +592,20 @@ impl<P: PermissionMarker> ruse::Layer for TenantPermissionIncludingDeletedLayer<
         request: LayerRequest,
         next: Next<TenantPermissionIncludingDeleted<P>>,
     ) -> Result<http::Response<Body>, Errors<()>> {
-        let (caller, permissions) = tenant_caller(&self.state, tenant_from_path(&request)?, parts(&request), true).await?;
+        let (caller, permissions) = tenant_caller(
+            &self.state,
+            tenant_from_path(&request)?,
+            parts(&request),
+            true,
+        )
+        .await?;
         if !permissions.contains(&P::PERMISSION) {
             return Err(forbidden(
                 "insufficient-permission",
-                format!("this sign-in lacks the '{}' permission in this tenant", P::PERMISSION.name()),
+                format!(
+                    "this sign-in lacks the '{}' permission in this tenant",
+                    P::PERMISSION.name()
+                ),
             ));
         }
         Ok(next.run(request, (caller,)).await)
@@ -547,4 +624,3 @@ pub fn invalid_config<L: ruse::ResponseSet>(issues: Vec<mttx_api::Issue>) -> Err
         &[],
     )
 }
-

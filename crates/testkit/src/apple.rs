@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest, NewAppleEnrollment};
+use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest};
 use mttx_domain::{Actor, TenantId};
 use ruse::test::TestResponse;
 
@@ -28,12 +28,11 @@ pub const RESULT_CONTENT_TYPE: &str = "application/xml";
 /// The MDM check-in and command endpoint.
 pub const MDM_PATH: &str = "/mdm/apple/mdm";
 
-/// A tenant whose active deployment enables Apple management, plus a fresh
-/// enrollment link.
+/// A tenant whose active deployment enables Apple management, and its enrollment token.
 #[derive(Clone, Debug)]
 pub struct AppleTenant {
     pub tenant: TestTenant,
-    /// The token in the enrollment link `/enroll/apple/{token}`.
+    /// The tenant's enrollment token, in the enrollment URL `/enroll/{token}`.
     pub enrollment_token: String,
     /// The configuration of the active deployment.
     pub config: ResolvedConfig,
@@ -48,16 +47,14 @@ impl AppleTenant {
         &self.tenant.token
     }
 
-    pub fn enroll_page_path(&self) -> String {
-        format!("/enroll/apple/{}", self.enrollment_token)
-    }
-
+    /// The profile download, `/enroll/{token}/apple/profile`.
     pub fn profile_path(&self) -> String {
-        format!("/enroll/apple/{}/profile", self.enrollment_token)
+        format!("/enroll/{}/apple/profile", self.enrollment_token)
     }
 
+    /// The SCEP endpoint of the tenant's CA.
     pub fn scep_path(&self) -> String {
-        format!("/mdm/apple/scep/{}", self.enrollment_token)
+        format!("/mdm/apple/scep/{}", self.tenant.id)
     }
 
     /// `/api/v1/tenants/{tenant}/devices/{device}`.
@@ -157,6 +154,7 @@ impl TestServer {
                 apple_id: "it@example.test".to_owned(),
                 encrypted_key,
                 csr_der: None,
+                plist: None,
                 created_by: actor.clone(),
                 created_at: now,
             })
@@ -181,22 +179,9 @@ impl TestServer {
         identity
     }
 
-    /// Create an Apple enrollment link and return its token.
+    /// The tenant's enrollment token.
     pub async fn apple_enrollment_link(&self, tenant: &TestTenant) -> String {
-        let created = self
-            .post_as(
-                format!("/api/v1/tenants/{}/enrollments", tenant.id),
-                &tenant.token,
-            )
-            .json(serde_json::json!({ "platform": "apple" }))
-            .send()
-            .await
-            .assert_status(StatusCode::CREATED)
-            .json_value();
-        created["token"]
-            .as_str()
-            .expect("enrollment token")
-            .to_owned()
+        self.enrollment_token(&tenant.id).await
     }
 
     /// The tenant's current Apple CA certificate, creating the CA if needed.
@@ -209,10 +194,10 @@ impl TestServer {
             .1
     }
 
-    /// Download the Profile Service profile for `token`.
-    pub async fn apple_profile_service(&self, token: &str) -> ProfileService {
+    /// Download the Profile Service profile as the tenant's owner.
+    pub async fn apple_profile_service(&self, apple: &AppleTenant) -> ProfileService {
         let response = self
-            .get(format!("/enroll/apple/{token}/profile"))
+            .get_as(apple.profile_path(), &apple.tenant.token)
             .send()
             .await
             .assert_status(StatusCode::OK);
@@ -233,10 +218,10 @@ impl TestServer {
     /// attributes signed by the device's Apple identity.
     pub async fn apple_enrollment_profile_for(
         &self,
-        token: &str,
+        apple: &AppleTenant,
         identity: &AppleDeviceIdentity,
     ) -> EnrollmentProfile {
-        let service = self.apple_profile_service(token).await;
+        let service = self.apple_profile_service(apple).await;
         let response = self
             .apple_post_attributes(
                 &service.path(),
@@ -248,9 +233,9 @@ impl TestServer {
     }
 
     /// The enrollment profile a new device gets from the link `token`.
-    pub async fn apple_enrollment_profile(&self, token: &str) -> EnrollmentProfile {
+    pub async fn apple_enrollment_profile(&self, apple: &AppleTenant) -> EnrollmentProfile {
         let udid = format!("UDID-{}", crate::new_ulid());
-        self.apple_enrollment_profile_for(token, &AppleDeviceIdentity::new(&udid))
+        self.apple_enrollment_profile_for(apple, &AppleDeviceIdentity::new(&udid))
             .await
     }
 
@@ -277,11 +262,11 @@ impl TestServer {
     /// certificate. It has not checked in yet.
     pub async fn apple_device_through(
         &self,
-        tenant: &TenantId,
-        token: &str,
+        apple: &AppleTenant,
         identity: &AppleDeviceIdentity,
     ) -> AppleDevice<'_> {
-        let profile = self.apple_enrollment_profile_for(token, identity).await;
+        let tenant = apple.id();
+        let profile = self.apple_enrollment_profile_for(apple, identity).await;
         let client = ScepClient::new();
         let reply = self
             .apple_scep_request(tenant, &profile, &client, &profile.scep_challenge)
@@ -296,23 +281,10 @@ impl TestServer {
         }
     }
 
-    /// A device enrolled through a new enrollment link as far as its identity
+    /// A device enrolled through `apple`'s tenant as far as its identity
     /// certificate. It has not checked in yet.
-    pub async fn apple_device(&self, tenant: &TenantId, udid: &str) -> AppleDevice<'_> {
-        let token = format!("aple_test_{}", crate::new_ulid());
-        let now = crate::now();
-        self.depot()
-            .apple_enrollment_create(NewAppleEnrollment {
-                id: format!("aen_{}", crate::new_ulid()),
-                tenant_id: tenant.clone(),
-                token_sha256: mttx_api_backend::crypto::hash_secret(&token),
-                expires_at: now.add_days(1),
-                max_devices: None,
-                created_at: now,
-            })
-            .await
-            .expect("create enrollment link");
-        self.apple_device_through(tenant, &token, &AppleDeviceIdentity::new(udid))
+    pub async fn apple_device(&self, apple: &AppleTenant, udid: &str) -> AppleDevice<'_> {
+        self.apple_device_through(apple, &AppleDeviceIdentity::new(udid))
             .await
     }
 
@@ -322,12 +294,12 @@ impl TestServer {
     /// `"iPhone"` or `"macOS"`.
     pub async fn apple_enrolled_device(
         &self,
-        tenant: &TenantId,
+        apple: &AppleTenant,
         udid: &str,
         product_name: &str,
         supervised: bool,
     ) -> AppleDevice<'_> {
-        let device = self.apple_device(tenant, udid).await;
+        let device = self.apple_device(apple, udid).await;
         device
             .authenticate(product_name)
             .await

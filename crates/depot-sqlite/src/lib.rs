@@ -1,33 +1,25 @@
 //! SQLite implementation of the Mattrax metadata depot.
 
+use android_dm_policy::DeviceFacts;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
-use android_dm_policy::DeviceFacts;
-use android_dm_protocol::{
-    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
-};
+use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use async_trait::async_trait;
 use mttx_depot::android::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
-    DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
-    EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
-    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, NewDeviceEnrollment, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
+    DeviceSyncUpdate, PkiStateRecord, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
     AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use mttx_depot::lifecycle::{
-    EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
-};
+use mttx_depot::lifecycle::apply_sync_metadata;
 use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::{
     DeploymentApprove, DeploymentCreate, DeploymentPage, ActivationPlan, Depot,
@@ -504,12 +496,11 @@ async fn backend_apple_user_channel_upsert(
     let mut tx = pool.begin().await.db(OP)?;
     mttx_sql::query(
         "INSERT INTO apple_user_channels
-            (tenant_id, device_id, user_id, enrollment_id, user_short_name,
+            (tenant_id, device_id, user_id, user_short_name,
              user_long_name, topic, push_token, push_magic, configured, updated_at,
              created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(tenant_id, device_id, user_id) DO UPDATE SET
-            enrollment_id = excluded.enrollment_id,
             user_short_name = excluded.user_short_name,
             user_long_name = excluded.user_long_name,
             topic = excluded.topic,
@@ -521,7 +512,6 @@ async fn backend_apple_user_channel_upsert(
     .bind(channel.tenant_id.as_str())
     .bind(&channel.device_id)
     .bind(&channel.user_id)
-    .bind(channel.enrollment_id.as_deref())
     .bind(channel.user_short_name.as_deref())
     .bind(channel.user_long_name.as_deref())
     .bind(channel.topic.as_deref())

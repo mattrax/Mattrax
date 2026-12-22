@@ -657,7 +657,6 @@ fn android_enrollment_config_defaults_and_overrides() {
         enrollment.mode,
         mttx_config::AndroidEnrollmentMode::DeviceOwner
     );
-    assert_eq!(enrollment.token_ttl_minutes, None);
 
     let explicit_path = dir.write(
         "explicit.yaml",
@@ -669,8 +668,7 @@ fn android_enrollment_config_defaults_and_overrides() {
   name: Acme
   android:
     enrollment:
-      mode: work_profile
-      token_ttl_minutes: 30"#,
+      mode: work_profile"#,
     );
     let resolved = resolve(&explicit_path, &DiskFiles).expect("explicit config should resolve");
     let enrollment = resolved
@@ -684,7 +682,6 @@ fn android_enrollment_config_defaults_and_overrides() {
         enrollment.mode,
         mttx_config::AndroidEnrollmentMode::WorkProfile
     );
-    assert_eq!(enrollment.token_ttl_minutes, Some(30));
 }
 
 fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<&'static str> {
@@ -950,7 +947,7 @@ fn apns_is_not_configuration() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5",
+        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  max_devices: 5\n  apple:\n    enrollment: {}",
     );
     resolve(&path, &DiskFiles).expect("apple enrollment needs no apns block");
 

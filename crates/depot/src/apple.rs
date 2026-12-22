@@ -1,6 +1,8 @@
 //! Apple MDM depot records and operations.
 
 use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
+
+use crate::android::EnrolledUser;
 use serde::{Deserialize, Serialize};
 
 /// Lifecycle state of an Apple device.
@@ -84,7 +86,6 @@ pub struct AppleDeviceRecord {
     pub id: String,
     pub tenant_id: TenantId,
     pub udid: String,
-    pub enrollment_id: Option<String>,
     pub serial_number: Option<String>,
     pub device_name: Option<String>,
     pub model: Option<String>,
@@ -93,6 +94,8 @@ pub struct AppleDeviceRecord {
     pub os_version: Option<String>,
     pub build_version: Option<String>,
     pub supervised: Option<bool>,
+    /// The person the device was enrolled for, from the certificate it authenticated with.
+    pub enrolled_user: Option<EnrolledUser>,
     pub state: AppleDeviceState,
     pub certificate_id: Option<String>,
     pub topic: Option<String>,
@@ -114,7 +117,6 @@ pub struct NewAppleDevice {
     pub id: String,
     pub tenant_id: TenantId,
     pub udid: String,
-    pub enrollment_id: Option<String>,
     pub certificate_id: Option<String>,
     pub created_at: Timestamp,
 }
@@ -127,13 +129,9 @@ pub struct AppleAuthenticateInput {
     pub new_device_id: String,
     pub udid: String,
     pub certificate_id: String,
-    /// The enrollment link the certificate was issued through.
-    pub enrollment_link_id: String,
     /// The tenant's device limit. A new device is refused once the tenant has
-    /// this many enrolling or enrolled devices, or once its enrollment link has
-    /// as many as the link's own limit.
+    /// this many enrolling or enrolled devices. Read under the tenant row lock.
     pub tenant_max_devices: Option<u32>,
-    pub enrollment_id: Option<String>,
     pub device_name: Option<String>,
     pub model: Option<String>,
     pub model_identifier: Option<String>,
@@ -152,7 +150,7 @@ pub enum AppleAuthenticateOutcome {
     CertificateBoundToAnotherDevice,
     /// The device is known with a different serial number.
     SerialNumberMismatch,
-    /// The device is new and the tenant or enrollment link is full.
+    /// The device is new and the tenant is full.
     DeviceLimitReached,
 }
 
@@ -173,7 +171,6 @@ pub struct AppleUserChannelRecord {
     pub tenant_id: TenantId,
     pub device_id: String,
     pub user_id: String,
-    pub enrollment_id: Option<String>,
     pub user_short_name: Option<String>,
     pub user_long_name: Option<String>,
     pub topic: Option<String>,
@@ -190,7 +187,6 @@ pub struct NewAppleUserChannel {
     pub tenant_id: TenantId,
     pub device_id: String,
     pub user_id: String,
-    pub enrollment_id: Option<String>,
     pub user_short_name: Option<String>,
     pub user_long_name: Option<String>,
     pub topic: Option<String>,
@@ -198,54 +194,6 @@ pub struct NewAppleUserChannel {
     pub push_magic: Option<String>,
     pub configured: bool,
     pub now: Timestamp,
-}
-
-/// An Apple enrollment token record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleEnrollmentRecord {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub token_sha256: Vec<u8>,
-    pub expires_at: Timestamp,
-    pub max_devices: Option<u32>,
-    pub created_at: Timestamp,
-}
-
-/// Details for creating an Apple enrollment token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewAppleEnrollment {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub token_sha256: [u8; 32],
-    pub expires_at: Timestamp,
-    pub max_devices: Option<u32>,
-    pub created_at: Timestamp,
-}
-
-/// A single-use SCEP challenge record, issued to one device after it proved
-/// its UDID and serial number with its Apple device identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleScepChallengeRecord {
-    pub challenge_sha256: Vec<u8>,
-    pub tenant_id: TenantId,
-    pub enrollment_id: String,
-    pub udid: String,
-    pub serial_number: String,
-    pub expires_at: Timestamp,
-    pub consumed_at: Option<Timestamp>,
-    pub created_at: Timestamp,
-}
-
-/// Details for creating a SCEP challenge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewAppleScepChallenge {
-    pub challenge_sha256: [u8; 32],
-    pub tenant_id: TenantId,
-    pub enrollment_id: String,
-    pub udid: String,
-    pub serial_number: String,
-    pub expires_at: Timestamp,
-    pub created_at: Timestamp,
 }
 
 /// A tenant's Apple MDM CA generation.
@@ -290,11 +238,12 @@ pub struct AppleIssuedCertificateRecord {
     pub binding: AppleCertificateBinding,
 }
 
-/// The enrollment link and device a certificate was issued for. Only a device
+/// The device and person a certificate was issued for. Only a device
 /// reporting this UDID and serial number may authenticate with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleCertificateBinding {
-    pub enrollment_id: String,
+    /// The person the enrollment was for, if any.
+    pub enrolled_user: Option<EnrolledUser>,
     pub udid: String,
     pub serial_number: String,
 }
@@ -375,6 +324,8 @@ pub struct NewAppleApnsRequest {
     pub apple_id: String,
     pub encrypted_key: String,
     pub csr_der: Option<Vec<u8>>,
+    /// The signed plist. Set when Services signed the request, so the row is `signed`.
+    pub plist: Option<Vec<u8>>,
     pub created_by: Actor,
     pub created_at: Timestamp,
 }

@@ -33,9 +33,20 @@ impl Clock for TestClock {
     }
 }
 
-async fn cookie_session_through(server: &TestServer, provider: &str, origin: &str, subject: &str, email: &str) -> String {
+async fn cookie_session_through(
+    server: &TestServer,
+    provider: &str,
+    origin: &str,
+    subject: &str,
+    email: &str,
+) -> String {
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(provider, subject, &claims, provider == server.state.server_provider.identity);
+    let identity = sessions::identity_from_claims(
+        provider,
+        subject,
+        &claims,
+        provider == server.state.server_provider.identity,
+    );
     sessions::create(&server.state, &identity, origin, None, None)
         .await
         .expect("session")
@@ -45,7 +56,12 @@ fn cookie(secret: &str) -> String {
     format!("__Host-mattrax_session={secret}")
 }
 
-fn entra_config(tenant: &TenantId, owner: &Email, alice: &Email, max_session_age: Option<&str>) -> ResolvedConfig {
+fn entra_config(
+    tenant: &TenantId,
+    owner: &Email,
+    alice: &Email,
+    max_session_age: Option<&str>,
+) -> ResolvedConfig {
     let mut provider = json!({ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } });
     if let Some(age) = max_session_age {
         provider["max_session_age"] = json!(age);
@@ -66,12 +82,17 @@ fn entra_config(tenant: &TenantId, owner: &Email, alice: &Email, max_session_age
 }
 
 fn entra_identity(config: &ResolvedConfig) -> String {
-    config.tenant.providers[0].identity_key(Some(PUBLIC_URL)).expect("identity")
+    config.tenant.providers[0]
+        .identity_key(Some(PUBLIC_URL))
+        .expect("identity")
 }
 
 #[tokio::test]
 async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
-    let server = TestServer::builder().login_claim("email_domain=example.test").build().await;
+    let server = TestServer::builder()
+        .login_claim("email_domain=example.test")
+        .build()
+        .await;
     let alice = unique_email("alice");
     let outsider = Email::parse("outsider@elsewhere.test").expect("email");
 
@@ -82,7 +103,10 @@ async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(body["provider"], json!(server.state.server_provider.identity));
+    assert_eq!(
+        body["provider"],
+        json!(server.state.server_provider.identity)
+    );
     assert_eq!(body["subject"], json!(alice.as_str()));
     assert_eq!(body["email"], json!(alice.as_str()));
     assert_eq!(body["via_server"], json!(true));
@@ -113,7 +137,11 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     let url = format!("{PUBLIC_URL}/api/v1/auth/session");
     let authorization = format!("DPoP {}", session.secret);
 
-    server.get_as("/api/v1/auth/session", &session).send().await.assert_status(StatusCode::OK);
+    server
+        .get_as("/api/v1/auth/session", &session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     server
         .get("/api/v1/auth/session")
         .header("authorization", &authorization)
@@ -123,30 +151,53 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     server
         .get("/api/v1/auth/session")
         .header("authorization", &authorization)
-        .header("dpop", session.key.proof("GET", &format!("{PUBLIC_URL}/api/v1/tenants"), Some(&session.secret)))
+        .header(
+            "dpop",
+            session.key.proof(
+                "GET",
+                &format!("{PUBLIC_URL}/api/v1/tenants"),
+                Some(&session.secret),
+            ),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
         .get("/api/v1/auth/session")
         .header("authorization", &authorization)
-        .header("dpop", DpopKey::generate().proof("GET", &url, Some(&session.secret)))
+        .header(
+            "dpop",
+            DpopKey::generate().proof("GET", &url, Some(&session.secret)),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
         .get("/api/v1/auth/session")
         .header("authorization", &authorization)
-        .header("dpop", session.key.proof("POST", &url, Some(&session.secret)))
+        .header(
+            "dpop",
+            session.key.proof("POST", &url, Some(&session.secret)),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 
-    let browser_secret = cookie_session_through(&server, &server.state.server_provider.identity, "server", alice.as_str(), alice.as_str()).await;
+    let browser_secret = cookie_session_through(
+        &server,
+        &server.state.server_provider.identity,
+        "server",
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
     server
         .get("/api/v1/auth/session")
         .header("authorization", format!("DPoP {browser_secret}"))
-        .header("dpop", session.key.proof("GET", &url, Some(&browser_secret)))
+        .header(
+            "dpop",
+            session.key.proof("GET", &url, Some(&browser_secret)),
+        )
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
@@ -154,7 +205,10 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     server
         .get("/api/v1/auth/session")
         .header("authorization", format!("dpop {}", session.secret))
-        .header("dpop", session.key.proof("GET", &url, Some(&session.secret)))
+        .header(
+            "dpop",
+            session.key.proof("GET", &url, Some(&session.secret)),
+        )
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -175,7 +229,10 @@ async fn signing_out_revokes_the_session_for_every_later_request() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
     server
-        .get_as(format!("/api/v1/tenants/{}/devices", owner.id), &owner.token)
+        .get_as(
+            format!("/api/v1/tenants/{}/devices", owner.id),
+            &owner.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
@@ -184,9 +241,20 @@ async fn signing_out_revokes_the_session_for_every_later_request() {
 #[tokio::test]
 async fn a_server_session_lasts_exactly_the_server_max_session_age() {
     let clock = TestClock::start();
-    let server = TestServer::builder().max_session_age("1h").clock(clock.clone()).build().await;
+    let server = TestServer::builder()
+        .max_session_age("1h")
+        .clock(clock.clone())
+        .build()
+        .await;
     let alice = unique_email("alice");
-    let secret = cookie_session_through(&server, &server.state.server_provider.identity, "server", alice.as_str(), alice.as_str()).await;
+    let secret = cookie_session_through(
+        &server,
+        &server.state.server_provider.identity,
+        "server",
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
 
     clock.advance(3600);
     server
@@ -213,11 +281,23 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     let config = entra_config(&tenant.id, &tenant.owner, &alice, Some("1h"));
     server.activate_config(&tenant.id, &config).await;
     let origin = format!("{}/entra", tenant.id);
-    let entra = cookie_session_through(&server, &entra_identity(&config), &origin, alice.as_str(), alice.as_str()).await;
+    let entra = cookie_session_through(
+        &server,
+        &entra_identity(&config),
+        &origin,
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
 
     clock.advance(3600);
-    server.get(devices.clone()).header("cookie", cookie(&entra)).send().await.assert_status(StatusCode::OK);
+    server
+        .get(devices.clone())
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     clock.advance(1);
     server
         .get(devices)
@@ -226,7 +306,14 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
 
-    let owner = cookie_session_through(&server, &server.state.server_provider.identity, "server", tenant.owner.as_str(), tenant.owner.as_str()).await;
+    let owner = cookie_session_through(
+        &server,
+        &server.state.server_provider.identity,
+        "server",
+        tenant.owner.as_str(),
+        tenant.owner.as_str(),
+    )
+    .await;
     server
         .get("/api/v1/auth/session")
         .header("cookie", cookie(&owner))
@@ -243,9 +330,21 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
     let config = entra_config(&tenant.id, &tenant.owner, &alice, None);
     server.activate_config(&tenant.id, &config).await;
     let origin = format!("{}/entra", tenant.id);
-    let entra = cookie_session_through(&server, &entra_identity(&config), &origin, alice.as_str(), alice.as_str()).await;
+    let entra = cookie_session_through(
+        &server,
+        &entra_identity(&config),
+        &origin,
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
-    server.get(devices.clone()).header("cookie", cookie(&entra)).send().await.assert_status(StatusCode::OK);
+    server
+        .get(devices.clone())
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 
     let without_entra: ResolvedConfig = serde_json::from_value(json!({
         "tenant": {

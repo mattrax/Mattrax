@@ -6,14 +6,19 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use http::StatusCode;
 use mttx_api_backend::sessions;
+use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use serde_json::json;
 
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(&server.state.server_provider.identity, email, &claims, true);
+    let identity = sessions::identity_from_claims(
+        &server.state.server_provider.identity,
+        email,
+        &claims,
+        true,
+    );
     sessions::create(&server.state, &identity, "server", None, None)
         .await
         .expect("session")
@@ -26,7 +31,12 @@ async fn cookie_requests_that_change_state_must_come_from_the_servers_origin() {
     let secret = cookie_session(&server, alice.as_str()).await;
     let cookie = format!("__Host-mattrax_session={secret}");
 
-    server.get("/api/v1/auth/session").header("cookie", &cookie).send().await.assert_status(StatusCode::OK);
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     server
         .delete("/api/v1/auth/session")
         .header("cookie", &cookie)
@@ -40,7 +50,12 @@ async fn cookie_requests_that_change_state_must_come_from_the_servers_origin() {
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
-    server.get("/api/v1/auth/session").header("cookie", &cookie).send().await.assert_status(StatusCode::OK);
+    server
+        .get("/api/v1/auth/session")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
     server
         .delete("/api/v1/auth/session")
         .header("cookie", &cookie)

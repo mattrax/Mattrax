@@ -26,7 +26,6 @@ pub struct Settings {
     /// DNS-over-HTTPS endpoint used to verify `_mattrax.<domain>` TXT records.
     pub dns_url: String,
     pub cloud_platform_key: Option<String>,
-    pub aws_region: Option<String>,
     /// Display name of the server's sign-in provider, `MATTRAX_SSO_NAME`.
     pub sso_name: Option<String>,
     /// SAML metadata URL of the server's provider, `MATTRAX_SSO_SAML_METADATA_URL`.
@@ -145,7 +144,6 @@ impl Settings {
             dns_url: var("MATTRAX_DNS_URL")
                 .unwrap_or_else(|| "https://cloudflare-dns.com/dns-query".to_owned()),
             cloud_platform_key: file_or_value("MATTRAX_CLOUD_PLATFORM_KEY")?,
-            aws_region: var("AWS_REGION").or_else(|| var("AWS_DEFAULT_REGION")),
             sso_name: var("MATTRAX_SSO_NAME"),
             sso_saml_metadata_url: var("MATTRAX_SSO_SAML_METADATA_URL"),
             sso_saml_metadata: file_or_value("MATTRAX_SSO_SAML_METADATA")?,
@@ -173,7 +171,6 @@ impl Settings {
             apns_url: "https://api.push.apple.com".to_owned(),
             dns_url: "https://cloudflare-dns.com/dns-query".to_owned(),
             cloud_platform_key: None,
-            aws_region: None,
             sso_name: None,
             sso_saml_metadata_url: None,
             sso_saml_metadata: None,

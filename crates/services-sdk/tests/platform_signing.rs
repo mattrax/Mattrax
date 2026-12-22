@@ -1,4 +1,4 @@
-//! Platform-key signing headers, canonical string and generated Cloud methods.
+//! Platform attestation and the signed tenant-link calls, against a local HTTP server.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 #![allow(
@@ -13,8 +13,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_domain::{Clock, Entropy, Timestamp};
 use mttx_egress::ReqwestEgress;
+use mttx_services_sdk::attestation::{AttestedFields, attest, attestation_message};
 use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
-use mttx_services_sdk::{SignedClient, SigningKey, Transport, types};
+use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, Transport, types};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -113,137 +114,116 @@ async fn one_response(
     (url, handle)
 }
 
-#[tokio::test]
-async fn platform_client_signs_cloud_methods_with_platform_key_id() {
-    let key = key(1);
-    let body = types::ReportHostedUsageRequest {
-        period_start: 1_800_000_000,
-        active_devices: 7,
+#[test]
+fn attestation_signs_the_domain_and_every_completion_field() {
+    let platform = key(7);
+    let fields = AttestedFields {
+        code: "code-1",
+        origin: "https://manage.mattrax.app",
+        tenant_id: "01HZTENANT",
+        public_key: "cHVibGljLWtleQ==",
     };
-    let (url, server) = one_response(
+    let attestation = attest(&platform, fields, &FixedEntropy).unwrap();
+    assert_eq!(attestation.key_id, platform.fingerprint());
+
+    let signature = URL_SAFE_NO_PAD.decode(&attestation.signature).unwrap();
+    let message = attestation_message(fields);
+    assert_eq!(
+        message,
+        "MATTRAX-PLATFORM-ATTEST-V1\ncode-1\nhttps://manage.mattrax.app\n01HZTENANT\ncHVibGljLWtleQ=="
+    );
+    verify_ml_dsa_65(&platform.public_key_raw(), message.as_bytes(), &signature).unwrap();
+
+    let tampered = AttestedFields {
+        origin: "https://other.example",
+        ..fields
+    };
+    assert!(
+        verify_ml_dsa_65(
+            &platform.public_key_raw(),
+            attestation_message(tampered).as_bytes(),
+            &signature
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn complete_is_signed_by_the_new_key_with_its_fingerprint() {
+    let (url, handle) = one_response(
         "200 OK",
-        r#"{"period_start":1800000000,"period_end":1802592000}"#,
-        "mattrax-billing-status: active\r\n",
+        r#"{"link_id":"tl_0123456789abcdef","organization_id":"org_1","hosted":false,"approver":{"user_id":"usr_1","email":"a@example.com"}}"#,
+        "",
     )
     .await;
-    let client = SignedClient::for_platform(
-        &url,
-        key.clone(),
-        "platform:1",
-        Some("1.2.3".to_owned()),
-        transport(),
-    );
-    let response = client
-        .report_hosted_usage("tl_example", Some("req_fixed"), &body)
-        .await
-        .unwrap();
-    assert_eq!(response.billing_status.as_deref(), Some("active"));
-    assert_eq!(response.value.period_start, 1_800_000_000);
-    assert_eq!(response.value.period_end, 1_802_592_000);
-    let request = server.await.unwrap();
+    let link_key = key(3);
+    let client = SignedClient::for_new_key(&url, link_key.clone(), None, transport());
+    let body = types::CompleteBody {
+        attestation: None,
+        code: "code-1".to_owned(),
+        origin: "http://127.0.0.1".to_owned(),
+        public_key: link_key.public_key_base64(),
+        tenant_id: "01HZTENANT".to_owned(),
+    };
+    let response = client.complete(&body).await.unwrap();
+    assert_eq!(response.link_id, "tl_0123456789abcdef");
+    assert!(!response.hosted);
 
-    assert_eq!(request.method, "PUT");
-    assert_eq!(
-        request.target,
-        "/services/api/v1/internal/cloud/tenants/tl_example/usage"
+    let captured = handle.await.unwrap();
+    assert_eq!(captured.method, "POST");
+    assert_eq!(captured.target, "/services/api/v1/tenant-links/complete");
+    assert_eq!(captured.headers["x-mattrax-key-id"], link_key.fingerprint());
+    let canonical = canonical_request(
+        "POST",
+        &captured.target,
+        &captured.headers["x-mattrax-timestamp"],
+        &captured.headers["x-mattrax-request-id"],
+        &body_sha256(&captured.body),
+        &link_key.fingerprint(),
     );
-    assert_eq!(
-        request.headers.get("x-mattrax-key-id").map(String::as_str),
-        Some("platform:1")
-    );
-    assert_eq!(
-        request
-            .headers
-            .get("x-mattrax-request-id")
-            .map(String::as_str),
-        Some("req_fixed")
-    );
-    assert_eq!(
-        request
-            .headers
-            .get("x-mattrax-server-version")
-            .map(String::as_str),
-        Some("1.2.3")
-    );
-    let timestamp = request.headers.get("x-mattrax-timestamp").unwrap();
-    let authorization = request.headers.get("authorization").unwrap();
-    let signature = authorization
+    let signature = captured.headers["authorization"]
         .strip_prefix("Mattrax-Signature ml-dsa-65=")
         .unwrap();
     let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
-    assert_eq!(
-        body_sha256(&request.body),
-        body_sha256(serde_json::to_vec(&body).unwrap().as_slice())
-    );
-    let canonical = canonical_request(
-        "PUT",
-        &request.target,
-        timestamp,
-        "req_fixed",
-        &body_sha256(&request.body),
-        "platform:1",
-    );
-    verify_ml_dsa_65(&key.public_key_raw(), canonical.as_bytes(), &signature).unwrap();
+    verify_ml_dsa_65(&link_key.public_key_raw(), canonical.as_bytes(), &signature).unwrap();
 }
 
 #[tokio::test]
-async fn platform_client_calls_checkout_and_portal_without_bodies() {
-    for (method, path, body, check) in [
-        (
-            "POST",
-            "/services/api/v1/internal/cloud/tenants/tl_abc/checkout",
-            r#"{"checkout_url":"https://checkout.stripe.test/session"}"#,
-            "checkout",
-        ),
-        (
-            "POST",
-            "/services/api/v1/internal/cloud/tenants/tl_abc/portal",
-            r#"{"url":"https://billing.stripe.test/portal"}"#,
-            "portal",
-        ),
-    ] {
-        let key = key(2);
-        let (url, server) = one_response("200 OK", body, "mattrax-billing-status: free\r\n").await;
-        let client = SignedClient::for_platform(&url, key.clone(), "platform:2", None, transport());
-        let (captured, value) = if check == "checkout" {
-            let response = client.create_hosted_checkout("tl_abc", None).await.unwrap();
-            (server.await.unwrap(), response.value.checkout_url)
-        } else {
-            let response = client.create_hosted_portal("tl_abc", None).await.unwrap();
-            (server.await.unwrap(), response.value.url)
-        };
-        assert!(!value.is_empty());
-        assert_eq!(captured.method, method);
-        assert_eq!(captured.target, path);
-        assert!(captured.body.is_empty());
-        assert_eq!(
-            captured.headers.get("x-mattrax-key-id").map(String::as_str),
-            Some("platform:2")
-        );
-        let canonical = canonical_request(
-            "POST",
-            &captured.target,
-            captured.headers.get("x-mattrax-timestamp").unwrap(),
-            captured.headers.get("x-mattrax-request-id").unwrap(),
-            &body_sha256(&[]),
-            "platform:2",
-        );
-        let signature = captured
-            .headers
-            .get("authorization")
-            .unwrap()
-            .strip_prefix("Mattrax-Signature ml-dsa-65=")
-            .unwrap();
-        let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
-        verify_ml_dsa_65(&key.public_key_raw(), canonical.as_bytes(), &signature).unwrap();
-    }
+async fn payment_required_carries_the_billing_url() {
+    let (url, handle) = one_response(
+        "402 Payment Required",
+        r#"{"code":"billing_required","message":"billing is lapsed","billing_url":"https://mattrax.app/services/billing"}"#,
+        "",
+    )
+    .await;
+    let client = SignedClient::for_link(&url, key(4), "tl_0123456789abcdef", None, transport());
+    let error = client
+        .sign_apns_csr(&types::SignApnsBody {
+            csr: "MIIB".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.is_payment_required());
+    assert_eq!(error.code(), Some(&ErrorCode::BillingRequired));
+    assert_eq!(
+        error.billing_url(),
+        Some("https://mattrax.app/services/billing")
+    );
+    let captured = handle.await.unwrap();
+    assert_eq!(
+        captured.target,
+        "/services/api/v1/tenant-links/me/apns/sign"
+    );
+    assert_eq!(captured.headers["x-mattrax-key-id"], "tl_0123456789abcdef");
+    assert!(matches!(error, SignedError::Api { .. }));
 }
 
-#[test]
-fn pkcs8_base64_roundtrip() {
-    let key = key(3);
-    let encoded = key.to_pkcs8_base64().unwrap();
-    let loaded = SigningKey::from_pkcs8_base64(&encoded).unwrap();
-    assert_eq!(loaded.public_key_raw(), key.public_key_raw());
-    assert!(SigningKey::from_pkcs8_base64("not base64").is_err());
+#[tokio::test]
+async fn unlink_deletes_the_link_and_accepts_an_empty_response() {
+    let (url, handle) = one_response("204 No Content", "", "").await;
+    let client = SignedClient::for_link(&url, key(5), "tl_0123456789abcdef", None, transport());
+    client.unlink().await.unwrap();
+    let captured = handle.await.unwrap();
+    assert_eq!(captured.method, "DELETE");
+    assert_eq!(captured.target, "/services/api/v1/tenant-links/me");
 }

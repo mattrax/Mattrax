@@ -28,27 +28,21 @@ pub use actions::{
     DevicePlatform, NewDeviceAction,
 };
 pub use android::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
-    CommandRow, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
-    DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
-    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, WakeRow,
+    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DevicePage, DeviceRecord,
+    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
+    PkiStateRecord, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
-use android_dm_protocol::{DeviceId, EnrollmentSessionId};
+use android_dm_protocol::DeviceId;
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
     AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleDevice,
-    NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleDevice, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-pub use services::{
-    NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxRow, ServiceOutboxState,
-    TenantServiceLink, TenantServiceLinkStatus,
-};
+pub use services::{TenantServiceLink, TenantServiceLinkStatus};
 
 /// A storage backend for Mattrax metadata.
 ///
@@ -94,7 +88,10 @@ pub trait Depot: Send + Sync {
     /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
     /// The session whose secret hashes to `secret_sha256`, revoked or not.
-    async fn session_by_secret(&self, secret_sha256: &[u8; 32]) -> Result<Option<SessionRecord>, Error>;
+    async fn session_by_secret(
+        &self,
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error>;
     async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
     /// Replace a session's claims if `claims_checked_at` still equals `expected`. Returns whether it did.
     async fn session_refresh_claims(
@@ -109,7 +106,10 @@ pub trait Depot: Send + Sync {
     async fn session_purge(&self, claims_checked_before: Timestamp) -> Result<u64, Error>;
 
     /// The tenants whose access index holds any of `lookup_hashes`. Candidates only: callers evaluate each one in full.
-    async fn tenant_grants_lookup(&self, lookup_hashes: &[[u8; 32]]) -> Result<Vec<TenantId>, Error>;
+    async fn tenant_grants_lookup(
+        &self,
+        lookup_hashes: &[[u8; 32]],
+    ) -> Result<Vec<TenantId>, Error>;
 
     /// List secrets, newest version metadata per name. Deleted secrets are
     /// hidden unless `include_deleted` is set.
@@ -267,58 +267,40 @@ pub trait Depot: Send + Sync {
         Err(unsupported("tenant find by domain"))
     }
 
-    async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
+    /// The tenant whose enrollment URL uses this token.
+    async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
         let _ = token;
-        Err(unsupported("enrollment token create"))
+        Err(unsupported("tenant get by enrollment token"))
     }
 
-    async fn enrollment_token_get(
+    /// Replaces a tenant's enrollment URL token. Returns false if the tenant doesn't exist.
+    async fn tenant_enrollment_token_rotate(
         &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("enrollment token get"))
+        id: &TenantId,
+        token: &str,
+    ) -> Result<bool, Error> {
+        let _ = (id, token);
+        Err(unsupported("tenant enrollment token rotate"))
     }
 
-    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
-        let _ = session;
-        Err(unsupported("enrollment session create"))
-    }
-
-    async fn enrollment_session_get(
+    /// The device that holds this public key in the tenant, if any.
+    async fn device_by_key(
         &self,
-        id: &EnrollmentSessionId,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = id;
-        Err(unsupported("enrollment session get"))
+        tenant: &TenantId,
+        public_key_spki: &str,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, public_key_spki);
+        Err(unsupported("device by key"))
     }
 
-    async fn enrollment_session_find_by_token_key(
+    /// Creates the device for an approved enrollment. Reads the tenant's device
+    /// count under the tenant's row lock, so `max_devices` is never exceeded.
+    async fn device_enroll(
         &self,
-        token_sha256: &[u8; 32],
-        csr_key: &str,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (token_sha256, csr_key);
-        Err(unsupported("enrollment session find by token key"))
-    }
-
-    async fn enrollment_session_authorize(
-        &self,
-        id: &EnrollmentSessionId,
-        code_sha256: [u8; 32],
-        approver: &Email,
-        now: Timestamp,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (id, code_sha256, approver, now);
-        Err(unsupported("enrollment session authorize"))
-    }
-
-    async fn enrollment_complete(
-        &self,
-        completion: EnrollmentCompletion,
-    ) -> Result<EnrollmentCompleteOutcome, Error> {
-        let _ = completion;
-        Err(unsupported("enrollment complete"))
+        enrollment: NewDeviceEnrollment,
+    ) -> Result<DeviceEnrollOutcome, Error> {
+        let _ = enrollment;
+        Err(unsupported("device enroll"))
     }
 
     async fn device_get(
@@ -483,46 +465,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device advance request sequence"))
     }
 
-    async fn certificate_lookup(
-        &self,
-        issuer_id: &str,
-        serial: &str,
-    ) -> Result<CertificateLookup, Error> {
-        let _ = (issuer_id, serial);
-        Err(unsupported("certificate lookup"))
-    }
-
-    async fn certificate_get(
-        &self,
-        tenant: &TenantId,
-        id: &android_dm_protocol::CertificateId,
-    ) -> Result<Option<IssuedCertificateRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("certificate get"))
-    }
-
-    async fn certificate_set_pending(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate: NewIssuedCertificate,
-        now: Timestamp,
-    ) -> Result<CertificatePending, Error> {
-        let _ = (tenant, device, certificate, now);
-        Err(unsupported("certificate set pending"))
-    }
-
-    async fn certificate_activate(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate_id: &android_dm_protocol::CertificateId,
-        now: Timestamp,
-    ) -> Result<CertificateActivate, Error> {
-        let _ = (tenant, device, certificate_id, now);
-        Err(unsupported("certificate activate"))
-    }
-
     async fn wake_list_after(
         &self,
         device: &DeviceId,
@@ -614,10 +556,10 @@ pub trait Depot: Send + Sync {
     async fn android_cleanup(
         &self,
         now: Timestamp,
-        pending_cert_cutoff: Timestamp,
+        manifest_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
     ) -> Result<CleanupCounts, Error> {
-        let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
+        let _ = (now, manifest_cutoff, unenroll_window_cutoff);
         Err(unsupported("android cleanup"))
     }
 
@@ -659,17 +601,6 @@ pub trait Depot: Send + Sync {
     async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
         let _ = tenant;
         Err(unsupported("apple device count"))
-    }
-
-    /// Enrolling and enrolled devices that last authenticated with a
-    /// certificate issued through `enrollment_id`.
-    async fn apple_enrollment_device_count(
-        &self,
-        tenant: &TenantId,
-        enrollment_id: &str,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, enrollment_id);
-        Err(unsupported("apple enrollment device count"))
     }
 
     async fn apple_device_authenticate(
@@ -812,44 +743,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple user channel clear push"))
     }
 
-    async fn apple_enrollment_create(
-        &self,
-        enrollment: NewAppleEnrollment,
-    ) -> Result<AppleEnrollmentRecord, Error> {
-        let _ = enrollment;
-        Err(unsupported("apple enrollment create"))
-    }
-
-    async fn apple_enrollment_get_by_token(
-        &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("apple enrollment get by token"))
-    }
-
-    async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple enrollment delete"))
-    }
-
-    async fn apple_scep_challenge_create(
-        &self,
-        challenge: NewAppleScepChallenge,
-    ) -> Result<(), Error> {
-        let _ = challenge;
-        Err(unsupported("apple scep challenge create"))
-    }
-
-    async fn apple_scep_challenge_consume(
-        &self,
-        challenge_sha256: &[u8; 32],
-        now: Timestamp,
-    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
-        let _ = (challenge_sha256, now);
-        Err(unsupported("apple scep challenge consume"))
-    }
-
     async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
         let _ = tenant;
         Err(unsupported("apple ca current"))
@@ -949,6 +842,7 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple command list"))
     }
 
+    /// The tenant's link to Mattrax Services, if it has one.
     async fn tenant_service_link_get(
         &self,
         tenant: &TenantId,
@@ -956,79 +850,22 @@ pub trait Depot: Send + Sync {
         let _ = tenant;
         Err(unsupported("get tenant service link"))
     }
-    async fn tenant_service_link_list(&self) -> Result<Vec<TenantServiceLink>, Error> {
-        Err(unsupported("list tenant service links"))
+
+    /// Every active link, for the hourly heartbeat.
+    async fn tenant_service_link_list_active(&self) -> Result<Vec<TenantServiceLink>, Error> {
+        Err(unsupported("list active tenant service links"))
     }
+
+    /// Insert or replace the tenant's link row.
     async fn tenant_service_link_save(&self, link: &TenantServiceLink) -> Result<(), Error> {
         let _ = link;
         Err(unsupported("save tenant service link"))
     }
+
+    /// Delete the tenant's link row. Returns whether one existed.
     async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
         let _ = tenant;
         Err(unsupported("delete tenant service link"))
-    }
-    async fn service_outbox_insert(
-        &self,
-        row: NewServiceOutboxRow,
-    ) -> Result<ServiceOutboxRow, Error> {
-        let _ = row;
-        Err(unsupported("insert service outbox row"))
-    }
-    async fn service_outbox_get(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<Option<ServiceOutboxRow>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("get service outbox row"))
-    }
-    async fn service_outbox_list_for_tenant(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = tenant;
-        Err(unsupported("list service outbox rows"))
-    }
-    /// Claim pending rows due at `now`, leasing them until `lease_until`.
-    async fn service_outbox_claim_due(
-        &self,
-        now: Timestamp,
-        lease_until: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = (now, lease_until, limit);
-        Err(unsupported("claim service outbox rows"))
-    }
-    async fn service_outbox_save(&self, row: &ServiceOutboxRow) -> Result<bool, Error> {
-        let _ = row;
-        Err(unsupported("save service outbox row"))
-    }
-    async fn service_outbox_fail_pending(
-        &self,
-        tenant: &TenantId,
-        error: &str,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, error, now);
-        Err(unsupported("fail pending service outbox rows"))
-    }
-    async fn service_outbox_make_due(
-        &self,
-        tenant: &TenantId,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, now);
-        Err(unsupported("make service outbox rows due"))
-    }
-    /// Move pending rows past `expires_at` to failed and return them.
-    async fn service_outbox_expire(&self, now: Timestamp) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = now;
-        Err(unsupported("expire service outbox rows"))
-    }
-    /// Delete done rows after 7 days and failed rows after 30 days.
-    async fn service_outbox_prune(&self, now: Timestamp) -> Result<u32, Error> {
-        let _ = now;
-        Err(unsupported("prune service outbox rows"))
     }
 
     async fn apple_apns_request_create(
@@ -1107,7 +944,9 @@ pub struct NewTenant {
 pub enum TenantCreate {
     Created(Tenant),
     /// The ID is taken. Carries who created the tenant, so the caller can tell a retry from a clash.
-    Exists { created_by: Actor },
+    Exists {
+        created_by: Actor,
+    },
 }
 
 /// The outcome of deleting a tenant.

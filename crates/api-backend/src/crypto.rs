@@ -477,4 +477,3 @@ mod tests {
         assert!(!constant_time_eq(b"", b"a"));
     }
 }
-

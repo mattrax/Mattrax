@@ -10,7 +10,9 @@
 #![allow(clippy::unwrap_used)]
 
 use mttx_domain::{Email, FileInfo, Sha256};
-use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant, minimal_config, unique_email};
+use mttx_testkit::{
+    StatusCode, TestResponseExt as _, TestServer, TestTenant, minimal_config, unique_email,
+};
 use serde_json::{Value, json};
 
 fn info(bytes: &[u8]) -> FileInfo {
@@ -330,7 +332,10 @@ async fn file_routes_need_deployment_permissions() {
             "files-reader": ["deployments:read"],
             "secrets-reader": ["secrets:read"],
         }),
-        &[(&reader, "files-reader"), (&secrets_reader, "secrets-reader")],
+        &[
+            (&reader, "files-reader"),
+            (&secrets_reader, "secrets-reader"),
+        ],
     )
     .await;
     let reader_token = server.session_for(&reader).await;

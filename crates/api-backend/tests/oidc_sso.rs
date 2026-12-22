@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex};
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email, Timestamp};
-use mttx_testkit::{OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer, TestServerBuilder, unique_email};
+use mttx_testkit::{
+    OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer, TestServerBuilder,
+    unique_email,
+};
 use serde_json::json;
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
@@ -64,7 +67,14 @@ fn set_cookie(response: &TestResponse, name: &str) -> Option<String> {
 }
 
 fn cookie_value(set_cookie: &str) -> String {
-    set_cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_owned()
+    set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_owned()
 }
 
 async fn start(server: &TestServer) -> TestResponse {
@@ -77,14 +87,22 @@ async fn start(server: &TestServer) -> TestResponse {
         .assert_status(StatusCode::SEE_OTHER)
 }
 
-async fn finish(server: &TestServer, fake: &OidcIssuer, started: &TestResponse, email: &str, verified: bool) -> TestResponse {
+async fn finish(
+    server: &TestServer,
+    fake: &OidcIssuer,
+    started: &TestResponse,
+    email: &str,
+    verified: bool,
+) -> TestResponse {
     let binding = cookie_value(&set_cookie(started, SIGNIN_COOKIE).expect("binding cookie"));
     let nonce = location_param(started, "nonce");
     let state = location_param(started, "state");
     fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -92,7 +110,9 @@ async fn finish(server: &TestServer, fake: &OidcIssuer, started: &TestResponse, 
 
 async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String {
     let started = start(server).await;
-    let finished = finish(server, fake, &started, email, true).await.assert_status(StatusCode::SEE_OTHER);
+    let finished = finish(server, fake, &started, email, true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
     cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"))
 }
 
@@ -108,10 +128,16 @@ async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
     let server = builder(&fake).build().await;
     let started = start(&server).await;
     let location = started.header("location").unwrap();
-    assert!(location.starts_with(&format!("{}/authorize?", fake.issuer())), "{location}");
+    assert!(
+        location.starts_with(&format!("{}/authorize?", fake.issuer())),
+        "{location}"
+    );
     assert_eq!(query(location, "client_id"), "client-123");
     assert_eq!(query(location, "response_type"), "code");
-    assert_eq!(query(location, "redirect_uri"), format!("{PUBLIC_URL}/auth/sso/callback"));
+    assert_eq!(
+        query(location, "redirect_uri"),
+        format!("{PUBLIC_URL}/auth/sso/callback")
+    );
     assert_eq!(query(location, "code_challenge_method"), "S256");
     assert!(!query(location, "code_challenge").is_empty());
     assert!(!query(location, "nonce").is_empty());
@@ -134,7 +160,11 @@ async fn the_redirect_uri_given_to_the_identity_provider_is_served_by_this_serve
     let redirect = location_param(&started, "redirect_uri");
     let path = url::Url::parse(&redirect).unwrap().path().to_owned();
     let response = server.get(path.clone()).send().await;
-    assert_ne!(response.status, StatusCode::NOT_FOUND, "{path} isn't routed; the identity provider would be sent to a dead URL");
+    assert_ne!(
+        response.status,
+        StatusCode::NOT_FOUND,
+        "{path} isn't routed; the identity provider would be sent to a dead URL"
+    );
 }
 
 #[tokio::test]
@@ -145,7 +175,10 @@ async fn signing_in_through_the_server_creates_a_cookie_session_and_returns_to_t
     let started = start(&server).await;
     let finished = finish(&server, &fake, &started, owner.as_str(), true).await;
     finished.assert_status(StatusCode::SEE_OTHER);
-    assert_eq!(finished.header("location"), Some(format!("{PUBLIC_URL}/").as_str()));
+    assert_eq!(
+        finished.header("location"),
+        Some(format!("{PUBLIC_URL}/").as_str())
+    );
 
     let session = set_cookie(&finished, SESSION_COOKIE).expect("session cookie");
     for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
@@ -186,15 +219,23 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
     let started = start(&server).await;
     let state = location_param(&started, "state");
     fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
-    fake.set_identity(Some(&location_param(&started, "nonce")), owner.as_str(), true);
+    fake.set_identity(
+        Some(&location_param(&started, "nonce")),
+        owner.as_str(),
+        true,
+    );
 
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}=someone-else"))
         .send()
         .await
@@ -210,10 +251,16 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
     fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
-    fake.set_identity(Some(&location_param(&started, "nonce")), owner.as_str(), true);
+    fake.set_identity(
+        Some(&location_param(&started, "nonce")),
+        owner.as_str(),
+        true,
+    );
 
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}x"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}x"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -256,7 +303,9 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
     server
-        .get(format!("/api/v1/auth/sso/callback?error=access_denied&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?error=access_denied&state={state}"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -276,7 +325,9 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -293,8 +344,15 @@ async fn claims_are_refreshed_only_after_five_minutes_and_the_refresh_is_sent() 
     let issued = fake.token_forms().len();
 
     clock.advance(299);
-    session_request(&server, &secret).send().await.assert_status(StatusCode::OK);
-    assert_eq!(fake.token_forms().len(), issued, "refreshed before five minutes");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(
+        fake.token_forms().len(),
+        issued,
+        "refreshed before five minutes"
+    );
 
     clock.advance(2);
     let body = session_request(&server, &secret)
@@ -319,8 +377,14 @@ async fn a_refresh_the_identity_provider_refuses_ends_the_session() {
 
     fake.set_token_status(400);
     clock.advance(301);
-    session_request(&server, &secret).send().await.assert_error(StatusCode::UNAUTHORIZED, "session-expired");
-    session_request(&server, &secret).send().await.assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
 }
 
 #[tokio::test]
@@ -340,7 +404,10 @@ async fn an_unreachable_identity_provider_is_503_and_keeps_the_session() {
 
     fake.set_discovery_status(200);
     clock.advance(31);
-    session_request(&server, &secret).send().await.assert_status(StatusCode::OK);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
@@ -382,8 +449,19 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    let ids: Vec<&str> = offered["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = offered["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider["id"].as_str().unwrap())
+        .collect();
     assert!(ids.contains(&"server"), "{ids:?}");
-    assert!(!ids.contains(&"ci"), "a token provider can't sign people in: {ids:?}");
-    assert!(!ids.contains(&"entra"), "entra isn't a sign-in provider for this tenant: {ids:?}");
+    assert!(
+        !ids.contains(&"ci"),
+        "a token provider can't sign people in: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"entra"),
+        "entra isn't a sign-in provider for this tenant: {ids:?}"
+    );
 }

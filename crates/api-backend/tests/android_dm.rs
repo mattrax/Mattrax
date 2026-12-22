@@ -24,7 +24,6 @@ fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "domain": android_domain(&tenant.id),
             "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
             "android": { "enrollment": { "mode": mode.as_str() } },
         },
@@ -33,20 +32,30 @@ fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value
 }
 
 async fn android_tenant(server: &TestServer) -> TestTenant {
+    tenant_in_mode(server, ManagementMode::DeviceOwner).await
+}
+
+/// A tenant whose Android enrollments use `mode`. A tenant has one mode.
+async fn tenant_in_mode(server: &TestServer, mode: ManagementMode) -> TestTenant {
     let tenant = server.tenant().await;
-    let config = android_config(&tenant, ManagementMode::DeviceOwner, vec![camera_policy()]);
+    let config = android_config(&tenant, mode, vec![camera_policy()]);
     server.deploy(&tenant, &config).await;
     tenant
 }
 
 async fn new_server() -> TestServer {
     TestServer::builder()
+        .fake_oidc()
         .login_claim("groups=mattrax-admins")
         .build()
         .await
 }
 
-async fn members(server: &TestServer, tenant: &TestTenant, roles: &[(&str, &[&str])]) -> Vec<Credential> {
+async fn members(
+    server: &TestServer,
+    tenant: &TestTenant,
+    roles: &[(&str, &[&str])],
+) -> Vec<Credential> {
     let mut config = serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).unwrap();
     let emails: Vec<_> = roles.iter().map(|_| unique_email("member")).collect();
     config["tenant"]["roles"] = roles
@@ -178,7 +187,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
             issued_at: now,
             expires_at: now.add_days(1),
             binding: mttx_depot::AppleCertificateBinding {
-                enrollment_id: "link".to_owned(),
+                enrolled_user: None,
                 udid: format!("UDID-{id}"),
                 serial_number: format!("SER-{id}"),
             },
@@ -192,9 +201,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
             new_device_id: id.to_owned(),
             udid: format!("UDID-{id}"),
             certificate_id: certificate.id,
-            enrollment_link_id: "link".to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: Some(id.to_owned()),
             model: Some("iPhone15,2".to_owned()),
             model_identifier: None,
@@ -218,7 +225,10 @@ async fn list_ids(
     query: &str,
 ) -> (Vec<String>, Option<String>) {
     let page = server
-        .get_as(format!("/api/v1/tenants/{}/devices?{query}", tenant.id), &tenant.token)
+        .get_as(
+            format!("/api/v1/tenants/{}/devices?{query}", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -243,7 +253,7 @@ async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
             .id
             .to_string(),
         server
-            .enroll_android(&tenant, ManagementMode::WorkProfile)
+            .enroll_android(&tenant, ManagementMode::DeviceOwner)
             .await
             .id
             .to_string(),
@@ -281,7 +291,7 @@ async fn device_list_filters_by_platform_mode_and_state() {
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     let profile = server
-        .enroll_android(&tenant, ManagementMode::WorkProfile)
+        .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     let apple = create_apple_device(&server, &tenant, "apple-device").await;
     server
@@ -297,7 +307,7 @@ async fn device_list_filters_by_platform_mode_and_state() {
     );
     assert_eq!(
         list_ids(&server, &tenant, "mode=device_owner").await.0,
-        vec![owner.id.to_string()]
+        vec![owner.id.to_string(), profile.id.to_string()]
     );
     assert_eq!(
         list_ids(&server, &tenant, "platform=android&state=unenrolled")
@@ -338,7 +348,10 @@ async fn devices_are_invisible_to_other_tenants() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
     server
-        .delete_as(format!("{through_other_tenant}/actions/{action}"), &other.token)
+        .delete_as(
+            format!("{through_other_tenant}/actions/{action}"),
+            &other.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
@@ -346,7 +359,10 @@ async fn devices_are_invisible_to_other_tenants() {
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     server
-        .get_as(format!("{}/actions/{action}", sibling.api_path()), &tenant.token)
+        .get_as(
+            format!("{}/actions/{action}", sibling.api_path()),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "action-not-found");
@@ -396,23 +412,24 @@ async fn reading_devices_and_managing_actions_need_their_permissions() {
 #[tokio::test]
 async fn available_actions_depend_on_the_management_mode() {
     let server = new_server().await;
-    let tenant = android_tenant(&server).await;
+    let owner_tenant = tenant_in_mode(&server, ManagementMode::DeviceOwner).await;
     let owner = server
-        .enroll_android(&tenant, ManagementMode::DeviceOwner)
+        .enroll_android(&owner_tenant, ManagementMode::DeviceOwner)
         .await;
+    let profile_tenant = tenant_in_mode(&server, ManagementMode::WorkProfile).await;
     let profile = server
-        .enroll_android(&tenant, ManagementMode::WorkProfile)
+        .enroll_android(&profile_tenant, ManagementMode::WorkProfile)
         .await;
 
     assert_eq!(
-        available_actions(&server, &tenant, &owner).await,
+        available_actions(&server, &owner_tenant, &owner).await,
         json!(["sync", "restart", "lock", "wipe", "unenroll"])
     );
     assert_eq!(
-        available_actions(&server, &tenant, &profile).await,
+        available_actions(&server, &profile_tenant, &profile).await,
         json!(["sync", "lock", "wipe", "unenroll"])
     );
-    request_action(&server, &tenant, &profile, json!({ "type": "restart" }))
+    request_action(&server, &profile_tenant, &profile, json!({ "type": "restart" }))
         .await
         .assert_error(StatusCode::CONFLICT, "action-unsupported");
 }
@@ -668,7 +685,10 @@ async fn a_device_can_be_removed_only_after_it_unenrolls() {
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
     server
-        .get_as(format!("{}/actions/{action}", device.api_path()), &tenant.token)
+        .get_as(
+            format!("{}/actions/{action}", device.api_path()),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
@@ -681,4 +701,3 @@ async fn a_device_can_be_removed_only_after_it_unenrolls() {
         .await
         .assert_status(StatusCode::FORBIDDEN);
 }
-

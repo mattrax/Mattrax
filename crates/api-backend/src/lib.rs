@@ -14,20 +14,20 @@ pub mod access;
 pub mod analytics;
 pub mod android_admin;
 pub mod android_deploy;
-pub mod approvals;
 pub mod apple_admin;
 pub mod apple_deploy;
 pub mod apple_device;
 pub mod apple_pki;
 pub mod apple_push;
+pub mod approvals;
 pub mod auth;
 pub mod blob_token;
 pub mod cloud;
 pub mod config_cache;
 pub mod crypto;
 pub mod deployment_secrets;
-pub mod dns;
 pub mod device_actions;
+pub mod dns;
 pub mod dpop;
 pub mod enrollment;
 pub mod handlers_auth;
@@ -38,7 +38,6 @@ pub mod handlers_services;
 pub mod handlers_tenants;
 mod http_util;
 mod lease;
-pub mod mail;
 pub mod management;
 pub mod management_key;
 pub mod oidc;
@@ -80,7 +79,12 @@ pub fn validate_access_control(router: &Router) -> Result<(), String> {
         let is_tenant_scoped = middleware
             .iter()
             .any(|name| name.contains("::TenantAdmin") || name.contains("::TenantPermission"));
-        if !is_public && !is_tenant_scoped && !middleware.iter().any(|name| name.ends_with("::Session") || name.contains("::TenantCreator")) {
+        if !is_public
+            && !is_tenant_scoped
+            && !middleware
+                .iter()
+                .any(|name| name.ends_with("::Session") || name.contains("::TenantCreator"))
+        {
             return Err(format!(
                 "endpoint {:?} {} names no access middleware",
                 endpoint.method(),

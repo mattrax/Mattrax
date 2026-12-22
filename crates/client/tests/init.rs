@@ -16,7 +16,7 @@ use support::{FixedEntropy, MemoryFiles, clock_at};
 const EXPORT: &str = "tenant:\n  name: Acme\npolicies:\n  - kind: apple\n";
 
 fn tenant() -> TenantId {
-    TenantId::parse("01J0000000000000000000000Z").unwrap()
+    TenantId::parse("tnt_01J0000000000000000000000Z").unwrap()
 }
 
 fn context(clock: Arc<dyn Clock>) -> (Context, Arc<MemoryFiles>) {
@@ -80,20 +80,20 @@ fn the_exported_configuration_gains_the_tenant_id_and_server_after_its_tenant_bl
 
     assert_eq!(
         text,
-        "tenant:\n  id: 01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\n"
+        "tenant:\n  id: tnt_01J0000000000000000000000Z\n  server: \"https://mdm.example\"\n  name: Acme\npolicies:\n  - kind: apple\n"
     );
 }
 
 #[test]
 fn mattrax_cloud_configurations_omit_the_server() {
     let text = init::render_config(EXPORT, &tenant(), None).unwrap();
-    assert!(text.starts_with("tenant:\n  id: 01J0000000000000000000000Z\n  name: Acme\n"), "{text}");
+    assert!(text.starts_with("tenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n"), "{text}");
     assert!(!text.contains("server:"));
 }
 
 #[test]
 fn an_export_that_already_sets_the_id_is_refused_rather_than_duplicated() {
-    let export = "tenant:\n  id: 01J0000000000000000000000Z\n  name: Acme\n";
+    let export = "tenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n";
     assert!(init::render_config(export, &tenant(), None).is_err());
 }
 

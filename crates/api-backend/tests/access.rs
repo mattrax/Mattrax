@@ -10,7 +10,9 @@ use http::StatusCode;
 use mttx_api_backend::sessions;
 use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_domain::TenantId;
-use mttx_testkit::{Credential, DpopKey, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
+use mttx_testkit::{
+    Credential, DpopKey, PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email,
+};
 use serde_json::{Value, json};
 
 fn config(tenant: &TenantId, providers: Value, roles: Value, access: Value) -> ResolvedConfig {
@@ -30,13 +32,25 @@ fn identity_key(config: &ResolvedConfig, provider: &str) -> String {
         .expect("provider identity")
 }
 
-async fn session_through(server: &TestServer, provider: &str, origin: &str, subject: &str, email: &str) -> Credential {
+async fn session_through(
+    server: &TestServer,
+    provider: &str,
+    origin: &str,
+    subject: &str,
+    email: &str,
+) -> Credential {
     let key = DpopKey::generate();
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
     let identity = sessions::identity_from_claims(provider, subject, &claims, false);
-    let secret = sessions::create(&server.state, &identity, origin, Some(key.thumbprint()), None)
-        .await
-        .expect("session");
+    let secret = sessions::create(
+        &server.state,
+        &identity,
+        origin,
+        Some(key.thumbprint()),
+        None,
+    )
+    .await
+    .expect("session");
     Credential { secret, key }
 }
 
@@ -68,26 +82,64 @@ async fn entries_grant_the_permissions_of_the_entries_that_match() {
     server.activate_config(&tenant.id, &config).await;
     let entra = identity_key(&config, "entra");
     let origin = format!("{}/entra", tenant.id);
-    let alice_session = session_through(&server, &entra, &origin, alice.as_str(), alice.as_str()).await;
+    let alice_session =
+        session_through(&server, &entra, &origin, alice.as_str(), alice.as_str()).await;
     let bob_session = session_through(&server, &entra, &origin, bob.as_str(), bob.as_str()).await;
-    let mallory_session = session_through(&server, &entra, &origin, mallory.as_str(), mallory.as_str()).await;
+    let mallory_session =
+        session_through(&server, &entra, &origin, mallory.as_str(), mallory.as_str()).await;
 
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
     let deployments = format!("/api/v1/tenants/{}/deployments", tenant.id);
     let secrets = format!("/api/v1/tenants/{}/secrets", tenant.id);
 
-    server.get_as(devices.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
-    server.get_as(deployments.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
-    server.get_as(secrets.clone(), &tenant.token).send().await.assert_status(StatusCode::OK);
+    server
+        .get_as(devices.clone(), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(deployments.clone(), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(secrets.clone(), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 
-    server.get_as(devices.clone(), &alice_session).send().await.assert_status(StatusCode::OK);
-    server.get_as(secrets.clone(), &alice_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
-    server.get_as(deployments.clone(), &alice_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    server
+        .get_as(devices.clone(), &alice_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(secrets.clone(), &alice_session)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    server
+        .get_as(deployments.clone(), &alice_session)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
 
-    server.get_as(deployments.clone(), &bob_session).send().await.assert_status(StatusCode::OK);
-    server.get_as(devices.clone(), &bob_session).send().await.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    server
+        .get_as(deployments.clone(), &bob_session)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(devices.clone(), &bob_session)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
 
-    server.get_as(devices, &mallory_session).send().await.assert_error(StatusCode::FORBIDDEN, "no-access");
+    server
+        .get_as(devices, &mallory_session)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -106,7 +158,14 @@ async fn a_session_whose_origin_provider_changed_is_refused() {
     );
     server.activate_config(&tenant.id, &config).await;
     let other_identity = "oidc:https://login.other.test#other-app";
-    let session = session_through(&server, other_identity, &format!("{}/entra", tenant.id), alice.as_str(), alice.as_str()).await;
+    let session = session_through(
+        &server,
+        other_identity,
+        &format!("{}/entra", tenant.id),
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
 
     server
         .get_as(format!("/api/v1/tenants/{}/devices", tenant.id), &session)

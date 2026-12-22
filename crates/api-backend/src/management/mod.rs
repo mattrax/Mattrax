@@ -9,16 +9,12 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    EncryptedRequest,
-    MDM_PREFIX,
-    SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse,
-    UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
+    EncryptedRequest, MDM_PREFIX, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
+    UnenrollResponse, UserUnenrollRequest, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{
-    DeviceRecord, DeviceState, DeviceSyncUpdate,
-};
+use mttx_depot::{DeviceRecord, DeviceState, DeviceSyncUpdate};
 use mttx_domain::percent_decode;
 use ruse::Body;
 use serde::Serialize;
@@ -100,15 +96,6 @@ pub async fn handle_request(
 ) -> Response<RespBody> {
     let path = uri.path();
     match (method.as_str(), path) {
-        ("GET", WELL_KNOWN_ENROLLMENT) => {
-            let Some(domain) = query_value(uri, "domain") else {
-                return bad_request("missing-domain", "the domain query parameter is required");
-            };
-            match local_discovery_document(state, &domain).await {
-                Ok(document) => ok(&document),
-                Err(response) => response,
-            }
-        }
         ("POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
             match enroll_start(state, &body).await {
                 Ok(response) | Err(response) => response,

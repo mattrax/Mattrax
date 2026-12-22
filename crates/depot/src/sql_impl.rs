@@ -29,51 +29,6 @@ fn row_opt_text<'r>(
     row.get(index).db(operation)
 }
 
-fn device_from_row(row: &mttx_sql::Row, operation: &'static str) -> Result<DeviceRecord, Error> {
-    let id = row_text(row, 0, operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let mode = row_text(row, 2, operation)?;
-    let state = row_text(row, 3, operation)?;
-    let facts = row_text(row, 4, operation)?;
-    let manifest_token = row_opt_text(row, 5, operation)?;
-    let last_status_token = row_opt_text(row, 6, operation)?;
-    let statuses = row_text(row, 7, operation)?;
-    let last_error = row_opt_text(row, 8, operation)?;
-    let current_certificate_id = row_opt_text(row, 9, operation)?;
-    let pending_certificate_id = row_opt_text(row, 10, operation)?;
-    let device_public_key_spki = row_opt_text(row, 11, operation)?;
-    let request_sequence = row.get::<i64>(12).db(operation)?;
-    let approved_by = row_opt_text(row, 13, operation)?;
-    let enrolled_at = row_text(row, 14, operation)?;
-    let last_check_in_at = row_opt_text(row, 15, operation)?;
-    let created_at = row_text(row, 16, operation)?;
-    Ok(DeviceRecord {
-        id: DeviceId::new(id.to_owned()),
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        mode: decode_mode(mode, operation)?,
-        state: decode_device_state(state, operation)?,
-        facts: serde_json::from_str(facts).db(operation)?,
-        manifest_token: manifest_token
-            .map(|value| decode_sha256(value, operation))
-            .transpose()?,
-        last_status_token: last_status_token
-            .map(|value| decode_sha256(value, operation))
-            .transpose()?,
-        statuses: serde_json::from_str(statuses).db(operation)?,
-        last_error: last_error.map(str::to_owned),
-        current_certificate_id: current_certificate_id.map(|id| CertificateId::new(id.to_owned())),
-        pending_certificate_id: pending_certificate_id.map(|id| CertificateId::new(id.to_owned())),
-        device_public_key_spki: device_public_key_spki.map(str::to_owned),
-        request_sequence: u64::try_from(request_sequence).unwrap_or(0),
-        approved_by: approved_by
-            .map(|email| decode_email(email, operation))
-            .transpose()?,
-        enrolled_at: decode_ts(enrolled_at, operation)?,
-        last_check_in_at: opt_ts(last_check_in_at, operation)?,
-        created_at: decode_ts(created_at, operation)?,
-    })
-}
-
 fn device_action_from_row(
     row: &mttx_sql::Row,
     operation: &'static str,
@@ -138,82 +93,168 @@ where
         .transpose()
 }
 
-fn certificate_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<IssuedCertificateRecord, Error> {
-    let id = row_text(row, 0, operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let device_id = row_opt_text(row, 2, operation)?;
-    let serial = row_text(row, 3, operation)?;
-    let issuer_id = row_text(row, 4, operation)?;
-    let kind = row_text(row, 5, operation)?;
-    let certificate_chain_pem = row_text(row, 6, operation)?;
-    let csr_public_key_sha256 = row_opt_text(row, 7, operation)?;
-    let issued_at = row_text(row, 8, operation)?;
-    let expires_at = row_text(row, 9, operation)?;
-    let activated_at = row_opt_text(row, 10, operation)?;
-    let retired_at = row_opt_text(row, 11, operation)?;
-    let revoked_at = row_opt_text(row, 12, operation)?;
-    Ok(IssuedCertificateRecord {
-        id: CertificateId::new(id.to_owned()),
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        device_id: device_id.map(|id| DeviceId::new(id.to_owned())),
-        serial: serial.to_owned(),
-        issuer_id: issuer_id.to_owned(),
-        kind: decode_certificate_kind(kind, operation)?,
-        certificate_chain_pem: certificate_chain_pem.to_owned(),
-        csr_public_key_sha256: csr_public_key_sha256.map(str::to_owned),
-        issued_at: decode_ts(issued_at, operation)?,
-        expires_at: decode_ts(expires_at, operation)?,
-        activated_at: opt_ts(activated_at, operation)?,
-        retired_at: opt_ts(retired_at, operation)?,
-        revoked_at: opt_ts(revoked_at, operation)?,
-    })
-}
-
-fn enrollment_session_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<EnrollmentSessionRecord, Error> {
+fn device_from_row(row: &mttx_sql::Row, operation: &'static str) -> Result<DeviceRecord, Error> {
     let id = row_text(row, 0, operation)?;
     let tenant_id = row_text(row, 1, operation)?;
     let mode = row_text(row, 2, operation)?;
-    let device_public_key_spki = row_text(row, 3, operation)?;
-    let pkce_challenge = row_text(row, 4, operation)?;
-    let state = row_text(row, 5, operation)?;
-    let token_sha256: Option<Vec<u8>> = row.get(6).db(operation)?;
-    let email = row_opt_text(row, 7, operation)?;
-    let code_sha256: Option<Vec<u8>> = row.get(8).db(operation)?;
-    let approver = row_opt_text(row, 9, operation)?;
-    let expires_at = row_text(row, 10, operation)?;
-    let approved_at = row_opt_text(row, 11, operation)?;
-    let consumed_at = row_opt_text(row, 12, operation)?;
-    let device_id = row_opt_text(row, 13, operation)?;
-    let certificate_id = row_opt_text(row, 14, operation)?;
+    let state = row_text(row, 3, operation)?;
+    let facts = row_text(row, 4, operation)?;
+    let manifest_token = row_opt_text(row, 5, operation)?;
+    let last_status_token = row_opt_text(row, 6, operation)?;
+    let statuses = row_text(row, 7, operation)?;
+    let last_error = row_opt_text(row, 8, operation)?;
+    let device_public_key_spki = row_text(row, 9, operation)?;
+    let approval_id = row_text(row, 10, operation)?;
+    let request_sequence = row.get::<i64>(11).db(operation)?;
+    let enrolled_user = row_opt_text(row, 12, operation)?;
+    let enrolled_at = row_text(row, 13, operation)?;
+    let last_check_in_at = row_opt_text(row, 14, operation)?;
     let created_at = row_text(row, 15, operation)?;
-    Ok(EnrollmentSessionRecord {
-        id: EnrollmentSessionId::new(id.to_owned()),
+    Ok(DeviceRecord {
+        id: DeviceId::new(id.to_owned()),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         mode: decode_mode(mode, operation)?,
+        state: decode_device_state(state, operation)?,
+        facts: serde_json::from_str(facts).db(operation)?,
+        manifest_token: manifest_token
+            .map(|value| decode_sha256(value, operation))
+            .transpose()?,
+        last_status_token: last_status_token
+            .map(|value| decode_sha256(value, operation))
+            .transpose()?,
+        statuses: serde_json::from_str(statuses).db(operation)?,
+        last_error: last_error.map(str::to_owned),
         device_public_key_spki: device_public_key_spki.to_owned(),
-        pkce_challenge: pkce_challenge.to_owned(),
-        state: state.to_owned(),
-        token_sha256,
-        email: email
-            .map(|email| decode_email(email, operation))
-            .transpose()?,
-        code_sha256,
-        approver: approver
-            .map(|email| decode_email(email, operation))
-            .transpose()?,
-        expires_at: decode_ts(expires_at, operation)?,
-        approved_at: opt_ts(approved_at, operation)?,
-        consumed_at: opt_ts(consumed_at, operation)?,
-        device_id: device_id.map(|id| DeviceId::new(id.to_owned())),
-        certificate_id: certificate_id.map(|id| CertificateId::new(id.to_owned())),
+        approval_id: approval_id.to_owned(),
+        request_sequence: u64::try_from(request_sequence).unwrap_or(0),
+        enrolled_user: decode_enrolled_user(enrolled_user, operation)?,
+        enrolled_at: decode_ts(enrolled_at, operation)?,
+        last_check_in_at: opt_ts(last_check_in_at, operation)?,
         created_at: decode_ts(created_at, operation)?,
     })
+}
+
+async fn insert_device<E>(
+    executor: E,
+    device: &DeviceRecord,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: mttx_sql::Executor,
+{
+    let facts = serde_json::to_string(&device.facts).db(operation)?;
+    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+    let enrolled_user = encode_enrolled_user(device.enrolled_user.as_ref(), operation)?;
+    mttx_sql::query(
+        "INSERT INTO devices
+            (id, tenant_id, mode, state, facts, manifest_token,
+             last_status_token, statuses, last_error, device_public_key_spki, approval_id,
+             request_sequence, enrolled_user, enrolled_at, last_check_in_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(device.id.as_str())
+    .bind(device.tenant_id.as_str())
+    .bind(device.mode.as_str())
+    .bind(device.state.as_str())
+    .bind(facts.as_str())
+    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+    .bind(device.last_status_token.as_ref().map(|token| token.as_hex()))
+    .bind(statuses.as_str())
+    .bind(device.last_error.as_deref())
+    .bind(device.device_public_key_spki.as_str())
+    .bind(device.approval_id.as_str())
+    .bind(device.request_sequence as i64)
+    .bind(enrolled_user.as_deref())
+    .bind(encode_ts(device.enrolled_at))
+    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(encode_ts(device.created_at))
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn write_device_mutable<E>(
+    executor: E,
+    device: &DeviceRecord,
+    operation: &'static str,
+) -> Result<(), Error>
+where
+    E: mttx_sql::Executor,
+{
+    let facts = serde_json::to_string(&device.facts).db(operation)?;
+    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
+    mttx_sql::query(
+        "UPDATE devices SET
+            state = ?, facts = ?, manifest_token = ?,
+            last_status_token = ?, statuses = ?, last_error = ?, last_check_in_at = ?
+         WHERE tenant_id = ? AND id = ?",
+    )
+    .bind(device.state.as_str())
+    .bind(facts.as_str())
+    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
+    .bind(device.last_status_token.as_ref().map(|token| token.as_hex()))
+    .bind(statuses.as_str())
+    .bind(device.last_error.as_deref())
+    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(device.tenant_id.as_str())
+    .bind(device.id.as_str())
+    .execute(executor)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
+async fn count_tenant_devices<E>(
+    executor: E,
+    tenant: &TenantId,
+    operation: &'static str,
+) -> Result<i64, Error>
+where
+    E: mttx_sql::Executor,
+{
+    mttx_sql::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM devices
+                 WHERE tenant_id = ? AND state IN ('enrolled', 'unenrolling'))
+              + (SELECT COUNT(*) FROM apple_devices
+                 WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled'))",
+    )
+    .bind(tenant.as_str())
+    .bind(tenant.as_str())
+    .fetch_one(executor)
+    .await
+    .db(operation)
+}
+
+fn classify_existing_device(device: DeviceRecord, approval_id: &str) -> DeviceEnrollOutcome {
+    if device.state == DeviceState::Enrolled && device.approval_id == approval_id {
+        DeviceEnrollOutcome::Existing(device)
+    } else {
+        DeviceEnrollOutcome::Retired(device)
+    }
+}
+
+async fn load_device_by_key<E>(
+    executor: E,
+    tenant: &TenantId,
+    public_key_spki: &str,
+    operation: &'static str,
+) -> Result<Option<DeviceRecord>, Error>
+where
+    E: mttx_sql::Executor,
+{
+    let sql = format!(
+        "SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND device_public_key_spki = ?"
+    );
+    let row = mttx_sql::query(sql.as_str())
+        .bind(tenant.as_str())
+        .bind(public_key_spki)
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.as_ref()
+        .map(|row| device_from_row(row, operation))
+        .transpose()
 }
 
 async fn load_device<E>(
@@ -234,29 +275,6 @@ where
         .db(operation)?;
     row.as_ref()
         .map(|row| device_from_row(row, operation))
-        .transpose()
-}
-
-async fn load_certificate<E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &CertificateId,
-    operation: &'static str,
-) -> Result<Option<IssuedCertificateRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    let sql = format!(
-        "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates WHERE tenant_id = ? AND id = ?"
-    );
-    let row = mttx_sql::query(sql.as_str())
-        .bind(tenant.as_str())
-        .bind(id.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| certificate_from_row(row, operation))
         .transpose()
 }
 
@@ -281,199 +299,6 @@ fn session_record_from_row(
         created_at: decode_ts(row_text(row, 9, operation)?, operation)?,
         revoked_at: opt_ts(row_opt_text(row, 10, operation)?, operation)?,
     })
-}
-
-async fn load_session<E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    load_session_sql(executor, id, "", operation).await
-}
-
-/// Load an enrollment session and hold its row lock until the transaction
-/// ends, so concurrent completions of one session run one after another.
-async fn lock_session<E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    load_session_sql(executor, id, row_lock_clause(), operation).await
-}
-
-async fn load_session_sql<E>(
-    executor: E,
-    id: &EnrollmentSessionId,
-    lock: &str,
-    operation: &'static str,
-) -> Result<Option<EnrollmentSessionRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    let sql = format!("SELECT {SESSION_COLUMNS} FROM enrollment_sessions WHERE id = ?{lock}");
-    let row = mttx_sql::query(sql.as_str())
-        .bind(id.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.as_ref()
-        .map(|row| enrollment_session_from_row(row, operation))
-        .transpose()
-}
-
-async fn load_token<E>(
-    executor: E,
-    token_sha256: &[u8; 32],
-    operation: &'static str,
-) -> Result<Option<EnrollmentTokenRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    let row: Option<(Vec<u8>, String, Option<String>, String, Option<String>, String)> = mttx_sql::query_as(
-        "SELECT token_sha256, tenant_id, mode, expires_at, consumed_at, created_at
-             FROM enrollment_tokens WHERE token_sha256 = ?",
-    )
-    .bind(token_sha256.to_vec())
-    .fetch_optional(executor)
-    .await
-    .db(operation)?;
-    match row {
-        None => Ok(None),
-        Some((token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)) => {
-            Ok(Some(EnrollmentTokenRecord {
-                token_sha256,
-                tenant_id: TenantId::parse(&tenant_id).db(operation)?,
-                mode: decode_optional_mode(mode, operation)?,
-                expires_at: decode_ts(&expires_at, operation)?,
-                consumed_at: opt_ts(consumed_at, operation)?,
-                created_at: decode_ts(&created_at, operation)?,
-            }))
-        }
-    }
-}
-
-async fn insert_device<E>(
-    executor: E,
-    device: &DeviceRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: mttx_sql::Executor,
-{
-    let facts = serde_json::to_string(&device.facts).db(operation)?;
-    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    mttx_sql::query(
-        "INSERT INTO devices
-            (id, tenant_id, mode, state, facts, manifest_token,
-             last_status_token, statuses, last_error, current_certificate_id,
-             pending_certificate_id, device_public_key_spki, request_sequence, approved_by,
-             enrolled_at, last_check_in_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(device.id.as_str())
-    .bind(device.tenant_id.as_str())
-    .bind(device.mode.as_str())
-    .bind(device.state.as_str())
-    .bind(facts.as_str())
-    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(
-        device
-            .last_status_token
-            .as_ref()
-            .map(|token| token.as_hex()),
-    )
-    .bind(statuses.as_str())
-    .bind(device.last_error.as_deref())
-    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.device_public_key_spki.as_deref())
-    .bind(device.request_sequence as i64)
-    .bind(device.approved_by.as_ref().map(|email| email.as_str()))
-    .bind(encode_ts(device.enrolled_at))
-    .bind(device.last_check_in_at.map(encode_ts))
-    .bind(encode_ts(device.created_at))
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-
-async fn write_device_mutable<E>(
-    executor: E,
-    device: &DeviceRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: mttx_sql::Executor,
-{
-    let facts = serde_json::to_string(&device.facts).db(operation)?;
-    let statuses = serde_json::to_string(&device.statuses).db(operation)?;
-    mttx_sql::query(
-        "UPDATE devices SET
-            state = ?, facts = ?, manifest_token = ?,
-            last_status_token = ?, statuses = ?, last_error = ?,
-            current_certificate_id = ?, pending_certificate_id = ?, last_check_in_at = ?
-         WHERE tenant_id = ? AND id = ?",
-    )
-    .bind(device.state.as_str())
-    .bind(facts.as_str())
-    .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(
-        device
-            .last_status_token
-            .as_ref()
-            .map(|token| token.as_hex()),
-    )
-    .bind(statuses.as_str())
-    .bind(device.last_error.as_deref())
-    .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.last_check_in_at.map(encode_ts))
-    .bind(device.tenant_id.as_str())
-    .bind(device.id.as_str())
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-
-async fn insert_certificate<E>(
-    executor: E,
-    certificate: &IssuedCertificateRecord,
-    operation: &'static str,
-) -> Result<(), Error>
-where
-    E: mttx_sql::Executor,
-{
-    mttx_sql::query(
-        "INSERT INTO issued_certificates
-            (id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem,
-             csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(certificate.id.as_str())
-    .bind(certificate.tenant_id.as_str())
-    .bind(certificate.device_id.as_ref().map(|id| id.as_str()))
-    .bind(certificate.serial.as_str())
-    .bind(certificate.issuer_id.as_str())
-    .bind(certificate.kind.as_str())
-    .bind(certificate.certificate_chain_pem.as_str())
-    .bind(certificate.csr_public_key_sha256.as_deref())
-    .bind(encode_ts(certificate.issued_at))
-    .bind(encode_ts(certificate.expires_at))
-    .bind(certificate.activated_at.map(encode_ts))
-    .bind(certificate.retired_at.map(encode_ts))
-    .bind(certificate.revoked_at.map(encode_ts))
-    .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
 }
 
 async fn insert_wake_row<E>(
@@ -681,33 +506,32 @@ fn apple_device_from_row(
     let id = row_text(row, 0, operation)?;
     let tenant_id = row_text(row, 1, operation)?;
     let udid = row_text(row, 2, operation)?;
-    let enrollment_id = row_opt_text(row, 3, operation)?;
-    let serial_number = row_opt_text(row, 4, operation)?;
-    let device_name = row_opt_text(row, 5, operation)?;
-    let model = row_opt_text(row, 6, operation)?;
-    let model_identifier = row_opt_text(row, 7, operation)?;
-    let product_name = row_opt_text(row, 8, operation)?;
-    let os_version = row_opt_text(row, 9, operation)?;
-    let build_version = row_opt_text(row, 10, operation)?;
-    let state = row_text(row, 11, operation)?;
-    let certificate_id = row_opt_text(row, 12, operation)?;
-    let topic = row_opt_text(row, 13, operation)?;
-    let push_token: Option<Vec<u8>> = row.get(14).db(operation)?;
-    let push_magic = row_opt_text(row, 15, operation)?;
-    let unlock_token: Option<Vec<u8>> = row.get(16).db(operation)?;
-    let bootstrap_token: Option<Vec<u8>> = row.get(17).db(operation)?;
-    let facts = row_text(row, 18, operation)?;
-    let manifest_token = row_opt_text(row, 19, operation)?;
-    let last_check_in_at = row_opt_text(row, 20, operation)?;
-    let enrolled_at = row_opt_text(row, 21, operation)?;
-    let unenrolled_at = row_opt_text(row, 22, operation)?;
-    let created_at = row_text(row, 23, operation)?;
-    let supervised: Option<i64> = row.get(24).db(operation)?;
+    let serial_number = row_opt_text(row, 3, operation)?;
+    let device_name = row_opt_text(row, 4, operation)?;
+    let model = row_opt_text(row, 5, operation)?;
+    let model_identifier = row_opt_text(row, 6, operation)?;
+    let product_name = row_opt_text(row, 7, operation)?;
+    let os_version = row_opt_text(row, 8, operation)?;
+    let build_version = row_opt_text(row, 9, operation)?;
+    let state = row_text(row, 10, operation)?;
+    let certificate_id = row_opt_text(row, 11, operation)?;
+    let topic = row_opt_text(row, 12, operation)?;
+    let push_token: Option<Vec<u8>> = row.get(13).db(operation)?;
+    let push_magic = row_opt_text(row, 14, operation)?;
+    let unlock_token: Option<Vec<u8>> = row.get(15).db(operation)?;
+    let bootstrap_token: Option<Vec<u8>> = row.get(16).db(operation)?;
+    let facts = row_text(row, 17, operation)?;
+    let manifest_token = row_opt_text(row, 18, operation)?;
+    let last_check_in_at = row_opt_text(row, 19, operation)?;
+    let enrolled_at = row_opt_text(row, 20, operation)?;
+    let unenrolled_at = row_opt_text(row, 21, operation)?;
+    let created_at = row_text(row, 22, operation)?;
+    let supervised: Option<i64> = row.get(23).db(operation)?;
+    let enrolled_user = row_opt_text(row, 24, operation)?;
     Ok(AppleDeviceRecord {
         id: id.to_owned(),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         udid: udid.to_owned(),
-        enrollment_id: enrollment_id.map(str::to_owned),
         serial_number: serial_number.map(str::to_owned),
         device_name: device_name.map(str::to_owned),
         model: model.map(str::to_owned),
@@ -716,6 +540,7 @@ fn apple_device_from_row(
         os_version: os_version.map(str::to_owned),
         build_version: build_version.map(str::to_owned),
         supervised: supervised.map(|value| value != 0),
+        enrolled_user: decode_enrolled_user(enrolled_user, operation)?,
         state: decode_apple_device_state(state, operation)?,
         certificate_id: certificate_id.map(str::to_owned),
         topic: topic.map(str::to_owned),
@@ -741,20 +566,18 @@ fn apple_user_channel_from_row(
     let tenant_id = row_text(row, 0, operation)?;
     let device_id = row_text(row, 1, operation)?;
     let user_id = row_text(row, 2, operation)?;
-    let enrollment_id = row_opt_text(row, 3, operation)?;
-    let user_short_name = row_opt_text(row, 4, operation)?;
-    let user_long_name = row_opt_text(row, 5, operation)?;
-    let topic = row_opt_text(row, 6, operation)?;
-    let push_token: Option<Vec<u8>> = row.get(7).db(operation)?;
-    let push_magic = row_opt_text(row, 8, operation)?;
-    let configured: i64 = row.get(9).db(operation)?;
-    let updated_at = row_text(row, 10, operation)?;
-    let created_at = row_text(row, 11, operation)?;
+    let user_short_name = row_opt_text(row, 3, operation)?;
+    let user_long_name = row_opt_text(row, 4, operation)?;
+    let topic = row_opt_text(row, 5, operation)?;
+    let push_token: Option<Vec<u8>> = row.get(6).db(operation)?;
+    let push_magic = row_opt_text(row, 7, operation)?;
+    let configured: i64 = row.get(8).db(operation)?;
+    let updated_at = row_text(row, 9, operation)?;
+    let created_at = row_text(row, 10, operation)?;
     Ok(AppleUserChannelRecord {
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         device_id: device_id.to_owned(),
         user_id: user_id.to_owned(),
-        enrollment_id: enrollment_id.map(str::to_owned),
         user_short_name: user_short_name.map(str::to_owned),
         user_long_name: user_long_name.map(str::to_owned),
         topic: topic.map(str::to_owned),
@@ -762,50 +585,6 @@ fn apple_user_channel_from_row(
         push_magic: push_magic.map(str::to_owned),
         configured: configured != 0,
         updated_at: decode_ts(updated_at, operation)?,
-        created_at: decode_ts(created_at, operation)?,
-    })
-}
-
-fn apple_enrollment_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<AppleEnrollmentRecord, Error> {
-    let id = row_text(row, 0, operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let token_sha256: Vec<u8> = row.get(2).db(operation)?;
-    let expires_at = row_text(row, 3, operation)?;
-    let max_devices: Option<i64> = row.get(4).db(operation)?;
-    let created_at = row_text(row, 5, operation)?;
-    Ok(AppleEnrollmentRecord {
-        id: id.to_owned(),
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        token_sha256,
-        expires_at: decode_ts(expires_at, operation)?,
-        max_devices: opt_u32(max_devices, operation)?,
-        created_at: decode_ts(created_at, operation)?,
-    })
-}
-
-fn apple_scep_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<AppleScepChallengeRecord, Error> {
-    let challenge_sha256: Vec<u8> = row.get(0).db(operation)?;
-    let tenant_id = row_text(row, 1, operation)?;
-    let enrollment_id = row_text(row, 2, operation)?;
-    let expires_at = row_text(row, 3, operation)?;
-    let consumed_at = row_opt_text(row, 4, operation)?;
-    let created_at = row_text(row, 5, operation)?;
-    let udid = row_text(row, 6, operation)?;
-    let serial_number = row_text(row, 7, operation)?;
-    Ok(AppleScepChallengeRecord {
-        challenge_sha256,
-        tenant_id: TenantId::parse(tenant_id).db(operation)?,
-        enrollment_id: enrollment_id.to_owned(),
-        udid: udid.to_owned(),
-        serial_number: serial_number.to_owned(),
-        expires_at: decode_ts(expires_at, operation)?,
-        consumed_at: opt_ts(consumed_at, operation)?,
         created_at: decode_ts(created_at, operation)?,
     })
 }
@@ -850,9 +629,9 @@ fn apple_certificate_from_row(
     let expires_at = row_text(row, 7, operation)?;
     let revoked_at = row_opt_text(row, 8, operation)?;
     let binding = AppleCertificateBinding {
-        enrollment_id: row_text(row, 9, operation)?.to_owned(),
-        udid: row_text(row, 10, operation)?.to_owned(),
-        serial_number: row_text(row, 11, operation)?.to_owned(),
+        enrolled_user: decode_enrolled_user(row_opt_text(row, 11, operation)?, operation)?,
+        udid: row_text(row, 9, operation)?.to_owned(),
+        serial_number: row_text(row, 10, operation)?.to_owned(),
     };
     Ok(AppleIssuedCertificateRecord {
         id: id.to_owned(),
@@ -934,8 +713,6 @@ fn tenant_service_link_from_row(
     row: &mttx_sql::Row,
     operation: &'static str,
 ) -> Result<mttx_depot::services::TenantServiceLink, Error> {
-    let encrypted_private_key: Option<Vec<u8>> = row.get(3).db(operation)?;
-    let next_private_key: Option<Vec<u8>> = row.get(4).db(operation)?;
     let status_text = row_text(row, 2, operation)?;
     let status = mttx_depot::services::TenantServiceLinkStatus::parse(status_text)
         .ok_or_else(|| data_error(operation, format!("invalid service link status '{status_text}'")))?;
@@ -943,45 +720,11 @@ fn tenant_service_link_from_row(
         tenant_id: TenantId::parse(row_text(row, 0, operation)?).db(operation)?,
         link_id: row_text(row, 1, operation)?.to_owned(),
         status,
-        encrypted_private_key,
-        next_private_key,
-        billing_status: row_opt_text(row, 5, operation)?.map(str::to_owned),
-        last_success_at: opt_ts(row_opt_text(row, 6, operation)?, operation)?,
-        last_error_code: row_opt_text(row, 7, operation)?.map(str::to_owned),
-        last_error_message: row_opt_text(row, 8, operation)?.map(str::to_owned),
-        last_error_at: opt_ts(row_opt_text(row, 9, operation)?, operation)?,
-        apns_expiry_notice: row_opt_text(row, 10, operation)?.map(str::to_owned),
-        created_at: decode_ts(row_text(row, 11, operation)?, operation)?,
-    })
-}
-
-fn service_outbox_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<mttx_depot::services::ServiceOutboxRow, Error> {
-    let kind_text = row_text(row, 2, operation)?;
-    let kind = mttx_depot::services::ServiceOutboxKind::parse(kind_text)
-        .ok_or_else(|| data_error(operation, format!("invalid service outbox kind '{kind_text}'")))?;
-    let state_text = row_text(row, 4, operation)?;
-    let state = mttx_depot::services::ServiceOutboxState::parse(state_text)
-        .ok_or_else(|| data_error(operation, format!("invalid service outbox state '{state_text}'")))?;
-    let attempts_text: i64 = row.get(5).db(operation)?;
-    let attempts = u32::try_from(attempts_text)
-        .map_err(|_| data_error(operation, format!("invalid service outbox attempts {attempts_text}")))?;
-    Ok(mttx_depot::services::ServiceOutboxRow {
-        id: row_text(row, 0, operation)?.to_owned(),
-        tenant_id: TenantId::parse(row_text(row, 1, operation)?).db(operation)?,
-        kind,
-        payload: row_text(row, 3, operation)?.to_owned(),
-        state,
-        attempts,
-        next_attempt_at: decode_ts(row_text(row, 6, operation)?, operation)?,
-        locked_until: opt_ts(row_opt_text(row, 7, operation)?, operation)?,
-        expires_at: decode_ts(row_text(row, 8, operation)?, operation)?,
-        last_error: row_opt_text(row, 9, operation)?.map(str::to_owned),
-        result: row_opt_text(row, 10, operation)?.map(str::to_owned),
-        completed_at: opt_ts(row_opt_text(row, 11, operation)?, operation)?,
-        created_at: decode_ts(row_text(row, 12, operation)?, operation)?,
+        encrypted_private_key: row.get(3).db(operation)?,
+        billing_status: row_opt_text(row, 4, operation)?.map(str::to_owned),
+        billing_url: row_opt_text(row, 5, operation)?.map(str::to_owned),
+        last_heartbeat_at: opt_ts(row_opt_text(row, 6, operation)?, operation)?,
+        last_error: row_opt_text(row, 7, operation)?.map(str::to_owned),
     })
 }
 
@@ -1434,15 +1177,12 @@ impl Depot for $depot {
         const OP: &str = "finish tenant purge";
         let mut tx = begin_tx(&self.pool, OP).await?;
         const PURGE_STATEMENTS: &[&str] = &[
-            "DELETE FROM service_outbox WHERE tenant_id = ?",
             "DELETE FROM tenant_service_links WHERE tenant_id = ?",
             "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
             "DELETE FROM apple_commands WHERE tenant_id = ?",
             "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
             "DELETE FROM apple_ca WHERE tenant_id = ?",
-            "DELETE FROM apple_scep_challenges WHERE tenant_id = ?",
             "DELETE FROM apple_user_channels WHERE tenant_id = ?",
-            "DELETE FROM apple_enrollments WHERE tenant_id = ?",
             "DELETE FROM apple_devices WHERE tenant_id = ?",
             "DELETE FROM deployment_activations WHERE tenant_id = ?",
             "DELETE FROM deployment_secret_refs WHERE tenant_id = ?",
@@ -1450,10 +1190,7 @@ impl Depot for $depot {
             "DELETE FROM deployment_android WHERE tenant_id = ?",
             "DELETE FROM device_actions WHERE tenant_id = ?",
             "DELETE FROM wake_rows WHERE tenant_id = ?",
-            "DELETE FROM issued_certificates WHERE tenant_id = ?",
             "DELETE FROM devices WHERE tenant_id = ?",
-            "DELETE FROM enrollment_sessions WHERE tenant_id = ?",
-            "DELETE FROM enrollment_tokens WHERE tenant_id = ?",
             "DELETE FROM tenant_grants WHERE tenant_id = ?",
             "DELETE FROM android_manifests WHERE tenant_id = ?",
             "DELETE FROM android_declarations WHERE tenant_id = ?",
@@ -2371,251 +2108,90 @@ impl Depot for $depot {
     }
 
 
-        async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
-        const OP: &str = "create enrollment token";
-        let NewEnrollmentToken {
-            token_sha256,
-            tenant_id,
-            mode,
-            expires_at,
-            created_at,
-        } = token;
-        mttx_sql::query(
-            "INSERT INTO enrollment_tokens
-                (token_sha256, tenant_id, mode, expires_at, consumed_at, created_at)
-             VALUES (?, ?, ?, ?, NULL, ?)",
-        )
-        .bind(token_sha256.to_vec())
-        .bind(tenant_id.as_str())
-        .bind(mode.map(|mode| mode.as_str()))
-        .bind(encode_ts(expires_at))
-        .bind(encode_ts(created_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(())
-    }
-
-        async fn enrollment_token_get(
-        &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
-        const OP: &str = "get enrollment token";
-        load_token(&self.pool, token_sha256, OP).await
-    }
-
-        async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
-        const OP: &str = "create enrollment session";
-        let NewEnrollmentSession {
-            id,
-            tenant_id,
-            mode,
-            device_public_key_spki,
-            pkce_challenge,
-            state,
-            token_sha256,
-            email,
-            expires_at,
-            created_at,
-        } = session;
-        mttx_sql::query(
-            "INSERT INTO enrollment_sessions
-                (id, tenant_id, mode, device_public_key_spki, pkce_challenge, state,
-                 token_sha256, email, code_sha256, approver, expires_at, approved_at,
-                 consumed_at, device_id, certificate_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?)",
-        )
-        .bind(id.as_str())
-        .bind(tenant_id.as_str())
-        .bind(mode.as_str())
-        .bind(device_public_key_spki.as_str())
-        .bind(pkce_challenge.as_str())
-        .bind(state.as_str())
-        .bind(token_sha256.map(|value| value.to_vec()))
-        .bind(email.as_ref().map(|email| email.as_str()))
-        .bind(encode_ts(expires_at))
-        .bind(encode_ts(created_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(())
-    }
-
-        async fn enrollment_session_get(
-        &self,
-        id: &EnrollmentSessionId,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        const OP: &str = "get enrollment session";
-        load_session(&self.pool, id, OP).await
-    }
-
-        async fn enrollment_session_find_by_token_key(
-        &self,
-        token_sha256: &[u8; 32],
-        device_key: &str,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        const OP: &str = "find enrollment session by token key";
-        let sql = format!(
-            "SELECT {SESSION_COLUMNS} FROM enrollment_sessions
-             WHERE token_sha256 = ? AND device_public_key_spki = ?
-             ORDER BY created_at DESC, id DESC LIMIT 1"
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(token_sha256.to_vec())
-            .bind(device_key)
+        async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
+        const OP: &str = "get tenant by enrollment token";
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants WHERE enrollment_token = ? AND deleted_at IS NULL");
+        let row: Option<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .bind(token)
             .fetch_optional(&self.pool)
             .await
             .db(OP)?;
-        row.as_ref()
-            .map(|row| enrollment_session_from_row(row, OP))
-            .transpose()
+        row.map(|row| tenant_from_row(row, OP)).transpose()
     }
 
-        async fn enrollment_session_authorize(
-        &self,
-        id: &EnrollmentSessionId,
-        code_sha256: [u8; 32],
-        approver: &Email,
-        now: Timestamp,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        const OP: &str = "authorize enrollment session";
-        let now_text = encode_ts(now);
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = mttx_sql::query(
-            "UPDATE enrollment_sessions
-             SET code_sha256 = ?, approver = ?, approved_at = ?
-             WHERE id = ? AND consumed_at IS NULL AND approved_at IS NULL AND expires_at > ?",
-        )
-        .bind(code_sha256.to_vec())
-        .bind(approver.as_str())
-        .bind(&now_text)
-        .bind(id.as_str())
-        .bind(&now_text)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            return Ok(None);
-        }
-        let session = load_session(&mut *tx, id, OP).await?;
-        tx.commit().await.db(OP)?;
-        Ok(session)
-    }
-
-        async fn enrollment_complete(
-        &self,
-        completion: EnrollmentCompletion,
-    ) -> Result<EnrollmentCompleteOutcome, Error> {
-        const OP: &str = "complete enrollment";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(session) = lock_session(&mut *tx, &completion.session_id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(EnrollmentCompleteOutcome::SessionNotFound);
-        };
-        match check_enrollment_completion(&session, &completion) {
-            EnrollmentCompleteCheck::Reject(outcome) => {
-                tx.rollback().await.db(OP)?;
-                return Ok(outcome);
-            }
-            EnrollmentCompleteCheck::AlreadyEnrolled => {
-                if let Some(device_id) = session.device_id.clone() {
-                    let device =
-                        load_device(&mut *tx, &session.tenant_id, &device_id, OP).await?;
-                    if let Some(device) = device {
-                        tx.commit().await.db(OP)?;
-                        return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled { device });
-                    }
-                }
-                tx.rollback().await.db(OP)?;
-                return Ok(EnrollmentCompleteOutcome::SessionConsumed);
-            }
-            EnrollmentCompleteCheck::Ready => {}
-        }
-
-        // Claim the session with a compare-and-swap so concurrent completions
-        // cannot both mint a device from one enrollment grant.
-        let now_text = encode_ts(completion.now);
-        let claimed = mttx_sql::query(
-            "UPDATE enrollment_sessions
-             SET consumed_at = ?, device_id = ?, certificate_id = NULL
-             WHERE id = ? AND consumed_at IS NULL AND expires_at > ?
-               AND device_public_key_spki = ? AND mode = ?",
-        )
-        .bind(&now_text)
-        .bind(completion.device_id.as_str())
-        .bind(completion.session_id.as_str())
-        .bind(&now_text)
-        .bind(completion.device_public_key_spki.as_str())
-        .bind(completion.mode.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if claimed.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            let fresh = load_session(&self.pool, &completion.session_id, OP).await?;
-            let Some(fresh) = fresh else {
-                return Ok(EnrollmentCompleteOutcome::SessionNotFound);
-            };
-            return match check_enrollment_completion(&fresh, &completion) {
-                EnrollmentCompleteCheck::Reject(outcome) => Ok(outcome),
-                EnrollmentCompleteCheck::AlreadyEnrolled => {
-                    let mut read_tx = begin_tx(&self.pool, OP).await?;
-                    let result = match fresh.device_id.clone() {
-                        Some(device_id) => {
-                            load_device(&mut *read_tx, &fresh.tenant_id, &device_id, OP).await?
-                        }
-                        None => None,
-                    };
-                    read_tx.commit().await.db(OP)?;
-                    match result {
-                        Some(device) => Ok(EnrollmentCompleteOutcome::AlreadyEnrolled { device }),
-                        None => Ok(EnrollmentCompleteOutcome::SessionConsumed),
-                    }
-                }
-                EnrollmentCompleteCheck::Ready => Ok(EnrollmentCompleteOutcome::SessionConsumed),
-            };
-        }
-
-        if let Some(token_sha256) = completion.token_sha256 {
-            let consumed = mttx_sql::query(
-                "UPDATE enrollment_tokens SET consumed_at = ?
-                 WHERE token_sha256 = ? AND consumed_at IS NULL",
-            )
-            .bind(&now_text)
-            .bind(token_sha256.to_vec())
-            .execute(&mut *tx)
+        async fn tenant_enrollment_token_rotate(&self, id: &TenantId, token: &str) -> Result<bool, Error> {
+        const OP: &str = "rotate enrollment token";
+        let result = mttx_sql::query("UPDATE tenants SET enrollment_token = ? WHERE id = ? AND deleted_at IS NULL")
+            .bind(token)
+            .bind(id.as_str())
+            .execute(&self.pool)
             .await
             .db(OP)?;
-            if consumed.rows_affected() == 0 {
+        Ok(result.rows_affected() > 0)
+    }
+
+        async fn device_by_key(
+        &self,
+        tenant: &TenantId,
+        public_key_spki: &str,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        const OP: &str = "get device by key";
+        load_device_by_key(&self.pool, tenant, public_key_spki, OP).await
+    }
+
+        async fn device_enroll(
+        &self,
+        enrollment: NewDeviceEnrollment,
+    ) -> Result<DeviceEnrollOutcome, Error> {
+        const OP: &str = "enroll device";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        // The tenant row lock serialises enrollments, so the device count and
+        // the insert below see every device created before them.
+        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{}", row_lock_clause());
+        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            .bind(enrollment.tenant_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        if let Some(existing) = load_device_by_key(
+            &mut *tx,
+            &enrollment.tenant_id,
+            &enrollment.device_public_key_spki,
+            OP,
+        )
+        .await?
+        {
+            tx.rollback().await.db(OP)?;
+            return Ok(classify_existing_device(existing, &enrollment.approval_id));
+        }
+        if let Some(max) = enrollment.max_devices {
+            let active = count_tenant_devices(&mut *tx, &enrollment.tenant_id, OP).await?;
+            if active >= i64::from(max) {
                 tx.rollback().await.db(OP)?;
-                return Ok(EnrollmentCompleteOutcome::TokenConsumed);
+                return Ok(DeviceEnrollOutcome::LimitReached);
             }
         }
-
         let device = DeviceRecord {
-            id: completion.device_id.clone(),
-            tenant_id: session.tenant_id.clone(),
-            mode: completion.mode,
+            id: enrollment.device_id,
+            tenant_id: enrollment.tenant_id,
+            mode: enrollment.mode,
             state: DeviceState::Enrolled,
             facts: DeviceFacts::default(),
             manifest_token: None,
             last_status_token: None,
             statuses: Vec::new(),
             last_error: None,
-            current_certificate_id: None,
-            pending_certificate_id: None,
-            device_public_key_spki: Some(completion.device_public_key_spki.clone()),
+            device_public_key_spki: enrollment.device_public_key_spki,
+            approval_id: enrollment.approval_id,
             request_sequence: 0,
-            approved_by: completion.approved_by.clone(),
-            enrolled_at: completion.now,
+            enrolled_user: enrollment.enrolled_user,
+            enrolled_at: enrollment.now,
             last_check_in_at: None,
-            created_at: completion.now,
+            created_at: enrollment.now,
         };
         insert_device(&mut *tx, &device, OP).await?;
-
         tx.commit().await.db(OP)?;
-        Ok(EnrollmentCompleteOutcome::Enrolled { device })
+        Ok(DeviceEnrollOutcome::Enrolled(device))
     }
 
         async fn device_get(
@@ -3224,14 +2800,6 @@ impl Depot for $depot {
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
-                mttx_sql::query(
-                    "DELETE FROM issued_certificates WHERE tenant_id = ? AND device_id = ?",
-                )
-                .bind(tenant.as_str())
-                .bind(device_id)
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
                 mttx_sql::query("DELETE FROM wake_rows WHERE tenant_id = ? AND device_id = ?")
                     .bind(tenant.as_str())
                     .bind(device_id)
@@ -3424,173 +2992,6 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         Ok(result.rows_affected() > 0)
-    }
-
-        async fn certificate_lookup(
-        &self,
-        issuer_id: &str,
-        serial: &str,
-    ) -> Result<CertificateLookup, Error> {
-        const OP: &str = "lookup certificate";
-        let sql = format!(
-            "SELECT {CERTIFICATE_COLUMNS} FROM issued_certificates
-             WHERE issuer_id = ? AND serial = ?"
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(issuer_id)
-            .bind(serial)
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-        match row {
-            Some(row) => Ok(CertificateLookup::Found(certificate_from_row(
-                &row, OP,
-            )?)),
-            None => Ok(CertificateLookup::NotFound),
-        }
-    }
-
-        async fn certificate_get(
-        &self,
-        tenant: &TenantId,
-        id: &CertificateId,
-    ) -> Result<Option<IssuedCertificateRecord>, Error> {
-        const OP: &str = "get certificate";
-        load_certificate(&self.pool, tenant, id, OP).await
-    }
-
-        async fn certificate_set_pending(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate: NewIssuedCertificate,
-        now: Timestamp,
-    ) -> Result<CertificatePending, Error> {
-        const OP: &str = "set pending certificate";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut device) = load_device(&mut *tx, tenant, device, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(CertificatePending::NotFound);
-        };
-        if device.state != DeviceState::Enrolled {
-            tx.rollback().await.db(OP)?;
-            return Ok(CertificatePending::InvalidState);
-        }
-        let now_text = encode_ts(now);
-        mttx_sql::query(
-            "UPDATE issued_certificates SET retired_at = ?
-             WHERE tenant_id = ? AND device_id = ? AND kind = 'pending_device'
-               AND retired_at IS NULL AND revoked_at IS NULL",
-        )
-        .bind(&now_text)
-        .bind(tenant.as_str())
-        .bind(device.id.as_str())
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        let record = IssuedCertificateRecord {
-            id: certificate.id.clone(),
-            tenant_id: tenant.clone(),
-            device_id: Some(device.id.clone()),
-            serial: certificate.serial.clone(),
-            issuer_id: certificate.issuer_id.clone(),
-            kind: CertificateKind::PendingDevice,
-            certificate_chain_pem: certificate.certificate_chain_pem.clone(),
-            csr_public_key_sha256: certificate.csr_public_key_sha256.clone(),
-            issued_at: certificate.issued_at,
-            expires_at: certificate.expires_at,
-            activated_at: None,
-            retired_at: None,
-            revoked_at: None,
-        };
-        insert_certificate(&mut *tx, &record, OP).await?;
-        mttx_sql::query("UPDATE devices SET pending_certificate_id = ? WHERE tenant_id = ? AND id = ?")
-            .bind(record.id.as_str())
-            .bind(tenant.as_str())
-            .bind(device.id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        device.pending_certificate_id = Some(record.id.clone());
-        tx.commit().await.db(OP)?;
-        Ok(CertificatePending::Set(record))
-    }
-
-        async fn certificate_activate(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate_id: &CertificateId,
-        now: Timestamp,
-    ) -> Result<CertificateActivate, Error> {
-        const OP: &str = "activate certificate";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(certificate) =
-            load_certificate(&mut *tx, tenant, certificate_id, OP).await?
-        else {
-            tx.rollback().await.db(OP)?;
-            return Ok(CertificateActivate::NotFound);
-        };
-        let Some(device) = load_device(&mut *tx, tenant, device, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(CertificateActivate::NotFound);
-        };
-        if device.pending_certificate_id.as_ref() == Some(certificate_id)
-            && certificate.kind == CertificateKind::PendingDevice
-            && certificate.retired_at.is_none()
-            && certificate.revoked_at.is_none()
-        {
-            let now_text = encode_ts(now);
-            if let Some(old_id) = &device.current_certificate_id {
-                mttx_sql::query(
-                    "UPDATE issued_certificates SET retired_at = ?
-                     WHERE tenant_id = ? AND id = ? AND retired_at IS NULL",
-                )
-                .bind(&now_text)
-                .bind(tenant.as_str())
-                .bind(old_id.as_str())
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-            }
-            mttx_sql::query(
-                "UPDATE issued_certificates SET kind = 'device', activated_at = ?
-                 WHERE tenant_id = ? AND id = ?",
-            )
-            .bind(&now_text)
-            .bind(tenant.as_str())
-            .bind(certificate_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            mttx_sql::query(
-                "UPDATE devices
-                 SET current_certificate_id = ?, pending_certificate_id = NULL
-                 WHERE tenant_id = ? AND id = ?",
-            )
-            .bind(certificate_id.as_str())
-            .bind(tenant.as_str())
-            .bind(device.id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            tx.commit().await.db(OP)?;
-            let mut updated = certificate;
-            updated.kind = CertificateKind::Device;
-            updated.activated_at = Some(now);
-            updated.retired_at = None;
-            return Ok(CertificateActivate::Activated(updated));
-        }
-        if device.current_certificate_id.as_ref() == Some(certificate_id)
-            && certificate.kind == CertificateKind::Device
-            && certificate.retired_at.is_none()
-            && certificate.revoked_at.is_none()
-        {
-            tx.commit().await.db(OP)?;
-            return Ok(CertificateActivate::AlreadyActive(certificate));
-        }
-        tx.rollback().await.db(OP)?;
-        Ok(CertificateActivate::InvalidState)
     }
 
         async fn wake_list_after(
@@ -3833,57 +3234,13 @@ impl Depot for $depot {
         async fn android_cleanup(
         &self,
         now: Timestamp,
-        pending_cert_cutoff: Timestamp,
+        manifest_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
     ) -> Result<CleanupCounts, Error> {
         const OP: &str = "Android cleanup";
-        let now_text = encode_ts(now);
-        let cert_cutoff = encode_ts(pending_cert_cutoff);
+        let manifest_cutoff_text = encode_ts(manifest_cutoff);
         let window_cutoff = encode_ts(unenroll_window_cutoff);
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let enrollment_sessions = mttx_sql::query(
-            "DELETE FROM enrollment_sessions
-             WHERE consumed_at IS NOT NULL OR expires_at <= ?",
-        )
-        .bind(&now_text)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?
-        .rows_affected();
-        let enrollment_tokens = mttx_sql::query(
-            "DELETE FROM enrollment_tokens
-             WHERE consumed_at IS NOT NULL OR expires_at <= ?",
-        )
-        .bind(&now_text)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?
-        .rows_affected();
-
-        mttx_sql::query(
-            "UPDATE devices SET pending_certificate_id = NULL
-             WHERE pending_certificate_id IN (
-                 SELECT id FROM issued_certificates
-                 WHERE kind = 'pending_device' AND retired_at IS NULL AND revoked_at IS NULL
-                   AND issued_at < ?
-             )",
-        )
-        .bind(&cert_cutoff)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        let pending_certificates = mttx_sql::query(
-            "UPDATE issued_certificates SET retired_at = ?
-             WHERE kind = 'pending_device' AND retired_at IS NULL
-               AND revoked_at IS NULL AND issued_at < ?",
-        )
-        .bind(&now_text)
-        .bind(&cert_cutoff)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?
-        .rows_affected();
-
         let manifests = mttx_sql::query(
             "DELETE FROM android_manifests
              WHERE created_at < ?
@@ -3898,7 +3255,7 @@ impl Depot for $depot {
                      AND d.manifest_token = android_manifests.token
                )",
         )
-        .bind(&cert_cutoff)
+        .bind(&manifest_cutoff_text)
         .execute(&mut *tx)
         .await
         .db(OP)?
@@ -3923,13 +3280,9 @@ impl Depot for $depot {
         .db(OP)?;
 
         tx.commit().await.db(OP)?;
-        Ok(CleanupCounts {
-            enrollment_sessions,
-            enrollment_tokens,
-            pending_certificates,
-            manifests,
-        })
+        Ok(CleanupCounts { manifests })
     }
+
 
         async fn apple_device_get(
         &self,
@@ -4039,25 +3392,6 @@ impl Depot for $depot {
         decode_u32(count, OP)
     }
 
-        async fn apple_enrollment_device_count(
-        &self,
-        tenant: &TenantId,
-        enrollment_id: &str,
-    ) -> Result<u32, Error> {
-        const OP: &str = "count Apple devices for enrollment";
-        let count: i64 = mttx_sql::query_scalar(
-            "SELECT COUNT(*) FROM apple_devices
-             WHERE tenant_id = ? AND enrollment_link_id = ?
-               AND state IN ('enrolling', 'enrolled')",
-        )
-        .bind(tenant.as_str())
-        .bind(enrollment_id)
-        .fetch_one(&self.pool)
-        .await
-        .db(OP)?;
-        decode_u32(count, OP)
-    }
-
         async fn apple_device_authenticate(
         &self,
         input: AppleAuthenticateInput,
@@ -4066,8 +3400,8 @@ impl Depot for $depot {
         let now_text = encode_ts(input.now);
         let lock = row_lock_clause();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        // Lock the tenant so concurrent enrollments of new devices count each
-        // other before checking the device limits.
+        // Lock the tenant so concurrent enrollments count each other before
+        // checking the device limit.
         let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
         mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
             .bind(input.tenant_id.as_str())
@@ -4093,59 +3427,28 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(AppleAuthenticateOutcome::SerialNumberMismatch);
         }
-        if existing.is_none() {
-            let active: i64 = mttx_sql::query_scalar(
-                "SELECT COUNT(*) FROM apple_devices
-                 WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled')",
-            )
-            .bind(input.tenant_id.as_str())
-            .fetch_one(&mut *tx)
-            .await
-            .db(OP)?;
-            let tenant_full = input
-                .tenant_max_devices
-                .is_some_and(|max| active >= i64::from(max));
-            let link_max: Option<Option<i64>> = mttx_sql::query_scalar(
-                "SELECT max_devices FROM apple_enrollments WHERE tenant_id = ? AND id = ?",
-            )
-            .bind(input.tenant_id.as_str())
-            .bind(input.enrollment_link_id.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
-            let link_full = match link_max.flatten() {
-                Some(max) => {
-                    let enrolled: i64 = mttx_sql::query_scalar(
-                        "SELECT COUNT(*) FROM apple_devices
-                         WHERE tenant_id = ? AND enrollment_link_id = ?
-                           AND state IN ('enrolling', 'enrolled')",
-                    )
-                    .bind(input.tenant_id.as_str())
-                    .bind(input.enrollment_link_id.as_str())
-                    .fetch_one(&mut *tx)
-                    .await
-                    .db(OP)?;
-                    enrolled >= max
-                }
-                None => false,
-            };
-            if tenant_full || link_full {
+        if existing.is_none()
+            && let Some(max) = input.tenant_max_devices
+        {
+            let active = count_tenant_devices(&mut *tx, &input.tenant_id, OP).await?;
+            if active >= i64::from(max) {
                 tx.rollback().await.db(OP)?;
                 return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
             }
         }
+        let enrolled_user =
+            encode_enrolled_user(certificate.binding.enrolled_user.as_ref(), OP)?;
         let device_id = if let Some(existing) = existing {
             mttx_sql::query(
                 "UPDATE apple_devices SET
-                    enrollment_id = ?, serial_number = ?, device_name = ?, model = ?,
+                    serial_number = ?, device_name = ?, model = ?,
                     model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
-                    state = 'enrolling', certificate_id = ?, enrollment_link_id = ?, topic = NULL,
+                    state = 'enrolling', certificate_id = ?, topic = NULL,
                     push_token = NULL, push_magic = NULL, unlock_token = NULL,
                     bootstrap_token = NULL, facts = '{}', manifest_token = NULL, supervised = NULL,
-                    last_check_in_at = ?, enrolled_at = NULL, unenrolled_at = NULL
+                    enrolled_user = ?, last_check_in_at = ?, enrolled_at = NULL, unenrolled_at = NULL
                  WHERE tenant_id = ? AND id = ?",
             )
-            .bind(input.enrollment_id.as_deref())
             .bind(input.serial_number.as_deref())
             .bind(input.device_name.as_deref())
             .bind(input.model.as_deref())
@@ -4154,7 +3457,7 @@ impl Depot for $depot {
             .bind(input.os_version.as_deref())
             .bind(input.build_version.as_deref())
             .bind(input.certificate_id.as_str())
-            .bind(input.enrollment_link_id.as_str())
+            .bind(enrolled_user.as_deref())
             .bind(&now_text)
             .bind(input.tenant_id.as_str())
             .bind(&existing.id)
@@ -4165,18 +3468,17 @@ impl Depot for $depot {
         } else {
             mttx_sql::query(
                 "INSERT INTO apple_devices
-                    (id, tenant_id, udid, enrollment_id, serial_number, device_name, model,
+                    (id, tenant_id, udid, serial_number, device_name, model,
                      model_identifier, product_name, os_version, build_version, state,
-                     certificate_id, enrollment_link_id, topic, push_token, push_magic,
-                     unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at,
-                     enrolled_at, unenrolled_at, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolling', ?, ?, NULL, NULL, NULL,
-                         NULL, NULL, '{}', NULL, ?, NULL, NULL, ?)",
+                     certificate_id, topic, push_token, push_magic,
+                     unlock_token, bootstrap_token, facts, manifest_token, supervised,
+                     enrolled_user, last_check_in_at, enrolled_at, unenrolled_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolling', ?, NULL, NULL, NULL,
+                         NULL, NULL, '{}', NULL, NULL, ?, ?, NULL, NULL, ?)",
             )
             .bind(input.new_device_id.as_str())
             .bind(input.tenant_id.as_str())
             .bind(input.udid.as_str())
-            .bind(input.enrollment_id.as_deref())
             .bind(input.serial_number.as_deref())
             .bind(input.device_name.as_deref())
             .bind(input.model.as_deref())
@@ -4185,7 +3487,7 @@ impl Depot for $depot {
             .bind(input.os_version.as_deref())
             .bind(input.build_version.as_deref())
             .bind(input.certificate_id.as_str())
-            .bind(input.enrollment_link_id.as_str())
+            .bind(enrolled_user.as_deref())
             .bind(&now_text)
             .bind(&now_text)
             .execute(&mut *tx)
@@ -4209,6 +3511,7 @@ impl Depot for $depot {
         tx.commit().await.db(OP)?;
         Ok(AppleAuthenticateOutcome::Authenticated(Box::new(record)))
     }
+
 
         async fn apple_device_token_update(
         &self,
@@ -4499,124 +3802,6 @@ impl Depot for $depot {
         Ok(result.rows_affected() > 0)
     }
 
-        async fn apple_enrollment_create(
-        &self,
-        enrollment: NewAppleEnrollment,
-    ) -> Result<AppleEnrollmentRecord, Error> {
-        const OP: &str = "create Apple enrollment";
-        let record = AppleEnrollmentRecord {
-            id: enrollment.id.clone(),
-            tenant_id: enrollment.tenant_id.clone(),
-            token_sha256: enrollment.token_sha256.to_vec(),
-            expires_at: enrollment.expires_at,
-            max_devices: enrollment.max_devices,
-            created_at: enrollment.created_at,
-        };
-        mttx_sql::query(
-            "INSERT INTO apple_enrollments
-                (id, tenant_id, token_sha256, expires_at, max_devices, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(record.id.as_str())
-        .bind(record.tenant_id.as_str())
-        .bind(record.token_sha256.as_slice())
-        .bind(encode_ts(record.expires_at))
-        .bind(record.max_devices.map(i64::from))
-        .bind(encode_ts(record.created_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(record)
-    }
-
-        async fn apple_enrollment_get_by_token(
-        &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
-        const OP: &str = "get Apple enrollment by token";
-        let sql = format!(
-            "SELECT {APPLE_ENROLLMENT_COLUMNS} FROM apple_enrollments WHERE token_sha256 = ?"
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(token_sha256.as_slice())
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-        row.as_ref()
-            .map(|row| apple_enrollment_from_row(row, OP))
-            .transpose()
-    }
-
-        async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        const OP: &str = "delete Apple enrollment";
-        let result = mttx_sql::query("DELETE FROM apple_enrollments WHERE tenant_id = ? AND id = ?")
-            .bind(tenant.as_str())
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-        async fn apple_scep_challenge_create(
-        &self,
-        challenge: NewAppleScepChallenge,
-    ) -> Result<(), Error> {
-        const OP: &str = "create Apple SCEP challenge";
-        mttx_sql::query(
-            "INSERT INTO apple_scep_challenges
-                (challenge_sha256, tenant_id, enrollment_id, udid, serial_number, expires_at,
-                 consumed_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-        )
-        .bind(challenge.challenge_sha256.as_slice())
-        .bind(challenge.tenant_id.as_str())
-        .bind(challenge.enrollment_id.as_str())
-        .bind(challenge.udid.as_str())
-        .bind(challenge.serial_number.as_str())
-        .bind(encode_ts(challenge.expires_at))
-        .bind(encode_ts(challenge.created_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(())
-    }
-
-        async fn apple_scep_challenge_consume(
-        &self,
-        challenge_sha256: &[u8; 32],
-        now: Timestamp,
-    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
-        const OP: &str = "consume Apple SCEP challenge";
-        let now_text = encode_ts(now);
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let result = mttx_sql::query(
-            "UPDATE apple_scep_challenges SET consumed_at = ?
-             WHERE challenge_sha256 = ? AND consumed_at IS NULL AND expires_at > ?",
-        )
-        .bind(&now_text)
-        .bind(challenge_sha256.as_slice())
-        .bind(&now_text)
-        .execute(&mut *tx)
-        .await
-        .db(OP)?;
-        if result.rows_affected() == 0 {
-            tx.rollback().await.db(OP)?;
-            return Ok(None);
-        }
-        let sql = format!(
-            "SELECT {APPLE_SCEP_COLUMNS} FROM apple_scep_challenges WHERE challenge_sha256 = ?"
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(challenge_sha256.as_slice())
-            .fetch_one(&mut *tx)
-            .await
-            .db(OP)?;
-        let record = apple_scep_from_row(&row, OP)?;
-        tx.commit().await.db(OP)?;
-        Ok(Some(record))
-    }
-
         async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
         const OP: &str = "get current Apple CA";
         let sql = format!(
@@ -4712,7 +3897,7 @@ impl Depot for $depot {
         mttx_sql::query(
             "INSERT INTO apple_issued_certificates
                 (id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem,
-                 issued_at, expires_at, revoked_at, enrollment_id, udid, serial_number)
+                 issued_at, expires_at, revoked_at, udid, serial_number, enrolled_user)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
         )
         .bind(record.id.as_str())
@@ -4723,9 +3908,9 @@ impl Depot for $depot {
         .bind(record.certificate_chain_pem.as_str())
         .bind(encode_ts(record.issued_at))
         .bind(encode_ts(record.expires_at))
-        .bind(record.binding.enrollment_id.as_str())
         .bind(record.binding.udid.as_str())
         .bind(record.binding.serial_number.as_str())
+        .bind(encode_enrolled_user(record.binding.enrolled_user.as_ref(), OP)?.as_deref())
         .execute(&self.pool)
         .await
         .db(OP)?;
@@ -4951,8 +4136,8 @@ impl Depot for $depot {
             apple_id: request.apple_id,
             encrypted_key: request.encrypted_key,
             csr_der: request.csr_der,
-            state: "pending".to_owned(),
-            plist: None,
+            state: "signed".to_owned(),
+            plist: request.plist,
             certificate_pem: None,
             topic: None,
             fingerprint: None,
@@ -4967,8 +4152,8 @@ impl Depot for $depot {
         let created_by = serde_json::to_string(&record.created_by).db(OP)?;
         mttx_sql::query(
             "INSERT INTO apple_apns_requests
-                (id, tenant_id, apple_id, encrypted_key, csr_der, state, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(record.id.as_str())
         .bind(record.tenant_id.as_str())
@@ -4976,6 +4161,7 @@ impl Depot for $depot {
         .bind(record.encrypted_key.as_str())
         .bind(record.csr_der.as_deref())
         .bind(record.state.as_str())
+        .bind(record.plist.as_deref())
         .bind(created_by)
         .bind(encode_ts(record.created_at))
         .bind(encode_ts(record.updated_at))
@@ -5076,7 +4262,7 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links WHERE tenant_id = ?"
         );
-        let row = mttx_sql::query(sql.as_str())
+        let row = mttx_sql::query(&sql)
             .bind(tenant.as_str())
             .fetch_optional(&self.pool)
             .await
@@ -5086,15 +4272,15 @@ impl Depot for $depot {
             .transpose()
     }
 
-        async fn tenant_service_link_list(&self) -> Result<Vec<mttx_depot::services::TenantServiceLink>, Error> {
-        const OP: &str = "list tenant service links";
+        async fn tenant_service_link_list_active(
+        &self,
+    ) -> Result<Vec<mttx_depot::services::TenantServiceLink>, Error> {
+        const OP: &str = "list active tenant service links";
         let sql = format!(
-            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links ORDER BY created_at, tenant_id"
+            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links
+             WHERE status = 'active' ORDER BY tenant_id"
         );
-        let rows = mttx_sql::query(sql.as_str())
-            .fetch_all(&self.pool)
-            .await
-            .db(OP)?;
+        let rows = mttx_sql::query(&sql).fetch_all(&self.pool).await.db(OP)?;
         rows.iter()
             .map(|row| tenant_service_link_from_row(row, OP))
             .collect()
@@ -5113,22 +4299,17 @@ impl Depot for $depot {
         if existing.is_some() {
             mttx_sql::query(
                 "UPDATE tenant_service_links SET
-                    link_id = ?, status = ?, encrypted_private_key = ?, next_private_key = ?,
-                    billing_status = ?, last_success_at = ?, last_error_code = ?, last_error_message = ?,
-                    last_error_at = ?, apns_expiry_notice = ?, created_at = ?
+                    link_id = ?, status = ?, encrypted_private_key = ?, billing_status = ?,
+                    billing_url = ?, last_heartbeat_at = ?, last_error = ?
                  WHERE tenant_id = ?",
             )
             .bind(link.link_id.as_str())
             .bind(link.status.as_str())
-            .bind(link.encrypted_private_key.as_deref())
-            .bind(link.next_private_key.as_deref())
+            .bind(link.encrypted_private_key.as_slice())
             .bind(link.billing_status.as_deref())
-            .bind(link.last_success_at.map(encode_ts))
-            .bind(link.last_error_code.as_deref())
-            .bind(link.last_error_message.as_deref())
-            .bind(link.last_error_at.map(encode_ts))
-            .bind(link.apns_expiry_notice.as_deref())
-            .bind(encode_ts(link.created_at))
+            .bind(link.billing_url.as_deref())
+            .bind(link.last_heartbeat_at.map(encode_ts))
+            .bind(link.last_error.as_deref())
             .bind(link.tenant_id.as_str())
             .execute(&mut *tx)
             .await
@@ -5136,23 +4317,18 @@ impl Depot for $depot {
         } else {
             mttx_sql::query(
                 "INSERT INTO tenant_service_links
-                    (tenant_id, link_id, status, encrypted_private_key, next_private_key,
-                     billing_status, last_success_at, last_error_code, last_error_message,
-                     last_error_at, apns_expiry_notice, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (tenant_id, link_id, status, encrypted_private_key, billing_status,
+                     billing_url, last_heartbeat_at, last_error)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(link.tenant_id.as_str())
             .bind(link.link_id.as_str())
             .bind(link.status.as_str())
-            .bind(link.encrypted_private_key.as_deref())
-            .bind(link.next_private_key.as_deref())
+            .bind(link.encrypted_private_key.as_slice())
             .bind(link.billing_status.as_deref())
-            .bind(link.last_success_at.map(encode_ts))
-            .bind(link.last_error_code.as_deref())
-            .bind(link.last_error_message.as_deref())
-            .bind(link.last_error_at.map(encode_ts))
-            .bind(link.apns_expiry_notice.as_deref())
-            .bind(encode_ts(link.created_at))
+            .bind(link.billing_url.as_deref())
+            .bind(link.last_heartbeat_at.map(encode_ts))
+            .bind(link.last_error.as_deref())
             .execute(&mut *tx)
             .await
             .db(OP)?;
@@ -5169,259 +4345,6 @@ impl Depot for $depot {
             .await
             .db(OP)?;
         Ok(result.rows_affected() > 0)
-    }
-
-        async fn service_outbox_insert(
-        &self,
-        row: mttx_depot::services::NewServiceOutboxRow,
-    ) -> Result<mttx_depot::services::ServiceOutboxRow, Error> {
-        const OP: &str = "insert service outbox row";
-        let stored = mttx_depot::services::ServiceOutboxRow {
-            id: row.id,
-            tenant_id: row.tenant_id,
-            kind: row.kind,
-            payload: row.payload,
-            state: mttx_depot::services::ServiceOutboxState::Pending,
-            attempts: 0,
-            next_attempt_at: row.next_attempt_at,
-            locked_until: None,
-            expires_at: row.expires_at,
-            last_error: None,
-            result: None,
-            completed_at: None,
-            created_at: row.created_at,
-        };
-        mttx_sql::query(
-            "INSERT INTO service_outbox
-                (id, tenant_id, kind, payload, state, attempts, next_attempt_at,
-                 expires_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(stored.id.as_str())
-        .bind(stored.tenant_id.as_str())
-        .bind(stored.kind.as_str())
-        .bind(stored.payload.as_str())
-        .bind(stored.state.as_str())
-        .bind(i64::from(stored.attempts))
-        .bind(encode_ts(stored.next_attempt_at))
-        .bind(encode_ts(stored.expires_at))
-        .bind(encode_ts(stored.created_at))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(stored)
-    }
-
-        async fn service_outbox_get(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<Option<mttx_depot::services::ServiceOutboxRow>, Error> {
-        const OP: &str = "get service outbox row";
-        let sql = format!(
-            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? AND id = ?"
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-        row.as_ref()
-            .map(|row| service_outbox_from_row(row, OP))
-            .transpose()
-    }
-
-        async fn service_outbox_list_for_tenant(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
-        const OP: &str = "list service outbox rows";
-        let sql = format!(
-            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox WHERE tenant_id = ? ORDER BY created_at, id"
-        );
-        let rows = mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .fetch_all(&self.pool)
-            .await
-            .db(OP)?;
-        rows.iter()
-            .map(|row| service_outbox_from_row(row, OP))
-            .collect()
-    }
-
-        async fn service_outbox_claim_due(
-        &self,
-        now: Timestamp,
-        lease_until: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
-        const OP: &str = "claim service outbox rows";
-        let now_text = encode_ts(now);
-        let lease_text = encode_ts(lease_until);
-        let lock = row_lock_clause();
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let sql = format!(
-            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox
-             WHERE state = 'pending' AND next_attempt_at <= ?
-               AND (locked_until IS NULL OR locked_until <= ?)
-             ORDER BY next_attempt_at, id LIMIT ?{lock}"
-        );
-        let rows = mttx_sql::query(sql.as_str())
-            .bind(&now_text)
-            .bind(&now_text)
-            .bind(i64::from(limit))
-            .fetch_all(&mut *tx)
-            .await
-            .db(OP)?;
-        let mut claimed = Vec::new();
-        for row in &rows {
-            let mut row = service_outbox_from_row(row, OP)?;
-            let result = mttx_sql::query(
-                "UPDATE service_outbox SET locked_until = ?
-                 WHERE id = ? AND state = 'pending'
-                   AND (locked_until IS NULL OR locked_until <= ?)",
-            )
-            .bind(&lease_text)
-            .bind(row.id.as_str())
-            .bind(&now_text)
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            if result.rows_affected() > 0 {
-                row.locked_until = Some(lease_until);
-                claimed.push(row);
-            }
-        }
-        tx.commit().await.db(OP)?;
-        Ok(claimed)
-    }
-
-        async fn service_outbox_save(
-        &self,
-        row: &mttx_depot::services::ServiceOutboxRow,
-    ) -> Result<bool, Error> {
-        const OP: &str = "save service outbox row";
-        let result = mttx_sql::query(
-            "UPDATE service_outbox SET
-                kind = ?, payload = ?, state = ?, attempts = ?, next_attempt_at = ?,
-                locked_until = ?, expires_at = ?, last_error = ?, result = ?, completed_at = ?
-             WHERE id = ?",
-        )
-        .bind(row.kind.as_str())
-        .bind(row.payload.as_str())
-        .bind(row.state.as_str())
-        .bind(i64::from(row.attempts))
-        .bind(encode_ts(row.next_attempt_at))
-        .bind(row.locked_until.map(encode_ts))
-        .bind(encode_ts(row.expires_at))
-        .bind(row.last_error.as_deref())
-        .bind(row.result.as_deref())
-        .bind(row.completed_at.map(encode_ts))
-        .bind(row.id.as_str())
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
-        async fn service_outbox_fail_pending(
-        &self,
-        tenant: &TenantId,
-        error: &str,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        const OP: &str = "fail pending service outbox rows";
-        let result = mttx_sql::query(
-            "UPDATE service_outbox SET state = 'failed', last_error = ?, locked_until = NULL, completed_at = ?
-             WHERE tenant_id = ? AND state = 'pending'",
-        )
-        .bind(error)
-        .bind(encode_ts(now))
-        .bind(tenant.as_str())
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
-    }
-
-        async fn service_outbox_make_due(
-        &self,
-        tenant: &TenantId,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        const OP: &str = "make service outbox rows due";
-        let result = mttx_sql::query(
-            "UPDATE service_outbox SET next_attempt_at = ?, locked_until = NULL
-             WHERE tenant_id = ? AND state = 'pending' AND expires_at > ?",
-        )
-        .bind(encode_ts(now))
-        .bind(tenant.as_str())
-        .bind(encode_ts(now))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
-    }
-
-        async fn service_outbox_expire(
-        &self,
-        now: Timestamp,
-    ) -> Result<Vec<mttx_depot::services::ServiceOutboxRow>, Error> {
-        const OP: &str = "expire service outbox rows";
-        let now_text = encode_ts(now);
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let lock = row_lock_clause();
-        let sql = format!(
-            "SELECT {SERVICE_OUTBOX_COLUMNS} FROM service_outbox
-             WHERE state = 'pending' AND expires_at <= ? ORDER BY expires_at, id{lock}"
-        );
-        let rows = mttx_sql::query(sql.as_str())
-            .bind(&now_text)
-            .fetch_all(&mut *tx)
-            .await
-            .db(OP)?;
-        let mut expired = Vec::new();
-        for row in &rows {
-            let mut row = service_outbox_from_row(row, OP)?;
-            let result = mttx_sql::query(
-                "UPDATE service_outbox SET state = 'failed', last_error = 'expired',
-                    locked_until = NULL, completed_at = ?
-                 WHERE id = ? AND state = 'pending' AND expires_at <= ?",
-            )
-            .bind(&now_text)
-            .bind(row.id.as_str())
-            .bind(&now_text)
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-            if result.rows_affected() > 0 {
-                row.state = mttx_depot::services::ServiceOutboxState::Failed;
-                row.last_error = Some("expired".to_owned());
-                row.locked_until = None;
-                row.completed_at = Some(now);
-                expired.push(row);
-            }
-        }
-        tx.commit().await.db(OP)?;
-        Ok(expired)
-    }
-
-        async fn service_outbox_prune(&self, now: Timestamp) -> Result<u32, Error> {
-        const OP: &str = "prune service outbox rows";
-        let cutoffs = now.add_days(-30);
-        let done_cutoff = now.add_days(-7);
-        let result = mttx_sql::query(
-            "DELETE FROM service_outbox
-             WHERE (state = 'done' AND COALESCE(completed_at, created_at) <= ?)
-                OR (state = 'failed' AND COALESCE(completed_at, created_at) <= ?)",
-        )
-        .bind(encode_ts(done_cutoff))
-        .bind(encode_ts(cutoffs))
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(u32::try_from(result.rows_affected()).unwrap_or(u32::MAX))
     }
 }
 

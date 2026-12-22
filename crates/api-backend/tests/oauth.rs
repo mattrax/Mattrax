@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use http::StatusCode;
 use mttx_domain::{Clock, Timestamp};
-use mttx_testkit::{Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer, unique_email};
+use mttx_testkit::{
+    Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer,
+    unique_email,
+};
 use serde_json::{Value, json};
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
@@ -54,7 +57,10 @@ fn location_param(response: &TestResponse, key: &str) -> String {
 }
 
 fn oauth_error(response: &TestResponse) -> String {
-    response.json_value()["error"].as_str().unwrap_or_default().to_owned()
+    response.json_value()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 async fn start_device(server: &TestServer, tenant: Option<&str>) -> Value {
@@ -81,7 +87,13 @@ async fn poll(server: &TestServer, device_code: &str, key: &DpopKey) -> TestResp
         .await
 }
 
-async fn sign_in(server: &TestServer, fake: &OidcIssuer, approval: &str, email: &str, verified: bool) -> TestResponse {
+async fn sign_in(
+    server: &TestServer,
+    fake: &OidcIssuer,
+    approval: &str,
+    email: &str,
+    verified: bool,
+) -> TestResponse {
     let start = server
         .post("/api/v1/auth/sso/start")
         .header("origin", PUBLIC_URL)
@@ -95,13 +107,22 @@ async fn sign_in(server: &TestServer, fake: &OidcIssuer, approval: &str, email: 
     fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
 }
 
-async fn decide(server: &TestServer, approval: &str, cookie: Option<&str>, origin: bool, decision: &str, code: &str) -> TestResponse {
+async fn decide(
+    server: &TestServer,
+    approval: &str,
+    cookie: Option<&str>,
+    origin: bool,
+    decision: &str,
+    code: &str,
+) -> TestResponse {
     let mut request = server
         .post(format!("/api/v1/auth/approvals/{approval}"))
         .json(json!({ "decision": decision, "user_code": code }));
@@ -121,13 +142,23 @@ async fn device_authorization_returns_a_code_and_the_page_that_approves_it() {
     let body = start_device(&server, None).await;
 
     let device_code = body["device_code"].as_str().unwrap();
-    let (id, secret) = device_code.split_once('.').expect("device code has an id and a secret");
+    let (id, secret) = device_code
+        .split_once('.')
+        .expect("device code has an id and a secret");
     assert!(!id.is_empty() && !secret.is_empty());
     let user_code = body["user_code"].as_str().unwrap();
     assert_eq!(user_code.len(), 9, "{user_code}");
     assert_eq!(user_code.as_bytes()[4], b'-');
-    assert!(user_code.chars().filter(|character| *character != '-').all(|character| CODE_ALPHABET.contains(character)));
-    assert_eq!(body["verification_uri_complete"], json!(format!("{PUBLIC_URL}/approvals/{id}")));
+    assert!(
+        user_code
+            .chars()
+            .filter(|character| *character != '-')
+            .all(|character| CODE_ALPHABET.contains(character))
+    );
+    assert_eq!(
+        body["verification_uri_complete"],
+        json!(format!("{PUBLIC_URL}/approvals/{id}"))
+    );
     assert_eq!(body["expires_in"], json!(600));
     assert_eq!(body["interval"], json!(5));
 }
@@ -146,19 +177,28 @@ async fn polling_stays_pending_until_approved_and_refuses_unproven_or_wrong_requ
 
     let unproven = server
         .post(TOKEN_PATH)
-        .form(&[("grant_type", DEVICE_GRANT), ("device_code", device_code.as_str())])
+        .form(&[
+            ("grant_type", DEVICE_GRANT),
+            ("device_code", device_code.as_str()),
+        ])
         .send()
         .await;
     assert_eq!(oauth_error(&unproven), "invalid_grant");
 
     let wrong_secret = format!("{}.wrong", approval_id(&device_code));
-    assert_eq!(oauth_error(&poll(&server, &wrong_secret, &key).await), "invalid_grant");
+    assert_eq!(
+        oauth_error(&poll(&server, &wrong_secret, &key).await),
+        "invalid_grant"
+    );
 
     let url = format!("{PUBLIC_URL}{TOKEN_PATH}");
     let wrong_grant = server
         .post(TOKEN_PATH)
         .header("dpop", key.proof("POST", &url, None))
-        .form(&[("grant_type", "authorization_code"), ("device_code", device_code.as_str())])
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("device_code", device_code.as_str()),
+        ])
         .send()
         .await;
     assert_eq!(oauth_error(&wrong_grant), "invalid_grant");
@@ -172,11 +212,22 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
     let page = format!("/api/v1/auth/approvals/{id}");
 
-    let before = server.get(page.clone()).send().await.assert_status(StatusCode::OK).json_value();
+    let before = server
+        .get(page.clone())
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
     assert_eq!(before["kind"], json!("cli"));
     assert!(before["tenant"].is_null());
     assert!(before["signed_in"].is_null());
-    assert!(before["providers"].as_array().unwrap().iter().any(|provider| provider["id"] == json!("server")));
+    assert!(
+        before["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider["id"] == json!("server"))
+    );
 
     let owner = unique_email("owner");
     let callback = sign_in(&server, &fake, &id, owner.as_str(), true).await;
@@ -216,16 +267,23 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     decide(&server, &id, None, true, "approve", &user_code)
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-binding");
-    decide(&server, &id, Some("not-this-browser"), true, "approve", &user_code)
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "approval-binding");
+    decide(
+        &server,
+        &id,
+        Some("not-this-browser"),
+        true,
+        "approve",
+        &user_code,
+    )
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "approval-binding");
     decide(&server, &id, Some(&cookie), false, "approve", &user_code)
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
 
     let wrong = decide(&server, &id, Some(&cookie), true, "approve", "BBBB-BBBB").await;
     assert_eq!(wrong.status, StatusCode::OK, "{}", wrong.text());
-    assert_eq!(wrong.json_value()["state"], json!("denied"));
+    assert_eq!(wrong.json_value(), json!("denied"));
 
     let key = DpopKey::generate();
     let polled = poll(&server, &device_code, &key).await;
@@ -253,7 +311,7 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
 
     let approved = decide(&server, &id, Some(&cookie), true, "approve", &user_code).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.text());
-    assert_eq!(approved.json_value()["state"], json!("approved"));
+    assert_eq!(approved.json_value(), json!("approved"));
 
     let key = DpopKey::generate();
     let token = poll(&server, &device_code, &key)
@@ -330,7 +388,9 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server
-        .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+        .get(format!(
+            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+        ))
         .header("cookie", binding.split(';').next().unwrap())
         .send()
         .await
@@ -345,7 +405,10 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
         assert!(approval.contains(attribute), "{approval}");
     }
-    assert_eq!(callback.header("location"), Some(format!("{PUBLIC_URL}/approvals/{id}").as_str()));
+    assert_eq!(
+        callback.header("location"),
+        Some(format!("{PUBLIC_URL}/approvals/{id}").as_str())
+    );
 }
 
 #[tokio::test]

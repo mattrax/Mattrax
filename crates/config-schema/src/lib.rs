@@ -449,9 +449,6 @@ pub struct AndroidEnrollment {
     /// How enrolled Android devices are managed. Defaults to `device_owner`.
     #[serde(default)]
     pub mode: AndroidEnrollmentMode,
-    /// How long enrollment tokens are valid, in minutes. Defaults to the server's setting when absent.
-    #[serde(default)]
-    pub token_ttl_minutes: Option<u32>,
 }
 
 /// How an Android device is managed. The same modes as `android-dm-policy`.
@@ -477,17 +474,7 @@ pub struct AppleConfig {
 /// The `tenant.apple.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
-pub struct AppleEnrollment {
-    /// Optional code a person must enter before downloading the enrollment profile.
-    #[serde(default)]
-    pub code: Option<Text>,
-    /// Maximum number of enrolled devices. Unlimited when absent.
-    #[serde(default)]
-    pub max_devices: Option<u32>,
-    /// Whether to ask for an asset tag during enrollment.
-    #[serde(default)]
-    pub asset_tag: Option<bool>,
-}
+pub struct AppleEnrollment {}
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -592,6 +579,9 @@ pub struct TenantConfig {
     pub icon: Option<Asset>,
     #[serde(default)]
     pub domain: Option<Text>,
+    /// Maximum number of enrolled devices across platforms. Unlimited when absent.
+    #[serde(default)]
+    pub max_devices: Option<u32>,
     /// Who users are told to contact.
     #[serde(default)]
     pub support: Option<Support>,

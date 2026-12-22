@@ -41,6 +41,12 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
+        // A link is revoked at Cloud Services before its tenant goes. If that fails the
+        // tenant stays, and the next purge run tries again.
+        if let Err(error) = crate::services::unlink(state, &tenant).await {
+            tracing::error!(%tenant, %error, "purge: could not unlink the tenant from Cloud Services; purging later");
+            continue;
+        }
         let prefix = format!("tenants/{tenant}/");
         if let Err(error) = state.storage.delete_prefix(&prefix).await {
             tracing::error!(%tenant, %error, "purge: could not delete storage");

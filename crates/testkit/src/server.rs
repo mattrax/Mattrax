@@ -15,6 +15,7 @@ use ruse::test::TestRequest;
 use sha2::Digest as _;
 
 use crate::auth::Credential;
+use crate::oidc::OidcIssuer;
 use crate::util::{TestDir, minimal_config};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
@@ -35,11 +36,11 @@ pub struct TestServerBuilder {
     crypto_key: [u8; 32],
     clock: Option<Arc<dyn Clock>>,
     cloud_platform_key: Option<String>,
-    ses_url: Option<String>,
     sso_oidc_issuer: Option<String>,
     sso_oidc_client_id: Option<String>,
     sso_max_session_age: Option<String>,
     login_claim: Option<String>,
+    fake_oidc: bool,
     listen: bool,
 }
 
@@ -65,12 +66,6 @@ impl TestServerBuilder {
     /// Set `MATTRAX_CLOUD_PLATFORM_KEY` to the base64 PKCS#8 key.
     pub fn cloud_platform_key(mut self, key_base64: impl Into<String>) -> Self {
         self.cloud_platform_key = Some(key_base64.into());
-        self
-    }
-
-    /// Send tenant email through SES at `url`, usually a [`crate::FakeHttp`].
-    pub fn ses_url(mut self, url: impl Into<String>) -> Self {
-        self.ses_url = Some(url.into());
         self
     }
 
@@ -102,8 +97,21 @@ impl TestServerBuilder {
         self
     }
 
+    /// Sign people in through a fake OIDC issuer, as the server provider.
+    /// Owners of test tenants sign in with `email_domain=example.test`. Needed
+    /// to approve enrollments with [`TestServer::approve_enrollment`].
+    pub fn fake_oidc(mut self) -> Self {
+        self.fake_oidc = true;
+        self
+    }
+
     pub async fn build(self) -> TestServer {
         install_tls_provider();
+        let oidc = if self.fake_oidc {
+            Some(OidcIssuer::start().await)
+        } else {
+            None
+        };
         let dir = TestDir::new("server");
         let listener = if self.listen {
             Some(
@@ -130,17 +138,22 @@ impl TestServerBuilder {
         );
 
         let mut settings = Settings::for_tests(&public_url);
-        settings.aws_region = self
-            .cloud_platform_key
-            .as_ref()
-            .map(|_| "us-east-1".to_owned());
         settings.services_url = self.services_url;
         settings.apns_url = self.apns_url;
         settings.cloud_platform_key = self.cloud_platform_key;
-        settings.sso_oidc_issuer = self.sso_oidc_issuer;
-        settings.sso_oidc_client_id = self.sso_oidc_client_id;
+        match &oidc {
+            Some(issuer) => {
+                settings.sso_oidc_issuer = Some(issuer.issuer().to_owned());
+                settings.sso_oidc_client_id = Some("client-123".to_owned());
+                settings.login_claim = Some("email_domain=example.test".to_owned());
+            }
+            None => {
+                settings.sso_oidc_issuer = self.sso_oidc_issuer;
+                settings.sso_oidc_client_id = self.sso_oidc_client_id;
+                settings.login_claim = self.login_claim;
+            }
+        }
         settings.sso_max_session_age = self.sso_max_session_age;
-        settings.login_claim = self.login_claim;
         let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
         let seams = Seams {
             clock: Arc::clone(&clock),
@@ -156,22 +169,6 @@ impl TestServerBuilder {
         )
         .expect("api state");
 
-        let inner = Arc::get_mut(&mut state).expect("unshared state");
-        if let Some(url) = self.ses_url {
-            let credentials = mttx_aws::CredentialsProvider::fixed(mttx_aws::Credentials {
-                access_key_id: "AKIDTEST".to_owned(),
-                secret_access_key: "test-secret".to_owned(),
-                session_token: Some("test-token".to_owned()),
-            });
-            inner.ses = Some(
-                mttx_aws::Ses::with_endpoint(
-                    "us-east-1",
-                    url::Url::parse(&url).expect("SES URL"),
-                    credentials,
-                )
-                .expect("SES client"),
-            );
-        }
         ApiState::trust_apple_device_identity_ca(
             &mut state,
             crate::apple::fake_apple_device_ca().0.clone(),
@@ -193,6 +190,7 @@ impl TestServerBuilder {
             router,
             public_url,
             listening,
+            oidc,
             _dir: dir,
         }
     }
@@ -206,6 +204,9 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
     for endpoint in apple_device::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
+    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(state)) {
+        router = router.with(endpoint);
+    }
     router
 }
 
@@ -216,6 +217,8 @@ pub struct TestServer {
     pub router: ruse::Router,
     public_url: String,
     listening: Option<Listening>,
+    /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
+    pub(crate) oidc: Option<OidcIssuer>,
     _dir: TestDir,
 }
 
@@ -251,11 +254,11 @@ impl TestServer {
             crypto_key: [7u8; 32],
             clock: None,
             cloud_platform_key: None,
-            ses_url: None,
             sso_oidc_issuer: None,
             sso_oidc_client_id: None,
             sso_max_session_age: None,
             login_claim: Some("groups=mattrax-users".to_owned()),
+            fake_oidc: false,
             listen: false,
         }
     }

@@ -1,10 +1,10 @@
-//! `mttx services ...`: link the configuration's tenant to Mattrax Services, or
-//! unlink it.
+//! `mttx services ...`: link the configuration's tenant to Mattrax Cloud
+//! Services, or unlink it.
 
 use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api::{TenantLinkStatus, TenantServices};
+use mttx_api::TenantLinkStatus;
 use mttx_client::{Client, Polled, wait};
 use mttx_domain::TenantId;
 use mttx_machine::Answer;
@@ -15,21 +15,21 @@ use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "services",
-    about: "Link the tenant to Mattrax Services, or unlink it",
+    about: "Link the tenant to Mattrax Cloud Services, or unlink it",
     actions: &[LINK, UNLINK],
     run: None,
 };
 
 const LINK: Action = Action {
     name: "link",
-    about: "Link the tenant to Mattrax Services (opens the approval page)",
+    about: "Link the tenant to Mattrax Cloud Services (opens the approval page)",
     usage: "mttx services link",
     run: link,
 };
 
 const UNLINK: Action = Action {
     name: "unlink",
-    about: "Unlink the tenant from Mattrax Services",
+    about: "Unlink the tenant from Mattrax Cloud Services",
     usage: "mttx services unlink",
     run: unlink,
 };
@@ -50,63 +50,54 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 /// Starts the link and waits for it to become active. A link that is already
 /// active counts as success, so running this again after an interruption is safe.
 async fn link_tenant(client: &Client, tenant: &TenantId) -> Result<(), Error> {
+    if is_active(client, tenant).await? {
+        println!("The tenant is already linked to Mattrax Cloud Services.");
+        return Ok(());
+    }
     let started = client
         .start_tenant_services_link(tenant)
         .await
         .map_err(crate::error::client)?;
-    println!("Link: {}", started.link_id);
-    match started.status {
-        TenantLinkStatus::Active => {
-            println!("The tenant is linked to Mattrax Services.");
-            return Ok(());
-        }
-        TenantLinkStatus::Revoked => {
-            return Err(crate::error::msg(
-                "the link was revoked; unlink it, then run `mttx services link` again".to_owned(),
-            ));
-        }
-        TenantLinkStatus::Replaced => {
-            return Err(crate::error::msg("another server holds this link".to_owned()));
-        }
-        TenantLinkStatus::Pending => {}
-    }
-    if let Some(url) = &started.authorize_url {
-        println!("Open this URL to approve the link and add billing:");
-        println!("  {url}");
-        open_browser(url);
-    }
-    if let Some(code) = &started.user_code {
-        println!("Code: {code}");
-    }
+    println!("Open this URL to approve the link and add billing:");
+    println!("  {}", started.approve_url);
+    open_browser(&started.approve_url);
     println!("Waiting for approval...");
 
     let context = crate::host::context()?;
-    let deadline = match started.expires_at {
-        Some(expires_at) => expires_at,
-        None => context.clock.now().add_minutes(60),
-    };
-    let outcome = wait::until(&context, Duration::from_secs(2), deadline, async || {
-        let services = client.get_tenant_services(tenant).await?;
-        Ok(match services.link.map(|link| link.status) {
-            Some(TenantLinkStatus::Active) => Answer::Ready(()),
-            Some(TenantLinkStatus::Pending) => Answer::Pending,
-            _ => Answer::Refused,
-        })
-    })
+    let outcome = wait::until(
+        &context,
+        Duration::from_secs(2),
+        started.expires_at,
+        async || {
+            Ok(if is_active(client, tenant).await? {
+                Answer::Ready(())
+            } else {
+                Answer::Pending
+            })
+        },
+    )
     .await
     .map_err(crate::error::client)?;
     match outcome {
         Polled::Ready(()) => {
-            println!("Linked the tenant to Mattrax Services.");
+            println!("Linked the tenant to Mattrax Cloud Services.");
             Ok(())
         }
         Polled::Refused => Err(crate::error::msg(
-            "the link was denied or expired; run `mttx services link` again".to_owned(),
+            "the link was refused; run `mttx services link` again".to_owned(),
         )),
         Polled::TimedOut => Err(crate::error::msg(
-            "timed out waiting for the link to be approved".to_owned(),
+            "the approval expired before it was granted; run `mttx services link` again"
+                .to_owned(),
         )),
     }
+}
+
+async fn is_active(client: &Client, tenant: &TenantId) -> Result<bool, mttx_client::Error> {
+    let view = client.get_tenant(tenant).await?;
+    Ok(view
+        .link
+        .is_some_and(|link| link.status == TenantLinkStatus::Active))
 }
 
 fn unlink(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
@@ -114,18 +105,11 @@ fn unlink(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         return Ok(());
     }
     with_tenant(async |client, tenant| {
-        let services = client
+        client
             .unlink_tenant_services(tenant)
             .await
             .map_err(crate::error::client)?;
-        println!("Unlinked the tenant from Mattrax Services.");
-        print_warnings(&services);
-        Ok(())
+        println!("Unlinked the tenant from Mattrax Cloud Services.");
+        Ok::<(), Error>(())
     })
-}
-
-fn print_warnings(services: &TenantServices) {
-    for warning in &services.warnings {
-        eprintln!("warning: {}: {}", warning.code, warning.message);
-    }
 }

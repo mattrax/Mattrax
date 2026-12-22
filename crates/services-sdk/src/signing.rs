@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use http::{HeaderName, HeaderValue, Method, StatusCode};
 use ml_dsa::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _};
 use ml_dsa::{B32, EncodedVerifyingKey, Keypair as _, MlDsa65, Signature, VerifyingKey};
 use mttx_domain::{Clock, Entropy, EntropyRng};
@@ -24,14 +24,16 @@ use crate::generated::types;
 pub const SIGNATURE_DOMAIN: &str = "MATTRAX-SERVICES-SIG-V1";
 pub const PUBLIC_KEY_BYTES: usize = 1952;
 pub const SIGNATURE_BYTES: usize = 3309;
+/// The prefix of every Services API path a Mattrax server calls.
+pub const API_PREFIX: &str = "/services/api/v1";
 
-/// A request signing failure, raise before the request leaves the process.
+/// A request signing failure, raised before the request leaves the process.
 #[derive(Debug)]
 pub struct SigningError(String);
 
 impl fmt::Display for SigningError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.0.as_str())
     }
 }
 
@@ -175,27 +177,25 @@ pub fn verify_ml_dsa_65(
     }
 }
 
-/// The Worker's stable error codes.
+/// The Services' stable error codes that a Mattrax server branches on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     InvalidRequest,
-    InvalidTemplateParams,
     SignatureInvalid,
     Unauthenticated,
     BillingRequired,
     LinkRevoked,
     LinkNotActive,
-    LinkKeyReplaced,
+    LinkNotFound,
     CodeInvalid,
     Forbidden,
-    LinkNotFound,
-    RequestIdReused,
-    RequestInProgress,
     PublicKeyInUse,
     KeyMismatch,
     TooLarge,
     RateLimited,
     ServicesUnavailable,
+    AttestationInvalid,
+    ApprovalCompleted,
     Other(String),
 }
 
@@ -203,23 +203,21 @@ impl ErrorCode {
     pub fn parse(code: &str) -> Self {
         match code {
             "invalid_request" => Self::InvalidRequest,
-            "invalid_template_params" => Self::InvalidTemplateParams,
             "signature_invalid" => Self::SignatureInvalid,
             "unauthenticated" => Self::Unauthenticated,
             "billing_required" => Self::BillingRequired,
             "link_revoked" => Self::LinkRevoked,
             "link_not_active" => Self::LinkNotActive,
-            "link_key_replaced" => Self::LinkKeyReplaced,
+            "link_not_found" => Self::LinkNotFound,
             "code_invalid" => Self::CodeInvalid,
             "forbidden" => Self::Forbidden,
-            "link_not_found" => Self::LinkNotFound,
-            "request_id_reused" => Self::RequestIdReused,
-            "request_in_progress" => Self::RequestInProgress,
             "public_key_in_use" => Self::PublicKeyInUse,
             "key_mismatch" => Self::KeyMismatch,
             "too_large" => Self::TooLarge,
             "rate_limited" => Self::RateLimited,
             "services_unavailable" => Self::ServicesUnavailable,
+            "attestation_invalid" => Self::AttestationInvalid,
+            "approval_completed" => Self::ApprovalCompleted,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -227,23 +225,21 @@ impl ErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidRequest => "invalid_request",
-            Self::InvalidTemplateParams => "invalid_template_params",
             Self::SignatureInvalid => "signature_invalid",
             Self::Unauthenticated => "unauthenticated",
             Self::BillingRequired => "billing_required",
             Self::LinkRevoked => "link_revoked",
             Self::LinkNotActive => "link_not_active",
-            Self::LinkKeyReplaced => "link_key_replaced",
+            Self::LinkNotFound => "link_not_found",
             Self::CodeInvalid => "code_invalid",
             Self::Forbidden => "forbidden",
-            Self::LinkNotFound => "link_not_found",
-            Self::RequestIdReused => "request_id_reused",
-            Self::RequestInProgress => "request_in_progress",
             Self::PublicKeyInUse => "public_key_in_use",
             Self::KeyMismatch => "key_mismatch",
             Self::TooLarge => "too_large",
             Self::RateLimited => "rate_limited",
             Self::ServicesUnavailable => "services_unavailable",
+            Self::AttestationInvalid => "attestation_invalid",
+            Self::ApprovalCompleted => "approval_completed",
             Self::Other(code) => code,
         }
     }
@@ -261,17 +257,19 @@ struct ApiErrorBody {
     code: String,
     #[serde(default)]
     message: String,
+    #[serde(default)]
+    billing_url: Option<String>,
 }
 
 /// Anything that can go wrong in a signed Services call.
 #[derive(Debug)]
 pub enum SignedError {
+    /// Services answered with an error. `billing_url` is set on `402`.
     Api {
         status: StatusCode,
         code: ErrorCode,
         message: String,
-        retry_after: Option<String>,
-        billing_status: Option<String>,
+        billing_url: Option<String>,
     },
     Transport(mttx_egress::Error),
     Decode(serde_json::Error),
@@ -286,18 +284,16 @@ impl SignedError {
         }
     }
 
-    pub fn billing_status(&self) -> Option<&str> {
+    pub fn billing_url(&self) -> Option<&str> {
         match self {
-            Self::Api { billing_status, .. } => billing_status.as_deref(),
+            Self::Api { billing_url, .. } => billing_url.as_deref(),
             _ => None,
         }
     }
 
-    pub fn retry_after(&self) -> Option<&str> {
-        match self {
-            Self::Api { retry_after, .. } => retry_after.as_deref(),
-            _ => None,
-        }
+    /// Whether Services answered `402`: the organisation's billing needs attention.
+    pub fn is_payment_required(&self) -> bool {
+        matches!(self, Self::Api { status, .. } if *status == StatusCode::PAYMENT_REQUIRED)
     }
 }
 
@@ -325,13 +321,6 @@ impl From<mttx_egress::Error> for SignedError {
     }
 }
 
-/// A successful response body and its `Mattrax-Billing-Status` header.
-#[derive(Clone, Debug)]
-pub struct ApiResponse<T> {
-    pub value: T,
-    pub billing_status: Option<String>,
-}
-
 /// The clock, entropy and outbound HTTP a Services client runs on.
 #[derive(Clone)]
 pub struct Transport {
@@ -341,6 +330,9 @@ pub struct Transport {
 }
 
 /// A Services client that signs every request with one ML-DSA-65 key.
+///
+/// A link's key signs as its `tl_...` link ID. A key that isn't linked yet
+/// signs as its fingerprint (`sha256:...`), which is what `complete` expects.
 #[derive(Clone)]
 pub struct SignedClient {
     base_url: String,
@@ -371,7 +363,7 @@ impl SignedClient {
         Self::with_key_id(base_url, key, link_id.into(), server_version, transport)
     }
 
-    /// Sign link creation or re-keying with a new key (key ID is its fingerprint).
+    /// Sign `complete` with a key that has no link yet (key ID is its fingerprint).
     pub fn for_new_key(
         base_url: &str,
         key: SigningKey,
@@ -380,17 +372,6 @@ impl SignedClient {
     ) -> Self {
         let key_id = key.fingerprint();
         Self::with_key_id(base_url, key, key_id, server_version, transport)
-    }
-
-    /// Sign Cloud platform calls (`X-Mattrax-Key-Id: platform:<n>`).
-    pub fn for_platform(
-        base_url: &str,
-        key: SigningKey,
-        key_id: impl Into<String>,
-        server_version: Option<String>,
-        transport: Transport,
-    ) -> Self {
-        Self::with_key_id(base_url, key, key_id.into(), server_version, transport)
     }
 
     fn with_key_id(
@@ -413,172 +394,46 @@ impl SignedClient {
         &self.key_id
     }
 
-    pub fn key(&self) -> &SigningKey {
-        &self.key
-    }
-
-    pub async fn create_link(
+    /// `POST /tenant-links/complete`, signed by the new key.
+    pub async fn complete(
         &self,
-        request_id: Option<&str>,
-        body: &types::CreateLinkRequest,
-    ) -> Result<ApiResponse<types::CreateLinkResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            "/services/api/v1/tenant-links",
-            request_id,
-            Some(body),
-        )
-        .await
+        body: &types::CompleteBody,
+    ) -> Result<types::CompleteResponse, SignedError> {
+        self.call(Method::POST, "/tenant-links/complete", Some(body))
+            .await
     }
 
-    pub async fn rekey_link(
+    /// `POST /tenant-links/me/heartbeat`.
+    pub async fn heartbeat(
         &self,
-        link_id: &str,
-        request_id: Option<&str>,
-        body: &types::RekeyLinkRequest,
-    ) -> Result<ApiResponse<types::RekeyLinkResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            &format!("/services/api/v1/tenant-links/{link_id}/rekey"),
-            request_id,
-            Some(body),
-        )
-        .await
+        body: &types::HeartbeatBody,
+    ) -> Result<types::HeartbeatResponse, SignedError> {
+        self.call(Method::POST, "/tenant-links/me/heartbeat", Some(body))
+            .await
     }
 
-    pub async fn get_tenant(
-        &self,
-        request_id: Option<&str>,
-    ) -> Result<ApiResponse<types::TenantResponse>, SignedError> {
-        self.call(
-            Method::GET,
-            "/services/api/v1/tenants/me",
-            request_id,
-            None::<&()>,
-        )
-        .await
-    }
-
-    pub async fn unlink_tenant(
-        &self,
-        request_id: Option<&str>,
-    ) -> Result<ApiResponse<()>, SignedError> {
-        self.call::<(), ()>(
-            Method::DELETE,
-            "/services/api/v1/tenants/me",
-            request_id,
-            None,
-        )
-        .await
-    }
-
+    /// `POST /tenant-links/me/apns/sign`. Synchronous: nothing is stored on the Services side unless it signs.
     pub async fn sign_apns_csr(
         &self,
-        request_id: &str,
-        body: &types::SignApnsCsrRequest,
-    ) -> Result<ApiResponse<types::SignApnsCsrResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            "/services/api/v1/tenants/me/apns/sign",
-            Some(request_id),
-            Some(body),
-        )
-        .await
+        body: &types::SignApnsBody,
+    ) -> Result<types::SignApnsResponse, SignedError> {
+        self.call(Method::POST, "/tenant-links/me/apns/sign", Some(body))
+            .await
     }
 
-    pub async fn send_email(
-        &self,
-        request_id: Option<&str>,
-        body: &types::SendEmailRequest,
-    ) -> Result<ApiResponse<types::SendEmailResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            "/services/api/v1/tenants/me/email",
-            request_id,
-            Some(body),
-        )
-        .await
-    }
-
-    pub async fn create_hosted_link(
-        &self,
-        request_id: Option<&str>,
-        body: &types::CreateHostedLinkRequest,
-    ) -> Result<ApiResponse<types::CreateHostedLinkResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            "/services/api/v1/internal/cloud/tenants",
-            request_id,
-            Some(body),
-        )
-        .await
-    }
-
-    pub async fn create_hosted_checkout(
-        &self,
-        link_id: &str,
-        request_id: Option<&str>,
-    ) -> Result<ApiResponse<types::CheckoutResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/checkout"),
-            request_id,
-            None::<&()>,
-        )
-        .await
-    }
-
-    pub async fn create_hosted_portal(
-        &self,
-        link_id: &str,
-        request_id: Option<&str>,
-    ) -> Result<ApiResponse<types::PortalResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/portal"),
-            request_id,
-            None::<&()>,
-        )
-        .await
-    }
-
-    pub async fn rekey_hosted_link(
-        &self,
-        link_id: &str,
-        request_id: Option<&str>,
-        body: &types::RekeyHostedLinkRequest,
-    ) -> Result<ApiResponse<types::RekeyLinkResponse>, SignedError> {
-        self.call(
-            Method::POST,
-            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/rekey"),
-            request_id,
-            Some(body),
-        )
-        .await
-    }
-
-    pub async fn report_hosted_usage(
-        &self,
-        link_id: &str,
-        request_id: Option<&str>,
-        body: &types::ReportHostedUsageRequest,
-    ) -> Result<ApiResponse<types::ReportHostedUsageResponse>, SignedError> {
-        self.call(
-            Method::PUT,
-            &format!("/services/api/v1/internal/cloud/tenants/{link_id}/usage"),
-            request_id,
-            Some(body),
-        )
-        .await
+    /// `DELETE /tenant-links/me`. Idempotent: an already revoked link also succeeds.
+    pub async fn unlink(&self) -> Result<(), SignedError> {
+        self.call::<(), ()>(Method::DELETE, "/tenant-links/me", None)
+            .await
     }
 
     async fn call<T: DeserializeOwned, B: Serialize + ?Sized>(
         &self,
         method: Method,
-        target: &str,
-        request_id: Option<&str>,
+        path: &str,
         body: Option<&B>,
-    ) -> Result<ApiResponse<T>, SignedError> {
+    ) -> Result<T, SignedError> {
+        let target = format!("{API_PREFIX}{path}");
         let body_bytes = match body {
             Some(body) => Some(serde_json::to_vec(body).map_err(|error| {
                 SignedError::Signing(SigningError(format!(
@@ -590,13 +445,10 @@ impl SignedClient {
         let body_slice = body_bytes.as_deref().unwrap_or(&[]);
         let hash = body_sha256(body_slice);
         let timestamp = self.unix_now()?.to_string();
-        let request_id = match request_id {
-            Some(id) => id.to_owned(),
-            None => self.random_request_id(),
-        };
+        let request_id = self.random_request_id();
         let canonical = canonical_request(
             method.as_str(),
-            target,
+            &target,
             &timestamp,
             &request_id,
             &hash,
@@ -611,7 +463,7 @@ impl SignedClient {
             URL_SAFE_NO_PAD.encode(signature)
         );
 
-        let url = Url::parse(&format!("{}{}", self.base_url, target)).map_err(|error| {
+        let url = Url::parse(&format!("{}{target}", self.base_url)).map_err(|error| {
             SignedError::Transport(mttx_egress::Error::new(format!(
                 "invalid Mattrax Services URL: {error}"
             )))
@@ -642,34 +494,31 @@ impl SignedClient {
 
         let response = self.transport.egress.send(Policy::Trusted, request).await?;
         let status = response.status;
-        let billing_status = header_string(&response.headers, "mattrax-billing-status");
-        let retry_after = header_string(&response.headers, "retry-after");
         let bytes = response.body;
         if status.is_success() {
-            let value = if bytes.is_empty() {
-                serde_json::from_slice(b"null").map_err(SignedError::Decode)?
+            return if bytes.is_empty() {
+                serde_json::from_slice(b"null").map_err(SignedError::Decode)
             } else {
-                serde_json::from_slice(&bytes).map_err(SignedError::Decode)?
+                serde_json::from_slice(&bytes).map_err(SignedError::Decode)
             };
-            return Ok(ApiResponse {
-                value,
-                billing_status,
-            });
         }
-        let parsed = serde_json::from_slice::<ApiErrorBody>(&bytes).ok();
-        let (code, message) = match parsed {
-            Some(error) => (ErrorCode::parse(&error.code), error.message),
-            None => (
+        let (code, message, billing_url) = match serde_json::from_slice::<ApiErrorBody>(&bytes) {
+            Ok(error) => (
+                ErrorCode::parse(&error.code),
+                error.message,
+                error.billing_url,
+            ),
+            Err(_) => (
                 ErrorCode::Other("invalid_response".to_owned()),
                 String::from_utf8_lossy(&bytes).trim().to_owned(),
+                None,
             ),
         };
         Err(SignedError::Api {
             status,
             code,
             message,
-            retry_after,
-            billing_status,
+            billing_url,
         })
     }
 
@@ -686,13 +535,4 @@ impl SignedClient {
         self.transport.entropy.fill_bytes(&mut bytes);
         format!("req_{}", hex::encode(bytes))
     }
-}
-
-fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value: &HeaderValue| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }

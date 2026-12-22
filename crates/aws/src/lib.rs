@@ -7,11 +7,9 @@
 )]
 
 mod credentials;
-mod ses;
 mod sigv4;
 
 pub use credentials::{Credentials, CredentialsProvider};
-pub use ses::{OutboundEmail, Ses, SesError};
 pub use sigv4::{Request, SignedRequest, sign};
 
 use std::error::Error as StdError;

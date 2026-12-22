@@ -4,19 +4,21 @@
 //! signs in, then the approver types the code the terminal shows and approves.
 //! The terminal then exchanges its device code for a DPoP-bound session.
 
+use android_dm_policy::ManagementMode;
 use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind, ApprovalState, ApprovalTenant,
     DeviceAuthorization, DeviceUser,
 };
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_depot::EnrolledUser;
+use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::crypto::SecretCrypto;
 
-use crate::access::Identity;
-use crate::auth::{bad_request, internal, problem, unauthorized_code};
+use crate::access::{Identity, Who};
+use crate::auth::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::sessions;
 use crate::sso::{self, SignedIn};
@@ -28,6 +30,8 @@ pub const KIND: &str = "approval";
 pub const CLI_TTL_SECONDS: i64 = 600;
 /// Name of the cookie binding an approval to the browser that signed in.
 pub const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
+/// How long an Android enrollment approval lasts.
+pub const ANDROID_TTL_SECONDS: i64 = 900;
 /// Seconds between polls the terminal is asked to wait.
 pub const POLL_INTERVAL_SECONDS: u64 = 5;
 
@@ -50,8 +54,21 @@ pub struct Approval {
     /// The identity the browser signed in as.
     pub identity: Option<StoredIdentity>,
     pub device_user: Option<String>,
+    /// The device an Android enrollment approval is for.
+    #[serde(default)]
+    pub android: Option<AndroidDevice>,
     pub started_at: i64,
     pub expires_at: i64,
+}
+
+/// The device an Android approval enrolls.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AndroidDevice {
+    /// Base64 SubjectPublicKeyInfo of the device key.
+    pub device_public_key_spki: String,
+    pub model: String,
+    pub os: String,
+    pub mode: ManagementMode,
 }
 
 /// The identity an approval records at sign-in.
@@ -112,7 +129,12 @@ async fn load(state: &ApiState, id: &str) -> Result<Option<(Approval, Vec<u8>)>,
     Ok(Some((approval, raw)))
 }
 
-async fn save(state: &ApiState, id: &str, approval: &Approval, expected: &[u8]) -> Result<(), Errors<()>> {
+async fn save(
+    state: &ApiState,
+    id: &str,
+    approval: &Approval,
+    expected: &[u8],
+) -> Result<(), Errors<()>> {
     let value = serde_json::to_vec(approval).map_err(internal)?;
     let replaced = state
         .depot
@@ -122,7 +144,11 @@ async fn save(state: &ApiState, id: &str, approval: &Approval, expected: &[u8]) 
     if replaced {
         Ok(())
     } else {
-        Err(problem(StatusCode::CONFLICT, "approval-changed", "this approval changed; try again"))
+        Err(problem(
+            StatusCode::CONFLICT,
+            "approval-changed",
+            "this approval changed; try again",
+        ))
     }
 }
 
@@ -148,6 +174,7 @@ pub async fn create_cli(
         binding: None,
         identity: None,
         device_user: None,
+        android: None,
         started_at: now.unix_timestamp(),
         expires_at: now.unix_timestamp() + CLI_TTL_SECONDS,
     };
@@ -163,7 +190,10 @@ pub async fn create_cli(
     Ok(DeviceAuthorization {
         device_code: format!("{id}.{device_secret}"),
         user_code: display_code(&user_code),
-        verification_uri_complete: format!("{}/approvals/{id}", state.base_url().trim_end_matches('/')),
+        verification_uri_complete: format!(
+            "{}/approvals/{id}",
+            state.base_url().trim_end_matches('/')
+        ),
         expires_in: u64::try_from(CLI_TTL_SECONDS).unwrap_or(600),
         interval: POLL_INTERVAL_SECONDS,
     })
@@ -179,9 +209,12 @@ pub async fn context(
     id: &str,
     binding: Option<&str>,
 ) -> Result<ApprovalContext, Errors<()>> {
-    let (approval, _) = load(state, id)
-        .await?
-        .ok_or_else(|| unauthorized_code("approval-not-found", "this approval has ended or never existed"))?;
+    let (approval, _) = load(state, id).await?.ok_or_else(|| {
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
+    })?;
     let now = state.now();
     let (tenant, providers) = match &approval.tenant {
         Some(raw) => {
@@ -199,11 +232,16 @@ pub async fn context(
         None => (None, sso::sign_in_providers(state, None)?.providers),
     };
     let signed_in = match (&approval.identity, binding) {
-        (Some(identity), Some(secret)) if approval.binding.as_deref() == Some(&hex::encode(crypto::hash_secret(secret))) => {
+        (Some(identity), Some(secret))
+            if approval.binding.as_deref() == Some(&hex::encode(crypto::hash_secret(secret))) =>
+        {
             Some(ApprovalIdentity {
                 provider: identity.provider.clone(),
                 subject: identity.subject.clone(),
-                email: identity.email.as_deref().and_then(|email| mttx_domain::Email::parse(email).ok()),
+                email: identity
+                    .email
+                    .as_deref()
+                    .and_then(|email| mttx_domain::Email::parse(email).ok()),
             })
         }
         _ => None,
@@ -215,8 +253,8 @@ pub async fn context(
             ApprovalKind::Cli
         },
         tenant,
-        device_model: None,
-        device_os: None,
+        device_model: approval.android.as_ref().map(|device| device.model.clone()),
+        device_os: approval.android.as_ref().map(|device| device.os.clone()),
         providers,
         signed_in,
         started_at: timestamp(approval.started_at, now),
@@ -226,12 +264,23 @@ pub async fn context(
 
 /// Records a finished sign-in on the approval. Returns the approval's binding
 /// secret, which the caller sets as the approval cookie.
-pub async fn signed_in(state: &ApiState, id: &str, signed: &SignedIn) -> Result<String, Errors<()>> {
-    let (approval, raw) = load(state, id)
-        .await?
-        .ok_or_else(|| unauthorized_code("approval-not-found", "this approval has ended or never existed"))?;
+pub async fn signed_in(
+    state: &ApiState,
+    id: &str,
+    signed: &SignedIn,
+) -> Result<String, Errors<()>> {
+    let (approval, raw) = load(state, id).await?.ok_or_else(|| {
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
+    })?;
     if approval.state != "pending" && approval.state != "signed-in" {
-        return Err(problem(StatusCode::CONFLICT, "approval-finished", "this approval has already been decided"));
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "approval-finished",
+            "this approval has already been decided",
+        ));
     }
     let origin = origin_for(state, signed)?;
     if let Some(raw_tenant) = &approval.tenant {
@@ -257,7 +306,12 @@ pub async fn signed_in(state: &ApiState, id: &str, signed: &SignedIn) -> Result<
         claims: serde_json::Value::Object(signed.identity.claims.clone().into_iter().collect()),
         origin,
         refresh_token: match &signed.idp_refresh_token {
-            Some(token) => Some(state.crypto.encrypt_string("approval-refresh", token).map_err(internal)?),
+            Some(token) => Some(
+                state
+                    .crypto
+                    .encrypt_string("approval-refresh", token)
+                    .map_err(internal)?,
+            ),
             None => None,
         },
     };
@@ -279,7 +333,10 @@ fn origin_for(state: &ApiState, signed: &SignedIn) -> Result<String, Errors<()>>
         (Some(tenant), false) => format!("{tenant}/{}", signed.provider.id),
         (None, true) => "server".to_owned(),
         (None, false) => {
-            return Err(bad_request("invalid-provider", "a tenant provider needs a tenant start URL"));
+            return Err(bad_request(
+                "invalid-provider",
+                "a tenant provider needs a tenant start URL",
+            ));
         }
     })
     .inspect(|_| {
@@ -297,21 +354,36 @@ pub async fn decide(
     typed_code: &str,
     device_user: Option<DeviceUser>,
 ) -> Result<ApprovalState, Errors<()>> {
-    let (approval, raw) = load(state, id)
-        .await?
-        .ok_or_else(|| unauthorized_code("approval-not-found", "this approval has ended or never existed"))?;
-    let secret = binding.ok_or_else(|| unauthorized_code("approval-binding", "sign in in this browser first"))?;
+    let (approval, raw) = load(state, id).await?.ok_or_else(|| {
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
+    })?;
+    let secret = binding
+        .ok_or_else(|| unauthorized_code("approval-binding", "sign in in this browser first"))?;
     if approval.binding.as_deref() != Some(&hex::encode(crypto::hash_secret(secret))) {
-        return Err(unauthorized_code("approval-binding", "sign in in this browser first"));
+        return Err(unauthorized_code(
+            "approval-binding",
+            "sign in in this browser first",
+        ));
     }
     if approval.state != "signed-in" {
-        return Err(bad_request("approval-not-signed-in", "sign in before approving"));
+        return Err(bad_request(
+            "approval-not-signed-in",
+            "sign in before approving",
+        ));
     }
     let matches = normalize_code(typed_code) == approval.user_code;
     if decision == ApprovalChoice::Deny || !matches {
-        state.depot.ephemeral_take(KIND, id, state.now()).await.map_err(internal)?;
+        state
+            .depot
+            .ephemeral_take(KIND, id, state.now())
+            .await
+            .map_err(internal)?;
         return Ok(ApprovalState::Denied);
     }
+    let device_user = authorize_device_user(state, &approval, device_user).await?;
     let updated = Approval {
         state: "approved".to_owned(),
         device_user: device_user.map(|user| match user {
@@ -337,10 +409,15 @@ pub enum PollError {
 /// Exchanges an approved device code for a session. `jkt` is the proof's key thumbprint.
 pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<String, PollError> {
     let (id, secret) = device_code.split_once('.').ok_or(PollError::InvalidGrant)?;
-    let Some((approval, raw)) = load(state, id).await.map_err(|_| PollError::Server("could not read the approval".to_owned()))? else {
+    let Some((approval, raw)) = load(state, id)
+        .await
+        .map_err(|_| PollError::Server("could not read the approval".to_owned()))?
+    else {
         return Err(PollError::ExpiredToken);
     };
-    if approval.device_secret_sha256.as_deref() != Some(hex::encode(crypto::hash_secret(secret)).as_str()) {
+    if approval.device_secret_sha256.as_deref()
+        != Some(hex::encode(crypto::hash_secret(secret)).as_str())
+    {
         return Err(PollError::InvalidGrant);
     }
     match approval.state.as_str() {
@@ -355,10 +432,9 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
         .await
         .map_err(|error| PollError::Server(error.to_string()))?
         .ok_or(PollError::ExpiredToken)?;
-    let approved: Approval = serde_json::from_slice(&taken).map_err(|error| PollError::Server(error.to_string()))?;
-    let identity = approved
-        .identity
-        .ok_or(PollError::InvalidGrant)?;
+    let approved: Approval =
+        serde_json::from_slice(&taken).map_err(|error| PollError::Server(error.to_string()))?;
+    let identity = approved.identity.ok_or(PollError::InvalidGrant)?;
     let refresh = match &identity.refresh_token {
         Some(encrypted) => Some(
             state
@@ -380,9 +456,15 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
             .unwrap_or_default(),
         via_server,
     };
-    sessions::create(state, &signed, &identity.origin, Some(jkt.to_owned()), refresh.as_deref())
-        .await
-        .map_err(|_| PollError::Server("could not create the session".to_owned()))
+    sessions::create(
+        state,
+        &signed,
+        &identity.origin,
+        Some(jkt.to_owned()),
+        refresh.as_deref(),
+    )
+    .await
+    .map_err(|_| PollError::Server("could not create the session".to_owned()))
 }
 
 /// The approval cookie value for a binding secret.
@@ -390,4 +472,174 @@ pub fn cookie(secret: &str, now_max_age: i64) -> String {
     format!(
         "{APPROVAL_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={now_max_age}"
     )
+}
+
+/// The identity an approval's sign-in gives for permission checks.
+fn access_identity(state: &ApiState, stored: &StoredIdentity) -> Identity {
+    Identity {
+        provider: stored.provider.clone(),
+        subject: stored.subject.clone(),
+        email: stored.email.clone(),
+        claims: stored
+            .claims
+            .as_object()
+            .map(|object| object.clone().into_iter().collect())
+            .unwrap_or_default(),
+        via_server: stored.provider == state.server_provider.identity,
+    }
+}
+
+/// Checks that the approver may enroll the device and records who it is for.
+/// Only `devices:manage` may choose a shared device. Everyone else enrolls a device for themselves.
+async fn authorize_device_user(
+    state: &ApiState,
+    approval: &Approval,
+    requested: Option<DeviceUser>,
+) -> Result<Option<DeviceUser>, Errors<()>> {
+    if approval.android.is_none() {
+        return Ok(requested);
+    }
+    let stored = approval
+        .identity
+        .as_ref()
+        .ok_or_else(|| bad_request("approval-not-signed-in", "sign in before approving"))?;
+    let raw_tenant = approval
+        .tenant
+        .as_deref()
+        .ok_or_else(|| internal("an Android approval has no tenant"))?;
+    let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
+    let context = state.tenant_context(&tenant, false).await?;
+    let who = Who {
+        identity: access_identity(state, stored),
+        session: None,
+    };
+    let granted = context.access.permissions(&who);
+    let may_enroll = granted.iter().any(|permission| {
+        matches!(
+            permission,
+            Permission::DevicesSelfEnroll | Permission::DevicesManage
+        )
+    });
+    let may_manage = granted
+        .iter()
+        .any(|permission| *permission == Permission::DevicesManage);
+    if !may_enroll {
+        return Err(forbidden(
+            "not-granted",
+            "this sign-in can't enroll devices in this tenant",
+        ));
+    }
+    match requested {
+        Some(DeviceUser::Shared) if !may_manage => Err(forbidden(
+            "shared-needs-manage",
+            "only people who manage devices can enroll a shared device",
+        )),
+        Some(DeviceUser::Shared) => Ok(Some(DeviceUser::Shared)),
+        Some(DeviceUser::SelfOwned) | None => Ok(Some(DeviceUser::SelfOwned)),
+    }
+}
+
+/// Starts an Android enrollment approval for a device. The device shows
+/// `user_code` and opens the returned approval page.
+pub async fn create_android(
+    state: &ApiState,
+    tenant: &TenantId,
+    device: AndroidDevice,
+) -> Result<AndroidStart, Errors<()>> {
+    let id = format!("ens_{}", random_id(state));
+    let user_code = random_code(state);
+    let now = state.now();
+    let approval = Approval {
+        kind: "android".to_owned(),
+        tenant: Some(tenant.to_string()),
+        state: "pending".to_owned(),
+        user_code: user_code.clone(),
+        device_secret_sha256: None,
+        binding: None,
+        identity: None,
+        device_user: None,
+        android: Some(device),
+        started_at: now.unix_timestamp(),
+        expires_at: now.unix_timestamp() + ANDROID_TTL_SECONDS,
+    };
+    let value = serde_json::to_vec(&approval).map_err(internal)?;
+    let expires_at = now.add_seconds(ANDROID_TTL_SECONDS);
+    let inserted = state
+        .depot
+        .ephemeral_insert(KIND, &id, &value, expires_at, now)
+        .await
+        .map_err(internal)?;
+    if !inserted {
+        return Err(internal("could not record the approval"));
+    }
+    Ok(AndroidStart {
+        id,
+        user_code: display_code(&user_code),
+        expires_at,
+    })
+}
+
+/// An Android enrollment approval that was started.
+pub struct AndroidStart {
+    pub id: String,
+    pub user_code: String,
+    pub expires_at: Timestamp,
+}
+
+/// What an approved Android enrollment grants the device it was started for.
+pub struct AndroidGrant {
+    pub mode: ManagementMode,
+    pub enrolled_user: Option<EnrolledUser>,
+}
+
+/// Why an approval can't be used for a device's completion.
+#[derive(Debug)]
+pub enum GrantError {
+    /// Not approved yet.
+    Pending,
+    /// Missing, expired, denied, or not an Android approval.
+    Gone,
+    WrongTenant,
+    WrongKey,
+    Failed(String),
+}
+
+/// Checks an approved Android enrollment for `tenant` and `device_key` without taking it,
+/// so a lost completion response can be retried until the approval expires.
+pub async fn android_grant(
+    state: &ApiState,
+    id: &str,
+    tenant: &TenantId,
+    device_key: &str,
+) -> Result<AndroidGrant, GrantError> {
+    let (approval, _) = load(state, id)
+        .await
+        .map_err(|_| GrantError::Failed("could not read the approval".to_owned()))?
+        .ok_or(GrantError::Gone)?;
+    let Some(device) = approval.android.clone() else {
+        return Err(GrantError::Gone);
+    };
+    if approval.state != "approved" {
+        return Err(GrantError::Pending);
+    }
+    if approval.tenant.as_deref() != Some(tenant.as_str()) {
+        return Err(GrantError::WrongTenant);
+    }
+    if device.device_public_key_spki != device_key {
+        return Err(GrantError::WrongKey);
+    }
+    let enrolled_user = if approval.device_user.as_deref() == Some("shared") {
+        None
+    } else {
+        let identity = approval.identity.ok_or(GrantError::Gone)?;
+        Some(EnrolledUser {
+            provider: identity.provider,
+            subject: identity.subject,
+            email: identity.email,
+        })
+    };
+    Ok(AndroidGrant {
+        mode: device.mode,
+        enrolled_user,
+    })
 }

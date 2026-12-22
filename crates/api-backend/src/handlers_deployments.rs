@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use mttx_api::{
     APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
-    DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
-    DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, GET_DEPLOYMENT_CONFIG_YAML, Issue,
-    LIST_DEPLOYMENTS, ListDeploymentsQuery, TenantCaller,
+    DeploymentList, DeploymentPath, Deployments, DeploymentsRead, DeploymentsWrite, GET_DEPLOYMENT,
+    GET_DEPLOYMENT_CONFIG, GET_DEPLOYMENT_CONFIG_YAML, Issue, LIST_DEPLOYMENTS,
+    ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
@@ -13,9 +13,13 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
 
-use crate::android_deploy::{normalize_domain, prepare_android_compilation, store_android_compilation};
+use crate::android_deploy::{
+    normalize_domain, prepare_android_compilation, store_android_compilation,
+};
 use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
-use crate::auth::{ApprovalLayer, TenantPermissionLayer, internal, invalid_config, problem, tenant_not_found};
+use crate::auth::{
+    ApprovalLayer, TenantPermissionLayer, internal, invalid_config, problem, tenant_not_found,
+};
 use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, file_key};
 
@@ -572,14 +576,19 @@ async fn verify_domain(
     domain: &str,
 ) -> Result<(), Errors<()>> {
     let name = format!("_mattrax.{domain}");
-    let records = crate::dns::txt_records(state, &name).await.map_err(|error| {
-        problem(
-            StatusCode::CONFLICT,
-            "domain-unverified",
-            format!("could not read the TXT record at {name}: {error}"),
-        )
-    })?;
-    if records.iter().any(|record| record.contains(tenant.as_str())) {
+    let records = crate::dns::txt_records(state, &name)
+        .await
+        .map_err(|error| {
+            problem(
+                StatusCode::CONFLICT,
+                "domain-unverified",
+                format!("could not read the TXT record at {name}: {error}"),
+            )
+        })?;
+    if records
+        .iter()
+        .any(|record| record.contains(tenant.as_str()))
+    {
         return Ok(());
     }
     Err(problem(
@@ -608,7 +617,13 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .active_config(tenant, *version)
                 .await
                 .or_internal()?
-                .ok_or_else(|| problem(StatusCode::NOT_FOUND, "deployment-not-found", "deployment not found"))?;
+                .ok_or_else(|| {
+                    problem(
+                        StatusCode::NOT_FOUND,
+                        "deployment-not-found",
+                        "deployment not found",
+                    )
+                })?;
             let domain = target
                 .config
                 .tenant

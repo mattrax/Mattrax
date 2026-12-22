@@ -31,7 +31,6 @@ scep = { path = "../scep" }
 plist = "1.11"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
-mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-domain.workspace = true

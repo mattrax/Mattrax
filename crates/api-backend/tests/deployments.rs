@@ -71,7 +71,10 @@ async fn try_activate(server: &TestServer, tenant: &TestTenant, version: u32) ->
 
 async fn get_detail(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
     server
-        .get_as(format!("{}/{version}", deployments_path(tenant)), &tenant.token)
+        .get_as(
+            format!("{}/{version}", deployments_path(tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -85,12 +88,17 @@ async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<u
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    view["tenant"]["active_deployment"].as_u64().map(|version| version as u32)
+    view["tenant"]["active_deployment"]
+        .as_u64()
+        .map(|version| version as u32)
 }
 
 async fn list_page(server: &TestServer, tenant: &TestTenant, query: &str) -> Value {
     server
-        .get_as(format!("{}?{query}", deployments_path(tenant)), &tenant.token)
+        .get_as(
+            format!("{}?{query}", deployments_path(tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -123,7 +131,10 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     assert_eq!(active_deployment(&server, &tenant).await, Some(1));
 
     let stored: Value = server
-        .get_as(format!("{}/2/config", deployments_path(&tenant)), &tenant.token)
+        .get_as(
+            format!("{}/2/config", deployments_path(&tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -464,7 +475,10 @@ async fn unknown_deployments_are_not_found() {
 
     for path in ["3", "3/config"] {
         server
-            .get_as(format!("{}/{path}", deployments_path(&tenant)), &tenant.token)
+            .get_as(
+                format!("{}/{path}", deployments_path(&tenant)),
+                &tenant.token,
+            )
             .send()
             .await
             .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
@@ -530,7 +544,11 @@ async fn each_step_needs_its_own_permission() {
             "writer": ["deployments:write"],
             "approver": ["deployments:approve"],
         }),
-        &[(&reader, "reader"), (&writer, "writer"), (&approver, "approver")],
+        &[
+            (&reader, "reader"),
+            (&writer, "writer"),
+            (&approver, "approver"),
+        ],
     )
     .await;
     let reader_token = server.session_for(&reader).await;
@@ -629,7 +647,8 @@ async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
     let tenant = server.tenant().await;
     let other = unique_email("other");
     let mut config = base_config(&tenant);
-    config["tenant"]["access"] = json!([{ "provider": "server", "email": other.as_str(), "role": "administrator" }]);
+    config["tenant"]["access"] =
+        json!([{ "provider": "server", "email": other.as_str(), "role": "administrator" }]);
     let created = server.create_deployment(&tenant, &config).await;
 
     try_approve(&server, &tenant, created.version.get(), true)
@@ -644,7 +663,10 @@ async fn deployment_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let tenant = server.tenant().await;
 
     let yaml = server
-        .get_as(format!("{}/1/config.yaml", deployments_path(&tenant)), &tenant.token)
+        .get_as(
+            format!("{}/1/config.yaml", deployments_path(&tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)

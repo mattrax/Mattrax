@@ -298,7 +298,7 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
         session_only(seen)
     });
 
-    let tenant = TenantId::parse("01J0000000000000000000000Z").unwrap();
+    let tenant = TenantId::parse("tnt_01J0000000000000000000000Z").unwrap();
     let announced = Mutex::new(String::new());
     let credential = signin::sign_in(&world.context, SERVER, Some(&tenant), |authorization| {
         *announced.lock().unwrap() = authorization.user_code.clone();

@@ -83,7 +83,12 @@ async fn created_tenant_is_active_and_readable_by_its_creator() {
             .iter()
             .any(|permission| permission == "deployments:approve")
     );
-    assert!(view["enrollment_url"].as_str().unwrap().contains("/enroll/"));
+    assert!(
+        view["enrollment_url"]
+            .as_str()
+            .unwrap()
+            .contains("/enroll/")
+    );
     assert_eq!(view["warnings"], json!([]));
 }
 
@@ -251,14 +256,20 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
             .assert_status(StatusCode::NOT_FOUND);
     }
     server
-        .put_as(format!("{}/secrets/db", tenant_path(&tenant)), &tenant.token)
+        .put_as(
+            format!("{}/secrets/db", tenant_path(&tenant)),
+            &tenant.token,
+        )
         .json(json!({ "value": "x" }))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
     assert!(list_tenant_ids(&server, &tenant, false).await.is_empty());
-    assert_eq!(list_tenant_ids(&server, &tenant, true).await, [tenant.id.to_string()]);
+    assert_eq!(
+        list_tenant_ids(&server, &tenant, true).await,
+        [tenant.id.to_string()]
+    );
 
     let restored: Tenant = server
         .post_as(format!("{}/restore", tenant_path(&tenant)), &tenant.token)
@@ -385,7 +396,10 @@ async fn delete_and_restore_require_the_tenants_write_permission() {
         .await
         .assert_status(StatusCode::OK);
     server
-        .post_as(format!("{}/restore", tenant_path(&tenant)), &viewer_credential)
+        .post_as(
+            format!("{}/restore", tenant_path(&tenant)),
+            &viewer_credential,
+        )
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
@@ -403,7 +417,9 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
     let purged = server.tenant_named("Purged").await;
     for tenant in [&kept, &purged] {
         server.put_secret(tenant, "db", "hunter2").await;
-        server.upload_file(tenant, tenant.id.as_str().as_bytes()).await;
+        server
+            .upload_file(tenant, tenant.id.as_str().as_bytes())
+            .await;
     }
     server
         .delete_as(tenant_path(&purged), &purged.token)

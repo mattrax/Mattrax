@@ -69,6 +69,9 @@ pub struct Problem {
     /// Attempts left after a wrong sign-in code.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub attempts_left: Option<u8>,
+    /// Where to fix billing, on `402 billing-required` responses.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub billing_url: Option<String>,
 }
 
 impl Problem {
@@ -83,6 +86,7 @@ impl Problem {
             code,
             issues: None,
             attempts_left: None,
+            billing_url: None,
         }
     }
 
@@ -93,6 +97,11 @@ impl Problem {
 
     pub fn with_attempts_left(mut self, attempts_left: u8) -> Self {
         self.attempts_left = Some(attempts_left);
+        self
+    }
+
+    pub fn with_billing_url(mut self, billing_url: impl Into<String>) -> Self {
+        self.billing_url = Some(billing_url.into());
         self
     }
 }
@@ -307,6 +316,8 @@ pub struct TenantView {
     pub warnings: Vec<Issue>,
     /// The URL people enroll devices at. Present when the caller has `devices:manage`.
     pub enrollment_url: Option<String>,
+    /// The tenant's link to Mattrax Cloud Services, with its billing state. `null` when the tenant is not linked.
+    pub link: Option<TenantLinkInfo>,
 }
 
 pub const LIST_TENANTS: OkRoute<
@@ -331,16 +342,13 @@ pub const CREATE_TENANT: CreatedRoute<
     "The tenant, or the approval to open.",
 );
 
-pub const GET_TENANT: OkRoute<
-    Input<TenantPath>,
-    TenantView,
-    With<Tenants, (TenantAdmin,)>,
-> = described(
-    Endpoint::get("getTenant", "/tenants/:tenant"),
-    "Get a tenant",
-    "Returns the tenant, the caller's identity and permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
-    "The tenant.",
-);
+pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
+    described(
+        Endpoint::get("getTenant", "/tenants/:tenant"),
+        "Get a tenant",
+        "Returns the tenant, the caller's identity and permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
+        "The tenant.",
+    );
 
 pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
@@ -934,10 +942,18 @@ pub struct DeviceDetail {
     pub facts: DeviceFactsReport,
     pub declarations: Vec<DeclarationReport>,
     pub certificate: Option<DeviceCertificateInfo>,
-    /// Account that approved the enrollment.
-    pub approved_by: Option<Email>,
+    /// The person the device is recorded against. Absent for shared devices.
+    pub user: Option<DeviceUserView>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
+}
+
+/// The person a device is recorded against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceUserView {
+    pub provider: String,
+    pub subject: String,
+    pub email: Option<Email>,
 }
 
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
@@ -1011,53 +1027,6 @@ pub struct DeviceActionPath {
     pub tenant: TenantId,
     pub device: String,
     pub action: String,
-}
-
-/// Request to create an enrollment token or link.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateEnrollmentRequest {
-    pub platform: DevicePlatform,
-    /// How long the token or link is valid, rounded down to whole minutes and limited to 1 minute to 24 hours. Defaults to the platform's setting.
-    #[serde(default)]
-    pub expires_in_seconds: Option<u32>,
-}
-
-/// A new enrollment token or link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct EnrollmentCreated {
-    pub platform: DevicePlatform,
-    /// The enrollment token. It is only returned once.
-    pub token: String,
-    /// When the token stops working.
-    pub expires_at: Timestamp,
-    /// The enrollment link to give to the device or person.
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub android: Option<AndroidEnrollmentDetails>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apple: Option<AppleEnrollmentDetails>,
-}
-
-/// Android enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct AndroidEnrollmentDetails {
-    pub mode: DeviceMode,
-    /// URL of the server the device enrolls with.
-    pub server_url: String,
-    /// SPKI pin of the server's management encryption key.
-    pub key_pin: String,
-    /// The server URL, key pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
-    pub provisioning_extras: BTreeMap<String, String>,
-}
-
-/// Apple enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct AppleEnrollmentDetails {
-    /// URL that serves the enrollment profile.
-    pub profile_url: String,
-    pub code_required: bool,
-    /// Maximum number of enrolled devices. Unlimited when absent.
-    pub max_devices: Option<u32>,
 }
 
 pub const LIST_DEVICES: OkRoute<
@@ -1134,15 +1103,41 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-pub const CREATE_ENROLLMENT: CreatedRoute<
-    Input<TenantPath, (), (), Json<CreateEnrollmentRequest>>,
-    EnrollmentCreated,
+/// A tenant's enrollment URL. Give it to people to enroll their devices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EnrollmentUrl {
+    /// The enrollment URL. Rotating the token makes earlier URLs stop working.
+    pub url: String,
+}
+
+/// What an enrollment URL offers. Returned without signing in.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentInfo {
+    /// The tenant the enrollment is for.
+    pub tenant: ApprovalTenant,
+    /// Sign-in options for the tenant.
+    pub providers: Vec<SignInProvider>,
+    /// Whether Android enrollment is enabled in the tenant's active deployment.
+    pub android: bool,
+    /// Whether Apple enrollment is enabled in the tenant's active deployment.
+    pub apple: bool,
+}
+
+/// Path addressing an enrollment URL's token.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentPath {
+    pub token: String,
+}
+
+pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
+    Input<TenantPath>,
+    EnrollmentUrl,
     With<Enrollment, (TenantPermission<DevicesManage>,)>,
 > = described(
-    Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments"),
-    "Create an enrollment token or link",
-    "Creates a single-use enrollment token or link for the requested platform. The platform's enrollment settings come from the active deployment's configuration. The token is only returned once.",
-    "The enrollment token, link and platform-specific details.",
+    Endpoint::post("rotateEnrollmentToken", "/tenants/:tenant/enrollment-token"),
+    "Rotate the enrollment URL",
+    "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
+    "The new enrollment URL.",
 );
 
 public_group!(Auth, "Auth", V1);
@@ -1342,27 +1337,35 @@ pub struct DeviceAuthorization {
     pub interval: u64,
 }
 
-pub const GET_AUTH_PROVIDERS: OkRoute<Input<(), SignInProvidersQuery>, SignInProvidersResponse, With<Auth, (Public,)>> =
-    described(
-        Endpoint::get("getAuthProviders", "/auth/providers"),
-        "List sign-in options",
-        "Lists the ways to sign in to the server (no tenant) or to a tenant. Tenant token providers aren't listed.",
-        "The sign-in options.",
-    );
+pub const GET_AUTH_PROVIDERS: OkRoute<
+    Input<(), SignInProvidersQuery>,
+    SignInProvidersResponse,
+    With<Auth, (Public,)>,
+> = described(
+    Endpoint::get("getAuthProviders", "/auth/providers"),
+    "List sign-in options",
+    "Lists the ways to sign in to the server (no tenant) or to a tenant. Tenant token providers aren't listed.",
+    "The sign-in options.",
+);
 
-pub const POST_SSO_START: OkRoute<Input<(), (), (), Json<SsoStartRequest>>, Body, With<Auth, (Public,)>> = described(
+pub const POST_SSO_START: OkRoute<
+    Input<(), (), (), Json<SsoStartRequest>>,
+    Body,
+    With<Auth, (Public,)>,
+> = described(
     Endpoint::post("postSsoStart", "/auth/sso/start"),
     "Start a sign-in",
     "Redirects the browser to the identity provider. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
     "A redirect to the identity provider.",
 );
 
-pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Auth, (Public,)>> = described(
-    Endpoint::get("getSsoCallback", "/auth/sso/callback"),
-    "Receive an OpenID Connect response",
-    "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
-    "A redirect after signing in.",
-);
+pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Auth, (Public,)>> =
+    described(
+        Endpoint::get("getSsoCallback", "/auth/sso/callback"),
+        "Receive an OpenID Connect response",
+        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
+        "A redirect after signing in.",
+    );
 
 pub const POST_SSO_ACS: OkRoute<Input<(), (), (), Body>, Body, With<Auth, (Public,)>> = described(
     Endpoint::post("postSsoAcs", "/auth/sso/acs"),
@@ -1392,19 +1395,31 @@ pub const DELETE_SESSION: NoContentRoute<Input, With<Auth, (Session,)>> = descri
     "The session was revoked.",
 );
 
-pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Auth, (Public,)>> = described(
-    Endpoint::get("getApproval", "/auth/approvals/:approval"),
-    "Get an approval",
-    "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
-    "The approval.",
+pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Auth, (Public,)>> =
+    described(
+        Endpoint::get("getApproval", "/auth/approvals/:approval"),
+        "Get an approval",
+        "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "The approval.",
+    );
+
+pub const POST_APPROVAL: OkRoute<
+    Input<ApprovalPath, (), (), Json<ApprovalDecision>>,
+    ApprovalState,
+    With<Auth, (Public,)>,
+> = described(
+    Endpoint::post("postApproval", "/auth/approvals/:approval"),
+    "Approve or deny an approval",
+    "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
+    "The decision.",
 );
 
-pub const POST_APPROVAL: OkRoute<Input<ApprovalPath, (), (), Json<ApprovalDecision>>, ApprovalState, With<Auth, (Public,)>> =
+pub const GET_ENROLLMENT: OkRoute<Input<EnrollmentPath>, EnrollmentInfo, With<Auth, (Public,)>> =
     described(
-        Endpoint::post("postApproval", "/auth/approvals/:approval"),
-        "Approve or deny an approval",
-        "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
-        "The decision.",
+        Endpoint::get("getEnrollment", "/auth/enrollments/:token"),
+        "Get an enrollment URL",
+        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
+        "The enrollment's tenant and options.",
     );
 
 public_group!(OAuth, "OAuth", V1);
@@ -1430,138 +1445,74 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
 
 public_group!(Services, "Services", V1);
 
-/// Where a tenant's link to Mattrax Services is in its lifecycle.
+/// Whether a tenant's link to Mattrax Services can call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TenantLinkStatus {
-    /// Waiting for an account to approve the link and start billing.
-    Pending,
     /// The link can call Services.
     Active,
-    /// The link was revoked. Unlink and link again to use Services.
+    /// Services revoked the link. Link the tenant again to use Services.
     Revoked,
-    /// Another server re-keyed the link and now holds it.
-    Replaced,
 }
 
-/// A tenant's link to Mattrax Services.
+/// What Mattrax Cloud Services says about the organisation's billing for a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantBillingStatus {
+    /// Within the free tier, or nothing billable.
+    Free,
+    /// Subscribed.
+    Active,
+    /// Billable devices, but no subscription. A warning only.
+    None,
+    /// No subscription that covers the link. Signing APNs requests is refused.
+    Lapsed,
+}
+
+/// A tenant's link to Mattrax Cloud Services.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantLinkInfo {
     /// The link's identifier, starting with `tl_`.
     pub id: String,
     pub status: TenantLinkStatus,
-    /// The last `Mattrax-Billing-Status` reported by Services, if any.
+    /// The billing status from the last heartbeat or signed call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_status: Option<String>,
-    /// When the last signed Services call succeeded.
+    pub billing_status: Option<TenantBillingStatus>,
+    /// Where to fix billing, when billing needs attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success_at: Option<Timestamp>,
-    /// The last error from Services, if any.
+    pub billing_url: Option<String>,
+    /// When the last heartbeat reached Mattrax Cloud Services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat_at: Option<Timestamp>,
+    /// The last failed call to Mattrax Cloud Services, if the last call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<TenantLinkError>,
-    /// Services writes waiting to be sent.
-    pub outbox_pending: u32,
 }
 
 /// The last error recorded on a tenant's link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantLinkError {
-    /// Stable error code from Services, or a local transport error code.
+    /// Stable error code from Cloud Services, or a local transport error code.
     pub code: String,
     pub message: String,
     pub at: Timestamp,
 }
 
-/// A problem with a tenant that an administrator should fix.
-///
-/// Fields other than `code` and `message` are set only by the warnings they
-/// describe, so clients can show any warning by its message alone.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TenantWarning {
-    /// Machine-readable warning code, for example `apns_certificate_expiring`. New codes can be
-    /// added at any time, so clients must accept codes they do not recognise.
-    pub code: String,
-    /// Human-readable description of the problem and how to fix it.
-    pub message: String,
-    /// When the certificate the warning is about expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_after: Option<Timestamp>,
-    /// Whole days until the certificate expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub days_remaining: Option<i64>,
-}
-
-impl TenantWarning {
-    /// The tenant's APNs push certificate expires within 30 days.
-    pub const APNS_CERTIFICATE_EXPIRING: &'static str = "apns_certificate_expiring";
-    /// The tenant's APNs push certificate has expired.
-    pub const APNS_CERTIFICATE_EXPIRED: &'static str = "apns_certificate_expired";
-    /// Mattrax Services refused a call because the subscription needs attention.
-    pub const SERVICES_BILLING_REQUIRED: &'static str = "services_billing_required";
-    /// Queued Services requests are failing or have failed.
-    pub const SERVICES_OUTBOX_STUCK: &'static str = "services_outbox_stuck";
-    /// Mattrax Services revoked the tenant link.
-    pub const SERVICES_LINK_REVOKED: &'static str = "services_link_revoked";
-    /// Another server re-keyed the tenant link and now holds it.
-    pub const SERVICES_LINK_REPLACED: &'static str = "services_link_replaced";
-    /// Services rejected this server's request signature.
-    pub const SERVICES_SIGNATURE_INVALID: &'static str = "services_signature_invalid";
-    /// Mattrax Services could not be reached when unlinking.
-    pub const SERVICES_UNLINK_FAILED: &'static str = "services_unlink_failed";
-    /// Another Mattrax Services call failed and needs attention.
-    pub const SERVICES_LINK_ERROR: &'static str = "services_link_error";
-    /// A Mattrax Cloud tenant has more active devices than the free tier covers.
-    pub const CLOUD_DEVICE_LIMIT: &'static str = "cloud_device_limit";
-}
-
-/// A tenant's Mattrax Services status and warnings.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct TenantServices {
-    /// The tenant's link to Mattrax Services. `null` when the tenant is not linked.
-    pub link: Option<TenantLinkInfo>,
-    /// Problems with the tenant that an administrator should fix.
-    pub warnings: Vec<TenantWarning>,
-}
-
-pub const GET_TENANT_SERVICES: OkRoute<
-    Input<TenantPath>,
-    TenantServices,
-    With<Services, (TenantAdmin,)>,
-> = described(
-    Endpoint::get("getTenantServices", "/tenants/:tenant/services"),
-    "Get a tenant's Services status",
-    "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
-    "The tenant's Services status.",
-);
-
-/// Request to start linking a tenant or re-key an existing link.
+/// Request to link a tenant to Mattrax Cloud Services.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct StartTenantLinkRequest {
-    /// The link to re-key instead of creating a new one.
+    /// Same-origin path to return to after the link completes. Defaults to `/t/<tenant>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rekey_of: Option<String>,
-    /// The one-time re-key code from mattrax.app.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
+    pub return_to: Option<String>,
 }
 
-/// The result of starting a link or re-keying it.
+/// The approval for a link, to open in a browser.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartTenantLinkResponse {
-    /// The link's identifier, starting with `tl_`.
-    pub link_id: String,
-    pub status: TenantLinkStatus,
-    /// The fingerprint of the key this server holds (`sha256:...`).
-    pub fingerprint: String,
-    /// Where the person approves the link in a browser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorize_url: Option<String>,
-    /// The code the person types into the authorize page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_code: Option<String>,
-    /// When the pending link expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<Timestamp>,
+    /// Where the person approves the link. It runs on Mattrax Cloud Services.
+    pub approve_url: String,
+    /// When the approval expires. Start again after this.
+    pub expires_at: Timestamp,
 }
 
 pub const START_TENANT_SERVICES_LINK: OkRoute<
@@ -1570,117 +1521,22 @@ pub const START_TENANT_SERVICES_LINK: OkRoute<
     With<Services, (TenantPermission<TenantsWrite>,)>,
 > = described(
     Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link"),
-    "Link or re-key a tenant's Mattrax Services connection",
-    "Starts linking the tenant to Mattrax Services and returns the authorize link, user code and key fingerprint. With `rekey_of` and `code` it re-keys an existing link instead and returns once the link is active.",
-    "The link or re-key result.",
-);
-
-/// Path addressing one service outbox row.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ServiceOutboxPath {
-    pub tenant: TenantId,
-    pub id: String,
-}
-
-/// Where a service outbox row is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceOutboxState {
-    Pending,
-    Done,
-    Failed,
-}
-
-/// One queued Services request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ServiceOutboxItem {
-    /// The row identifier, also sent as `X-Mattrax-Request-Id`.
-    pub id: String,
-    /// Where the row is in its lifecycle.
-    pub state: ServiceOutboxState,
-    pub attempts: u32,
-    /// When the row was queued.
-    pub created_at: Timestamp,
-    /// When the row stops being retried.
-    pub expires_at: Timestamp,
-    /// The worker's outcome, such as a message ID or signed plist (base64).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    /// The last error, if the row is failing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-}
-
-pub const GET_TENANT_SERVICES_OUTBOX: OkRoute<
-    Input<ServiceOutboxPath>,
-    ServiceOutboxItem,
-    With<Services, (TenantAdmin,)>,
-> = described(
-    Endpoint::get(
-        "getTenantServicesOutbox",
-        "/tenants/:tenant/services/outbox/:id",
-    ),
-    "Get a queued Services request",
-    "Returns one service outbox row's state and result.",
-    "The outbox row.",
-);
-
-pub const RETRY_TENANT_SERVICES: OkRoute<
-    Input<TenantPath>,
-    TenantServices,
-    With<Services, (TenantPermission<TenantsWrite>,)>,
-> = described(
-    Endpoint::post("retryTenantServices", "/tenants/:tenant/services/retry"),
-    "Retry Services requests now",
-    "Drains due service outbox rows now and makes a signed Services request to refresh the link's billing status and clear stale errors.",
-    "The refreshed Services status.",
+    "Link a tenant to Mattrax Cloud Services",
+    "Returns the approval to open in a browser. Refused while the tenant's link is active. Opening the approval links the tenant, and a tenant that is not yet created is created by the approval.",
+    "The approval to open.",
 );
 
 pub const UNLINK_TENANT_SERVICES: OkRoute<
     Input<TenantPath>,
-    TenantServices,
+    Tenant,
     With<Services, (TenantPermission<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services"),
-    "Unlink a tenant from Mattrax Services",
-    "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
-    "The Services status after unlinking.",
+    "Unlink a tenant from Mattrax Cloud Services",
+    "Revokes the tenant's link on Mattrax Cloud Services and removes it from this server. Refused on Mattrax Cloud, where tenants stay linked until they are purged. If Cloud Services can't be reached, nothing changes and the call fails.",
+    "The tenant.",
 );
 
-/// A redirect URL for a hosted Mattrax Cloud tenant's Stripe flow.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CloudRedirectResponse {
-    /// Stripe Checkout or Customer Portal URL to send the admin to.
-    pub url: String,
-}
-
-pub const START_TENANT_CLOUD_CHECKOUT: OkRoute<
-    Input<TenantPath>,
-    CloudRedirectResponse,
-    With<Services, (TenantPermission<TenantsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "startTenantCloudCheckout",
-        "/tenants/:tenant/services/cloud/checkout",
-    ),
-    "Start a Mattrax Cloud billing Checkout",
-    "Returns a Stripe Checkout URL for adding billing to a hosted Mattrax Cloud tenant. Requires the server's cloud feature.",
-    "The Stripe Checkout URL.",
-);
-
-pub const START_TENANT_CLOUD_PORTAL: OkRoute<
-    Input<TenantPath>,
-    CloudRedirectResponse,
-    With<Services, (TenantPermission<TenantsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "startTenantCloudPortal",
-        "/tenants/:tenant/services/cloud/portal",
-    ),
-    "Open the Mattrax Cloud billing portal",
-    "Returns a Stripe Customer Portal URL for managing a hosted Mattrax Cloud tenant's billing. Requires the server's cloud feature.",
-    "The Stripe Customer Portal URL.",
-);
 public_group!(Apple, "Apple", V1);
 
 /// Request to start an Apple APNs CSR signing request.
@@ -1690,32 +1546,23 @@ pub struct StartAppleApnsRequest {
     pub apple_id: String,
 }
 
-/// A newly started APNs signing request.
+/// A signed APNs signing request. Mattrax Cloud Services signed it before this was returned.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartAppleApnsResponse {
     /// Identifier of the signing request, shown with the pending request in the APNs status.
     pub id: String,
-    /// Verification URL to open in a browser to approve the request. Empty when signed through Mattrax Services.
-    pub verification_url: String,
     /// SHA-256 fingerprint of the certificate signing request, shown on the verification page.
     pub csr_fingerprint: String,
-    /// The service outbox row carrying the signing request when signed through Mattrax Services.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outbox_id: Option<String>,
+    /// The signed plist, base64 encoded. Upload it to Apple's push certificate portal.
+    pub plist: String,
 }
 
 /// Where an Apple APNs signing request is in its lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AppleApnsRequestState {
-    /// Waiting for email verification and approval on the signing service.
-    Pending,
-    /// The signing service signed the request and its plist is ready.
+    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
     Signed,
-    /// The request expired before it was signed.
-    Expired,
-    /// The request was denied on the verification page.
-    Denied,
     /// The certificate was imported and the request was moved into the history.
     Imported,
 }
@@ -1724,10 +1571,7 @@ impl AppleApnsRequestState {
     /// The wire name of the state.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Pending => "pending",
             Self::Signed => "signed",
-            Self::Expired => "expired",
-            Self::Denied => "denied",
             Self::Imported => "imported",
         }
     }
@@ -1735,10 +1579,7 @@ impl AppleApnsRequestState {
     /// Parse a wire state name.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "pending" => Some(Self::Pending),
             "signed" => Some(Self::Signed),
-            "expired" => Some(Self::Expired),
-            "denied" => Some(Self::Denied),
             "imported" => Some(Self::Imported),
             _ => None,
         }
@@ -1780,25 +1621,20 @@ pub struct AppleApnsCertificateSummary {
     pub imported_at: Timestamp,
 }
 
-/// A pending APNs signing request shown in status.
+/// A signed APNs signing request that has not been imported yet, shown in status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsPending {
     /// Identifier of the signing request.
     pub id: String,
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Verification URL to open in a browser to approve the request.
-    pub verification_url: String,
     /// Where the request is in its lifecycle.
     pub state: AppleApnsRequestState,
-    /// When the request was started.
+    /// When the request was signed.
     pub created_at: Timestamp,
-    /// Signed plist, base64 encoded, once the signing service has signed it.
+    /// The signed plist, base64 encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plist: Option<String>,
-    /// Why the request failed, if it failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 /// A tenant's Apple APNs status.
@@ -1806,7 +1642,7 @@ pub struct AppleApnsPending {
 pub struct AppleApnsStatus {
     /// The certificate the server pushes with: the most recently imported one.
     pub active: Option<AppleApnsCertificateSummary>,
-    /// Latest pending signing request, if any. Polled with the signing service on demand.
+    /// The latest signed request that has not been imported, if any.
     pub pending: Option<AppleApnsPending>,
     /// Every imported certificate, newest first.
     pub history: Vec<AppleApnsCertificateSummary>,
@@ -1825,8 +1661,8 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
         "/tenants/:tenant/apple/apns/requests",
     ),
     "Start an Apple APNs signing request",
-    "Generates a tenant RSA key and CSR and starts a verification link with the Mattrax hosted services.",
-    "The signing request.",
+    "Generates a tenant RSA key and CSR, has Mattrax Cloud Services sign the CSR, and returns the signed plist. Nothing is stored unless signing succeeds. Fails with `402 billing-required` (with `billing_url`) when billing needs attention, and with `503 services-unavailable` when Cloud Services can't sign. Requires a linked tenant.",
+    "The signed plist.",
 );
 
 pub const IMPORT_APPLE_APNS: OkRoute<

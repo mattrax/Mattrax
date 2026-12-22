@@ -60,7 +60,9 @@ impl ConfigCache {
             .get(&config_key(tenant, &key.1))
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("the stored configuration of deployment {version} is missing"))?;
+            .ok_or_else(|| {
+                format!("the stored configuration of deployment {version} is missing")
+            })?;
         let config = serde_json::from_slice(&bytes)
             .map_err(|error| format!("stored config is invalid JSON: {error}"))?;
         let secrets = load_secret_map(state, tenant, version).await?;

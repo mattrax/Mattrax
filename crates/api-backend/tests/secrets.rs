@@ -62,7 +62,11 @@ fn config_with_secret(tenant: &TestTenant, reference: Value) -> Value {
     config
 }
 
-async fn get_deployment(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
+async fn get_deployment(
+    server: &TestServer,
+    tenant: &TestTenant,
+    version: u32,
+) -> DeploymentDetail {
     server
         .get_as(
             format!("/api/v1/tenants/{}/deployments/{version}", tenant.id),

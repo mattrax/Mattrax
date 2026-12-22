@@ -2,68 +2,9 @@
 
 use android_dm_declarations::{Declaration, DeclarationId, DeclarationRef, DeclarationStatus};
 use android_dm_policy::{DeviceFacts, ManagementMode};
-use android_dm_protocol::{
-    CertificateId, Command, CommandAck, CommandId, DeviceId, EnrollmentSessionId, WakeReason,
-};
-use mttx_domain::{Email, Sha256, TenantId, Timestamp};
+use android_dm_protocol::{Command, CommandAck, CommandId, DeviceId, WakeReason};
+use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
-
-/// A hashed administrator one-time enrollment token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentTokenRecord {
-    pub token_sha256: Vec<u8>,
-    pub tenant_id: TenantId,
-    pub mode: Option<ManagementMode>,
-    pub expires_at: Timestamp,
-    pub consumed_at: Option<Timestamp>,
-    pub created_at: Timestamp,
-}
-
-/// Details for creating an enrollment token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewEnrollmentToken {
-    pub token_sha256: [u8; 32],
-    pub tenant_id: TenantId,
-    pub mode: Option<ManagementMode>,
-    pub expires_at: Timestamp,
-    pub created_at: Timestamp,
-}
-
-/// One enrollment session (token flow or browser authorization flow).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrollmentSessionRecord {
-    pub id: EnrollmentSessionId,
-    pub tenant_id: TenantId,
-    pub mode: ManagementMode,
-    pub device_public_key_spki: String,
-    pub pkce_challenge: String,
-    pub state: String,
-    pub token_sha256: Option<Vec<u8>>,
-    pub email: Option<Email>,
-    pub code_sha256: Option<Vec<u8>>,
-    pub approver: Option<Email>,
-    pub expires_at: Timestamp,
-    pub approved_at: Option<Timestamp>,
-    pub consumed_at: Option<Timestamp>,
-    pub device_id: Option<DeviceId>,
-    pub certificate_id: Option<CertificateId>,
-    pub created_at: Timestamp,
-}
-
-/// Details for creating an enrollment session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewEnrollmentSession {
-    pub id: EnrollmentSessionId,
-    pub tenant_id: TenantId,
-    pub mode: ManagementMode,
-    pub device_public_key_spki: String,
-    pub pkce_challenge: String,
-    pub state: String,
-    pub token_sha256: Option<[u8; 32]>,
-    pub email: Option<Email>,
-    pub expires_at: Timestamp,
-    pub created_at: Timestamp,
-}
 
 /// Lifecycle state of an enrolled device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +38,20 @@ impl DeviceState {
             _ => None,
         }
     }
+
+    /// Devices in these states count against `max_devices`.
+    pub fn counts_toward_limit(self) -> bool {
+        matches!(self, Self::Enrolled | Self::Unenrolling)
+    }
+}
+
+/// The person a device is recorded against: the identity that approved its
+/// enrollment. Absent for shared devices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolledUser {
+    pub provider: String,
+    pub subject: String,
+    pub email: Option<String>,
 }
 
 /// An enrolled Android device and its latest reported state.
@@ -111,14 +66,43 @@ pub struct DeviceRecord {
     pub last_status_token: Option<Sha256>,
     pub statuses: Vec<DeclarationStatus>,
     pub last_error: Option<String>,
-    pub current_certificate_id: Option<CertificateId>,
-    pub pending_certificate_id: Option<CertificateId>,
-    pub device_public_key_spki: Option<String>,
+    /// The device's P-256 public key, base64 SPKI. Unique per tenant.
+    pub device_public_key_spki: String,
+    /// The approval that enrolled the device.
+    pub approval_id: String,
     pub request_sequence: u64,
-    pub approved_by: Option<Email>,
+    pub enrolled_user: Option<EnrolledUser>,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
     pub created_at: Timestamp,
+}
+
+/// Everything needed to create a device for an approved enrollment.
+#[derive(Clone, Debug)]
+pub struct NewDeviceEnrollment {
+    pub tenant_id: TenantId,
+    pub device_id: DeviceId,
+    pub mode: ManagementMode,
+    pub device_public_key_spki: String,
+    pub approval_id: String,
+    pub enrolled_user: Option<EnrolledUser>,
+    /// The tenant's `max_devices`, read under the tenant row lock.
+    pub max_devices: Option<u32>,
+    pub now: Timestamp,
+}
+
+/// The outcome of creating a device for an approved enrollment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeviceEnrollOutcome {
+    /// The device was created.
+    Enrolled(DeviceRecord),
+    /// The key already belongs to a device this approval enrolled: a retry.
+    Existing(DeviceRecord),
+    /// The key belongs to a device another approval created, or one that has
+    /// left management.
+    Retired(DeviceRecord),
+    /// The tenant has reached `max_devices`.
+    LimitReached,
 }
 
 /// Filter and pagination for device listings.
@@ -138,134 +122,6 @@ pub struct DeviceFilter {
 pub struct DevicePage {
     pub items: Vec<DeviceRecord>,
     pub next_cursor: Option<DeviceId>,
-}
-
-/// The kind of issued certificate record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CertificateKind {
-    Device,
-    PendingDevice,
-    Server,
-    Issuer,
-    Root,
-}
-
-impl CertificateKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Device => "device",
-            Self::PendingDevice => "pending_device",
-            Self::Server => "server",
-            Self::Issuer => "issuer",
-            Self::Root => "root",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "device" => Some(Self::Device),
-            "pending_device" => Some(Self::PendingDevice),
-            "server" => Some(Self::Server),
-            "issuer" => Some(Self::Issuer),
-            "root" => Some(Self::Root),
-            _ => None,
-        }
-    }
-}
-
-/// An issued certificate record. Authorisation always uses this record, never
-/// certificate subject text alone.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IssuedCertificateRecord {
-    pub id: CertificateId,
-    pub tenant_id: TenantId,
-    pub device_id: Option<DeviceId>,
-    pub serial: String,
-    pub issuer_id: String,
-    pub kind: CertificateKind,
-    pub certificate_chain_pem: String,
-    pub csr_public_key_sha256: Option<String>,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub activated_at: Option<Timestamp>,
-    pub retired_at: Option<Timestamp>,
-    pub revoked_at: Option<Timestamp>,
-}
-
-/// A certificate to create.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewIssuedCertificate {
-    pub id: CertificateId,
-    pub tenant_id: TenantId,
-    pub device_id: Option<DeviceId>,
-    pub serial: String,
-    pub issuer_id: String,
-    pub kind: CertificateKind,
-    pub certificate_chain_pem: String,
-    pub csr_public_key_sha256: Option<String>,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-    pub activated_at: Option<Timestamp>,
-}
-
-/// Result of looking up a certificate by issuer and serial.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
-pub enum CertificateLookup {
-    Found(IssuedCertificateRecord),
-    NotFound,
-}
-
-/// Result of confirming a pending certificate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CertificateActivate {
-    Activated(IssuedCertificateRecord),
-    AlreadyActive(IssuedCertificateRecord),
-    NotFound,
-    InvalidState,
-}
-
-/// Result of setting a pending certificate for renewal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
-pub enum CertificatePending {
-    Set(IssuedCertificateRecord),
-    NotFound,
-    InvalidState,
-}
-
-/// Everything needed to complete enrollment atomically.
-#[derive(Clone, Debug)]
-pub struct EnrollmentCompletion {
-    pub session_id: EnrollmentSessionId,
-    pub device_id: DeviceId,
-    pub mode: ManagementMode,
-    pub device_public_key_spki: String,
-    pub approved_by: Option<Email>,
-    /// Present for token-flow enrollments; consumed on first completion.
-    pub token_sha256: Option<[u8; 32]>,
-    pub now: Timestamp,
-}
-
-/// The outcome of completing an enrollment.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EnrollmentCompleteOutcome {
-    Enrolled {
-        device: DeviceRecord,
-    },
-    /// The same token/session and key already completed; returns the same
-    /// device idempotently.
-    AlreadyEnrolled {
-        device: DeviceRecord,
-    },
-    SessionNotFound,
-    SessionExpired,
-    SessionConsumed,
-    /// The session's enrollment token already enrolled another device.
-    TokenConsumed,
-    CsrMismatch,
-    ModeMismatch,
 }
 
 /// Device sync state changes performed atomically.
@@ -328,9 +184,6 @@ pub struct PkiStateRecord {
 /// Cleanup counters returned by the background cleanup routine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CleanupCounts {
-    pub enrollment_sessions: u64,
-    pub enrollment_tokens: u64,
-    pub pending_certificates: u64,
     pub manifests: u64,
 }
 

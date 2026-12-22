@@ -10,7 +10,9 @@ use mttx_config_schema::{
     AccessEntry, ClaimValue, ConfigIssue, Provider, ResolvedConfig, ServerProvider,
     ServerProviderKind, parse_max_session_age,
 };
-use mttx_domain::{Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator};
+use mttx_domain::{
+    Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
+};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -35,7 +37,10 @@ pub struct ServerSignIn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoginClaim {
     /// A claim equals a value, or an array claim contains it.
-    Claim { name: String, value: ClaimValue },
+    Claim {
+        name: String,
+        value: ClaimValue,
+    },
     Email(String),
     EmailDomain(String),
 }
@@ -94,7 +99,10 @@ impl Identity {
         Actor {
             provider: self.provider.clone(),
             subject: self.subject.clone(),
-            email: self.email.as_deref().and_then(|email| Email::parse(email).ok()),
+            email: self
+                .email
+                .as_deref()
+                .and_then(|email| Email::parse(email).ok()),
         }
     }
 
@@ -191,7 +199,11 @@ impl CompiledAccess {
 
         let mut providers = Vec::new();
         for provider in &config.tenant.providers {
-            let identity = match provider.saml.as_ref().and_then(|saml| saml.metadata.as_ref()) {
+            let identity = match provider
+                .saml
+                .as_ref()
+                .and_then(|saml| saml.metadata.as_ref())
+            {
                 Some(_) => saml_identity(provider).map_err(|message| {
                     vec![ConfigIssue {
                         code: "provider-missing-settings",
@@ -202,12 +214,14 @@ impl CompiledAccess {
                 })?,
                 None => provider
                     .identity_key(Some(&server.public_url))
-                    .ok_or_else(|| vec![ConfigIssue {
-                        code: "provider-missing-settings",
-                        pointer: format!("/tenant/providers/{}", provider.id),
-                        message: "the provider's settings are incomplete".to_owned(),
-                        warning: false,
-                    }])?,
+                    .ok_or_else(|| {
+                        vec![ConfigIssue {
+                            code: "provider-missing-settings",
+                            pointer: format!("/tenant/providers/{}", provider.id),
+                            message: "the provider's settings are incomplete".to_owned(),
+                            warning: false,
+                        }]
+                    })?,
             };
             let max_session_age = provider
                 .max_session_age
@@ -230,12 +244,14 @@ impl CompiledAccess {
                 let found = providers
                     .iter()
                     .find(|candidate| candidate.id == entry.provider)
-                    .ok_or_else(|| vec![ConfigIssue {
-                        code: "access-unknown-provider",
-                        pointer: format!("/tenant/access/{}", entries.len()),
-                        message: format!("access names unknown provider `{}`", entry.provider),
-                        warning: false,
-                    }])?;
+                    .ok_or_else(|| {
+                        vec![ConfigIssue {
+                            code: "access-unknown-provider",
+                            pointer: format!("/tenant/access/{}", entries.len()),
+                            message: format!("access names unknown provider `{}`", entry.provider),
+                            warning: false,
+                        }]
+                    })?;
                 EntryProvider::Tenant(found.identity.clone())
             };
             let (permissions, administrator) = entry_permissions(config, entry);
@@ -280,7 +296,8 @@ impl CompiledAccess {
                         .entries
                         .iter()
                         .any(|entry| entry.provider == EntryProvider::Server);
-                    return uses_server && u64::try_from(age).is_ok_and(|age| age <= self.server.max_session_age);
+                    return uses_server
+                        && u64::try_from(age).is_ok_and(|age| age <= self.server.max_session_age);
                 }
                 self.providers.iter().any(|provider| {
                     !provider.token
@@ -453,15 +470,19 @@ pub fn claim_matches(actual: &Value, expected: &ClaimValue) -> bool {
             .iter()
             .all(|expected| items.iter().any(|item| claim_matches(item, expected))),
         (Value::Array(items), scalar) => items.iter().any(|item| claim_matches(item, scalar)),
-        (Value::Object(object), ClaimValue::Object(wanted)) => wanted.iter().all(|(key, expected)| {
-            object
-                .get(key)
-                .is_some_and(|actual| claim_matches(actual, expected))
-        }),
+        (Value::Object(object), ClaimValue::Object(wanted)) => {
+            wanted.iter().all(|(key, expected)| {
+                object
+                    .get(key)
+                    .is_some_and(|actual| claim_matches(actual, expected))
+            })
+        }
         (Value::String(text), ClaimValue::Text(wanted)) => text == wanted,
         (Value::String(text), ClaimValue::Integer(wanted)) => *text == wanted.to_string(),
         (Value::Number(number), ClaimValue::Text(wanted)) => number.to_string() == *wanted,
-        (Value::Number(number), ClaimValue::Integer(wanted)) => number.to_string() == wanted.to_string(),
+        (Value::Number(number), ClaimValue::Integer(wanted)) => {
+            number.to_string() == wanted.to_string()
+        }
         (Value::Bool(flag), ClaimValue::Bool(wanted)) => flag == wanted,
         (Value::Bool(flag), ClaimValue::Text(wanted)) => flag.to_string() == *wanted,
         _ => false,
@@ -484,7 +505,9 @@ fn entry_permissions(config: &ResolvedConfig, entry: &AccessEntry) -> (Permissio
 
 /// Whether a JSON claim in a login rule's email field is an email address.
 pub fn verified_email(value: &str) -> Option<String> {
-    Email::parse(value).ok().map(|email| email.as_str().to_owned())
+    Email::parse(value)
+        .ok()
+        .map(|email| email.as_str().to_owned())
 }
 
 #[cfg(test)]
@@ -499,12 +522,7 @@ mod tests {
             provider: "oidc:https://idp.test#client".to_owned(),
             subject: "user-1".to_owned(),
             email: Some("alice@acme.test".to_owned()),
-            claims: claims
-                .as_object()
-                .unwrap()
-                .clone()
-                .into_iter()
-                .collect(),
+            claims: claims.as_object().unwrap().clone().into_iter().collect(),
             via_server: false,
         }
     }
@@ -512,25 +530,43 @@ mod tests {
     #[test]
     fn arrays_must_contain_the_expected_value() {
         let groups = json!(["it-admins", "staff"]);
-        assert!(claim_matches(&groups, &ClaimValue::Text("it-admins".into())));
+        assert!(claim_matches(
+            &groups,
+            &ClaimValue::Text("it-admins".into())
+        ));
         assert!(!claim_matches(&groups, &ClaimValue::Text("finance".into())));
-        assert!(claim_matches(&groups, &ClaimValue::Array(vec![ClaimValue::Text("staff".into())])));
+        assert!(claim_matches(
+            &groups,
+            &ClaimValue::Array(vec![ClaimValue::Text("staff".into())])
+        ));
         assert!(!claim_matches(
             &groups,
-            &ClaimValue::Array(vec![ClaimValue::Text("staff".into()), ClaimValue::Text("finance".into())])
+            &ClaimValue::Array(vec![
+                ClaimValue::Text("staff".into()),
+                ClaimValue::Text("finance".into())
+            ])
         ));
     }
 
     #[test]
     fn numbers_compare_as_decimal_strings_and_nested_objects_match_key_by_key() {
-        assert!(claim_matches(&json!(123456789), &ClaimValue::Text("123456789".into())));
-        assert!(claim_matches(&json!("123456789"), &ClaimValue::Integer(123_456_789)));
+        assert!(claim_matches(
+            &json!(123456789),
+            &ClaimValue::Text("123456789".into())
+        ));
+        assert!(claim_matches(
+            &json!("123456789"),
+            &ClaimValue::Integer(123_456_789)
+        ));
         let aws = json!({"https://sts.amazonaws.com/": {"account": "123456789012", "role": "deploy", "extra": 1}});
         let wanted = ClaimValue::Object(BTreeMap::from([(
             "account".to_owned(),
             ClaimValue::Text("123456789012".into()),
         )]));
-        assert!(claim_matches(aws.get("https://sts.amazonaws.com/").unwrap(), &wanted));
+        assert!(claim_matches(
+            aws.get("https://sts.amazonaws.com/").unwrap(),
+            &wanted
+        ));
         assert!(!claim_matches(&json!({"account": "1"}), &wanted));
     }
 
@@ -538,9 +574,21 @@ mod tests {
     fn login_claim_rules_parse_and_match() {
         let caller = identity(json!({"groups": ["it"]}));
         assert!(LoginClaim::parse("groups=it").unwrap().matches(&caller));
-        assert!(LoginClaim::parse("email=ALICE@acme.test").unwrap().matches(&caller));
-        assert!(LoginClaim::parse("email_domain=acme.test").unwrap().matches(&caller));
-        assert!(!LoginClaim::parse("email_domain=other.test").unwrap().matches(&caller));
+        assert!(
+            LoginClaim::parse("email=ALICE@acme.test")
+                .unwrap()
+                .matches(&caller)
+        );
+        assert!(
+            LoginClaim::parse("email_domain=acme.test")
+                .unwrap()
+                .matches(&caller)
+        );
+        assert!(
+            !LoginClaim::parse("email_domain=other.test")
+                .unwrap()
+                .matches(&caller)
+        );
         assert!(LoginClaim::parse("groups").is_err());
     }
 

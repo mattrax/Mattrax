@@ -445,6 +445,9 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     for endpoint in apple_device::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
+    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
     let android_state = Arc::clone(&state);
     let android = Router::new().fallback(move |req: http::Request<Body>| {
         let state = Arc::clone(&android_state);

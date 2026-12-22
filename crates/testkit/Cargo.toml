@@ -19,7 +19,6 @@ http = "1"
 http-body-util = "0.1"
 mttx-api.workspace = true
 mttx-api-backend.workspace = true
-mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-depot-sqlite.workspace = true

@@ -91,7 +91,11 @@ impl Name for BearerToken {
 /// Schemes accepted on server routes that aren't tenant-scoped.
 pub type SessionSecurity = (ApiKey<SessionCookie>, ApiKey<DpopToken>);
 /// Schemes accepted on tenant-scoped routes.
-pub type TenantSecurity = (ApiKey<SessionCookie>, ApiKey<DpopToken>, Bearer<BearerToken>);
+pub type TenantSecurity = (
+    ApiKey<SessionCookie>,
+    ApiKey<DpopToken>,
+    Bearer<BearerToken>,
+);
 
 /// One caller, as the request's credential showed it. Built only by the auth guards.
 #[derive(Clone, Debug)]
@@ -267,7 +271,10 @@ impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<TenantCreator, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<TenantAdmin, Nil>> for AccessPolicy {}
 impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermission<P>, Nil>> for AccessPolicy {}
-impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>> for AccessPolicy {}
+impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>>
+    for AccessPolicy
+{
+}
 
 #[cfg(test)]
 mod tests {

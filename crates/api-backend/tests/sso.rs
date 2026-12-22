@@ -6,9 +6,9 @@
 )]
 #![allow(clippy::unwrap_used)]
 
+use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::TenantId;
-use http::StatusCode;
 use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
 
@@ -35,7 +35,12 @@ fn tenant_config(tenant: &TenantId, providers: Value, owner: &str) -> ResolvedCo
     .expect("configuration")
 }
 
-async fn begin(server: &TestServer, tenant: &TenantId, provider: &str, return_to: &str) -> mttx_testkit::TestResponse {
+async fn begin(
+    server: &TestServer,
+    tenant: &TenantId,
+    provider: &str,
+    return_to: &str,
+) -> mttx_testkit::TestResponse {
     server
         .post("/api/v1/auth/sso/start")
         .header("origin", PUBLIC_URL)
@@ -52,9 +57,15 @@ async fn the_service_provider_metadata_names_this_server_as_the_endpoints() {
         .send()
         .await
         .assert_status(StatusCode::OK);
-    assert_eq!(response.header("content-type"), Some("application/samlmetadata+xml"));
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/samlmetadata+xml")
+    );
     let xml = response.text();
-    assert!(xml.contains(&format!("{PUBLIC_URL}/auth/sso/metadata")), "{xml}");
+    assert!(
+        xml.contains(&format!("{PUBLIC_URL}/auth/sso/metadata")),
+        "{xml}"
+    );
     assert!(xml.contains(&format!("{PUBLIC_URL}/auth/sso/acs")), "{xml}");
 }
 
@@ -62,7 +73,11 @@ async fn the_service_provider_metadata_names_this_server_as_the_endpoints() {
 async fn sign_in_return_paths_must_stay_on_this_server() {
     let server = TestServer::builder().build().await;
     let tenant = server.tenant().await;
-    for return_to in ["https://evil.example/", "//evil.example/path", "/\\evil.example"] {
+    for return_to in [
+        "https://evil.example/",
+        "//evil.example/path",
+        "/\\evil.example",
+    ] {
         let response = server
             .post("/api/v1/auth/sso/start")
             .header("origin", PUBLIC_URL)
@@ -106,7 +121,10 @@ async fn identity_providers_on_private_addresses_are_refused_without_a_request()
 
 #[tokio::test]
 async fn provider_identities_must_be_distinct_and_not_the_servers_own() {
-    let server = TestServer::builder().server_oidc("https://idp.test", "client-x").build().await;
+    let server = TestServer::builder()
+        .server_oidc("https://idp.test", "client-x")
+        .build()
+        .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
 
@@ -126,5 +144,8 @@ async fn provider_identities_must_be_distinct_and_not_the_servers_own() {
         ]),
         &owner,
     );
-    assert!(compile_codes(&server, &duplicated).is_err(), "two providers with one identity were accepted");
+    assert!(
+        compile_codes(&server, &duplicated).is_err(),
+        "two providers with one identity were accepted"
+    );
 }

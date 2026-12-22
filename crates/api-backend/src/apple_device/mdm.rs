@@ -118,9 +118,7 @@ pub(super) async fn handle_checkin(
                     new_device_id,
                     udid: udid.clone(),
                     certificate_id: verified.certificate.id.clone(),
-                    enrollment_link_id: binding.enrollment_id.clone(),
                     tenant_max_devices: tenant_max_devices(&config.config),
-                    enrollment_id: message.enrollment_id.clone(),
                     device_name: message.device_name.clone(),
                     model: message.model.clone().or(message.model_name.clone()),
                     model_identifier: message.model.clone(),
@@ -151,7 +149,7 @@ pub(super) async fn handle_checkin(
                     return problem(
                         StatusCode::FORBIDDEN,
                         "device-limit-reached",
-                        "the enrollment link or tenant has reached its Apple device limit",
+                        "the tenant has reached its device limit",
                     );
                 }
                 Err(error) => return internal_error(error),
@@ -253,10 +251,6 @@ pub(super) async fn handle_checkin(
                         tenant_id: tenant.clone(),
                         device_id: device.id.clone(),
                         user_id: user_id.clone(),
-                        enrollment_id: message
-                            .enrollment_id
-                            .clone()
-                            .or(message.enrollment_user_id.clone()),
                         user_short_name: message.user_short_name.clone(),
                         user_long_name: message.user_long_name.clone(),
                         topic: Some(message.topic.clone()),

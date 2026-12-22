@@ -24,7 +24,6 @@ fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "domain": android_domain(&tenant.id),
             "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
             "android": { "enrollment": { "mode": mode.as_str() } },
         },
@@ -41,6 +40,7 @@ async fn android_tenant(server: &TestServer) -> TestTenant {
 
 async fn new_server() -> TestServer {
     TestServer::builder()
+        .fake_oidc()
         .login_claim("groups=mattrax-admins")
         .build()
         .await
@@ -391,11 +391,14 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
         .json_value();
     assert_eq!(report["state"], "unenrolled");
     let action = server
-        .get_as(format!(
-            "{}/actions/{}",
-            device.api_path(),
-            action["id"].as_str().unwrap()
-        ), &tenant.token)
+        .get_as(
+            format!(
+                "{}/actions/{}",
+                device.api_path(),
+                action["id"].as_str().unwrap()
+            ),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)

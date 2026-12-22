@@ -5,1014 +5,310 @@
     reason = "test code reads the wall clock and OS randomness"
 )]
 #![allow(clippy::unwrap_used)]
-//! Tenant Services linking, outbox reactions and email transport choice,
-//! driven through the API against a fake Services HTTP server.
+//! Tenant links to Mattrax Cloud Services, driven through the API against a
+//! fake Services HTTP server: the approval, its callback, unlinking, the
+//! heartbeat and synchronous APNs signing.
 
-use base64::Engine as _;
-use mttx_api::{StartAppleApnsResponse, StartTenantLinkResponse, TenantLinkStatus};
-use mttx_depot::{
-    AppleApnsImport, NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxState as OutboxState,
-    TenantServiceLinkStatus,
-};
-use mttx_domain::{Actor, Timestamp};
-use mttx_services_sdk::SigningKey;
-use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
-use mttx_testkit::{
-    FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant,
-};
+#[path = "common/links.rs"]
+mod links;
+
+use links::{approval_state, complete_callback, complete_response, linked_tenant, start_link};
+use mttx_api::StartAppleApnsResponse;
+use mttx_depot::TenantServiceLinkStatus;
+use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer};
 use serde_json::json;
 
-fn unique_link_id() -> String {
-    format!("tl_{}", mttx_testkit::new_ulid())
+#[tokio::test]
+async fn start_link_returns_an_approval_for_this_origin() {
+    let fake = FakeHttp::start().await;
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let tenant = server.tenant().await;
+
+    let started = start_link(&server, &tenant, None).await;
+
+    let approval = url::Url::parse(&started.approve_url).unwrap();
+    assert!(
+        started
+            .approve_url
+            .starts_with(&format!("{}/services/link?", fake.url()))
+    );
+    let origin = approval
+        .query_pairs()
+        .find(|(name, _)| name == "origin")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(origin, server.state.base_url());
+    assert!(approval.query_pairs().any(|(name, _)| name == "key_sha256"));
+    assert!(
+        server
+            .depot()
+            .tenant_service_link_get(&tenant.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
-fn create_link_response(link_id: &str) -> FakeResponse {
-    FakeResponse::json(
-        StatusCode::OK,
-        &json!({
-            "link_id": link_id,
-            "authorize_url": format!("https://mattrax.app/services/authorize/{link_id}"),
-            "user_code": "ABCD-EFGH",
-            "expires_at": mttx_testkit::now().add_seconds(3600).unix_timestamp(),
-        }),
-    )
-    .header("Mattrax-Billing-Status", "none")
-}
+#[tokio::test]
+async fn start_link_is_refused_when_services_are_off() {
+    let server = TestServer::builder()
+        .services_url("off")
+        .server_oidc("https://idp.example.test", "mattrax")
+        .build()
+        .await;
+    let tenant = server.tenant().await;
 
-fn tenant_response(tenant: &TestTenant, link_id: &str, status: &str) -> FakeResponse {
-    FakeResponse::json(
-        StatusCode::OK,
-        &json!({
-            "link_id": link_id,
-            "kind": "self_hosted",
-            "status": status,
-            "tenant_name": "Acme",
-            "server_origin": "http://mattrax.test",
-            "local_tenant_id": tenant.id.to_string(),
-        }),
-    )
-    .header("Mattrax-Billing-Status", "trialing")
-}
-
-fn error_response(status: StatusCode, code: &str) -> FakeResponse {
-    FakeResponse::json(status, &json!({ "code": code, "message": code }))
-}
-
-async fn start_link(server: &TestServer, tenant: &TestTenant) -> StartTenantLinkResponse {
     server
-        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/services/link", tenant.id),
+            &tenant.token,
+        )
         .json(json!({}))
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .json()
+        .assert_error(StatusCode::CONFLICT, "services-off");
 }
 
-async fn linked_tenant(server: &TestServer, fake: &FakeHttp) -> (TestTenant, String, SigningKey) {
+#[tokio::test]
+async fn callback_links_the_tenant_and_returns_to_its_page() {
+    let fake = FakeHttp::start().await;
+    let server = TestServer::builder().services_url(fake.url()).build().await;
     let tenant = server.tenant().await;
-    let link_id = unique_link_id();
-    fake.enqueue(create_link_response(&link_id));
-    let created = start_link(server, &tenant).await;
-    assert_eq!(created.status, TenantLinkStatus::Pending);
-    assert_eq!(created.link_id, link_id);
+    let started = start_link(&server, &tenant, Some(&format!("/t/{}/devices", tenant.id))).await;
+    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
+
+    let location =
+        complete_callback(&server, &approval_state(&started.approve_url), "code-1").await;
+
+    assert_eq!(location, format!("/t/{}/devices", tenant.id));
     let link = server
         .depot()
         .tenant_service_link_get(&tenant.id)
         .await
         .unwrap()
         .unwrap();
-    let encrypted = std::str::from_utf8(link.encrypted_private_key.as_deref().unwrap()).unwrap();
-    let der = server
-        .state
-        .crypto
-        .decrypt_bytes(
-            &format!("mattrax tenant service link {} {}", tenant.id, link_id),
-            encrypted,
-        )
+    assert_eq!(link.status, TenantServiceLinkStatus::Active);
+    assert_eq!(link.link_id, "tl_test");
+    let complete = fake
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/tenant-links/complete"))
         .unwrap();
-    let key = SigningKey::from_pkcs8_der(&der).unwrap();
-    fake.enqueue(tenant_response(&tenant, &link_id, "active"));
-    mttx_api_backend::services::poll_pending_links(&server.state)
+    assert_eq!(complete.json()["code"], "code-1");
+    assert_eq!(complete.json()["origin"], server.state.base_url());
+    assert!(complete.json().get("attestation").is_none());
+}
+
+#[tokio::test]
+async fn callback_is_idempotent_for_the_same_code_and_key() {
+    let fake = FakeHttp::start().await;
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let tenant = server.tenant().await;
+    let started = start_link(&server, &tenant, None).await;
+    let state = approval_state(&started.approve_url);
+    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
+    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
+
+    complete_callback(&server, &state, "code-1").await;
+    complete_callback(&server, &state, "code-1").await;
+
+    let link = server
+        .depot()
+        .tenant_service_link_get(&tenant.id)
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(
+    assert_eq!(link.link_id, "tl_test");
+    assert_eq!(link.status, TenantServiceLinkStatus::Active);
+}
+
+#[tokio::test]
+async fn callback_refuses_an_approval_by_someone_other_than_the_requester() {
+    let fake = FakeHttp::start().await;
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let tenant = server.tenant().await;
+    let started = start_link(&server, &tenant, Some(&format!("/t/{}", tenant.id))).await;
+    fake.enqueue(complete_response(
+        "tl_test",
+        false,
+        "someone-else@example.test",
+    ));
+
+    let location =
+        complete_callback(&server, &approval_state(&started.approve_url), "code-1").await;
+
+    assert!(
+        location.ends_with("link_error=approver_mismatch"),
+        "{location}"
+    );
+    assert!(
         server
             .depot()
             .tenant_service_link_get(&tenant.id)
             .await
             .unwrap()
-            .unwrap()
-            .status,
-        TenantServiceLinkStatus::Active
+            .is_none()
     );
-    (tenant, link_id, key)
 }
 
-async fn insert_email_row(server: &TestServer, tenant: &TestTenant) -> String {
-    let id = format!("so_{}", mttx_testkit::new_ulid());
-    let payload = json!({
-        "template_id": "login_code",
-        "to": "user@example.test",
-        "params": { "code": "123456" },
-    })
-    .to_string();
-    let encrypted = server
-        .state
-        .crypto
-        .encrypt_bytes(
-            &mttx_api_backend::services::outbox_payload_purpose(&id),
-            payload.as_bytes(),
-        )
-        .unwrap();
-    let now = server.state.now();
+#[tokio::test]
+async fn callback_with_a_forged_state_is_rejected() {
+    let server = TestServer::builder()
+        .services_url("http://services.invalid")
+        .build()
+        .await;
+
     server
-        .depot()
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: id.clone(),
-            tenant_id: tenant.id.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload: encrypted,
-            next_attempt_at: now,
-            expires_at: now.add_days(1),
-            created_at: now,
-        })
-        .await
-        .unwrap();
-    id
-}
-
-#[tokio::test]
-async fn services_outbox_success_signs_the_request_and_clears_errors() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, link_id, key) = linked_tenant(&server, &fake).await;
-    let row_id = insert_email_row(&server, &tenant).await;
-    fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "message_id": "msg_1" }))
-            .header("Mattrax-Billing-Status", "active"),
-    );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Done);
-    assert_eq!(row.result.as_deref(), Some("msg_1"));
-    assert_eq!(row.attempts, 1);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.billing_status.as_deref(), Some("active"));
-    assert!(link.last_success_at.is_some());
-    assert!(link.last_error_code.is_none());
-
-    let request = fake.requests().last().unwrap().clone();
-    assert_eq!(request.method, mttx_testkit::Method::POST);
-    assert_eq!(request.path, "/services/api/v1/tenants/me/email");
-    assert_eq!(
-        request.header("x-mattrax-request-id"),
-        Some(row_id.as_str())
-    );
-    assert_eq!(request.header("x-mattrax-key-id"), Some(link_id.as_str()));
-    let authorization = request.header("authorization").unwrap();
-    let signature = authorization
-        .strip_prefix("Mattrax-Signature ml-dsa-65=")
-        .unwrap();
-    let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(signature)
-        .unwrap();
-    let canonical = canonical_request(
-        "POST",
-        &request.path,
-        request.header("x-mattrax-timestamp").unwrap(),
-        request.header("x-mattrax-request-id").unwrap(),
-        &body_sha256(&request.body),
-        request.header("x-mattrax-key-id").unwrap(),
-    );
-    verify_ml_dsa_65(&key.public_key_raw(), canonical.as_bytes(), &signature).unwrap();
-}
-
-#[tokio::test]
-async fn billing_required_keeps_the_row_and_warns() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let row_id = insert_email_row(&server, &tenant).await;
-    fake.enqueue(
-        error_response(StatusCode::PAYMENT_REQUIRED, "billing_required")
-            .header("Mattrax-Billing-Status", "unpaid"),
-    );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Pending);
-    assert_eq!(row.attempts, 1);
-    assert!(row.next_attempt_at > server.state.now());
-    assert!(
-        row.last_error
-            .as_deref()
-            .unwrap()
-            .contains("billing_required")
-    );
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.last_error_code.as_deref(), Some("billing_required"));
-    assert_eq!(link.billing_status.as_deref(), Some("unpaid"));
-
-    let services = server
-        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
+        .get("/services/link/callback?code=code-1&state=forged")
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    let codes: Vec<&str> = services["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|warning| warning["code"].as_str())
-        .collect();
-    assert!(codes.contains(&"services_billing_required"), "{codes:?}");
-    assert!(codes.contains(&"services_outbox_stuck"), "{codes:?}");
+        .assert_status(StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
-async fn rate_limited_waits_for_retry_after() {
+async fn unlink_revokes_at_services_and_removes_the_link() {
     let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let row_id = insert_email_row(&server, &tenant).await;
-    let before = server.state.now();
-    fake.enqueue(
-        error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited").header("retry-after", "42"),
-    );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Pending);
-    let wait = row.next_attempt_at.unix_timestamp() - before.unix_timestamp();
-    assert!((41..=43).contains(&wait), "waited {wait}s");
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(link.last_error_code.is_none());
-}
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let (tenant, _) = linked_tenant(&server, &fake).await;
+    fake.enqueue(FakeResponse::status(StatusCode::OK));
 
-#[tokio::test]
-async fn link_revoked_and_key_replaced_fail_pending_rows() {
-    for (code, expected, clears_key) in [
-        ("link_revoked", TenantServiceLinkStatus::Revoked, false),
-        ("link_key_replaced", TenantServiceLinkStatus::Replaced, true),
-    ] {
-        let fake = FakeHttp::start().await;
-        let server = TestServer::builder()
-            .services_url(fake.url())
-            .build()
-            .await;
-        let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-        let row_id = insert_email_row(&server, &tenant).await;
-        fake.enqueue(error_response(StatusCode::FORBIDDEN, code));
-        mttx_api_backend::services::process_outbox_due(&server.state)
-            .await
-            .unwrap();
-        let row = server
-            .depot()
-            .service_outbox_get(&tenant.id, &row_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.state, OutboxState::Failed);
-        let link = server
-            .depot()
-            .tenant_service_link_get(&tenant.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(link.status, expected);
-        assert_eq!(link.encrypted_private_key.is_none(), clears_key);
-        let services = server
-            .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
-            .send()
-            .await
-            .assert_status(StatusCode::OK)
-            .json_value();
-        let codes: Vec<&str> = services["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|warning| warning["code"].as_str())
-            .collect();
-        let expected_warning = if clears_key {
-            "services_link_replaced"
-        } else {
-            "services_link_revoked"
-        };
-        assert!(codes.contains(&expected_warning), "{codes:?}");
-    }
-}
-
-#[tokio::test]
-async fn signature_invalid_and_bug_codes_fail_without_retrying() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let row = insert_email_row(&server, &tenant).await;
-    fake.enqueue(error_response(
-        StatusCode::UNAUTHORIZED,
-        "signature_invalid",
-    ));
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let stored = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.state, OutboxState::Failed);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.last_error_code.as_deref(), Some("signature_invalid"));
-    let services = server
-        .get_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
+    server
+        .delete_as(
+            format!("/api/v1/tenants/{}/services", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    let codes: Vec<&str> = services["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|warning| warning["code"].as_str())
-        .collect();
-    assert!(codes.contains(&"services_signature_invalid"), "{codes:?}");
+        .assert_status(StatusCode::OK);
 
-    let row = insert_email_row(&server, &tenant).await;
-    fake.enqueue(error_response(
-        StatusCode::BAD_REQUEST,
-        "invalid_template_params",
-    ));
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let stored = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.state, OutboxState::Failed);
-    assert_eq!(stored.attempts, 1);
-}
-
-#[tokio::test]
-async fn relinking_over_a_pending_row_replaces_adopts_or_restarts() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let tenant = server.tenant().await;
-    let first_id = unique_link_id();
-    fake.enqueue(create_link_response(&first_id));
-    let first = start_link(&server, &tenant).await;
-    assert_eq!(first.link_id, first_id);
-
-    let second_id = unique_link_id();
-    fake.enqueue(error_response(StatusCode::FORBIDDEN, "link_not_active"));
-    fake.enqueue(create_link_response(&second_id));
-    let replaced = start_link(&server, &tenant).await;
-    assert_eq!(replaced.link_id, second_id);
-    assert_eq!(replaced.status, TenantLinkStatus::Pending);
-    let requests = fake.requests();
-    let get = requests
-        .iter()
-        .rev()
-        .find(|request| request.method == mttx_testkit::Method::GET)
-        .unwrap();
-    assert_eq!(get.path, "/services/api/v1/tenants/me");
-    assert_eq!(get.header("x-mattrax-key-id"), Some(first_id.as_str()));
-    let post = requests.last().unwrap();
-    assert_eq!(post.path, "/services/api/v1/tenant-links");
     assert!(
-        post.header("x-mattrax-key-id")
-            .unwrap()
-            .starts_with("sha256:")
-    );
-
-    fake.enqueue(tenant_response(&tenant, &second_id, "active"));
-    let before = fake.requests().len();
-    let adopted = start_link(&server, &tenant).await;
-    assert_eq!(adopted.status, TenantLinkStatus::Active);
-    assert_eq!(adopted.link_id, second_id);
-    assert_eq!(fake.requests().len(), before + 1);
-    assert_eq!(
-        fake.requests().last().unwrap().method,
-        mttx_testkit::Method::GET
-    );
-    assert_eq!(
         server
             .depot()
             .tenant_service_link_get(&tenant.id)
             .await
             .unwrap()
-            .unwrap()
-            .status,
-        TenantServiceLinkStatus::Active
+            .is_none()
     );
+    let revoke = fake.requests().into_iter().last().unwrap();
+    assert!(revoke.path.ends_with("/tenant-links/me"));
+}
 
-    let other = server.tenant().await;
-    let stale_id = unique_link_id();
-    fake.enqueue(create_link_response(&stale_id));
-    start_link(&server, &other).await;
-    let fresh_id = unique_link_id();
-    fake.enqueue(error_response(StatusCode::NOT_FOUND, "link_not_found"));
-    fake.enqueue(create_link_response(&fresh_id));
-    let restarted = start_link(&server, &other).await;
-    assert_eq!(restarted.link_id, fresh_id);
-    let requests = fake.requests();
-    let get = requests
-        .iter()
-        .rev()
-        .find(|request| request.method == mttx_testkit::Method::GET)
+#[tokio::test]
+async fn heartbeat_records_billing_and_runs_once_per_lease() {
+    let fake = FakeHttp::start().await;
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let (tenant, _) = linked_tenant(&server, &fake).await;
+    fake.enqueue(FakeResponse::json(
+        StatusCode::OK,
+        &json!({ "billing_status": "lapsed", "billing_url": "https://mattrax.app/billing" }),
+    ));
+
+    mttx_api_backend::services::run_once(&server.state).await;
+    mttx_api_backend::services::run_once(&server.state).await;
+
+    let beats = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/tenant-links/me/heartbeat"))
+        .count();
+    assert_eq!(beats, 1);
+    let link = server
+        .depot()
+        .tenant_service_link_get(&tenant.id)
+        .await
+        .unwrap()
         .unwrap();
-    assert_eq!(get.header("x-mattrax-key-id"), Some(stale_id.as_str()));
+    assert_eq!(link.billing_status.as_deref(), Some("lapsed"));
     assert_eq!(
-        requests.last().unwrap().path,
-        "/services/api/v1/tenant-links"
+        link.billing_url.as_deref(),
+        Some("https://mattrax.app/billing")
     );
 }
 
 #[tokio::test]
-async fn queued_email_is_sent_through_ses_without_services() {
-    let services = FakeHttp::start().await;
-    let ses = FakeHttp::start().await;
+async fn apns_signing_is_synchronous_and_stores_nothing_when_unlinked() {
     let server = TestServer::builder()
-        .services_url(services.url())
-        .ses_url(ses.url())
+        .services_url("http://services.invalid")
         .build()
         .await;
     let tenant = server.tenant().await;
 
-    let row_id = insert_email_row(&server, &tenant).await;
-    ses.enqueue(FakeResponse::json(
-        StatusCode::OK,
-        &json!({ "MessageId": "ses-queued" }),
-    ));
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Done);
-    assert_eq!(row.result.as_deref(), Some("ses-queued"));
-    let request = ses.requests().last().unwrap().clone();
-    assert_eq!(request.path, "/v2/email/outbound-emails");
-    assert!(
-        request
-            .header("authorization")
-            .unwrap()
-            .starts_with("AWS4-HMAC-SHA256 Credential=AKIDTEST/")
-    );
-    assert_eq!(request.header("x-amz-security-token"), Some("test-token"));
-
-    let rejected = insert_email_row(&server, &tenant).await;
-    ses.enqueue(
-        FakeResponse::json(
-            StatusCode::BAD_REQUEST,
-            &json!({ "message": "Email address is not verified." }),
+    server
+        .post_as(
+            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
+            &tenant.token,
         )
-        .header("x-amzn-ErrorType", "MessageRejected"),
+        .json(json!({ "apple_id": "it@example.test" }))
+        .send()
+        .await
+        .assert_error(StatusCode::CONFLICT, "services-not-linked");
+    assert!(
+        server
+            .depot()
+            .apple_apns_request_list(&tenant.id)
+            .await
+            .unwrap()
+            .is_empty()
     );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &rejected)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Failed);
-
-    assert!(services.requests().is_empty());
 }
 
 #[tokio::test]
-async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
+async fn apns_signing_stores_the_signed_request_with_its_plist() {
     let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let before = fake.requests().len();
-    let created: StartAppleApnsResponse = server
-        .post_as(format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id), &tenant.token)
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let (tenant, _) = linked_tenant(&server, &fake).await;
+    fake.enqueue(FakeResponse::json(
+        StatusCode::OK,
+        &json!({ "plist": "<plist/>" }),
+    ));
+
+    let started: StartAppleApnsResponse = server
+        .post_as(
+            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "apple_id": "it@example.test" }))
         .send()
         .await
         .assert_status(StatusCode::CREATED)
         .json();
-    let outbox_id = created.outbox_id.expect("outbox id");
-    assert_eq!(fake.requests().len(), before, "queued, not sent yet");
-    let plist = base64::engine::general_purpose::STANDARD.encode(b"<plist/>");
-    fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "plist": plist }))
-            .header("Mattrax-Billing-Status", "trialing"),
-    );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let item = server
-        .get_as(
-            format!("/api/v1/tenants/{}/services/outbox/{outbox_id}", tenant.id),
-            &tenant.token,
-        )
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(item["state"], "done");
-    assert_eq!(item["result"], plist.as_str());
-    let requests = fake.requests();
-    let request = requests.last().unwrap();
-    assert_eq!(request.path, "/services/api/v1/tenants/me/apns/sign");
-    assert_eq!(
-        request.header("x-mattrax-request-id"),
-        Some(outbox_id.as_str())
-    );
-    let status = server
-        .get_as(format!("/api/v1/tenants/{}/apple/apns", tenant.id), &tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(status["pending"]["state"], "signed");
-}
 
-#[tokio::test]
-async fn apns_expiry_emails_are_queued_once_per_threshold_and_account() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let identity = server
-        .install_apns(&tenant, mttx_testkit::APPLE_TOPIC)
-        .await;
+    assert!(!started.csr_fingerprint.is_empty());
     let records = server
         .depot()
         .apple_apns_request_list(&tenant.id)
         .await
         .unwrap();
-    let id = records[0].id.clone();
-    let now = server.state.now();
-    let actor = Actor {
-        provider: "test".to_owned(),
-        subject: tenant.owner.as_str().to_owned(),
-        email: Some(tenant.owner.clone()),
-    };
-    let complete = |not_after: Timestamp| AppleApnsImport {
-        certificate_pem: identity.certificate_pem.clone(),
-        topic: mttx_testkit::APPLE_TOPIC.to_owned(),
-        fingerprint: identity.certificate.fingerprint_sha256(),
-        not_before: now.add_seconds(-60),
-        not_after,
-        imported_by: actor.clone(),
-        imported_at: now,
-    };
-    server
-        .depot()
-        .apple_apns_request_complete(&tenant.id, &id, complete(now.add_days(20)))
-        .await
-        .unwrap();
-    mttx_api_backend::services::check_apns_expiry_notices(&server.state)
-        .await
-        .unwrap();
-    mttx_api_backend::services::check_apns_expiry_notices(&server.state)
-        .await
-        .unwrap();
-    let rows = server
-        .depot()
-        .service_outbox_list_for_tenant(&tenant.id)
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].kind, ServiceOutboxKind::Email);
-    assert_eq!(rows[0].state, OutboxState::Pending);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(link.apns_expiry_notice.as_deref().unwrap().ends_with(":30"));
-
-    server
-        .depot()
-        .apple_apns_request_complete(&tenant.id, &id, complete(now.add_days(5)))
-        .await
-        .unwrap();
-    mttx_api_backend::services::check_apns_expiry_notices(&server.state)
-        .await
-        .unwrap();
-    mttx_api_backend::services::check_apns_expiry_notices(&server.state)
-        .await
-        .unwrap();
-    let rows = server
-        .depot()
-        .service_outbox_list_for_tenant(&tenant.id)
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 2);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(link.apns_expiry_notice.as_deref().unwrap().ends_with(":7"));
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, started.id);
+    assert_eq!(records[0].state, "signed");
 }
 
 #[tokio::test]
-async fn retry_refreshes_the_link_and_drains_the_outbox_now() {
+async fn apns_signing_reports_billing_required_without_storing_a_request() {
     let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, link_id, _key) = linked_tenant(&server, &fake).await;
-    let row_id = format!("so_{}", mttx_testkit::new_ulid());
-    let payload = json!({
-        "template_id": "login_code",
-        "to": "user@example.test",
-        "params": { "code": "123456" },
-    })
-    .to_string();
-    let encrypted = server
-        .state
-        .crypto
-        .encrypt_bytes(
-            &mttx_api_backend::services::outbox_payload_purpose(&row_id),
-            payload.as_bytes(),
-        )
-        .unwrap();
-    let now = server.state.now();
-    server
-        .depot()
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: row_id.clone(),
-            tenant_id: tenant.id.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload: encrypted,
-            next_attempt_at: now.add_days(1),
-            expires_at: now.add_days(2),
-            created_at: now,
-        })
-        .await
-        .unwrap();
-    fake.enqueue(tenant_response(&tenant, &link_id, "active"));
+    let server = TestServer::builder().services_url(fake.url()).build().await;
+    let (tenant, _) = linked_tenant(&server, &fake).await;
     fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "message_id": "retried" }))
-            .header("Mattrax-Billing-Status", "active"),
+        FakeResponse::json(StatusCode::PAYMENT_REQUIRED, &json!({ "code": "billing-required", "message": "pay", "billing_url": "https://mattrax.app/billing" })),
     );
-    let before = fake.requests().len();
-    let response = server
-        .post_as(format!("/api/v1/tenants/{}/services/retry", tenant.id), &tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(response["link"]["status"], "active");
-    assert_eq!(response["link"]["billing_status"], "active");
-    let requests = fake.requests();
-    assert_eq!(requests.len(), before + 2);
-    assert_eq!(requests[before].path, "/services/api/v1/tenants/me");
-    assert_eq!(
-        requests[before + 1].path,
-        "/services/api/v1/tenants/me/email"
-    );
-    let row = server
-        .depot()
-        .service_outbox_get(&tenant.id, &row_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, OutboxState::Done);
-    assert_eq!(row.result.as_deref(), Some("retried"));
-}
 
-#[tokio::test]
-async fn unlink_revokes_locally_even_when_services_is_unreachable() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    fake.enqueue(FakeResponse::status(StatusCode::NO_CONTENT));
-    let response = server
-        .delete_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(response["link"]["status"], "revoked");
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.status, TenantServiceLinkStatus::Revoked);
-    assert!(link.encrypted_private_key.is_none());
-
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    drop(fake);
-    let response = server
-        .delete_as(format!("/api/v1/tenants/{}/services", tenant.id), &tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(response["link"]["status"], "revoked");
-    let codes: Vec<&str> = response["warnings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|warning| warning["code"].as_str())
-        .collect();
-    assert!(codes.contains(&"services_unlink_failed"), "{codes:?}");
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.status, TenantServiceLinkStatus::Revoked);
-    assert!(link.encrypted_private_key.is_none());
-}
-
-#[tokio::test]
-async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, link_id, old_key) = linked_tenant(&server, &fake).await;
-    let old_fingerprint = old_key.fingerprint();
-    fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "link_id": link_id }))
-            .header("Mattrax-Billing-Status", "active"),
-    );
-    let started = server
-        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
-        .json(json!({ "rekey_of": link_id, "code": "CODE-1234" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json::<StartTenantLinkResponse>();
-    assert_eq!(started.status, TenantLinkStatus::Active);
-    assert_ne!(started.fingerprint, old_fingerprint);
-    let request = fake.requests().last().unwrap().clone();
-    assert_eq!(request.method, mttx_testkit::Method::POST);
-    assert_eq!(
-        request.path,
-        format!("/services/api/v1/tenant-links/{link_id}/rekey")
-    );
-    assert!(
-        request
-            .header("x-mattrax-key-id")
-            .unwrap()
-            .starts_with("sha256:")
-    );
-    assert_eq!(request.json()["code"], "CODE-1234");
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.status, TenantServiceLinkStatus::Active);
-    assert!(link.next_private_key.is_none());
-    let encrypted = std::str::from_utf8(link.encrypted_private_key.as_deref().unwrap()).unwrap();
-    let der = server
-        .state
-        .crypto
-        .decrypt_bytes(
-            &format!("mattrax tenant service link {} {}", tenant.id, link_id),
-            encrypted,
-        )
-        .unwrap();
-    let current_key = SigningKey::from_pkcs8_der(&der).unwrap();
-    assert_eq!(current_key.fingerprint(), started.fingerprint);
-
-    fake.enqueue(error_response(StatusCode::FORBIDDEN, "code_invalid"));
     server
-        .post_as(format!("/api/v1/tenants/{}/services/link", tenant.id), &tenant.token)
-        .json(json!({ "rekey_of": link_id, "code": "WRONG" }))
+        .post_as(
+            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
+            &tenant.token,
+        )
+        .json(json!({ "apple_id": "it@example.test" }))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "code_invalid");
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.status, TenantServiceLinkStatus::Active);
-    assert!(link.next_private_key.is_none());
-    let encrypted = std::str::from_utf8(link.encrypted_private_key.as_deref().unwrap()).unwrap();
-    let der = server
-        .state
-        .crypto
-        .decrypt_bytes(
-            &format!("mattrax tenant service link {} {}", tenant.id, link_id),
-            encrypted,
-        )
-        .unwrap();
-    assert_eq!(
-        SigningKey::from_pkcs8_der(&der).unwrap().fingerprint(),
-        started.fingerprint
-    );
-}
-
-#[tokio::test]
-async fn cloud_billing_endpoints_are_not_enabled_without_a_platform_key() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    for path in ["checkout", "portal"] {
-        server
-            .post_as(
-                format!("/api/v1/tenants/{}/services/cloud/{path}", tenant.id),
-                &tenant.token,
-            )
-            .send()
-            .await
-            .assert_error(StatusCode::NOT_IMPLEMENTED, "cloud-not-enabled");
-    }
-}
-
-#[tokio::test]
-async fn outbox_rows_expire_and_are_pruned_by_age() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(fake.url())
-        .build()
-        .await;
-    let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
-    let now = server.state.now();
-    let expired_id = format!("so_{}", mttx_testkit::new_ulid());
-    let payload = server
-        .state
-        .crypto
-        .encrypt_bytes(
-            &mttx_api_backend::services::outbox_payload_purpose(&expired_id),
-            b"{}",
-        )
-        .unwrap();
-    server
-        .depot()
-        .service_outbox_insert(NewServiceOutboxRow {
-            id: expired_id.clone(),
-            tenant_id: tenant.id.clone(),
-            kind: ServiceOutboxKind::Email,
-            payload,
-            next_attempt_at: now.add_seconds(-60),
-            expires_at: now.add_seconds(-1),
-            created_at: now.add_days(-1),
-        })
-        .await
-        .unwrap();
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let expired = server
-        .depot()
-        .service_outbox_get(&tenant.id, &expired_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(expired.state, OutboxState::Failed);
-    assert_eq!(expired.last_error.as_deref(), Some("expired"));
-
-    let done_id = insert_email_row(&server, &tenant).await;
-    fake.enqueue(
-        FakeResponse::json(StatusCode::OK, &json!({ "message_id": "done" }))
-            .header("Mattrax-Billing-Status", "active"),
-    );
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    let mut done = server
-        .depot()
-        .service_outbox_get(&tenant.id, &done_id)
-        .await
-        .unwrap()
-        .unwrap();
-    done.completed_at = Some(now.add_days(-8));
-    server.depot().service_outbox_save(&done).await.unwrap();
-    let mut expired = server
-        .depot()
-        .service_outbox_get(&tenant.id, &expired_id)
-        .await
-        .unwrap()
-        .unwrap();
-    expired.completed_at = Some(now.add_days(-8));
-    server.depot().service_outbox_save(&expired).await.unwrap();
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
+        .assert_error(StatusCode::PAYMENT_REQUIRED, "billing-required");
     assert!(
         server
             .depot()
-            .service_outbox_get(&tenant.id, &done_id)
+            .apple_apns_request_list(&tenant.id)
             .await
             .unwrap()
-            .is_none(),
-        "done row older than 7 days is pruned"
-    );
-    assert!(
-        server
-            .depot()
-            .service_outbox_get(&tenant.id, &expired_id)
-            .await
-            .unwrap()
-            .is_some(),
-        "failed row younger than 30 days is kept"
-    );
-    let mut expired = server
-        .depot()
-        .service_outbox_get(&tenant.id, &expired_id)
-        .await
-        .unwrap()
-        .unwrap();
-    expired.completed_at = Some(now.add_days(-31));
-    server.depot().service_outbox_save(&expired).await.unwrap();
-    mttx_api_backend::services::process_outbox_due(&server.state)
-        .await
-        .unwrap();
-    assert!(
-        server
-            .depot()
-            .service_outbox_get(&tenant.id, &expired_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "failed row older than 30 days is pruned"
+            .is_empty()
     );
 }

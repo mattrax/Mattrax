@@ -49,12 +49,7 @@ pub(super) async fn authenticate_envelope(
             "the device is no longer enrolled",
         ));
     }
-    let Some(public_key) = device.device_public_key_spki.clone() else {
-        return Err(forbidden(
-            "device-key-missing",
-            "the device has no registered public key",
-        ));
-    };
+    let public_key = device.device_public_key_spki.clone();
     let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
         .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
     let fresh = state
@@ -190,41 +185,6 @@ pub(super) async fn desired_manifest(
     load_manifest(state, tenant, &token)
         .await?
         .ok_or_else(|| "active deployment manifest is missing".to_owned())
-}
-
-pub(super) async fn local_discovery_document(
-    state: &ApiState,
-    domain: &str,
-) -> Result<android_dm_protocol::DiscoveryDocument, Response<RespBody>> {
-    let Some(domain) = crate::android_deploy::valid_discovery_domain(domain) else {
-        return Err(bad_request(
-            "invalid-domain",
-            "domain must be a valid host name",
-        ));
-    };
-    let Some(tenant) = state
-        .depot
-        .tenant_find_by_domain(&domain)
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "tenant-not-found",
-            "no tenant is configured for this domain",
-        ));
-    };
-    let key = state.management_key.info().await.map_err(internal_error)?;
-    Ok(android_dm_protocol::DiscoveryDocument {
-        tenant_id: tenant.id.clone(),
-        tenant_name: tenant.name,
-        domain,
-        server_url: state.base_url().to_owned(),
-        server_key_id: key.key_id,
-        server_public_key_spki_b64: key.public_key_spki_b64,
-        supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
-        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.base_url()),
-    })
 }
 
 pub(super) async fn sync_device(

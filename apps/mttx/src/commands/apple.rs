@@ -4,18 +4,14 @@
 //! certificate makes it active immediately, so renewals need no deployment.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api::{
-    AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest, ServiceOutboxState,
-};
+use mttx_api::{AppleApnsCertificateSummary, ImportAppleApnsRequest};
 use mttx_config::{PolicyEntry, ResolvedConfig};
 
 use super::{Action, Command, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
-use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "apple",
@@ -97,73 +93,8 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         let created = client.start_apple_apns_request(tenant, &apple_id).await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
-        if let Some(outbox_id) = &created.outbox_id {
-            println!("Waiting for Mattrax Services to sign the CSR...");
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(24 * 60 * 60);
-            loop {
-                if tokio::time::Instant::now() > deadline {
-                    return Err("timed out waiting for the signing request".into());
-                }
-                let item = client.get_tenant_service_outbox(tenant, outbox_id).await?;
-                match item.state {
-                    ServiceOutboxState::Done => {
-                        let plist = item.result.ok_or_else(|| {
-                            crate::error::msg(
-                                "the signing request finished without a plist".to_owned(),
-                            )
-                        })?;
-                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
-                        return Ok::<(), Error>(());
-                    }
-                    ServiceOutboxState::Failed => {
-                        return Err(format!(
-                            "the signing request failed: {}",
-                            item.last_error
-                                .unwrap_or_else(|| "unknown error".to_owned())
-                        )
-                        .into());
-                    }
-                    ServiceOutboxState::Pending => {}
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-        println!("Open this URL to verify your email and approve the CSR:");
-        println!("  {}", created.verification_url);
-        open_browser(&created.verification_url);
-        println!("Waiting for approval...");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
-        loop {
-            if tokio::time::Instant::now() > deadline {
-                return Err("timed out waiting for the signing request".into());
-            }
-            let status = client.get_apple_apns(tenant).await?;
-            let Some(pending) = status.pending else {
-                return Err("the signing request is no longer pending".into());
-            };
-            if pending.id != created.id {
-                return Err("the pending signing request was replaced".into());
-            }
-            match pending.state {
-                AppleApnsRequestState::Signed => {
-                    if let Some(plist) = pending.plist {
-                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
-                        return Ok::<(), Error>(());
-                    }
-                }
-                AppleApnsRequestState::Expired | AppleApnsRequestState::Denied => {
-                    return Err(pending
-                        .error
-                        .unwrap_or_else(|| "the signing request failed".to_owned())
-                        .into());
-                }
-                AppleApnsRequestState::Pending => {}
-                AppleApnsRequestState::Imported => {
-                    return Err("the signing request was already imported".into());
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+        finish_plist(&output_path, &created.plist, &apple_id, active.as_ref())?;
+        Ok::<(), Error>(())
     })
 }
 
@@ -291,12 +222,7 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             println!("  Id: {}", pending.id);
             println!("  State: {}", pending.state.as_str());
             println!("  Apple ID: {}", pending.apple_id);
-            if !pending.verification_url.is_empty() {
-                println!("  Verification URL: {}", pending.verification_url);
-            }
-            if let Some(error) = pending.error {
-                println!("  Error: {error}");
-            }
+            println!("  Created: {}", pending.created_at);
         }
         if status.history.len() > 1 {
             println!("Certificate history:");

@@ -90,7 +90,7 @@ fn configuration_ids(items: &serde_json::Value) -> Vec<String> {
 async fn unsigned_requests_are_rejected() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
 
     device
         .send_with(CHECKIN_CONTENT_TYPE, plist_xml(vec![]), None)
@@ -106,7 +106,7 @@ async fn unsigned_requests_are_rejected() {
 async fn a_signature_over_a_different_body_is_rejected() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     let signed = plist_xml(vec![
         ("MessageType", pstr("Authenticate")),
         ("UDID", pstr("UDID-1")),
@@ -162,7 +162,7 @@ async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
         .build()
         .await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
 
     device
         .authenticate("macOS")
@@ -192,7 +192,7 @@ async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
 async fn messages_other_than_authenticate_need_an_enrolled_device() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
 
     device
         .token_update(&[])
@@ -217,7 +217,7 @@ async fn malformed_and_unsupported_check_ins_are_rejected() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
 
     device
@@ -245,7 +245,7 @@ async fn malformed_and_unsupported_check_ins_are_rejected() {
 async fn authenticate_without_a_udid_is_rejected() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
 
     device
         .send(
@@ -264,7 +264,7 @@ async fn checkout_unenrolls_the_device_and_revokes_its_certificate() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
 
     device
@@ -290,11 +290,11 @@ async fn re_enrolling_with_a_new_certificate_reuses_the_device_and_retires_the_o
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let old = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", true)
         .await;
     let old_id = old.id().await;
 
-    let new = server.apple_device(apple.id(), "UDID-1").await;
+    let new = server.apple_device(&apple, "UDID-1").await;
     new.authenticate("iPhone")
         .await
         .assert_status(StatusCode::OK);
@@ -318,9 +318,9 @@ async fn the_same_udid_in_two_tenants_is_two_devices() {
     let first = server.apple_tenant().await;
     let second = server.apple_tenant().await;
     let a = server
-        .apple_enrolled_device(first.id(), "UDID-SHARED", "iPhone", false)
+        .apple_enrolled_device(&first, "UDID-SHARED", "iPhone", false)
         .await;
-    let b = server.apple_device(second.id(), "UDID-SHARED").await;
+    let b = server.apple_device(&second, "UDID-SHARED").await;
 
     b.authenticate("iPhone").await.assert_status(StatusCode::OK);
 
@@ -334,7 +334,7 @@ async fn bootstrap_token_round_trips() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
 
     let empty = device
@@ -366,7 +366,7 @@ async fn user_authenticate_gets_an_empty_digest_challenge() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let user = vec![("UserID", pstr("USER-1")), ("UserShortName", pstr("alice"))];
 
@@ -395,7 +395,7 @@ async fn declarations_follow_the_facts_the_device_reports() {
     let apple = server
         .apple_tenant_with(|config| config.policies.push(macos_wifi_policy()))
         .await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("macOS")
         .await
@@ -428,7 +428,7 @@ async fn unknown_declarative_management_endpoints_are_not_found() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
 
     for endpoint in [
@@ -449,7 +449,7 @@ async fn a_status_report_without_valid_data_is_rejected() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
 
     device
@@ -475,7 +475,7 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
         .apple_tenant_with(|config| config.policies.push(macos_wifi_policy()))
         .await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     report_os_version(&device, "18.0").await;
     let ids = configuration_ids(&ddm(&device, "declaration-items").await);
@@ -517,7 +517,7 @@ async fn policy_assets_are_served_only_to_signed_requests_from_enrolled_devices(
 
     let other = server.apple_tenant().await;
     let stranger = server
-        .apple_enrolled_device(other.id(), "UDID-2", "macOS", false)
+        .apple_enrolled_device(&other, "UDID-2", "macOS", false)
         .await;
     server
         .get(&asset_path)
@@ -543,7 +543,7 @@ async fn a_push_token_apple_rejects_is_cleared() {
         .build()
         .await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -568,7 +568,7 @@ async fn transient_apns_failures_are_retried() {
         .build()
         .await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -588,7 +588,7 @@ async fn mdm_requests_are_accepted_over_put_too() {
     let server = TestServer::builder().login_claim(LOGIN_CLAIM).build().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let body = plist_xml(vec![("Status", pstr("Idle")), ("UDID", pstr("UDID-1"))]);
 

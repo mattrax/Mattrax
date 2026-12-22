@@ -40,7 +40,10 @@ async fn session_is_found_only_by_its_own_secret(depot: &dyn Depot) {
     let other = unique_bytes();
     let id = create(depot, new_session(secret, "finder", now)).await;
 
-    let found = some(ok(depot.session_by_secret(&secret).await), "session by secret");
+    let found = some(
+        ok(depot.session_by_secret(&secret).await),
+        "session by secret",
+    );
     assert_eq!(found.id, id);
     assert_eq!(found.subject, "finder");
     assert_eq!(ok(depot.session_by_secret(&other).await), None);
@@ -56,9 +59,13 @@ async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
     };
 
     let later = now.add_minutes(5);
-    assert!(ok(depot.session_refresh_claims(&id, now, update(later)).await));
+    assert!(ok(depot
+        .session_refresh_claims(&id, now, update(later))
+        .await));
     // A second refresh that read the old checkpoint loses the race.
-    assert!(!ok(depot.session_refresh_claims(&id, now, update(later.add_minutes(5))).await));
+    assert!(!ok(depot
+        .session_refresh_claims(&id, now, update(later.add_minutes(5)))
+        .await));
 
     let stored = some(ok(depot.session_get(&id).await), "session");
     assert_eq!(stored.claims_checked_at, later);
@@ -83,9 +90,17 @@ async fn revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot: &dyn De
 
 async fn session_purge_removes_revoked_and_stale_sessions(depot: &dyn Depot) {
     let now = test_now();
-    let fresh = create(depot, new_session(unique_bytes(), "fresh-purge", now.add_days(10))).await;
+    let fresh = create(
+        depot,
+        new_session(unique_bytes(), "fresh-purge", now.add_days(10)),
+    )
+    .await;
     let stale = create(depot, new_session(unique_bytes(), "stale-purge", now)).await;
-    let revoked = create(depot, new_session(unique_bytes(), "revoked-purge", now.add_days(10))).await;
+    let revoked = create(
+        depot,
+        new_session(unique_bytes(), "revoked-purge", now.add_days(10)),
+    )
+    .await;
     ok(depot.session_revoke(&revoked, now.add_days(10)).await);
 
     let purged = ok(depot.session_purge(now.add_days(1)).await);
@@ -102,15 +117,28 @@ async fn tenant_grants_lookup_returns_exactly_the_matching_tenants(depot: &dyn D
     let shared = unique_bytes();
     let only_second = unique_bytes();
     create_tenant(depot, &first, "Grants first", &owner, &[shared]).await;
-    create_tenant(depot, &second, "Grants second", &owner, &[shared, only_second]).await;
+    create_tenant(
+        depot,
+        &second,
+        "Grants second",
+        &owner,
+        &[shared, only_second],
+    )
+    .await;
 
     let mut both = ok(depot.tenant_grants_lookup(&[shared]).await);
     both.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     let mut expected = vec![first.clone(), second.clone()];
     expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     assert_eq!(both, expected);
-    assert_eq!(ok(depot.tenant_grants_lookup(&[only_second]).await), vec![second]);
-    assert_eq!(ok(depot.tenant_grants_lookup(&[unique_bytes()]).await), Vec::<TenantId>::new());
+    assert_eq!(
+        ok(depot.tenant_grants_lookup(&[only_second]).await),
+        vec![second]
+    );
+    assert_eq!(
+        ok(depot.tenant_grants_lookup(&[unique_bytes()]).await),
+        Vec::<TenantId>::new()
+    );
 }
 
 async fn tenant_grants_are_replaced_on_activation(depot: &dyn Depot) {
@@ -119,7 +147,10 @@ async fn tenant_grants_are_replaced_on_activation(depot: &dyn Depot) {
     let old = unique_bytes();
     let new = unique_bytes();
     create_tenant(depot, &tenant, "Grants replace", &owner, &[old]).await;
-    assert_eq!(ok(depot.tenant_grants_lookup(&[old]).await), vec![tenant.clone()]);
+    assert_eq!(
+        ok(depot.tenant_grants_lookup(&[old]).await),
+        vec![tenant.clone()]
+    );
     let created = match ok(depot
         .deployment_create(
             &tenant,
@@ -142,9 +173,16 @@ async fn tenant_grants_are_replaced_on_activation(depot: &dyn Depot) {
             &tenant,
             created.version,
             &actor_for(owner),
-            ActivationPlan { force: false, grants: vec![new], domain: None },
+            ActivationPlan {
+                force: false,
+                grants: vec![new],
+                domain: None,
+            },
         )
         .await);
-    assert_eq!(ok(depot.tenant_grants_lookup(&[old]).await), Vec::<TenantId>::new());
+    assert_eq!(
+        ok(depot.tenant_grants_lookup(&[old]).await),
+        Vec::<TenantId>::new()
+    );
     assert_eq!(ok(depot.tenant_grants_lookup(&[new]).await), vec![tenant]);
 }

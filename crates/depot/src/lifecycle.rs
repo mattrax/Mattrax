@@ -6,10 +6,7 @@
 
 use android_dm_protocol::CommandOutcome;
 
-use crate::android::{
-    DeviceRecord, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    EnrollmentSessionRecord,
-};
+use crate::android::{DeviceRecord, DeviceSyncUpdate};
 
 /// The lifecycle state of a device command row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,71 +102,6 @@ pub fn apply_sync_metadata(device: &mut DeviceRecord, update: &DeviceSyncUpdate)
     device.last_check_in_at = Some(update.now);
 }
 
-/// The phase of an enrollment session derived from its nullable lifecycle columns.
-///
-/// Keeping this derivation in one place prevents the SQL backends and handlers
-/// from disagreeing about illegal combinations such as a consumed session
-/// without a device identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnrollmentSessionPhase {
-    Pending,
-    Approved,
-    Consumed,
-}
-
-impl EnrollmentSessionPhase {
-    pub fn of(session: &EnrollmentSessionRecord) -> Self {
-        if session.consumed_at.is_some() {
-            Self::Consumed
-        } else if session.approved_at.is_some() {
-            Self::Approved
-        } else {
-            Self::Pending
-        }
-    }
-}
-
-/// The pure outcome of validating an enrollment completion against a session.
-#[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)]
-pub enum EnrollmentCompleteCheck {
-    /// The session is ready to be claimed and the device created.
-    Ready,
-    /// This exact session and device already completed; return the stored result.
-    AlreadyEnrolled,
-    /// Completion is rejected with the given public outcome.
-    Reject(EnrollmentCompleteOutcome),
-}
-
-/// Decide whether a completion request may claim the session, without I/O.
-pub fn check_enrollment_completion(
-    session: &EnrollmentSessionRecord,
-    completion: &EnrollmentCompletion,
-) -> EnrollmentCompleteCheck {
-    if session.device_public_key_spki != completion.device_public_key_spki {
-        return EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch);
-    }
-    if session.mode != completion.mode {
-        return EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::ModeMismatch);
-    }
-    match EnrollmentSessionPhase::of(session) {
-        EnrollmentSessionPhase::Consumed => {
-            if session.device_id.as_ref() == Some(&completion.device_id) {
-                EnrollmentCompleteCheck::AlreadyEnrolled
-            } else {
-                EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionConsumed)
-            }
-        }
-        EnrollmentSessionPhase::Pending | EnrollmentSessionPhase::Approved => {
-            if session.expires_at <= completion.now {
-                EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionExpired)
-            } else {
-                EnrollmentCompleteCheck::Ready
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,87 +172,6 @@ mod tests {
         assert_eq!(
             CommandState::Failed.acknowledged(CommandOutcome::Failed),
             None
-        );
-    }
-
-    #[test]
-    fn enrollment_completion_follows_session_phase_and_identity() {
-        use android_dm_protocol::EnrollmentSessionId;
-        use mttx_domain::{Identifier, SystemClock, SystemEntropy};
-
-        let tenant = TenantId::generate(&SystemClock, &SystemEntropy);
-        let session_id = EnrollmentSessionId::new("session-test");
-        let device_id = DeviceId::new("device-test");
-        let now = Timestamp::UNIX_EPOCH.add_seconds(100);
-        let session = |consumed: bool| EnrollmentSessionRecord {
-            id: session_id.clone(),
-            tenant_id: tenant.clone(),
-            mode: ManagementMode::DeviceOwner,
-            device_public_key_spki: "spki".to_owned(),
-            pkce_challenge: "challenge".to_owned(),
-            state: "state".to_owned(),
-            token_sha256: None,
-            email: None,
-            code_sha256: None,
-            approver: None,
-            expires_at: now.add_minutes(10),
-            approved_at: None,
-            consumed_at: consumed.then_some(now),
-            device_id: consumed.then(|| device_id.clone()),
-            certificate_id: consumed.then(|| CertificateId::generate(&SystemClock, &SystemEntropy)),
-            created_at: Timestamp::UNIX_EPOCH,
-        };
-        let completion = |device: &DeviceId| EnrollmentCompletion {
-            session_id: session_id.clone(),
-            device_id: device.clone(),
-            mode: ManagementMode::DeviceOwner,
-            device_public_key_spki: "spki".to_owned(),
-            approved_by: None,
-            token_sha256: None,
-            now,
-        };
-
-        assert_eq!(
-            EnrollmentSessionPhase::of(&session(false)),
-            EnrollmentSessionPhase::Pending
-        );
-        assert_eq!(
-            EnrollmentSessionPhase::of(&session(true)),
-            EnrollmentSessionPhase::Consumed
-        );
-        assert_eq!(
-            check_enrollment_completion(&session(false), &completion(&device_id)),
-            EnrollmentCompleteCheck::Ready
-        );
-        assert_eq!(
-            check_enrollment_completion(&session(true), &completion(&device_id)),
-            EnrollmentCompleteCheck::AlreadyEnrolled
-        );
-        assert_eq!(
-            check_enrollment_completion(
-                &session(true),
-                &completion(&DeviceId::new("device-other"))
-            ),
-            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionConsumed)
-        );
-
-        let mut wrong_csr = completion(&device_id);
-        wrong_csr.device_public_key_spki = "other".to_owned();
-        assert_eq!(
-            check_enrollment_completion(&session(false), &wrong_csr),
-            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch)
-        );
-        let mut wrong_mode = completion(&device_id);
-        wrong_mode.mode = ManagementMode::WorkProfile;
-        assert_eq!(
-            check_enrollment_completion(&session(false), &wrong_mode),
-            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::ModeMismatch)
-        );
-        let mut late = completion(&device_id);
-        late.now = now.add_seconds(3_600);
-        assert_eq!(
-            check_enrollment_completion(&session(false), &late),
-            EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionExpired)
         );
     }
 }

@@ -6,13 +6,11 @@ use std::fmt::Write as _;
 use android_dm_declarations::PolicyId;
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::WakeReason;
-use mttx_domain::{
-    Actor, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp,
-};
+use mttx_domain::{Actor, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp};
 
 use crate::Error;
 use crate::actions::DevicePlatform;
-use crate::android::{CertificateKind, DeviceState};
+use crate::android::{DeviceState, EnrolledUser};
 use crate::apple::AppleDeviceState;
 
 /// Wrap backend errors with the depot operation that failed.
@@ -113,13 +111,9 @@ pub fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
-pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, device_public_key_spki, request_sequence, approved_by, enrolled_at, last_check_in_at, created_at";
+pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, device_public_key_spki, approval_id, request_sequence, enrolled_user, enrolled_at, last_check_in_at, created_at";
 
 pub const DEVICE_ACTION_COLUMNS: &str = "id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret, requested_at, requested_by, delivered_at, acknowledged_at, completed_at, cancelled_at, failed_at, error";
-
-pub const CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem, csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at";
-
-pub const SESSION_COLUMNS: &str = "id, tenant_id, mode, device_public_key_spki, pkce_challenge, state, token_sha256, email, code_sha256, approver, expires_at, approved_at, consumed_at, device_id, certificate_id, created_at";
 
 pub fn bool_int(value: bool) -> i64 {
     if value { 1 } else { 0 }
@@ -145,14 +139,6 @@ pub fn decode_device_state(value: &str, operation: &'static str) -> Result<Devic
         .ok_or_else(|| data_error(operation, format!("invalid device state '{value}'")))
 }
 
-pub fn decode_certificate_kind(
-    value: &str,
-    operation: &'static str,
-) -> Result<CertificateKind, Error> {
-    CertificateKind::parse(value)
-        .ok_or_else(|| data_error(operation, format!("invalid certificate kind '{value}'")))
-}
-
 pub fn wake_reason_str(reason: WakeReason) -> &'static str {
     match reason {
         WakeReason::DesiredStateChanged => "desired_state_changed",
@@ -173,6 +159,22 @@ pub fn decode_wake_reason(value: &str, operation: &'static str) -> Result<WakeRe
             format!("invalid wake reason '{other}'"),
         )),
     }
+}
+
+pub fn decode_enrolled_user(
+    raw: Option<&str>,
+    operation: &'static str,
+) -> Result<Option<EnrolledUser>, Error> {
+    raw.map(|value| serde_json::from_str(value).db(operation))
+        .transpose()
+}
+
+pub fn encode_enrolled_user(
+    user: Option<&EnrolledUser>,
+    operation: &'static str,
+) -> Result<Option<String>, Error> {
+    user.map(|user| serde_json::to_string(user).db(operation))
+        .transpose()
 }
 
 pub fn decode_optional_mode<T: AsRef<str>>(
@@ -225,26 +227,19 @@ pub fn row_placeholders(rows: usize, columns: usize) -> String {
     out
 }
 
-pub const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, enrollment_id, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at, supervised";
+pub const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at, supervised, enrolled_user";
 
-pub const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, enrollment_id, user_short_name, user_long_name, topic, push_token, push_magic, configured, updated_at, created_at";
-
-pub const APPLE_ENROLLMENT_COLUMNS: &str =
-    "id, tenant_id, token_sha256, expires_at, max_devices, created_at";
-
-pub const APPLE_SCEP_COLUMNS: &str = "challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at, created_at, udid, serial_number";
+pub const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, user_short_name, user_long_name, topic, push_token, push_magic, configured, updated_at, created_at";
 
 pub const APPLE_CA_COLUMNS: &str = "tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at, not_after, retired_at, is_current";
 
-pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at, enrollment_id, udid, serial_number";
+pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at, udid, serial_number, enrolled_user";
 
 pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
 
 pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
 
-pub const TENANT_SERVICE_LINK_COLUMNS: &str = "tenant_id, link_id, status, encrypted_private_key, next_private_key, billing_status, last_success_at, last_error_code, last_error_message, last_error_at, apns_expiry_notice, created_at";
-
-pub const SERVICE_OUTBOX_COLUMNS: &str = "id, tenant_id, kind, payload, state, attempts, next_attempt_at, locked_until, expires_at, last_error, result, completed_at, created_at";
+pub const TENANT_SERVICE_LINK_COLUMNS: &str = "tenant_id, link_id, status, encrypted_private_key, billing_status, billing_url, last_heartbeat_at, last_error";
 
 pub fn decode_device_platform(
     value: &str,

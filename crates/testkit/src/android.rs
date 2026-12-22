@@ -9,16 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    DeviceId, EncryptedResponse, EnrollmentCompleteResponse,
-    EnrollmentSessionId, MDM_PREFIX, SyncRequest,
+    DeviceDescriptor, DeviceId, EncryptedResponse, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
+    SyncRequest,
     pem_b64,
 };
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use mttx_api_backend::crypto::hash_secret;
-use mttx_depot::NewEnrollmentToken;
-use mttx_domain::{Email, EntropyRng, SystemEntropy, TenantId, Timestamp};
+use mttx_domain::{Email, EntropyRng, SystemEntropy, TenantId};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
@@ -26,7 +25,23 @@ use p256::pkcs8::EncodePublicKey as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::server::{TestServer, TestTenant};
+use crate::server::{PUBLIC_URL, TestServer, TestTenant};
+use mttx_api_backend::approvals::APPROVAL_COOKIE;
+use mttx_api_backend::sso::BINDING_COOKIE;
+use ruse::test::TestResponse;
+
+/// The value of query parameter `key` in a response's `Location`.
+fn location_query(response: &TestResponse, key: &str) -> String {
+    let location = response.header("location").expect("redirect location");
+    let query = location.split_once('?').map(|(_, query)| query).unwrap_or("");
+    query
+        .split('&')
+        .find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then(|| value.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{key} missing from {location}"))
+}
 
 /// The policy every [`TestServer::android_tenant`] deploys: three settings,
 /// active on Android 11 and later.
@@ -66,8 +81,7 @@ pub fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<V
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "domain": android_domain(&tenant.id),
-            "android": { "enrollment": { "mode": mode.as_str(), "token_ttl_minutes": 30 } },
+            "android": { "enrollment": { "mode": mode.as_str() } },
             "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
         "policies": policies,
@@ -106,26 +120,32 @@ impl DeviceKey {
     }
 
     pub fn sign(&self, message: &[u8]) -> String {
+        envelope::encode_signature(&self.sign_der(message))
+    }
+
+    /// DER ECDSA signature over `message`.
+    pub fn sign_der(&self, message: &[u8]) -> Vec<u8> {
         let signature: p256::ecdsa::Signature = self.signing_key.sign(message);
-        envelope::encode_signature(signature.to_der().as_bytes())
+        signature.to_der().as_bytes().to_vec()
+    }
+
+    pub fn public_key(&self) -> p256::PublicKey {
+        p256::PublicKey::from_sec1_bytes(
+            self.signing_key.verifying_key().to_sec1_point(false).as_bytes(),
+        )
+        .expect("P-256 point")
     }
 }
 
-/// The base64url SHA-256 PKCE challenge for `verifier`.
-pub fn pkce_challenge(verifier: &str) -> String {
-    use sha2::Digest as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier))
-}
-
-/// What a device holds while it enrolls. Enrollment is rebuilt on the bound
-/// device key in part 05; until then these fixtures don't speak the retired
-/// PKCE protocol, so enrolling a device panics.
+/// What a device holds while it enrolls: its key, the enrollment it asks for and
+/// the device it describes.
 #[derive(Clone, Debug)]
 pub struct EnrollmentStart {
     pub key: DeviceKey,
     pub mode: ManagementMode,
     pub token: Option<String>,
     pub email: Option<Email>,
+    pub device: DeviceDescriptor,
 }
 
 impl EnrollmentStart {
@@ -135,10 +155,14 @@ impl EnrollmentStart {
             mode,
             token,
             email,
+            device: DeviceDescriptor {
+                model: "Google Pixel 8".to_owned(),
+                os: "Android 15 (SDK 35)".to_owned(),
+            },
         }
     }
 
-    /// Start with an administrator's enrollment token.
+    /// Start with an administrator's tenant enrollment token.
     pub fn token(token: &str, mode: ManagementMode) -> Self {
         Self::new(mode, Some(token.to_owned()), None)
     }
@@ -146,6 +170,26 @@ impl EnrollmentStart {
     /// Start with email discovery and browser approval.
     pub fn email(email: &str, mode: ManagementMode) -> Self {
         Self::new(mode, None, Some(Email::parse(email).expect("email")))
+    }
+
+    /// The start request, with the proof signed by the device key over the canonical transcript.
+    pub fn request(&self) -> EnrollmentStartRequest {
+        let spki = self.key.spki_b64.clone();
+        let transcript = envelope::enrollment_start_transcript(
+            self.mode,
+            &spki,
+            &self.device,
+            self.token.as_deref(),
+            self.email.as_ref().map(|email| email.as_str()),
+        );
+        EnrollmentStartRequest {
+            mode: self.mode,
+            device_public_key_spki_b64: spki,
+            device: self.device.clone(),
+            proof: self.key.sign(&transcript),
+            token: self.token.clone(),
+            email: self.email.clone(),
+        }
     }
 }
 
@@ -378,50 +422,117 @@ impl TestServer {
         tenant
     }
 
-    pub async fn enrollment_token(
-        &self,
-        tenant: &TenantId,
-        mode: Option<ManagementMode>,
-    ) -> String {
-        self.enrollment_token_expiring(tenant, mode, crate::now().add_minutes(15))
-            .await
-    }
-
-    pub async fn enrollment_token_expiring(
-        &self,
-        tenant: &TenantId,
-        mode: Option<ManagementMode>,
-        expires_at: Timestamp,
-    ) -> String {
-        let token = format!("mtenr_test_{}", crate::new_ulid());
+    /// The tenant's enrollment token, as its enrollment URL carries it.
+    pub async fn enrollment_token(&self, tenant: &TenantId) -> String {
         self.depot()
-            .enrollment_token_create(NewEnrollmentToken {
-                token_sha256: hash_secret(&token),
-                tenant_id: tenant.clone(),
-                mode,
-                expires_at,
-                created_at: crate::now(),
-            })
+            .tenant_enrollment_token(tenant)
             .await
-            .expect("create enrollment token");
-        token
+            .expect("read enrollment token")
+            .expect("tenant has an enrollment token")
     }
 
-    pub async fn start_enrollment(&self, _start: &EnrollmentStart) -> MdmResponse {
-        unimplemented!("Android enrollment is rebuilt in part 05")
+    /// Start an enrollment. The device's proof is checked against its own key.
+    pub async fn start_enrollment(&self, start: &EnrollmentStart) -> MdmResponse {
+        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
+            .json(start.request())
+            .send()
+            .await
     }
 
-    pub async fn finish_enrollment(
+    /// Approve an enrollment in the browser: sign in as `email` through the fake
+    /// issuer, then approve with the code the device shows. `device_user` is
+    /// `"self"` or `"shared"`. Needs [`TestServerBuilder::fake_oidc`].
+    pub async fn approve_enrollment(
         &self,
-        _start: &EnrollmentStart,
-        _session: &EnrollmentSessionId,
-        _code: &str,
-    ) -> AndroidDevice {
-        unimplemented!("Android enrollment is rebuilt in part 05")
+        approval: &str,
+        user_code: &str,
+        email: &Email,
+        device_user: &str,
+    ) -> TestResponse {
+        let fake = self
+            .oidc
+            .as_ref()
+            .expect("build the server with fake_oidc() to approve enrollments");
+        let start = self
+            .post("/api/v1/auth/sso/start")
+            .header("origin", PUBLIC_URL)
+            .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
+            .send()
+            .await
+            .assert_status(StatusCode::SEE_OTHER);
+        let binding = start.cookie(BINDING_COOKIE).expect("sign-in binding cookie");
+        let nonce = location_query(&start, "nonce");
+        let state = location_query(&start, "state");
+        fake.set_claims(json!({ "aud": "client-123", "sub": email.as_str(), "name": "Person" }));
+        fake.set_identity(Some(&nonce), email.as_str(), true);
+        let callback = self
+            .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+            .header("cookie", format!("{BINDING_COOKIE}={binding}"))
+            .send()
+            .await
+            .assert_status(StatusCode::SEE_OTHER);
+        let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+        self.post(format!("/api/v1/auth/approvals/{approval}"))
+            .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
+            .header("origin", PUBLIC_URL)
+            .json(json!({ "decision": "approve", "user_code": user_code, "device_user": device_user }))
+            .send()
+            .await
     }
 
-    pub async fn enroll_android(&self, _tenant: &TestTenant, _mode: ManagementMode) -> AndroidDevice {
-        unimplemented!("Android enrollment is rebuilt in part 05")
+    /// Complete an approved enrollment with a proof signed by `key`.
+    pub async fn complete_enrollment(
+        &self,
+        tenant: &TenantId,
+        session_id: &str,
+        key: &DeviceKey,
+    ) -> MdmResponse {
+        let signing_input =
+            envelope::enrollment_proof_signing_input(session_id, &key.public_key())
+                .expect("proof signing input");
+        let proof = envelope::assemble_enrollment_proof(&signing_input, &key.sign_der(signing_input.as_bytes()))
+            .expect("assemble proof");
+        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions/{session_id}/complete"))
+            .json(EnrollmentCompleteRequest {
+                tenant_id: tenant.clone(),
+                proof,
+            })
+            .send()
+            .await
+    }
+
+    /// Enroll an Android device in `tenant` with `mode`, through the full flow:
+    /// start with the tenant's token, approve as its owner, and complete.
+    /// Needs [`TestServerBuilder::fake_oidc`].
+    pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
+        let token = self.enrollment_token(&tenant.id).await;
+        let start = EnrollmentStart::token(&token, mode);
+        let started: EnrollmentStartResponse = self
+            .start_enrollment(&start)
+            .await
+            .assert_status(StatusCode::OK)
+            .json();
+        self.approve_enrollment(
+            started.session_id.as_str(),
+            &started.user_code,
+            &tenant.owner,
+            "self",
+        )
+        .await
+        .assert_status(StatusCode::OK);
+        let enrolled: EnrollmentCompleteResponse = self
+            .complete_enrollment(&tenant.id, started.session_id.as_str(), &start.key)
+            .await
+            .assert_status(StatusCode::OK)
+            .json();
+        AndroidDevice {
+            id: enrolled.device_id.clone(),
+            tenant: enrolled.tenant_id.clone(),
+            mode: enrolled.mode,
+            key: start.key,
+            enrolled,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     pub async fn sync(&self, device: &AndroidDevice, request: &SyncRequest) -> MdmResponse {

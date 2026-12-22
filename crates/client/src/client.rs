@@ -15,8 +15,8 @@ use mttx_api::{
     DeploymentList, DeviceAction, DeviceActionType, DeviceAuthorizationRequest,
     DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, Health,
     ImportAppleApnsRequest, Problem, PutSecretRequest, SecretList,
-    ServiceOutboxItem, SessionInfo, StartAppleApnsRequest, StartAppleApnsResponse,
-    StartTenantLinkRequest, TenantList, TenantServices, TenantView, UploadedPartInput,
+    EnrollmentUrl, SessionInfo, StartAppleApnsRequest, StartAppleApnsResponse,
+    StartTenantLinkRequest, StartTenantLinkResponse, TenantList, TenantView, UploadedPartInput,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
@@ -798,18 +798,12 @@ impl Client {
             .await
     }
 
-    /// The tenant's Mattrax Services link and its warnings.
-    pub async fn get_tenant_services(&self, tenant: &TenantId) -> Result<TenantServices, Error> {
-        self.call::<TenantServices, ()>(Method::GET, &format!("/tenants/{tenant}/services"), None)
-            .await
-    }
-
-    /// Starts linking the tenant to Mattrax Services. The response carries the
-    /// approval link to open, unless the link is already active.
+    /// Starts linking the tenant to Mattrax Cloud Services. Refused while the
+    /// link is active; the caller checks the tenant's link first.
     pub async fn start_tenant_services_link(
         &self,
         tenant: &TenantId,
-    ) -> Result<mttx_api::StartTenantLinkResponse, Error> {
+    ) -> Result<StartTenantLinkResponse, Error> {
         self.call(
             Method::POST,
             &format!("/tenants/{tenant}/services/link"),
@@ -818,22 +812,22 @@ impl Client {
         .await
     }
 
-    pub async fn get_tenant_service_outbox(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<ServiceOutboxItem, Error> {
-        self.call::<ServiceOutboxItem, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/services/outbox/{}", url_escape(id)),
+    pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<Tenant, Error> {
+        self.call::<Tenant, ()>(
+            Method::DELETE,
+            &format!("/tenants/{tenant}/services"),
             None,
         )
         .await
     }
 
-    pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<TenantServices, Error> {
-        self.call::<TenantServices, ()>(Method::DELETE, &format!("/tenants/{tenant}/services"), None)
-            .await
+    pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
+        self.call::<EnrollmentUrl, ()>(
+            Method::POST,
+            &format!("/tenants/{tenant}/enrollment-token"),
+            None,
+        )
+        .await
     }
 }
 

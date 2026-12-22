@@ -7,7 +7,8 @@ use std::sync::Arc;
 use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_depot::Depot;
 use mttx_domain::{
-    Clock, DeploymentVersion, Entropy, Identifier, Sha256, SecretRef, SystemClock, SystemEntropy, TenantId, Timestamp,
+    Clock, DeploymentVersion, Entropy, Identifier, SecretRef, Sha256, SystemClock, SystemEntropy,
+    TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -90,8 +91,6 @@ pub struct ApiState {
     pub mdm: MdmConfig,
     /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
-    /// Amazon SES, which Mattrax Cloud sends tenant email through directly.
-    pub ses: Option<mttx_aws::Ses>,
 }
 
 /// Device-management timings.
@@ -122,19 +121,24 @@ impl ApiState {
         crypto: SecretCrypto,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
-        let cloud = crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
-        if cloud.is_some() && (settings.sso_oidc_issuer.is_some() || settings.sso_saml_metadata_url.is_some() || settings.sso_saml_metadata.is_some()) {
-            return Err("cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned());
+        let cloud =
+            crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
+        if cloud.is_some() && settings.services_url == "off" {
+            return Err(
+                "MATTRAX_CLOUD_PLATFORM_KEY needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
+                    .to_owned(),
+            );
+        }
+        if cloud.is_some()
+            && (settings.sso_oidc_issuer.is_some()
+                || settings.sso_saml_metadata_url.is_some()
+                || settings.sso_saml_metadata.is_some())
+        {
+            return Err(
+                "cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned(),
+            );
         }
         let (server_provider, server_sign_in) = sso::server_runtime(settings)?;
-        let ses = if cloud.is_some() {
-            let region = settings.aws_region.as_deref().ok_or_else(|| {
-                "AWS_REGION is required with MATTRAX_CLOUD_PLATFORM_KEY to send email through SES".to_owned()
-            })?;
-            Some(cloud_ses(region)?)
-        } else {
-            None
-        };
         let management_key = ManagementKey::new(
             Arc::clone(&depot),
             crypto.clone(),
@@ -168,7 +172,6 @@ impl ApiState {
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
             cloud,
-            ses,
         }))
     }
 
@@ -248,9 +251,20 @@ impl ApiState {
         who.session.is_some() && self.login_allows(&who.identity)
     }
 
-    /// Whether this server uses Mattrax Cloud Services.
+    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES_URL` is not `off`).
     pub fn services_enabled(&self) -> bool {
         self.services_url != "off"
+    }
+
+    /// How this server uses Mattrax Cloud Services: off, self-hosted, or as Mattrax Cloud.
+    pub fn services_mode(&self) -> mttx_api::ServicesMode {
+        if !self.services_enabled() {
+            mttx_api::ServicesMode::Off
+        } else if self.cloud.is_some() {
+            mttx_api::ServicesMode::Cloud
+        } else {
+            mttx_api::ServicesMode::SelfHosted
+        }
     }
 
     /// The configuration a deployment version resolves to, with its secrets.
@@ -293,12 +307,4 @@ pub fn config_key(tenant: &TenantId, sha: &Sha256) -> String {
 /// Storage key for an uploaded file.
 pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
     format!("tenants/{tenant}/files/sha256/{}", sha.as_hex())
-}
-
-/// SES in `region` with credentials from the environment or the EC2 instance role.
-fn cloud_ses(region: &str) -> Result<mttx_aws::Ses, String> {
-    let credentials =
-        mttx_aws::CredentialsProvider::from_env().map_err(|error| error.to_string())?;
-    mttx_aws::Ses::new(region, credentials)
-        .map_err(|error| format!("could not build the SES client: {error}"))
 }

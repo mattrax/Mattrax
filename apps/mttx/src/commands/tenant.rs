@@ -1,7 +1,7 @@
 //! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
-use mttx_api::{TenantServices, TenantWarning};
+use mttx_api::{TenantLinkInfo, TenantLinkStatus};
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
@@ -49,13 +49,15 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    if rotate {
-        return Err(crate::error::msg(
-            "--rotate-enrollment-url needs the enrollment rotation route, which this server does not expose yet"
-                .to_owned(),
-        ));
-    }
     with_tenant(async |client, tenant| {
+        if rotate {
+            let rotated = client
+                .rotate_enrollment_url(tenant)
+                .await
+                .map_err(crate::error::client)?;
+            println!("Enrollment URL: {}", rotated.url);
+            println!("The previous enrollment URL no longer works.");
+        }
         let view = client.get_tenant(tenant).await.map_err(crate::error::client)?;
         let server = client.server().to_owned();
         let tenant_record = &view.tenant;
@@ -73,18 +75,11 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         if let Some(url) = &view.enrollment_url {
             println!("Enrollment URL: {url}");
         }
-        let services = client
-            .get_tenant_services(tenant)
-            .await
-            .map_err(crate::error::client)?;
-        print_link(&services);
+        print_link(view.link.as_ref());
         let warnings = view
             .warnings
             .iter()
             .map(|issue| (issue.code.as_str(), issue.message.as_str()))
-            .chain(services.warnings.iter().map(|warning: &TenantWarning| {
-                (warning.code.as_str(), warning.message.as_str())
-            }))
             .collect::<Vec<_>>();
         if warnings.is_empty() {
             println!("Warnings: none");
@@ -98,18 +93,22 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn print_link(services: &TenantServices) {
-    match &services.link {
+fn print_link(link: Option<&TenantLinkInfo>) {
+    match link {
         Some(link) => {
             let status = match link.status {
-                mttx_api::TenantLinkStatus::Pending => "pending",
-                mttx_api::TenantLinkStatus::Active => "active",
-                mttx_api::TenantLinkStatus::Revoked => "revoked",
-                mttx_api::TenantLinkStatus::Replaced => "replaced",
+                TenantLinkStatus::Active => "active",
+                TenantLinkStatus::Revoked => "revoked",
             };
             println!("Cloud Services link: {} ({status})", link.id);
-            if let Some(billing) = &link.billing_status {
-                println!("Billing: {billing}");
+            if let Some(billing) = link.billing_status {
+                println!("Billing: {billing:?}");
+            }
+            if let Some(url) = &link.billing_url {
+                println!("Billing URL: {url}");
+            }
+            if let Some(error) = &link.last_error {
+                println!("Last Cloud Services error: {} ({})", error.message, error.code);
             }
         }
         None => println!("Cloud Services link: not linked"),

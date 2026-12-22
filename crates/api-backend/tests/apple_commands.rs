@@ -77,7 +77,7 @@ async fn detail(
 async fn token_update_queues_device_information_which_records_supervision() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -113,7 +113,7 @@ async fn idle_without_queued_commands_asks_the_device_to_sync_declarations() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
 
     let command = device.next_command().await;
@@ -128,7 +128,7 @@ async fn a_result_is_answered_with_the_next_queued_command() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let restart = queue_action(
         &server,
@@ -168,10 +168,10 @@ async fn a_device_cannot_report_results_for_another_devices_command() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let victim = server
-        .apple_enrolled_device(apple.id(), "UDID-VICTIM", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-VICTIM", "macOS", false)
         .await;
     let attacker = server
-        .apple_enrolled_device(apple.id(), "UDID-ATTACKER", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-ATTACKER", "macOS", false)
         .await;
     let wipe = queue_action(
         &server,
@@ -198,7 +198,7 @@ async fn a_result_for_a_command_that_was_never_delivered_is_ignored() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let lock = queue_action(
         &server,
@@ -224,7 +224,7 @@ async fn a_result_for_an_unknown_command_is_accepted_and_changes_nothing() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let before = device.record().await;
 
@@ -241,7 +241,7 @@ async fn not_now_requeues_the_command_for_the_next_idle() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let restart = queue_action(
         &server,
@@ -283,7 +283,7 @@ async fn the_first_result_for_a_command_wins() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let restart = queue_action(
         &server,
@@ -313,7 +313,7 @@ async fn acknowledged_unenroll_marks_the_device_unenrolled() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
     let unenroll = queue_action(
         &server,
@@ -340,7 +340,7 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
     let unenroll = queue_action(
         &server,
@@ -366,7 +366,7 @@ async fn cancelling_an_unenroll_before_delivery_keeps_the_device_and_drops_the_c
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
     let unenroll = queue_action(
         &server,
@@ -397,7 +397,7 @@ async fn a_delivered_action_cannot_be_cancelled() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let lock = queue_action(
         &server,
@@ -423,7 +423,7 @@ async fn a_second_pending_action_of_the_same_type_is_rejected() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     queue_action(
         &server,
@@ -446,7 +446,7 @@ async fn macos_lock_sends_a_pin_that_only_the_action_endpoint_reveals() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let lock = queue_action(
         &server,
@@ -478,7 +478,7 @@ async fn macos_wipe_gets_its_own_pin() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let wipe = queue_action(
         &server,
@@ -499,7 +499,7 @@ async fn ios_lock_and_wipe_have_no_pin() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
     let lock = queue_action(
         &server,
@@ -519,7 +519,7 @@ async fn ios_lock_and_wipe_have_no_pin() {
 async fn clear_passcode_sends_the_stored_unlock_token() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -555,7 +555,7 @@ async fn clear_passcode_is_unavailable_without_an_unlock_token() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", true)
         .await;
 
     let problem = server
@@ -573,7 +573,7 @@ async fn supervised_iphone_gets_lost_mode_with_its_parameters() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", true)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", true)
         .await;
     let lost = queue_action(
         &server,
@@ -597,7 +597,7 @@ async fn supervised_iphone_gets_lost_mode_with_its_parameters() {
 async fn iphone_actions_follow_reported_supervision() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -651,7 +651,7 @@ async fn macos_actions_do_not_depend_on_supervision() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
 
     assert_eq!(
@@ -671,7 +671,7 @@ async fn macos_actions_do_not_depend_on_supervision() {
 async fn an_enrolling_device_can_only_be_unenrolled() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -694,7 +694,7 @@ async fn sync_is_delivered_by_push_and_completes_at_the_next_check_in() {
     let (server, apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     let pushes_before = apns.requests().len();
 
@@ -723,7 +723,7 @@ async fn sync_fails_when_the_device_has_no_push_token() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
         .await;
     server
         .depot()
@@ -752,7 +752,7 @@ async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(apple.id(), "UDID-1", "iPhone", false)
+        .apple_enrolled_device(&apple, "UDID-1", "iPhone", false)
         .await;
     let path = apple.device_path(&device.id().await);
     server
@@ -790,7 +790,7 @@ async fn a_still_managed_device_cannot_be_deleted_until_it_unenrolls() {
 async fn a_device_that_never_finished_enrolling_can_be_deleted() {
     let (server, _apns) = server().await;
     let apple = server.apple_tenant().await;
-    let device = server.apple_device(apple.id(), "UDID-1").await;
+    let device = server.apple_device(&apple, "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
@@ -809,7 +809,7 @@ async fn actions_on_another_tenants_device_are_not_found() {
     let apple = server.apple_tenant().await;
     let other = server.apple_tenant().await;
     let device = server
-        .apple_enrolled_device(other.id(), "UDID-1", "macOS", false)
+        .apple_enrolled_device(&other, "UDID-1", "macOS", false)
         .await;
     let foreign_path = format!(
         "/api/v1/tenants/{}/devices/{}",

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
 use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -16,7 +17,6 @@ use mttx_domain::Timestamp;
 use mttx_egress::{Egress, Policy, Request};
 use openidconnect::core::CoreProviderMetadata;
 use openidconnect::{AsyncHttpClient, IssuerUrl};
-use base64::Engine as _;
 use serde_json::Value;
 use tokio::sync::RwLock;
 use url::Url;
@@ -56,7 +56,10 @@ pub struct Issuers {
 }
 
 fn cache_key(issuer: &str, policy: Policy) -> (String, bool) {
-    (issuer.trim_end_matches('/').to_owned(), policy == Policy::Trusted)
+    (
+        issuer.trim_end_matches('/').to_owned(),
+        policy == Policy::Trusted,
+    )
 }
 
 /// An HTTP error from `Egress`, as `openidconnect` sees it.
@@ -80,7 +83,9 @@ pub struct SafeHttp {
 
 impl<'c> AsyncHttpClient<'c> for SafeHttp {
     type Error = HttpError;
-    type Future = std::pin::Pin<Box<dyn Future<Output = Result<http::Response<Vec<u8>>, HttpError>> + Send + 'c>>;
+    type Future = std::pin::Pin<
+        Box<dyn Future<Output = Result<http::Response<Vec<u8>>, HttpError>> + Send + 'c>,
+    >;
 
     fn call(&'c self, request: http::Request<Vec<u8>>) -> Self::Future {
         let egress = Arc::clone(&self.egress);
@@ -222,7 +227,10 @@ pub async fn verify_bearer(
     token: &str,
 ) -> Result<Value, BearerError> {
     let header = jsonwebtoken::decode_header(token).map_err(|_| BearerError::Malformed)?;
-    if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256 | Algorithm::ES384) {
+    if !matches!(
+        header.alg,
+        Algorithm::RS256 | Algorithm::ES256 | Algorithm::ES384
+    ) {
         return Err(BearerError::Malformed);
     }
     let documents = issuers.documents(egress, now, issuer, policy).await?;
@@ -258,7 +266,9 @@ fn find_key(jwks: &Value, kid: Option<&str>, alg: Algorithm) -> Option<jsonwebto
 }
 
 fn set_len_is_one(jwks: &Value) -> bool {
-    jwks.get("keys").and_then(Value::as_array).is_some_and(|keys| keys.len() == 1)
+    jwks.get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| keys.len() == 1)
 }
 
 fn family_matches(parameters: &AlgorithmParameters, alg: Algorithm) -> bool {
@@ -283,8 +293,8 @@ pub async fn discover(
 ) -> Result<CoreProviderMetadata, String> {
     let issuer = IssuerUrl::new(issuer.to_owned()).map_err(|error| error.to_string())?;
     CoreProviderMetadata::discover_async(issuer, &SafeHttp { egress, policy })
-    .await
-    .map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The token endpoint of a provider, which sign-in and refresh need set on the client.
@@ -299,7 +309,12 @@ pub fn token_endpoint(metadata: &CoreProviderMetadata) -> Result<openidconnect::
 pub fn auth_methods(metadata: &CoreProviderMetadata) -> Vec<String> {
     metadata
         .token_endpoint_auth_methods_supported()
-        .map(|methods| methods.iter().map(|method| method.as_ref().to_owned()).collect())
+        .map(|methods| {
+            methods
+                .iter()
+                .map(|method| method.as_ref().to_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -321,7 +336,9 @@ pub fn auth_type(methods: &[String], has_secret: bool) -> openidconnect::AuthTyp
 /// choose which token provider verifies it.
 pub fn unverified_issuer(token: &str) -> Option<String> {
     let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
     claims.get("iss")?.as_str().map(str::to_owned)
 }
