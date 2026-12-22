@@ -24,6 +24,7 @@ export default function SiteLayout(props: ParentProps) {
 
   return (
     <>
+      <div class="edge-strip" aria-hidden="true" />
       <a href="#main" class="skip-link">
         Skip to content
       </a>

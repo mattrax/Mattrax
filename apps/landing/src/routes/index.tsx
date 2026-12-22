@@ -4,7 +4,6 @@ import Cta from "~/components/cta";
 import Hero from "~/components/hero";
 import PlatformStrip from "~/components/platform-strip";
 import Seo from "~/components/seo";
-import SurfaceEdges from "~/components/surface-edges";
 import { DISCORD_URL, GITHUB_URL, SITE_URL, X_URL } from "~/lib/links";
 import { revealOnScroll } from "~/lib/motion";
 
@@ -58,7 +57,6 @@ export default function HomePage() {
         type="application/ld+json"
         innerHTML={JSON.stringify(STRUCTURED_DATA).replaceAll("<", String.raw`\u003c`)}
       />
-      <SurfaceEdges />
       <div>
         <Hero />
         <PlatformStrip />

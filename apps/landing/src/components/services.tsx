@@ -2,7 +2,6 @@ import { Alert, Badge, Breadcrumb, Button, Check, cn, Copy, TriangleAlert } from
 import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show } from "solid-js";
-import SurfaceEdges from "~/components/surface-edges";
 
 /** The title and crawler rules every Services page shares. */
 export function ServicesHead(props: { title: string }) {
@@ -11,7 +10,6 @@ export function ServicesHead(props: { title: string }) {
       <Title>{`${props.title} · Mattrax Services`}</Title>
       <Meta name="robots" content="noindex, nofollow" />
       <Meta name="referrer" content="no-referrer" />
-      <SurfaceEdges />
     </>
   );
 }

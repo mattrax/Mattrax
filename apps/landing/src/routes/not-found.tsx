@@ -1,7 +1,6 @@
 import { Meta, Title } from "@solidjs/meta";
 import { PillButton } from "~/components/button";
 import SearchParty from "~/components/search-party";
-import SurfaceEdges from "~/components/surface-edges";
 
 /** Rendered for every unknown path and prerendered to `404.html`. */
 export default function NotFoundPage() {
@@ -11,7 +10,6 @@ export default function NotFoundPage() {
       <Meta name="description" content="This page doesn't exist. Head back to the Mattrax home page." />
       <Meta name="robots" content="noindex" />
 
-      <SurfaceEdges />
 
       <div class="shell page-enter flex flex-1 flex-col items-center justify-center gap-6 py-12 text-center sm:gap-7 sm:py-16">
         <SearchParty />

@@ -71,9 +71,9 @@ export default function Cta() {
         sectionEl = element;
       }}
       aria-labelledby="cta-title"
-      class="cta-section relative isolate bg-ink pt-20 text-white sm:pt-24 lg:pt-[120px]"
-      data-surface="dark"
+      class="cta-section relative isolate z-41 bg-ink pt-20 text-white sm:pt-24 lg:pt-[120px]"
     >
+      <div class="edge-strip edge-strip-dark" aria-hidden="true" />
       <div class="shell flex flex-col items-center gap-6 text-center">
         <h2 id="cta-title" class="cta-headline reveal">
           Change with confidence.

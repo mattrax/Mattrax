@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import Seo from "./seo";
-import SurfaceEdges from "./surface-edges";
 
 export interface LegalPageProps {
   /** Site-relative path of the page, such as `/legal/privacy`. */
@@ -21,7 +20,6 @@ export function LegalPage(props: LegalPageProps) {
     <>
       <Seo title={props.metaTitle} description={props.description} path={props.path} />
 
-      <SurfaceEdges />
       <div class="shell page-enter py-14 sm:py-20 lg:py-24">
         <div class="mx-auto w-full max-w-[760px]">
           <a

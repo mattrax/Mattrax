@@ -58,11 +58,6 @@
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
     --edge-top-height: 0px;
-    --edge-top-color: var(--color-canvas);
-  }
-
-  :root[data-edge-top="dark"] {
-    --edge-top-color: var(--color-ink);
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
@@ -73,8 +68,8 @@
   html {
     /* Always reserve the classic scrollbar so short pages (404, legal) lay
        out at the same width as long ones and the nav does not shift between
-       them. Overlay scrollbars (macOS default, touch) are unaffected. */
-    overflow-y: scroll;
+       them. Not `overflow-y: scroll`: that offsets sticky edge strips on iOS. */
+    scrollbar-gutter: stable;
     min-height: 100%;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
@@ -119,26 +114,24 @@
     padding-bottom: max(12px, var(--safe-bottom));
   }
 
-  /* A fixed top strip gives iOS Safari 26 an opaque full-width surface to
-     sample for the status bar. It stays mounted from first paint and only
-     changes colour as dark sections reach the top. Outside touch WebKit the
-     height is 0, so it never overlays scrolling content.
-
-     There is deliberately no bottom strip: once Safari samples one, it fills
-     the whole collapsed address bar area with that colour and hides the
-     content behind it. */
-  .surface-edge {
-    position: fixed;
-    right: 0;
-    left: 0;
+  /* Each surface has a sticky strip at the top viewport edge in its own
+     colour, for iOS Safari 26 to tint the status bar from. Sticky strips move
+     with scrolling, so the tint never lags the section at the top. Strips in
+     later surfaces stack above earlier ones. There is deliberately no bottom
+     strip: once Safari samples one, it fills the whole collapsed address bar
+     area with that colour and hides the content behind it. */
+  .edge-strip {
+    position: sticky;
+    top: 0;
     z-index: 40;
-    background-color: var(--edge-top-color);
+    height: var(--edge-top-height);
+    margin-bottom: calc(-1 * var(--edge-top-height));
+    background-color: var(--color-canvas);
     pointer-events: none;
   }
 
-  .surface-edge-top {
-    top: 0;
-    height: var(--edge-top-height);
+  .edge-strip-dark {
+    background-color: var(--color-ink);
   }
 
   :where(h1, h2, h3, h4, h5, h6) {
