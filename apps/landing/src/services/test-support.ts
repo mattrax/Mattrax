@@ -135,6 +135,7 @@ export async function issue(options: {
   notBefore: number;
   notAfter: number;
   ca?: boolean;
+  extensions?: readonly Uint8Array<ArrayBuffer>[];
 }) {
   const ecdsa = options.issuer.key.algorithm.name === "ECDSA";
   const algorithm = ecdsa
@@ -152,7 +153,7 @@ export async function issue(options: {
     encodeSequence(utcTime(options.notBefore), utcTime(options.notAfter)),
     options.subject,
     options.spki,
-    encode(0xa3, encodeSequence(basicConstraints)),
+    encode(0xa3, encodeSequence(basicConstraints, ...(options.extensions ?? []))),
   );
   const raw = new Uint8Array(
     await crypto.subtle.sign(ecdsa ? { name: "ECDSA", hash: "SHA-384" } : rsa.name, options.issuer.key, tbs),
@@ -192,7 +193,13 @@ export interface VendorCertificateOptions {
   spki?: Uint8Array<ArrayBuffer>;
   notBefore?: number;
   notAfter?: number;
+  /** Defaults to true: include Apple's MDM vendor extension. */
+  mdmExtension?: boolean;
 }
+
+/** Apple's MDM vendor extension, as a real certificate carries it: OID 1.2.840.113635.100.4.12 with a NULL value. */
+export const mdmVendorExtension = () =>
+  encodeSequence(encodeOid("1.2.840.113635.100.4.12"), encode(0x04, encodeNull()));
 
 export const vendorSubject = (teamId = TEAM_ID, commonName = "MDM Vendor: Mattrax") => name([CN, commonName], [OU, teamId], [O, "Mattrax"]);
 
@@ -203,6 +210,7 @@ export async function vendorCertificate(now: number, options: VendorCertificateO
     spki: options.spki ?? (await spkiOf(vendorKey.publicKey)),
     notBefore: options.notBefore ?? now - DAY,
     notAfter: options.notAfter ?? now + 365 * DAY,
+    extensions: options.mdmExtension === false ? [] : [mdmVendorExtension()],
   });
 }
 

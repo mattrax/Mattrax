@@ -306,12 +306,10 @@ export const appleTrustStore = (): TrustStore => ({
 export const MDM_VENDOR_COMMON_NAME_PREFIX = "MDM Vendor:";
 
 /**
- * The Apple extension that marks an MDM vendor certificate. It is not
- * documented and we have not seen a real certificate yet, so it is not
- * checked. Confirm it against the first real certificate (the upload logs
- * every Apple extension OID it sees) and set it here; the check then requires it.
+ * The Apple extension that marks an MDM vendor certificate. Confirmed against
+ * a real certificate: Apple sets 1.2.840.113635.100.4.12 with a NULL value.
  */
-export const MDM_VENDOR_EXTENSION_OID: string | null = null;
+export const MDM_VENDOR_EXTENSION_OID = "1.2.840.113635.100.4.12";
 
 const APPLE_OID_PREFIX = "1.2.840.113635.";
 
@@ -331,8 +329,6 @@ export interface AcceptedVendorCertificate {
   readonly certificate: Certificate;
   /** The vendor certificate, its intermediate and root, as the plist carries them. */
   readonly chain: readonly Certificate[];
-  /** Apple extension OIDs on the certificate, logged until the vendor OID is confirmed. */
-  readonly appleExtensions: readonly string[];
 }
 
 /** The vendor certificate, the bundled intermediate that issued it and that intermediate's root. */
@@ -368,7 +364,7 @@ export async function checkVendorCertificate(
     throw fail(`The certificate is not an MDM vendor certificate (its name is "${commonName}").`);
   }
   const appleExtensions = certificate.extensions.map((item) => item.oid).filter((item) => item.startsWith(APPLE_OID_PREFIX));
-  if (MDM_VENDOR_EXTENSION_OID !== null && !appleExtensions.includes(MDM_VENDOR_EXTENSION_OID)) {
+  if (!appleExtensions.includes(MDM_VENDOR_EXTENSION_OID)) {
     throw fail("The certificate is missing Apple's MDM vendor extension.");
   }
   // The CSR is public, so another Apple team could get a certificate for our key.
@@ -387,7 +383,7 @@ export async function checkVendorCertificate(
   if (check.liveNotAfter !== null && certificate.notAfter <= check.liveNotAfter) {
     throw fail("The certificate expires no later than the live one.");
   }
-  return { certificate, chain, appleExtensions };
+  return { certificate, chain };
 }
 
 /** The certificate chain PEM the push CSR plist carries. */

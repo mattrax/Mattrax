@@ -208,9 +208,6 @@ export const uploadVendorCertificate = Effect.fn("vendor.upload")(function* (bod
       error instanceof InvalidVendorCertificate ? Effect.fail(invalid(error.message)) : Effect.die(error),
     ),
   );
-  // Until the vendor extension OID is confirmed, record what Apple sets.
-  yield* Effect.logInfo("Vendor certificate accepted", { appleExtensions: accepted.appleExtensions });
-
   const notAfter = accepted.certificate.notAfter;
   if (!(yield* store.activate(pending.id, der, notAfter, now))) {
     return yield* invalid("No vendor certificate renewal is pending.");

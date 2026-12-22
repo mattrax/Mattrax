@@ -71,6 +71,7 @@ describe("vendor certificate renewal", () => {
     ["an untrusted issuer", async (now) => vendorCertificate(now, { issuer: { key: (await p384Key()).privateKey, name: intermediate.name } }), "Apple"],
     ["a certificate that is not valid yet", (now) => vendorCertificate(now, { notBefore: now + DAY }), "not valid yet"],
     ["another certificate type", (now) => vendorCertificate(now, { subject: vendorSubject(TEAM_ID, "Apple Development: Mattrax") }), "MDM vendor"],
+    ["a certificate without Apple's MDM vendor extension", (now) => vendorCertificate(now, { mdmExtension: false }), "MDM vendor extension"],
   ])("rejects %s", async (_, make, message) => {
     await api.cron();
     const response = await upload(await make(api.now()));
