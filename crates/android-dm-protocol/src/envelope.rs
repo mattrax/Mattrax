@@ -19,7 +19,6 @@ use p256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
 use p256::{PublicKey, SecretKey};
-use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 
 use android_dm_policy::ManagementMode;
@@ -65,9 +64,7 @@ fn labeled(label: &[u8]) -> Vec<u8> {
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes
+    rand::random()
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
