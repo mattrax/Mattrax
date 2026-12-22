@@ -18,8 +18,9 @@ pub struct Context {
     pub files: Arc<dyn Files>,
     /// The credentials file.
     pub credentials_path: PathBuf,
-    /// `MTTX_TOKEN`, when set and not blank.
-    pub env_token: Option<String>,
+    /// `MTTX_OIDC_TOKEN`: an OIDC token from any issuer, sent as a bearer token.
+    /// It takes precedence over every other credential.
+    pub oidc_token: Option<String>,
     /// GitHub Actions' OIDC request, when the job has one.
     pub github_oidc: Option<GithubOidc>,
 }

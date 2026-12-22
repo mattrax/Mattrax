@@ -5,6 +5,45 @@ use crate::context::Context;
 use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
 
+/// What saving a sign-in did to the session it replaced.
+#[derive(Debug)]
+pub struct Stored {
+    /// The normalised server URL the sign-in is stored under.
+    pub server: String,
+    /// Whether an earlier session for the server was replaced.
+    pub replaced: bool,
+    /// Why the earlier session could not be ended on the server. Its key and
+    /// record are removed regardless.
+    pub previous_sign_out_error: Option<Error>,
+}
+
+/// Store a new sign-in for a server. The earlier session for that server is
+/// signed out first, and its key is deleted with its record.
+pub async fn store_sign_in(
+    context: &Context,
+    server: &str,
+    credential: StoredCredential,
+) -> Result<Stored, Error> {
+    let server = normalise_server(server);
+    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
+    let previous = credentials.remove(&server);
+    let replaced = previous.is_some();
+    let mut previous_sign_out_error = None;
+    if let Some(previous) = previous {
+        let client = Client::with_credential(&server, context.clone(), Some(previous));
+        if let Err(error) = client.sign_out_stored().await {
+            previous_sign_out_error = Some(error);
+        }
+    }
+    credentials.insert(server.clone(), credential);
+    credentials.save(context).map_err(Error::Credentials)?;
+    Ok(Stored {
+        server,
+        replaced,
+        previous_sign_out_error,
+    })
+}
+
 /// The result of signing out from one server.
 #[derive(Debug)]
 pub struct SignOut {
@@ -16,35 +55,21 @@ pub struct SignOut {
     pub logout_error: Option<Error>,
 }
 
-/// Store a credential for the normalised server URL.
-pub fn save_credential(
-    context: &Context,
-    server: &str,
-    credential: StoredCredential,
-) -> Result<String, Error> {
-    let key = normalise_server(server);
-    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    credentials.insert(key.clone(), credential);
-    credentials.save(context).map_err(Error::Credentials)?;
-    Ok(key)
-}
-
 /// End the stored session on the server, then remove its credential. The local
 /// credential is removed even when the server call fails.
 pub async fn sign_out(context: &Context, server: &str) -> Result<SignOut, Error> {
     let server = normalise_server(server);
     let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    if credentials.get(&server).is_none() {
+    let Some(stored) = credentials.remove(&server) else {
         return Ok(SignOut {
             server,
             was_signed_in: false,
             logout_error: None,
         });
-    }
+    };
 
-    let mut client = Client::new(&server, context.clone())?;
-    let logout_error = client.delete_session().await.err();
-    credentials.remove(&server);
+    let client = Client::with_credential(&server, context.clone(), Some(stored));
+    let logout_error = client.sign_out_stored().await.err();
     credentials.save(context).map_err(Error::Credentials)?;
     Ok(SignOut {
         server,

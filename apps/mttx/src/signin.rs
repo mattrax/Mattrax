@@ -1,8 +1,7 @@
-//! Sign-in for the CLI: the device flow, bound to a DPoP key made for it.
+//! Terminal side of sign-in: shows the code and link, opens the browser and
+//! stores the session. The protocol lives in `mttx_client::signin`.
 
-use std::time::Duration;
-
-use mttx_client::{Client, DeviceTokenOutcome, DpopKey, StoredCredential, StoredKey};
+use mttx_domain::TenantId;
 
 use crate::error::Error;
 
@@ -19,48 +18,31 @@ pub fn open_browser(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-/// Sign in to `server` without a tenant. The session is bound to a new key that
-/// is stored with it.
-pub async fn sign_in(server: &str) -> Result<StoredCredential, Error> {
+/// Signs in to `server` and stores the session in place of any earlier one.
+/// With `tenant`, the approval offers that tenant's sign-in options.
+pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
     let context = crate::host::context()?;
-    let key = DpopKey::generate(context.entropy.as_ref()).map_err(crate::error::msg)?;
-    let client = Client::new(server, context)?;
-
-    let authorization = client.device_authorize().await?;
-    let target = authorization
-        .verification_uri_complete
-        .clone()
-        .unwrap_or_else(|| authorization.verification_uri.clone());
-    println!(
-        "Open this URL in your browser and approve the sign-in:\n{target}\nUser code: {}",
-        authorization.user_code
-    );
-    open_browser(&target);
-
-    let mut interval = authorization.interval.max(1);
-    loop {
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        match client
-            .device_token(&key, &authorization.device_code)
-            .await?
-        {
-            DeviceTokenOutcome::Granted(grant) => {
-                let session = client.session_with_key(&grant.access_token, &key).await?;
-                return Ok(StoredCredential {
-                    email: session.email,
-                    subject: session.subject,
-                    token: grant.access_token,
-                    key: StoredKey::from_key(&key),
-                });
-            }
-            DeviceTokenOutcome::Pending => {}
-            DeviceTokenOutcome::SlowDown => interval = interval.saturating_add(5),
-            DeviceTokenOutcome::Denied => {
-                return Err("sign-in was denied".into());
-            }
-            DeviceTokenOutcome::Expired => {
-                return Err("the device code expired; run `mttx auth login` again".into());
-            }
-        }
+    let credential = mttx_client::signin::sign_in(&context, server, tenant, |authorization| {
+        let url = &authorization.verification_uri_complete;
+        println!("Open this URL in your browser and approve the sign-in:");
+        println!("  {url}");
+        println!("Enter this code on that page: {}", authorization.user_code);
+        open_browser(url);
+    })
+    .await
+    .map_err(crate::error::client)?;
+    let account = credential.account().to_owned();
+    let stored = mttx_client::store_sign_in(&context, server, credential)
+        .await
+        .map_err(crate::error::client)?;
+    if let Some(error) = &stored.previous_sign_out_error {
+        eprintln!("warning: could not end the earlier session on the server: {error}");
     }
+    let replaced = if stored.replaced {
+        " (replacing the earlier sign-in)"
+    } else {
+        ""
+    };
+    println!("Signed in to {} as {account}{replaced}", stored.server);
+    Ok(())
 }

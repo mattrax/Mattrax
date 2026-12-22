@@ -147,7 +147,7 @@ pub fn context(files: Arc<MemoryFiles>, clock: Arc<dyn Clock>) -> Context {
         egress: Arc::new(NoEgress),
         files,
         credentials_path: PathBuf::from("/virtual/mattrax/credentials.json"),
-        env_token: None,
+        oidc_token: None,
         github_oidc: None,
     }
 }

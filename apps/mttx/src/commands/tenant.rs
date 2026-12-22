@@ -1,36 +1,35 @@
-//! `mttx tenant ...`: list, delete and restore tenants.
+//! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
+use mttx_api::{TenantServices, TenantWarning};
+use mttx_client::Client;
+use mttx_domain::TenantId;
 
-use super::{Action, Command, print_action_help, with_server, with_tenant};
+use super::{Action, Command, no_args, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
 pub const COMMAND: Command = Command {
     name: "tenant",
-    about: "List, delete and restore tenants",
-    actions: &[LIST, LS, DELETE, RESTORE],
+    about: "Show, delete and restore the configuration's tenant",
+    actions: &[SHOW, DELETE, RESTORE],
     run: None,
 };
 
-const LIST: Action = Action {
-    name: "list",
-    about: "List tenants",
-    usage: "mttx tenant list [--deleted] [--server <url>]",
-    run: list,
+const SHOW: Action = Action {
+    name: "show",
+    about: "Show the tenant, your permissions, its warnings and its links",
+    usage: "mttx tenant show",
+    run: show,
 };
-const LS: Action = Action {
-    name: "ls",
-    about: "List tenants",
-    usage: "mttx tenant ls [--deleted] [--server <url>]",
-    run: list,
-};
+
 const DELETE: Action = Action {
     name: "delete",
-    about: "Delete a tenant (recoverable for 30 days)",
+    about: "Delete the tenant (recoverable until its restore date)",
     usage: "mttx tenant delete [--yes]",
     run: delete,
 };
+
 const RESTORE: Action = Action {
     name: "restore",
     about: "Restore a deleted tenant",
@@ -38,49 +37,83 @@ const RESTORE: Action = Action {
     run: restore,
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut deleted = false;
-    let mut server = None;
+fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut rotate = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
-            Long("deleted") => deleted = true,
-            Long("server") => server = Some(parser.value()?.string()?),
+            Long("rotate-enrollment-url") => rotate = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_server(server, async |client| {
-        let list = client.list_tenants(deleted).await?;
-        if list.items.is_empty() {
-            println!("No tenants.");
-            return Ok(());
+    if rotate {
+        return Err(crate::error::msg(
+            "--rotate-enrollment-url needs the enrollment rotation route, which this server does not expose yet"
+                .to_owned(),
+        ));
+    }
+    with_tenant(async |client, tenant| {
+        let view = client.get_tenant(tenant).await.map_err(crate::error::client)?;
+        let server = client.server().to_owned();
+        let tenant_record = &view.tenant;
+        println!("Tenant: {} ({})", tenant_record.name, tenant_record.id);
+        println!("Web: {server}/t/{}", tenant_record.id);
+        match tenant_record.active_deployment {
+            Some(version) => println!("Active deployment: v{version}"),
+            None => println!("Active deployment: none"),
         }
-        println!(
-            "{:<32} {:<24} {:<10} DELETED/RESTORE BY",
-            "ID", "NAME", "ACTIVE"
-        );
-        for tenant in list.items {
-            let active = tenant
-                .active_deployment
-                .map(|version| format!("v{version}"))
-                .unwrap_or_default();
-            let deleted_text = match (tenant.deleted_at, tenant.restore_by) {
-                (Some(deleted_at), Some(restore_by)) => {
-                    format!("deleted {deleted_at}, restore by {restore_by}")
-                }
-                (Some(deleted_at), None) => format!("deleted {deleted_at}"),
-                _ => String::new(),
-            };
-            println!(
-                "{:<32} {:<24} {:<10} {}",
-                tenant.id, tenant.name, active, deleted_text
-            );
+        if view.permissions.is_empty() {
+            println!("Your permissions: none");
+        } else {
+            println!("Your permissions: {}", view.permissions.join(", "));
+        }
+        if let Some(url) = &view.enrollment_url {
+            println!("Enrollment URL: {url}");
+        }
+        let services = client
+            .get_tenant_services(tenant)
+            .await
+            .map_err(crate::error::client)?;
+        print_link(&services);
+        let warnings = view
+            .warnings
+            .iter()
+            .map(|issue| (issue.code.as_str(), issue.message.as_str()))
+            .chain(services.warnings.iter().map(|warning: &TenantWarning| {
+                (warning.code.as_str(), warning.message.as_str())
+            }))
+            .collect::<Vec<_>>();
+        if warnings.is_empty() {
+            println!("Warnings: none");
+        } else {
+            println!("Warnings:");
+            for (code, message) in warnings {
+                println!("  {code}: {message}");
+            }
         }
         Ok::<(), Error>(())
     })
+}
+
+fn print_link(services: &TenantServices) {
+    match &services.link {
+        Some(link) => {
+            let status = match link.status {
+                mttx_api::TenantLinkStatus::Pending => "pending",
+                mttx_api::TenantLinkStatus::Active => "active",
+                mttx_api::TenantLinkStatus::Revoked => "revoked",
+                mttx_api::TenantLinkStatus::Replaced => "replaced",
+            };
+            println!("Cloud Services link: {} ({status})", link.id);
+            if let Some(billing) = &link.billing_status {
+                println!("Billing: {billing}");
+            }
+        }
+        None => println!("Cloud Services link: not linked"),
+    }
 }
 
 fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
@@ -97,35 +130,48 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }
     with_tenant(async |client, tenant| {
         if !yes {
-            let record = client.get_tenant(tenant).await?;
-            let typed = prompt::ask(&format!(
-                "Type the tenant name '{}' to confirm deletion: ",
-                record.name
-            ))?;
-            if typed != record.name {
-                return Err("tenant name did not match; deletion cancelled"
-                    .to_owned()
-                    .into());
-            }
+            confirm_name(client, tenant).await?;
         }
-        let deleted = client.delete_tenant(tenant).await?;
+        let deleted = client
+            .delete_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
         if let Some(restore_by) = deleted.restore_by {
             println!(
-                "It can be restored until {restore_by} with `mttx tenant restore {}`",
-                deleted.id
+                "It can be restored until {restore_by} with `mttx tenant restore`"
             );
         }
         Ok::<(), Error>(())
     })
 }
 
+/// Asks the person to type the tenant's name before deleting it.
+async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
+    let name = client
+        .get_tenant(tenant)
+        .await
+        .map_err(crate::error::client)?
+        .tenant
+        .name;
+    let typed = prompt::ask(&format!("Type the tenant name '{name}' to confirm deletion: "))?;
+    if typed != name {
+        return Err(crate::error::msg(
+            "tenant name did not match; deletion cancelled".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    if !super::no_args(parser, action)? {
+    if !no_args(parser, action)? {
         return Ok(());
     }
     with_tenant(async |client, tenant| {
-        let restored = client.restore_tenant(tenant).await?;
+        let restored = client
+            .restore_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
         println!("Restored tenant {} ({})", restored.id, restored.name);
         Ok::<(), Error>(())
     })

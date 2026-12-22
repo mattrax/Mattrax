@@ -21,13 +21,13 @@ mod apple;
 mod auth;
 mod deployment;
 mod devices;
-mod enrollment;
 mod groups;
 mod init;
 mod policies;
 mod secret;
 mod services;
 mod tenant;
+mod tenants;
 mod validate;
 mod version;
 
@@ -62,11 +62,11 @@ const COMMANDS: &[Command] = &[
     deployment::COMMAND,
     secret::COMMAND,
     services::COMMAND,
+    tenants::COMMAND,
     tenant::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
     groups::COMMAND,
-    enrollment::COMMAND,
     version::COMMAND,
 ];
 
@@ -161,10 +161,11 @@ pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
     selected()
 }
 
-/// Run with a client for the tenant the configuration names. The configuration
-/// is the only source of the target: `tenant.id` and `tenant.server`.
+/// Runs `run` with a client for the tenant the configuration names. The
+/// configuration is the only source of the target: `tenant.id` and
+/// `tenant.server`.
 pub fn with_tenant<T>(
-    run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T, Error>,
+    run: impl AsyncFn(&mut Client, &TenantId) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let (path, resolved) = selected()?;
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
@@ -174,10 +175,9 @@ pub fn with_tenant<T>(
         ))
     })?;
     let server = server_url(&resolved);
-    block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?)?;
-        run(&mut client, &tenant).await
-    })
+    block_on(signed_in(&server, Some(&tenant), async |client| {
+        run(client, &tenant).await
+    }))
 }
 
 /// The server a tenantless command talks to: `--server` when given, else the
@@ -192,16 +192,51 @@ pub fn target_server(server: Option<String>) -> Result<String, Error> {
     }
 }
 
-/// Run with a client for a server that a tenantless command names. See [`target_server`].
+/// Runs `run` with a client for a server that a tenantless command names. See
+/// [`target_server`].
 pub fn with_server<T>(
     server: Option<String>,
-    run: impl AsyncFnOnce(&mut Client) -> Result<T, Error>,
+    run: impl AsyncFn(&mut Client) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let server = target_server(server)?;
-    block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?)?;
-        run(&mut client).await
-    })
+    block_on(signed_in(&server, None, async |client| run(client).await))
+}
+
+/// Runs `run` as the stored session for `server`. When that session has
+/// expired, signs in again (through `tenant`'s sign-in options when given) and
+/// runs `run` once more. Any other failure is returned as it is.
+pub async fn signed_in<T>(
+    server: &str,
+    tenant: Option<&TenantId>,
+    run: impl AsyncFn(&mut Client) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let context = crate::host::context()?;
+    let mut client = Client::new(server, context.clone()).map_err(crate::error::client)?;
+    match run(&mut client).await {
+        Err(error) if is_session_expired(&error) => {
+            eprintln!("Your sign-in to {server} has expired. Signing in again.");
+            crate::signin::sign_in_and_store(server, tenant).await?;
+            let mut client = Client::new(server, context).map_err(crate::error::client)?;
+            run(&mut client).await
+        }
+        other => other,
+    }
+}
+
+fn is_session_expired(error: &Error) -> bool {
+    error
+        .downcast_ref::<mttx_client::Error>()
+        .is_some_and(mttx_client::Error::is_session_expired)
+}
+
+/// The server a resolved configuration targets, defaulting to Mattrax Cloud.
+pub fn server_url(resolved: &Resolved) -> String {
+    resolved
+        .config
+        .tenant
+        .server
+        .clone()
+        .unwrap_or_else(|| CLOUD_URL.to_owned())
 }
 
 /// Resolve a configuration, rendering its diagnostics on failure.
@@ -219,16 +254,6 @@ pub fn print_config_warnings(resolved: &Resolved) {
         );
         eprintln!("{}", warnings.render());
     }
-}
-
-/// The server a resolved configuration targets, defaulting to Mattrax Cloud.
-pub fn server_url(resolved: &Resolved) -> String {
-    resolved
-        .config
-        .tenant
-        .server
-        .clone()
-        .unwrap_or_else(|| CLOUD_URL.to_owned())
 }
 
 /// Read the value of a numeric option such as `--limit`.

@@ -13,15 +13,20 @@ pub mod deployment;
 pub mod dpop;
 pub mod error;
 pub mod files;
+pub mod init;
 pub mod secret;
+pub mod signin;
 pub mod transfer;
+pub mod wait;
 
+pub use auth::{SignOut, Stored, parse_duration, sign_out, store_sign_in};
 pub use client::{
-    CLOUD_URL, Client, DeviceAuthorization, DeviceGrant, DeviceTokenOutcome, SessionInfo,
-    normalise_server,
+    CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, normalise_server,
 };
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredCredential, StoredKey};
-pub use dpop::DpopKey;
+pub use deployment::ApproveDeploymentError;
+pub use dpop::{DpopKey, KeyProtection};
 pub use error::{ApiError, Error};
 pub use files::{Files, Mode};
+pub use wait::Polled;

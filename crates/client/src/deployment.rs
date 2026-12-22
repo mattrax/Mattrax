@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use mttx_api::DeploymentList;
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
-use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
+use mttx_domain::{Deployment, DeploymentVersion, Issue, Sha256, TenantId};
 
 use crate::client::Client;
 use crate::error::Error;
@@ -201,5 +201,54 @@ fn rewrite_asset_refs(
                 .collect(),
         ),
         other => other,
+    }
+}
+
+/// Why approving a deployment was refused. The failures a caller can act on
+/// have their own variants. Anything else is `Failed`, including codes that a
+/// newer server may send.
+#[derive(Debug)]
+pub enum ApproveDeploymentError {
+    /// The deployment has warnings. Approving it needs `force`, which acknowledges them.
+    UnacknowledgedWarnings(Vec<Issue>),
+    /// The new configuration would lock the approver out. `force` can't override this.
+    ApproverLockedOut(String),
+    /// The tenant's domain has no `_mattrax.<domain>` TXT record naming the tenant.
+    DomainUnverified(String),
+    /// Another tenant already claims the domain.
+    DomainTaken(String),
+    /// Any other failure.
+    Failed(Error),
+}
+
+impl ApproveDeploymentError {
+    pub fn from_error(error: Error) -> Self {
+        let Error::Api(api) = &error else {
+            return Self::Failed(error);
+        };
+        let problem = api.problem.clone();
+        match problem.code.as_str() {
+            "unacknowledged-warnings" => {
+                Self::UnacknowledgedWarnings(problem.issues.unwrap_or_default())
+            }
+            "approver-locked-out" => Self::ApproverLockedOut(problem.detail),
+            "domain-unverified" => Self::DomainUnverified(problem.detail),
+            "domain-taken" => Self::DomainTaken(problem.detail),
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+impl std::fmt::Display for ApproveDeploymentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnacknowledgedWarnings(_) => {
+                f.write_str("the deployment has warnings; approve it with --force to acknowledge them")
+            }
+            Self::ApproverLockedOut(detail)
+            | Self::DomainUnverified(detail)
+            | Self::DomainTaken(detail) => f.write_str(detail),
+            Self::Failed(error) => write!(f, "{error}"),
+        }
     }
 }

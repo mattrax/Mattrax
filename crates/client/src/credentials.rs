@@ -9,17 +9,19 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
-use crate::dpop::DpopKey;
+use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
-/// A session for one server.
+/// The session `mttx` holds for one server.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredCredential {
-    /// The signed-in person's email, when the provider supplies one.
+    /// The verified email address, when the provider asserted one.
     pub email: Option<String>,
+    /// The identity key of the provider the session came through.
+    pub provider: String,
     /// The provider's subject for the person.
     pub subject: String,
-    /// The bearer secret. Presented with a proof made by `key`.
+    /// The session secret. Presented with a proof made by `key`.
     pub token: String,
     pub key: StoredKey,
 }
@@ -32,10 +34,15 @@ impl StoredCredential {
 }
 
 /// Where a session's DPoP key lives.
+///
+/// The `protection` tag says how the private key is held. Only software keys
+/// exist today: hardware-backed keys (Secure Enclave, TPM) add variants here,
+/// with a `reference` in place of `private_key`, and the signer that reads
+/// them.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "protection", rename_all = "lowercase")]
+#[serde(tag = "protection", rename_all = "kebab-case")]
 pub enum StoredKey {
-    /// The key is stored in this file, which is only readable by its owner.
+    /// The key is stored in this file, which only its owner can read.
     Software { private_key: String },
 }
 
@@ -43,6 +50,12 @@ impl StoredKey {
     pub fn from_key(key: &DpopKey) -> Self {
         Self::Software {
             private_key: key.encode_private(),
+        }
+    }
+
+    pub fn protection(&self) -> KeyProtection {
+        match self {
+            Self::Software { .. } => KeyProtection::Software,
         }
     }
 
@@ -57,6 +70,7 @@ impl fmt::Debug for StoredCredential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredCredential")
             .field("email", &self.email)
+            .field("provider", &self.provider)
             .field("subject", &self.subject)
             .finish_non_exhaustive()
     }

@@ -14,6 +14,26 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
+/// Where a DPoP key's private part is held.
+///
+/// Hardware providers (macOS Secure Enclave, TPM 2.0) add variants here, and
+/// the stored `StoredKey` gains a matching `protection`. Until one lands,
+/// every key is software, and `auth status` shows so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProtection {
+    /// A P-256 key in the credentials file, readable only by its owner.
+    Software,
+}
+
+impl KeyProtection {
+    /// The name shown to people and stored in the credentials file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+        }
+    }
+}
+
 /// A key that signs DPoP proofs.
 #[derive(Clone)]
 pub enum DpopKey {
@@ -22,6 +42,13 @@ pub enum DpopKey {
 }
 
 impl DpopKey {
+    /// Where this key's private part is held.
+    pub fn protection(&self) -> KeyProtection {
+        match self {
+            Self::Software(_) => KeyProtection::Software,
+        }
+    }
+
     /// A new software key, drawn from `entropy`.
     pub fn generate(entropy: &dyn Entropy) -> Result<Self, String> {
         for _ in 0..16 {

@@ -1,11 +1,13 @@
-//! `mttx services ...`: link a tenant to Mattrax Services and inspect its state.
+//! `mttx services ...`: link the configuration's tenant to Mattrax Services, or
+//! unlink it.
 
 use std::time::Duration;
 
 use lexopt::prelude::*;
-use mttx_api::{StartTenantLinkRequest, TenantLinkStatus, TenantServices};
-use mttx_client::Client;
+use mttx_api::{TenantLinkStatus, TenantServices};
+use mttx_client::{Client, Polled, wait};
 use mttx_domain::TenantId;
+use mttx_machine::Answer;
 
 use super::{Action, Command, no_args, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
@@ -13,30 +15,16 @@ use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "services",
-    about: "Mattrax Services link and tenant warnings",
-    actions: &[LINK, STATUS, RETRY, UNLINK],
+    about: "Link the tenant to Mattrax Services, or unlink it",
+    actions: &[LINK, UNLINK],
     run: None,
 };
 
 const LINK: Action = Action {
     name: "link",
-    about: "Link the tenant to Mattrax Services, or re-key an existing link",
-    usage: "mttx services link [--rekey <tl_id> --code <code>] [--no-open]",
+    about: "Link the tenant to Mattrax Services (opens the approval page)",
+    usage: "mttx services link",
     run: link,
-};
-
-const STATUS: Action = Action {
-    name: "status",
-    about: "Show the tenant's Mattrax Services link and any warnings",
-    usage: "mttx services status",
-    run: status,
-};
-
-const RETRY: Action = Action {
-    name: "retry",
-    about: "Retry queued Services requests and refresh the link state now",
-    usage: "mttx services retry",
-    run: retry,
 };
 
 const UNLINK: Action = Action {
@@ -46,161 +34,98 @@ const UNLINK: Action = Action {
     run: unlink,
 };
 
-/// Parse the (argument-less) action, then run with the configuration's tenant.
-fn run_for_tenant(
-    parser: &mut lexopt::Parser,
-    action: &'static Action,
-    run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<(), Error>,
-) -> Result<(), Error> {
-    if !no_args(parser, action)? {
-        return Ok(());
-    }
-    with_tenant(run)
-}
-
 fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut rekey_of: Option<String> = None;
-    let mut code: Option<String> = None;
-    let mut no_open = false;
-    while let Some(arg) = parser.next()? {
-        match arg {
+    if let Some(arg) = parser.next()? {
+        return match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
-                return Ok(());
+                Ok(())
             }
-            Long("rekey") => rekey_of = Some(parser.value()?.string()?),
-            Long("code") => code = Some(parser.value()?.string()?),
-            Long("no-open") => no_open = true,
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+            arg => Err(Usage::unexpected(arg).into()),
+        };
     }
-    if rekey_of.is_some() != code.is_some() {
-        return Err(Usage::new("--rekey and --code must be given together").into());
-    }
-    with_tenant(async |client, tenant| link_tenant(client, tenant, rekey_of, code, !no_open).await)
+    with_tenant(async |client, tenant| link_tenant(client, tenant).await)
 }
 
-/// Run the linking (or re-keying) flow and wait for the link to become active.
-pub(crate) async fn link_tenant(
-    client: &mut Client,
-    tenant: &TenantId,
-    rekey_of: Option<String>,
-    code: Option<String>,
-    open_browser_on_code: bool,
-) -> Result<(), Error> {
-    let is_rekey = rekey_of.is_some();
-    let created = client
-        .start_tenant_services_link(tenant, &StartTenantLinkRequest { rekey_of, code })
-        .await?;
-    println!("Link: {}", created.link_id);
-    println!("Fingerprint: {}", created.fingerprint);
-    match created.status {
+/// Starts the link and waits for it to become active. A link that is already
+/// active counts as success, so running this again after an interruption is safe.
+async fn link_tenant(client: &Client, tenant: &TenantId) -> Result<(), Error> {
+    let started = client
+        .start_tenant_services_link(tenant)
+        .await
+        .map_err(crate::error::client)?;
+    println!("Link: {}", started.link_id);
+    match started.status {
         TenantLinkStatus::Active => {
-            if is_rekey {
-                println!("Re-keyed the Mattrax Services link.");
-            } else {
-                println!("Tenant is linked to Mattrax Services.");
-            }
+            println!("The tenant is linked to Mattrax Services.");
             return Ok(());
         }
-        TenantLinkStatus::Revoked => return Err("the link is revoked".into()),
-        TenantLinkStatus::Replaced => return Err("another server holds this link".into()),
+        TenantLinkStatus::Revoked => {
+            return Err(crate::error::msg(
+                "the link was revoked; unlink it, then run `mttx services link` again".to_owned(),
+            ));
+        }
+        TenantLinkStatus::Replaced => {
+            return Err(crate::error::msg("another server holds this link".to_owned()));
+        }
         TenantLinkStatus::Pending => {}
     }
-    if let Some(user_code) = &created.user_code {
-        println!("User code: {user_code}");
-    }
-    if let Some(url) = &created.authorize_url {
-        println!("Open this URL to approve the tenant and add billing:");
+    if let Some(url) = &started.authorize_url {
+        println!("Open this URL to approve the link and add billing:");
         println!("  {url}");
-        if open_browser_on_code {
-            open_browser(url);
-        }
+        open_browser(url);
+    }
+    if let Some(code) = &started.user_code {
+        println!("Code: {code}");
     }
     println!("Waiting for approval...");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
-    loop {
-        if tokio::time::Instant::now() > deadline {
-            return Err("timed out waiting for the link to be approved".into());
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let context = crate::host::context()?;
+    let deadline = match started.expires_at {
+        Some(expires_at) => expires_at,
+        None => context.clock.now().add_minutes(60),
+    };
+    let outcome = wait::until(&context, Duration::from_secs(2), deadline, async || {
         let services = client.get_tenant_services(tenant).await?;
-        let Some(link) = services.link else {
-            return Err("the link was denied or expired; run `mttx services link` again".into());
-        };
-        match link.status {
-            TenantLinkStatus::Active => {
-                println!("Linked tenant to Mattrax Services (link {}).", link.id);
-                return Ok(());
-            }
-            TenantLinkStatus::Pending => {}
-            TenantLinkStatus::Revoked => {
-                return Err("Mattrax Services revoked the link".into());
-            }
-            TenantLinkStatus::Replaced => {
-                return Err("another server re-keyed the link".into());
-            }
+        Ok(match services.link.map(|link| link.status) {
+            Some(TenantLinkStatus::Active) => Answer::Ready(()),
+            Some(TenantLinkStatus::Pending) => Answer::Pending,
+            _ => Answer::Refused,
+        })
+    })
+    .await
+    .map_err(crate::error::client)?;
+    match outcome {
+        Polled::Ready(()) => {
+            println!("Linked the tenant to Mattrax Services.");
+            Ok(())
         }
+        Polled::Refused => Err(crate::error::msg(
+            "the link was denied or expired; run `mttx services link` again".to_owned(),
+        )),
+        Polled::TimedOut => Err(crate::error::msg(
+            "timed out waiting for the link to be approved".to_owned(),
+        )),
     }
-}
-
-fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    run_for_tenant(parser, action, async |client, tenant| {
-        print_status(&client.get_tenant_services(tenant).await?);
-        Ok(())
-    })
-}
-
-fn retry(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    run_for_tenant(parser, action, async |client, tenant| {
-        print_status(&client.retry_tenant_services(tenant).await?);
-        Ok(())
-    })
 }
 
 fn unlink(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    run_for_tenant(parser, action, async |client, tenant| {
-        let services = client.unlink_tenant_services(tenant).await?;
+    if !no_args(parser, action)? {
+        return Ok(());
+    }
+    with_tenant(async |client, tenant| {
+        let services = client
+            .unlink_tenant_services(tenant)
+            .await
+            .map_err(crate::error::client)?;
         println!("Unlinked the tenant from Mattrax Services.");
-        print_status(&services);
+        print_warnings(&services);
         Ok(())
     })
 }
 
-fn print_status(services: &TenantServices) {
-    match &services.link {
-        Some(link) => {
-            let status = match link.status {
-                TenantLinkStatus::Pending => "pending",
-                TenantLinkStatus::Active => "active",
-                TenantLinkStatus::Revoked => "revoked",
-                TenantLinkStatus::Replaced => "replaced",
-            };
-            println!("Link: {} ({status})", link.id);
-            if let Some(billing) = &link.billing_status {
-                println!("Billing: {billing}");
-            }
-            if let Some(success) = link.last_success_at {
-                println!("Last success: {success}");
-            }
-            if let Some(error) = &link.last_error {
-                println!(
-                    "Last error: {} at {}: {}",
-                    error.code, error.at, error.message
-                );
-            }
-            if link.outbox_pending > 0 {
-                println!("Outbox: {} pending", link.outbox_pending);
-            }
-        }
-        None => println!("Link: not linked to Mattrax Services"),
-    }
-    if services.warnings.is_empty() {
-        println!("Warnings: none");
-        return;
-    }
-    println!("Warnings:");
+fn print_warnings(services: &TenantServices) {
     for warning in &services.warnings {
-        println!("  {}: {}", warning.code, warning.message);
+        eprintln!("warning: {}: {}", warning.code, warning.message);
     }
 }

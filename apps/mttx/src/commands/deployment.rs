@@ -12,13 +12,13 @@ use super::{
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
-use mttx_client::Client;
+use mttx_client::{ApproveDeploymentError, Client};
 use mttx_client::deployment;
 
 pub const COMMAND: Command = Command {
     name: "deployment",
     about: "Stage, inspect, approve and export deployments",
-    actions: &[CREATE, LIST, LS, GET, APPROVE, PROMOTE, EXPORT],
+    actions: &[CREATE, LIST, LS, GET, APPROVE, EXPORT],
     run: None,
 };
 
@@ -51,12 +51,6 @@ const APPROVE: Action = Action {
     about: "Approve a pending deployment and make it active",
     usage: "mttx deployment approve [version] [--force] [--yes]",
     run: approve,
-};
-const PROMOTE: Action = Action {
-    name: "promote",
-    about: "Promote an approved deployment to active",
-    usage: "mttx deployment promote <version>",
-    run: promote,
 };
 const EXPORT: Action = Action {
     name: "export",
@@ -144,30 +138,29 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     }
     with_tenant(async |client, tenant| {
         let page = deployment::list(client, tenant).await?;
-        let active = page.active;
         let rows = page.items;
         if rows.is_empty() {
             println!("No deployments.");
             return Ok(());
         }
         println!(
-            "{:<8} {:<10} {:<8} {:<20} {:<24} MESSAGE",
-            "VERSION", "STATUS", "ACTIVE", "CREATED", "BY"
+            "{:<8} {:<10} {:<20} {:<24} MESSAGE",
+            "VERSION", "STATUS", "CREATED", "BY"
         );
         for at in rows {
             let status = match at.status {
-                DeploymentStatus::Pending if at.base != active => "stale".to_owned(),
+                DeploymentStatus::Pending if at.base != page.active => "stale".to_owned(),
                 DeploymentStatus::Pending => "pending".to_owned(),
-                DeploymentStatus::Approved => "approved".to_owned(),
+                DeploymentStatus::Active => "active".to_owned(),
+                DeploymentStatus::Superseded => "superseded".to_owned(),
             };
             println!(
-                "{:<8} {:<10} {:<8} {:<20} {:<24} {}",
+                "{:<8} {:<10} {:<20} {:<24} {}",
                 at.version,
                 status,
-                if at.active { "*" } else { "" },
                 at.created_at.to_string(),
                 at.created_by.to_string(),
-                at.message.unwrap_or_default()
+                at.message.clone().unwrap_or_default()
             );
         }
         Ok::<(), Error>(())
@@ -202,12 +195,9 @@ fn print_detail(detail: &DeploymentDetail) {
         "Status:     {}",
         match deployment.status {
             DeploymentStatus::Pending => "pending",
-            DeploymentStatus::Approved => "approved",
+            DeploymentStatus::Active => "active",
+            DeploymentStatus::Superseded => "superseded",
         }
-    );
-    println!(
-        "Active:     {}",
-        if deployment.active { "yes" } else { "no" }
     );
     println!(
         "Base:       {}",
@@ -220,19 +210,14 @@ fn print_detail(detail: &DeploymentDetail) {
         "Created:    {} by {}",
         deployment.created_at, deployment.created_by
     );
-    if let Some(approved_at) = deployment.approved_at {
-        println!(
-            "Approved:   {} by {}",
-            approved_at,
-            deployment
-                .approved_by
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "unknown".to_owned())
-        );
-    }
     if let Some(message) = &deployment.message {
         println!("Message:    {message}");
+    }
+    if !deployment.activations.is_empty() {
+        println!("Activations:");
+        for activation in &deployment.activations {
+            println!("  {}  by {}", activation.activated_at, activation.actor);
+        }
     }
     if !deployment.warnings.is_empty() {
         println!("Warnings ({}):", deployment.warnings.len());
@@ -267,7 +252,7 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
         }
     }
     with_tenant(async |client, tenant| {
-        let version = match version_arg {
+        let version = match version_arg.clone() {
             Some(text) => DeploymentVersion::from_str(&text).map_err(|e| e.to_string())?,
             None => deployment::latest_pending(client, tenant)
                 .await?
@@ -286,41 +271,21 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
         }
         let deployment = match client.approve_deployment(tenant, version, force).await {
             Ok(deployment) => deployment,
-            Err(mttx_client::Error::Api(api)) if api.problem.code == "unacknowledged-warnings" => {
-                if let Some(warnings) = &api.problem.issues {
-                    print_warnings(warnings);
-                }
+            Err(ApproveDeploymentError::UnacknowledgedWarnings(issues)) => {
+                print_warnings(&issues);
                 return Err(crate::error::msg(format!(
                     "deployment v{version} has warnings; approve with `--force` to acknowledge them"
                 )));
             }
-            Err(error) => return Err(crate::error::client(error)),
+            Err(ApproveDeploymentError::Failed(error)) => {
+                return Err(crate::error::client(error));
+            }
+            Err(error) => return Err(crate::error::msg(error.to_string())),
         };
         println!("Approved deployment v{}", deployment.version);
         if !deployment.warnings.is_empty() {
             print_warnings(&deployment.warnings);
         }
-        Ok::<(), Error>(())
-    })
-}
-
-fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut version_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => version_arg = Some(value.string()?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
-    let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
-    with_tenant(async |client, tenant| {
-        let deployment = client.promote_deployment(tenant, version).await?;
-        println!("Promoted deployment v{}", deployment.version);
         Ok::<(), Error>(())
     })
 }

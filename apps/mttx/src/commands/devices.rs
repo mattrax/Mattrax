@@ -151,6 +151,7 @@ impl<'a> ConfirmTarget<'a> {
     }
 }
 
+#[derive(Clone)]
 enum BulkOperation {
     Action(DeviceActionType),
     Remove,
@@ -408,7 +409,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     }
     with_tenant(async |client, tenant| {
         let page = client
-            .list_devices(tenant, platform, mode, state, search, limit, cursor)
+            .list_devices(tenant, platform, mode, state, search.clone(), limit, cursor.clone())
             .await?;
         if page.items.is_empty() {
             println!("No devices.");
@@ -669,7 +670,7 @@ fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Res
         ));
     }
     with_tenant(async |client, tenant| {
-        execute_bulk(client, tenant, operation, device_ids, yes).await
+        execute_bulk(client, tenant, operation.clone(), device_ids.clone(), yes).await
     })
 }
 

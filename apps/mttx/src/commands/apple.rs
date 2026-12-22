@@ -65,17 +65,15 @@ fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 
 fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut apple_id_arg = None;
-    let mut no_open = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!("Usage: mttx apple apns setup [--apple-id <id>] [--no-open]");
+                println!("Usage: mttx apple apns setup [--apple-id <id>]");
                 println!();
                 println!("Creates or renews the tenant's APNs certificate. Run it again to renew.");
                 return Ok(());
             }
             Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
-            Long("no-open") => no_open = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
@@ -89,7 +87,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             );
         }
         let apple_id =
-            match apple_id_arg.or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
+            match apple_id_arg.clone().or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
                 Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
                 _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
             };
@@ -132,9 +130,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
         println!("Open this URL to verify your email and approve the CSR:");
         println!("  {}", created.verification_url);
-        if !no_open {
-            open_browser(&created.verification_url);
-        }
+        open_browser(&created.verification_url);
         println!("Waiting for approval...");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
         loop {
@@ -234,13 +230,14 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         (Some(_), None) => Some(prompt::ask("Apple ID the certificate was created with: ")?),
         (_, apple_id) => apple_id,
     };
-    let mut request = ImportAppleApnsRequest {
+    let request = ImportAppleApnsRequest {
         certificate: read(&file)?,
         private_key,
         apple_id,
         force,
     };
     with_tenant(async |client, tenant| {
+        let mut request = request.clone();
         let imported = match client.import_apple_apns(tenant, &request).await {
             Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
                 eprintln!("warning: {}", api.problem.detail);

@@ -28,10 +28,27 @@ pub enum Error {
     Json(serde_json::Error),
     Api(Box<ApiError>),
     Credentials(String),
-    NotLoggedIn(String),
+    /// No credential is available for the server. Run `mttx auth login`.
+    NotSignedIn { server: String },
     Other(String),
     /// Configuration diagnostics produced before a request was sent.
     Config(Diagnostics),
+}
+
+impl Error {
+    /// The server refused the session because it expired. Signing in again
+    /// fixes it, so `mttx` does that and retries the command.
+    pub fn is_session_expired(&self) -> bool {
+        matches!(self, Self::Api(error) if error.problem.code == "session-expired")
+    }
+
+    /// The API problem code, when the server answered with one.
+    pub fn api_code(&self) -> Option<&str> {
+        match self {
+            Self::Api(error) => Some(error.problem.code.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -40,8 +57,9 @@ impl fmt::Display for Error {
             Self::Http(error) => write!(f, "request failed: {error}"),
             Self::Json(error) => write!(f, "could not parse response: {error}"),
             Self::Api(error) => write!(f, "{error}"),
-            Self::Credentials(message) | Self::NotLoggedIn(message) | Self::Other(message) => {
-                f.write_str(message)
+            Self::Credentials(message) | Self::Other(message) => f.write_str(message),
+            Self::NotSignedIn { server } => {
+                write!(f, "not signed in to {server}; run `mttx auth login`")
             }
             Self::Config(diagnostics) => f.write_str(&diagnostics.render()),
         }

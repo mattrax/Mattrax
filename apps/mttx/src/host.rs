@@ -55,7 +55,7 @@ impl Host {
                 egress: Arc::new(egress),
                 files: Arc::new(FsFiles),
                 credentials_path: credentials_path()?,
-                env_token: env_value("MTTX_TOKEN"),
+                oidc_token: env_value("MTTX_OIDC_TOKEN"),
                 github_oidc: env_value("ACTIONS_ID_TOKEN_REQUEST_URL").map(|request_url| {
                     GithubOidc {
                         request_url,
