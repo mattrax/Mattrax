@@ -27,7 +27,7 @@ export default function Bento() {
           <ActionsTile />
         </div>
 
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2 min-[1180px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px] min-[1180px]:[&>article]:min-h-[375px]">
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-3 min-[1180px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px] min-[1180px]:[&>article]:min-h-[375px]">
           <ConfigTile />
           <RolloutTile />
           <SelfHostTile />

@@ -5,7 +5,7 @@ import { bodyClass, kickerClass, tileClass, titleClass } from "./tile";
 export default function SelfHostTile() {
   return (
     <article
-      class={`${tileClass} reveal md:col-span-2 min-[1180px]:col-auto`}
+      class={`${tileClass} reveal`}
       data-tile="self-host"
       aria-labelledby="bento-self-host-title"
     >
