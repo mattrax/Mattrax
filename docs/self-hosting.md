@@ -84,20 +84,25 @@ the only publisher.
 
 ## Configuration
 
-| Setting          | Environment variable                            | Default                          |
-| ---------------- | ----------------------------------------------- | -------------------------------- |
-| Data directory   | `MATTRAX_DATA_DIR`                              | `/opt/mattrax`                   |
-| Database         | `MATTRAX_DATABASE_URL`                          | `sqlite://<data-dir>/mattrax.db` |
-| File storage     | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage`        |
-| Listen address   | `MATTRAX_LISTEN_ADDR`                           | `0.0.0.0:9005`                   |
-| Public origin    | `MATTRAX_PUBLIC_URL`                            | —                                |
-| Encryption key   | `MATTRAX_SECRET_KEY`                            | Required in release builds       |
-| Mattrax Services | `MATTRAX_SERVICES_URL`                          | `https://mattrax.app`            |
-| SMTP for email   | `MATTRAX_SMTP_URL`                              | —                                |
-| Email sender     | `MATTRAX_EMAIL_FROM`                            | Required with `MATTRAX_SMTP_URL` |
+| Setting          | Environment variable           | Default                                                                 |
+| ---------------- | ------------------------------ | ----------------------------------------------------------------------- |
+| Public origin    | `MATTRAX_PUBLIC_URL`           | Debug: `http://localhost:9005`. Release: required.                      |
+| Listen address   | `MATTRAX_LISTEN_ADDR`          | `0.0.0.0:9005`                                                          |
+| Data directory   | `MATTRAX_DATA_DIR`             | Debug: `<crate>/data`. Release: `/opt/mattrax`.                        |
+| Database         | `MATTRAX_DATABASE_URL`         | `sqlite://<data-dir>/mattrax.db`                                        |
+| File storage     | `MATTRAX_STORAGE_URL`          | `fs://<data-dir>/storage`                                               |
+| Encryption key   | `MATTRAX_SECRET_KEY`           | Debug: generated at `<data-dir>/secret.key`. Release: required.         |
+| Restart handoff  | `MATTRAX_RESTART_STATE_DIR`    | `<data-dir>/run`                                                        |
+| Mattrax Services | `MATTRAX_SERVICES_URL`         | `https://mattrax.app`. `off` disables Cloud Services.                   |
+| APNs             | `MATTRAX_APNS_URL`             | Apple production. For testing only.                                     |
+| Mattrax Cloud    | `MATTRAX_CLOUD_PLATFORM_KEY`   | Unset. Setting it turns on Cloud mode.                                  |
+| SMTP for email   | `MATTRAX_SMTP_URL`             | —                                                                       |
+| Email sender     | `MATTRAX_EMAIL_FROM`           | Required with `MATTRAX_SMTP_URL`                                        |
+
+Server settings come only from environment variables. There is no server config file, and `mattrax serve` takes no arguments: `--data-dir`, `--listen` and the storage URL argument are removed. A `.env` file in the working directory or a parent is loaded first, and variables already set win. `MATTRAX_BUCKET_URL` (an alias for `MATTRAX_STORAGE_URL`) and `MATTRAX_CLOUD_PLATFORM_KEY_ID` are removed.
 
 `MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
-`openssl rand -base64 32`. Keep it stable: it encrypts secrets, PKI keys and
+`openssl rand -base64 32`, or `@/path` to read it from a file. Keep it stable: it encrypts secrets, PKI keys and
 the Services link key at rest. Losing it means re-keying the Services link and
 re-importing certificates.
 
@@ -345,7 +350,6 @@ Configure the platform key with these environment variables:
 | Setting              | Environment variable            | Required                 |
 | -------------------- | ------------------------------- | ------------------------ |
 | Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY`    | Enables Cloud mode       |
-| Platform key ID      | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
 | Server origin        | `MATTRAX_PUBLIC_URL`            | Yes in Cloud mode        |
 | SES region           | `AWS_REGION`                    | Yes in Cloud mode        |
 

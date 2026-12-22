@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::client::{Client, normalise_server};
+use crate::context::Context;
 use crate::credentials::{Credentials, StoredCredential};
 use crate::error::Error;
 
@@ -18,19 +19,23 @@ pub struct SignOut {
 }
 
 /// Store a credential for the normalised server URL.
-pub fn save_credential(server: &str, credential: StoredCredential) -> Result<String, Error> {
+pub fn save_credential(
+    context: &Context,
+    server: &str,
+    credential: StoredCredential,
+) -> Result<String, Error> {
     let key = normalise_server(server);
-    let mut credentials = Credentials::load().map_err(Error::Credentials)?;
+    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
     credentials.insert(key.clone(), credential);
-    credentials.save().map_err(Error::Credentials)?;
+    credentials.save(context).map_err(Error::Credentials)?;
     Ok(key)
 }
 
 /// Remove the stored credential for a server and revoke its session if it is
 /// a session credential.
-pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
+pub async fn sign_out(context: &Context, server: &str) -> Result<SignOut, Error> {
     let server = normalise_server(server);
-    let mut credentials = Credentials::load().map_err(Error::Credentials)?;
+    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
     let Some(credential) = credentials.remove(&server) else {
         return Ok(SignOut {
             server,
@@ -41,11 +46,11 @@ pub async fn sign_out(server: &str) -> Result<SignOut, Error> {
 
     let mut logout_error = None;
     let StoredCredential::Session { refresh_token, .. } = &credential;
-    let mut client = Client::new(&server)?;
+    let mut client = Client::new(&server, context.clone())?;
     if let Err(error) = client.oauth_revoke("mttx-cli", refresh_token).await {
         logout_error = Some(error);
     }
-    credentials.save().map_err(Error::Credentials)?;
+    credentials.save(context).map_err(Error::Credentials)?;
     Ok(SignOut {
         server,
         was_signed_in: true,

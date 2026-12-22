@@ -132,7 +132,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let base_url = state.base_url(&req.raw().headers);
+            let base_url = state.base_url();
             let request = req.payload;
             if request.files.len() > MAX_FILES_PER_REQUEST {
                 return Err(problem(
@@ -394,7 +394,7 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let base_url = state.base_url(&req.raw().headers);
+            let base_url = state.base_url();
             let request: CreateFileDownloadsRequest = req.payload;
             let missing = state
                 .depot

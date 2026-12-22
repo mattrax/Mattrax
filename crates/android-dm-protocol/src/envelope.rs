@@ -19,6 +19,7 @@ use p256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
 use p256::{PublicKey, SecretKey};
+use rand::CryptoRng;
 use sha2::{Digest as _, Sha256};
 
 use android_dm_policy::ManagementMode;
@@ -63,8 +64,10 @@ fn labeled(label: &[u8]) -> Vec<u8> {
     out
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
-    rand::random()
+fn random_bytes<const N: usize>(rng: &mut impl CryptoRng) -> [u8; N] {
+    let mut out = [0u8; N];
+    rng.fill_bytes(&mut out);
+    out
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -101,8 +104,11 @@ pub fn encode_public_key_spki_b64(key: &PublicKey) -> Result<String, EnvelopeErr
 
 /// Generate a server management key. Returns the key id, public SPKI base64
 /// and PKCS#8 private key DER (in that order).
-pub fn generate_server_key(key_id: &str) -> Result<(String, String, Vec<u8>), EnvelopeError> {
-    let secret = SecretKey::generate();
+pub fn generate_server_key(
+    rng: &mut impl CryptoRng,
+    key_id: &str,
+) -> Result<(String, String, Vec<u8>), EnvelopeError> {
+    let secret = SecretKey::generate_from_rng(rng);
     let public = PublicKey::from(&secret);
     let public_b64 = encode_public_key_spki_b64(&public)?;
     let private_der = secret
@@ -228,6 +234,7 @@ pub struct PreparedDeviceRequest {
 /// `signature_message` and set `request.signature`.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_device_request(
+    rng: &mut impl CryptoRng,
     server_public_key_spki_b64: &str,
     tenant_id: &TenantId,
     device_id: &DeviceId,
@@ -239,10 +246,10 @@ pub fn prepare_device_request(
     plaintext: &[u8],
 ) -> Result<PreparedDeviceRequest, EnvelopeError> {
     let (server_public, _) = decode_public_key_spki_b64(server_public_key_spki_b64)?;
-    let ephemeral = EphemeralSecret::generate();
+    let ephemeral = EphemeralSecret::generate_from_rng(rng);
     let ephemeral_public = ephemeral.public_key();
     let ephemeral_public_key = encode_public_key_spki_b64(&ephemeral_public)?;
-    let nonce_bytes: [u8; 24] = random_bytes::<24>();
+    let nonce_bytes: [u8; 24] = random_bytes::<24>(rng);
     let nonce = pem_b64::encode(&nonce_bytes);
     let mut request = EncryptedRequest {
         v: ENVELOPE_VERSION,
@@ -324,11 +331,12 @@ fn response_aad(context_hash: &[u8; 32], nonce: &[u8; 24]) -> Vec<u8> {
 
 /// Encrypt a server response (or SSE frame) for a request.
 pub fn seal_response(
+    rng: &mut impl CryptoRng,
     response_key: &[u8; 32],
     context_hash: &[u8; 32],
     plaintext: &[u8],
 ) -> Result<EncryptedResponse, EnvelopeError> {
-    let nonce = random_bytes::<24>();
+    let nonce = random_bytes::<24>(rng);
     let aad = response_aad(context_hash, &nonce);
     let ciphertext = seal(response_key, &nonce, &aad, plaintext)?;
     Ok(EncryptedResponse {
@@ -396,12 +404,18 @@ pub fn encode_signature(signature_der: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use mttx_domain::{EntropyRng, SystemEntropy};
     use p256::ecdsa::SigningKey;
     use p256::ecdsa::signature::Signer as _;
 
+    use super::*;
+
+    fn test_rng() -> EntropyRng<'static> {
+        EntropyRng::new(&SystemEntropy)
+    }
+
     fn device_key() -> (SigningKey, String) {
-        let key = SigningKey::generate();
+        let key = SigningKey::generate_from_rng(&mut test_rng());
         let public = PublicKey::from(key.verifying_key());
         let spki = encode_public_key_spki_b64(&public).expect("spki");
         (key, spki)
@@ -415,7 +429,7 @@ mod tests {
     #[test]
     fn envelope_round_trip_and_tamper_checks() {
         let (server_id, server_public, server_private_der) =
-            generate_server_key("mk_test").expect("server key");
+            generate_server_key(&mut test_rng(), "mk_test").expect("server key");
         assert_eq!(server_id, "mk_test");
         let server_secret = decode_server_private_key(&server_private_der).expect("secret");
         let (device_signing, device_spki) = device_key();
@@ -423,6 +437,7 @@ mod tests {
         let device = DeviceId::new("dev_1");
 
         let mut prepared = prepare_device_request(
+            &mut test_rng(),
             &server_public,
             &tenant,
             &device,
@@ -446,8 +461,13 @@ mod tests {
         .expect("open");
         assert_eq!(opened.payload, b"{\"hello\":true}");
 
-        let response = seal_response(&opened.response_key, &opened.context_hash, b"ok")
-            .expect("seal response");
+        let response = seal_response(
+            &mut test_rng(),
+            &opened.response_key,
+            &opened.context_hash,
+            b"ok",
+        )
+        .expect("seal response");
         assert_eq!(
             open_response(&prepared.response_key, &prepared.context_hash, &response)
                 .expect("open response"),
@@ -478,6 +498,7 @@ mod tests {
         );
         let (other_key, _) = device_key();
         let mut other = prepare_device_request(
+            &mut test_rng(),
             &server_public,
             &tenant,
             &device,

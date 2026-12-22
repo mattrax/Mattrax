@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Tenant Services linking, outbox reactions and email transport choice,
 //! driven through the API against a fake Services HTTP server.
 
@@ -18,7 +24,7 @@ use mttx_testkit::{
 use serde_json::{Value, json};
 
 fn unique_link_id() -> String {
-    format!("tl_{}", ulid::Ulid::generate())
+    format!("tl_{}", mttx_testkit::new_ulid())
 }
 
 fn create_link_response(link_id: &str) -> FakeResponse {
@@ -28,7 +34,7 @@ fn create_link_response(link_id: &str) -> FakeResponse {
             "link_id": link_id,
             "authorize_url": format!("https://mattrax.app/services/authorize/{link_id}"),
             "user_code": "ABCD-EFGH",
-            "expires_at": Timestamp::now().add_seconds(3600).unix_timestamp(),
+            "expires_at": mttx_testkit::now().add_seconds(3600).unix_timestamp(),
         }),
     )
     .header("Mattrax-Billing-Status", "none")
@@ -105,7 +111,7 @@ async fn linked_tenant(server: &TestServer, fake: &FakeHttp) -> (TestTenant, Str
 }
 
 async fn insert_email_row(server: &TestServer, tenant: &TestTenant) -> String {
-    let id = format!("so_{}", ulid::Ulid::generate());
+    let id = format!("so_{}", mttx_testkit::new_ulid());
     let payload = json!({
         "template_id": "login_code",
         "to": "user@example.test",
@@ -786,7 +792,7 @@ async fn retry_refreshes_the_link_and_drains_the_outbox_now() {
         .build()
         .await;
     let (tenant, link_id, _key) = linked_tenant(&server, &fake).await;
-    let row_id = format!("so_{}", ulid::Ulid::generate());
+    let row_id = format!("so_{}", mttx_testkit::new_ulid());
     let payload = json!({
         "template_id": "login_code",
         "to": "user@example.test",
@@ -1022,7 +1028,7 @@ async fn outbox_rows_expire_and_are_pruned_by_age() {
         .await;
     let (tenant, _link_id, _key) = linked_tenant(&server, &fake).await;
     let now = server.state.now();
-    let expired_id = format!("so_{}", ulid::Ulid::generate());
+    let expired_id = format!("so_{}", mttx_testkit::new_ulid());
     let payload = server
         .state
         .crypto

@@ -1,128 +1,203 @@
-import { useNavigate, useParams, useSearchParams } from "@solidjs/router";
-import { Button } from "@mattrax/ui";
-import { createSignal, onSettled, Show } from "solid-js";
-import AppShell from "~/components/app-shell";
-import { apiRequest, currentPathWithQuery, firstSearchValue, loadSession } from '~/lib/auth';
-import type { Account, DecisionStatus } from '~/lib/auth';
-
-type EnrollmentContext = {
-  tenant_id: string;
-  tenant_name: string;
-  platform: "android" | "apple";
-  mode: "device_owner" | "work_profile";
-  key_fingerprint: string;
-  expires_at: string;
-  signed_in: Account;
-  assigned_user_email: string | null;
-  requested_email: string | null;
-};
+import { Button, Input } from "@mattrax/ui";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { useParams, useSearchParams } from "@solidjs/router";
+import AuthCard from "~/components/auth-card";
+import { ErrorText } from "~/components/layout";
+import QrCode from "~/components/qr-code";
+import CopyValue from "~/components/ui/copy-value";
+import { api, isStatus, signInForm } from "~/lib/api";
+import type { EnrollmentPage } from "~/lib/api";
+import { firstSearchValue } from "~/lib/auth";
 
 export default function EnrollPage() {
-  const navigate = useNavigate();
-  const params = useParams<{ session?: string }>();
-  const [searchParams] = useSearchParams();
-  const sessionId = () => params.session ?? "";
-  const [context, setContext] = createSignal<EnrollmentContext | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
-  const [busy, setBusy] = createSignal(false);
-
-  const decide = async (decision: "approve" | "deny") => {
-    setBusy(true);
-    setError(null);
-    try {
-      const response = await apiRequest<{ redirect_to: string; status: DecisionStatus }>(
-        `/enroll/${encodeURIComponent(sessionId())}`,
-        { method: "POST", body: { decision } },
-      );
-      window.location.href = response.redirect_to;
-    } catch (error_) {
-      setError(error_ instanceof Error ? error_.message : "Could not complete enrollment.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const params = useParams<{ token: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [page, setPage] = createSignal<EnrollmentPage | null | undefined>(undefined);
+  const [loadError, setLoadError] = createSignal<unknown>(null);
+  const [deviceUser, setDeviceUser] = createSignal<"self" | "shared">("self");
+  const platform = () => firstSearchValue(searchParams.platform);
+  const enrollmentUrl = () => `${window.location.origin}/enroll/${params.token}`;
 
   onSettled(() => {
-    document.title = "Approve enrollment · Mattrax";
-    void (async () => {
-      await loadSession().catch(() => {});
-      try {
-        const info = await apiRequest<EnrollmentContext>(
-          `/enroll/${encodeURIComponent(sessionId())}/context`,
-        );
-        setContext(info);
-      } catch (error_) {
-        const status = (error_ as { status?: number }).status;
-        if (status === 401) {
-          const login = new URLSearchParams({ next: currentPathWithQuery() });
-          const hint = firstSearchValue(searchParams.login_hint);
-          if (hint) login.set("email", hint);
-          navigate(`/login?${login.toString()}`, { replace: true });
-          return;
-        }
-        setError(error_ instanceof Error ? error_.message : "This enrollment request could not be loaded.");
-      }
-    })();
+    document.title = "Enroll a device · Mattrax";
+    api.enrollment(params.token).then(setPage, (error: unknown) => {
+      if (isStatus(error, 404)) setPage(null);
+      else setLoadError(error);
+    });
   });
 
   return (
-    <AppShell title="Approve device enrollment" subtitle="Only approve a device you started enrolling.">
-      <Show when={context()} fallback={
-        <Show when={error()} fallback={<p class="text-center text-sm text-subtle-foreground">Loading…</p>}>
-          <p role="alert" class="text-center text-sm text-destructive">{error()}</p>
-        </Show>
-      }>
-        {(info) => (
-          <div class="space-y-5">
-            <dl class="space-y-2 rounded-lg border border-border bg-card p-4 text-left text-sm">
-              <div class="flex justify-between gap-4">
-                <dt class="text-muted-foreground">Tenant</dt>
-                <dd class="font-medium text-foreground">{info().tenant_name}</dd>
-              </div>
-              <div class="flex justify-between gap-4">
-                <dt class="text-muted-foreground">Platform</dt>
-                <dd class="text-foreground">{info().platform}</dd>
-              </div>
-              <div class="flex justify-between gap-4">
-                <dt class="text-muted-foreground">Mode</dt>
-                <dd class="text-foreground">{info().mode}</dd>
-              </div>
-              <div class="space-y-1">
-                <dt class="text-muted-foreground">Key fingerprint</dt>
-                <dd class="break-all font-mono text-xs text-foreground">{info().key_fingerprint}</dd>
-              </div>
-              <div class="flex justify-between gap-4">
-                <dt class="text-muted-foreground">Signed in as</dt>
-                <dd class="text-foreground">{info().signed_in.email}</dd>
-              </div>
-              <div class="flex justify-between gap-4">
-                <dt class="text-muted-foreground">Assigned user</dt>
-                <dd class="text-foreground">{info().assigned_user_email ?? "None"}</dd>
-              </div>
-            </dl>
-            <Show when={
-              info().requested_email !== null &&
-              info().assigned_user_email !== null &&
-              info().requested_email?.toLowerCase() !== info().assigned_user_email?.toLowerCase()
-            }>
-              <p role="status" class="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground">
-                This device was set up for <strong class="text-foreground">{info().requested_email}</strong>, but you are signed in as <strong class="text-foreground">{info().assigned_user_email}</strong>. If you approve, the device will be assigned to you.
-              </p>
+    <AuthCard title={page() ? `Enroll a device in ${page()?.tenant_name}` : "Enroll a device"}>
+      <ErrorText error={loadError()} />
+      <Show
+        when={page() !== null}
+        fallback={
+          <p class="text-center text-sm text-muted-foreground">
+            This enrollment link isn't valid. Ask your administrator for a new one.
+          </p>
+        }
+      >
+        <Show
+          when={page()}
+          fallback={
+            <Show when={!loadError()}>
+              <p class="text-center text-sm text-muted-foreground">Loading…</p>
             </Show>
-            <Show when={error()}>
-              <p role="alert" class="text-center text-sm text-destructive">{error()}</p>
-            </Show>
-            <div class="space-y-2">
-              <Button size="lg" class="w-full" disabled={busy()} onClick={() => void decide("approve")}>
-                Approve enrollment
-              </Button>
-              <Button size="lg" variant="outline" class="w-full" disabled={busy()} onClick={() => void decide("deny")}>
-                Deny
-              </Button>
+          }
+        >
+          {(current) => (
+            <div class="space-y-5">
+              <Show
+                when={platform()}
+                fallback={
+                  <div class="space-y-3">
+                    <p class="text-sm text-muted-foreground">
+                      Choose the platform of the device you are enrolling.
+                    </p>
+                    <Show when={current().platforms.apple}>
+                      <Button
+                        size="lg"
+                        class="w-full"
+                        onClick={() => setSearchParams({ platform: "apple" })}
+                      >
+                        Apple (iPhone, iPad, Mac)
+                      </Button>
+                    </Show>
+                    <Show when={current().platforms.android}>
+                      <Button
+                        size="lg"
+                        class="w-full"
+                        variant="outline"
+                        onClick={() => setSearchParams({ platform: "android" })}
+                      >
+                        Android
+                      </Button>
+                    </Show>
+                  </div>
+                }
+              >
+                {(choice) => (
+                  <Show
+                    when={choice() === "apple" && current().platforms.apple}
+                    fallback={
+                      <Show
+                        when={choice() === "android" && current().platforms.android}
+                        fallback={
+                          <p class="text-sm text-muted-foreground">
+                            This platform isn't enabled for this tenant.
+                          </p>
+                        }
+                      >
+                        <div class="space-y-4">
+                          <p class="text-sm text-muted-foreground">
+                            Scan this code with the Mattrax app, or open the enrollment link in it.
+                            You approve the enrollment in the app.
+                          </p>
+                          <div class="flex justify-center rounded-md bg-white p-3">
+                            <QrCode value={enrollmentUrl()} size={176} />
+                          </div>
+                          <div class="flex justify-center">
+                            <a
+                              class="text-xs underline underline-offset-2"
+                              href={`mattrax://enroll?url=${encodeURIComponent(enrollmentUrl())}`}
+                            >
+                              Open in the Mattrax app
+                            </a>
+                          </div>
+                          <div class="flex justify-center">
+                            <CopyValue value={enrollmentUrl()} label="enrollment URL" />
+                          </div>
+                          <Button
+                            size="lg"
+                            variant="outline"
+                            class="w-full"
+                            onClick={() => setSearchParams({ platform: undefined })}
+                          >
+                            Back
+                          </Button>
+                        </div>
+                      </Show>
+                    }
+                  >
+                    <Show
+                      when={current().identity}
+                      fallback={
+                        <div class="space-y-3">
+                          <p class="text-sm text-muted-foreground">
+                            Sign in to download the profile for this device.
+                          </p>
+                          <For each={current().providers}>
+                            {(provider) => (
+                              <Button
+                                size="lg"
+                                class="w-full"
+                                onClick={() =>
+                                  signInForm({
+                                    provider: provider.id,
+                                    tenant: current().tenant_id,
+                                    return_to: `/enroll/${params.token}?platform=apple`,
+                                  })
+                                }
+                              >
+                                Sign in with {provider.name}
+                              </Button>
+                            )}
+                          </For>
+                        </div>
+                      }
+                    >
+                      {(identity) => (
+                        <div class="space-y-4">
+                          <p class="text-sm text-muted-foreground">
+                            Signed in as{" "}
+                            <strong class="text-foreground">
+                              {identity().email ?? identity().subject}
+                            </strong>
+                            .
+                          </p>
+                          <Show when={current().can_share_device}>
+                            <fieldset class="grid gap-2 text-sm">
+                              <legend class="mb-1 text-xs font-medium text-foreground/90">
+                                Who uses this device?
+                              </legend>
+                              <label class="flex items-center gap-2">
+                                <Input
+                                  type="radio"
+                                  name="device-user"
+                                  checked={deviceUser() === "self"}
+                                  onChange={() => setDeviceUser("self")}
+                                />
+                                My device
+                              </label>
+                              <label class="flex items-center gap-2">
+                                <Input
+                                  type="radio"
+                                  name="device-user"
+                                  checked={deviceUser() === "shared"}
+                                  onChange={() => setDeviceUser("shared")}
+                                />
+                                Shared device
+                              </label>
+                            </fieldset>
+                          </Show>
+                          <Button
+                            as="a"
+                            size="lg"
+                            class="w-full"
+                            href={`/enroll/${params.token}/apple/profile?device_user=${deviceUser()}`}
+                          >
+                            Download profile
+                          </Button>
+                        </div>
+                      )}
+                    </Show>
+                  </Show>
+                )}
+              </Show>
             </div>
-          </div>
-        )}
+          )}
+        </Show>
       </Show>
-    </AppShell>
+    </AuthCard>
   );
 }

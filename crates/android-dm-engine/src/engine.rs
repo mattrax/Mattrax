@@ -5,6 +5,15 @@
 //! cache, policy evaluation, setting reconciliation, fact monitoring and
 //! persistence. Kotlin only supplies OS capabilities through [`Platform`].
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "the device shell guards its store and state with std locks, which are never held across an await"
+)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the device shell runs its own runtime, outside the simulated world"
+)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +37,9 @@ use android_dm_protocol::{
     UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
     parse_enroll_uri,
 };
-use mttx_domain::{Clock, Email, Sha256, SystemClock, TenantId, Timestamp};
+use mttx_domain::{
+    Clock, Email, Entropy, EntropyRng, Sha256, SystemClock, SystemEntropy, TenantId, Timestamp,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +151,7 @@ pub(crate) struct PersistedState {
 struct Inner {
     platform: Arc<dyn Platform>,
     clock: Arc<dyn Clock>,
+    entropy: Arc<dyn Entropy>,
     runtime: tokio::runtime::Runtime,
     store: Mutex<Store>,
     state: Mutex<PersistedState>,
@@ -203,6 +215,7 @@ impl Engine {
             inner: Arc::new(Inner {
                 platform,
                 clock,
+                entropy: Arc::new(SystemEntropy),
                 runtime,
                 store: Mutex::new(store),
                 state: Mutex::new(state),
@@ -563,6 +576,7 @@ impl Inner {
         })?;
         let issued_at = self.clock.now();
         let mut prepared = envelope::prepare_device_request(
+            &mut EntropyRng::new(&*self.entropy),
             &enrollment.server_public_key_spki_b64,
             &enrollment.tenant_id,
             &enrollment.device_id,
@@ -717,7 +731,7 @@ impl Inner {
             if self.stop_requested.load(Ordering::SeqCst) {
                 break;
             }
-            let wait = retry_backoff_seconds(backoff_attempt).clamp(1, 300) as u64;
+            let wait = retry_backoff_seconds(&*self.entropy, backoff_attempt).clamp(1, 300) as u64;
             backoff_attempt = backoff_attempt.saturating_add(1);
             if self.wait_or_stop(Duration::from_secs(wait)).await {
                 break;
@@ -727,10 +741,8 @@ impl Inner {
     }
 
     async fn wait_or_stop(&self, duration: Duration) -> bool {
-        tokio::select! {
-            _ = tokio::time::sleep(duration) => self.stop_requested.load(Ordering::SeqCst),
-            _ = self.stop_notify.notified() => true,
-        }
+        let _ = tokio::time::timeout(duration, self.stop_notify.notified()).await;
+        self.stop_requested.load(Ordering::SeqCst)
     }
 
     async fn sync_now(&self) -> Result<(), EngineError> {
@@ -1612,8 +1624,8 @@ impl Inner {
     ) -> Result<PendingEnrollment, EngineError> {
         let (alias, generated) = self.generate_key(true).await?;
         let public_key_spki_b64 = b64_encode(&generated.public_key_spki);
-        let (pkce_verifier, pkce_challenge) = pkce_pair();
-        let state_value = random_token(16);
+        let (pkce_verifier, pkce_challenge) = pkce_pair(&*self.entropy);
+        let state_value = random_token(&*self.entropy, 16);
         let transcript = envelope::enrollment_start_transcript(
             mode,
             &public_key_spki_b64,
@@ -2023,7 +2035,7 @@ impl Inner {
     }
 
     async fn clear_local_and_delete_keys(&self) {
-        let key_aliases = self.clear_local_enrollment().await;
+        let key_aliases = self.clear_local_enrollment();
         for alias in key_aliases {
             let _ = self.platform.keystore_delete(&alias).await;
         }
@@ -2058,7 +2070,7 @@ impl Inner {
                 self.send_encrypted("/unenroll/request", &request).await;
         }
         let _ = self.release_all_settings().await;
-        let key_aliases = self.clear_local_enrollment().await;
+        let key_aliases = self.clear_local_enrollment();
         for alias in key_aliases {
             let _ = self.platform.keystore_delete(&alias).await;
         }
@@ -2164,7 +2176,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn clear_local_enrollment(&self) -> Vec<String> {
+    fn clear_local_enrollment(&self) -> Vec<String> {
         let state_result = self.update_state(|state| {
             let mut aliases = Vec::new();
             if let Some(enrollment) = state.enrollment.take() {

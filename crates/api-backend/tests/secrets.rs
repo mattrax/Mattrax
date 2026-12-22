@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Secret versioning, soft deletion and how deployments reference secrets.
 
 #![allow(clippy::unwrap_used)]

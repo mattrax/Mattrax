@@ -1,11 +1,17 @@
 use std::sync::OnceLock;
 
+use mttx_domain::{EntropyRng, SystemEntropy};
+
 use crate::ber;
 use crate::*;
 
+fn test_rng() -> EntropyRng<'static> {
+    EntropyRng::new(&SystemEntropy)
+}
+
 fn test_key() -> &'static PrivateKey {
     static KEY: OnceLock<PrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| PrivateKey::generate_rsa_2048().expect("generate RSA key"))
+    KEY.get_or_init(|| PrivateKey::generate_rsa_2048(&mut test_rng()).expect("generate RSA key"))
 }
 
 const NOW: i64 = 1_700_000_000;
@@ -144,7 +150,8 @@ fn private_key_formats_and_signing() {
         key.public_key_spki_der().expect("spki")
     );
 
-    let cert = Certificate::self_signed_ca(key, "Test CA", NB, NA).expect("self signed CA");
+    let cert = Certificate::self_signed_ca(&mut test_rng(), key, "Test CA", NB, NA)
+        .expect("self signed CA");
     let message = b"hello signing";
     let signature = key.sign_pkcs1v15_sha256(message).expect("sign");
     let pubkey = cert.rsa_public_key().expect("rsa pubkey");
@@ -180,11 +187,20 @@ fn csr_generation_validation_and_certificate_signing() {
     let oversized = vec![0u8; 16 * 1024 + 1];
     assert!(validate_rsa_csr(&oversized, 2048).is_err());
 
-    let ca = Certificate::self_signed_ca(key, "Test CA", NB, NA).expect("ca cert");
+    let ca = Certificate::self_signed_ca(&mut test_rng(), key, "Test CA", NB, NA).expect("ca cert");
     assert!(ca.is_ca());
     assert!(ca.verify_signed_by(&ca).is_ok());
-    let leaf = Certificate::sign_csr(&csr, &ca, key, Some("Leaf CN"), Some("Leaf OU"), NB, NA)
-        .expect("sign csr");
+    let leaf = Certificate::sign_csr(
+        &mut test_rng(),
+        &csr,
+        &ca,
+        key,
+        Some("Leaf CN"),
+        Some("Leaf OU"),
+        NB,
+        NA,
+    )
+    .expect("sign csr");
     assert!(!leaf.is_ca());
     assert!(leaf.matches_private_key(key));
     let subject = leaf.subject();
@@ -198,7 +214,7 @@ fn csr_generation_validation_and_certificate_signing() {
         leaf.verify_chain(std::slice::from_ref(&ca), std::slice::from_ref(&ca), 0)
             .is_err()
     );
-    let ca_leaf = Certificate::sign_csr(&csr, &ca, key, None, None, NB, NA)
+    let ca_leaf = Certificate::sign_csr(&mut test_rng(), &csr, &ca, key, None, None, NB, NA)
         .expect("sign csr without overrides");
     assert_eq!(ca_leaf.subject().common_name.as_deref(), None);
     assert_eq!(
@@ -211,7 +227,8 @@ fn csr_generation_validation_and_certificate_signing() {
 fn apple_push_csr_signing_and_plist() {
     let key = test_key();
     let csr = generate_csr(key, Some("Vendor Org"), Some("Vendor OU")).expect("csr");
-    let vendor_cert = Certificate::self_signed_ca(key, "Vendor Cert", NB, NA).expect("vendor cert");
+    let vendor_cert = Certificate::self_signed_ca(&mut test_rng(), key, "Vendor Cert", NB, NA)
+        .expect("vendor cert");
     let vendor_pem = vendor_cert.to_pem();
     let key_pem = key.to_pkcs8_pem().expect("key pem");
     let signature = sign_apple_push_csr(&csr, &vendor_pem, &key_pem).expect("sign csr");
@@ -258,7 +275,8 @@ fn apple_push_csr_signing_and_plist() {
 #[test]
 fn cms_sign_parse_and_verify() {
     let key = test_key();
-    let cert = Certificate::self_signed_ca(key, "CMS Signer", NB, NA).expect("cert");
+    let cert =
+        Certificate::self_signed_ca(&mut test_rng(), key, "CMS Signer", NB, NA).expect("cert");
     let content = b"<plist><dict><key>Payload</key><string>Hello</string></dict></plist>";
 
     let inline = cms_sign_inline(content, &cert, key).expect("sign inline");
@@ -356,21 +374,23 @@ fn cms_sign_parse_and_verify() {
 #[test]
 fn cms_enveloped_encrypt_decrypt() {
     let key = test_key();
-    let cert = Certificate::self_signed_ca(key, "Recipient", NB, NA).expect("cert");
+    let cert =
+        Certificate::self_signed_ca(&mut test_rng(), key, "Recipient", NB, NA).expect("cert");
     let message = b"secret CMS enveloped content for SCEP";
-    let encrypted = cms_enveloped_encrypt(message, &cert).expect("encrypt");
+    let encrypted = cms_enveloped_encrypt(&mut test_rng(), message, &cert).expect("encrypt");
     let decrypted = cms_enveloped_decrypt(&encrypted, &cert, key).expect("decrypt");
     assert_eq!(decrypted, message);
 
     let aes_key = [7u8; 16];
     let iv = [9u8; 16];
     let deterministic =
-        cms_enveloped_encrypt_with_key(message, &cert, &aes_key, &iv).expect("encrypt with key");
+        cms_enveloped_encrypt_with_key(&mut test_rng(), message, &cert, &aes_key, &iv)
+            .expect("encrypt with key");
     let decrypted =
         cms_enveloped_decrypt(&deterministic, &cert, key).expect("decrypt deterministic");
     assert_eq!(decrypted, message);
 
-    let empty = cms_enveloped_encrypt(b"", &cert).expect("encrypt empty");
+    let empty = cms_enveloped_encrypt(&mut test_rng(), b"", &cert).expect("encrypt empty");
     assert_eq!(
         cms_enveloped_decrypt(&empty, &cert, key).expect("decrypt empty"),
         b""
@@ -397,7 +417,7 @@ fn apns_validation_error_cases() {
     assert!(validate_apns_certificate(root.to_der(), key, NOW).is_err());
     assert!(validate_apns_certificate(root.to_der(), key, 0).is_err());
     assert!(validate_apns_certificate(root.to_der(), key, 2_100_000_000).is_err());
-    let local = Certificate::self_signed_ca(key, "Local", NB, NA).expect("local");
+    let local = Certificate::self_signed_ca(&mut test_rng(), key, "Local", NB, NA).expect("local");
     let err = validate_apns_certificate(local.to_der(), key, NOW).expect_err("must fail");
     assert!(err.to_string().contains("chain") || err.to_string().contains("APNs"));
     let aia = Certificate::from_pem(APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY)
@@ -421,7 +441,8 @@ fn apple_device_signed_attributes_chain_to_the_iphone_device_ca() {
         .signer
         .verify_chain_signatures(&verified.certificates, std::slice::from_ref(&device_ca))
         .expect("chains to the Apple iPhone Device CA");
-    let other = Certificate::self_signed_ca(test_key(), "Not Apple", NB, NA).expect("cert");
+    let other = Certificate::self_signed_ca(&mut test_rng(), test_key(), "Not Apple", NB, NA)
+        .expect("cert");
     assert!(
         verified
             .signer

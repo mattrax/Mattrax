@@ -1,6 +1,6 @@
 //! SQLite implementation of the Mattrax metadata depot.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,10 +45,7 @@ use mttx_domain::{
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_tenant_sso_domains.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 use mttx_depot::sql::*;
 
@@ -71,13 +68,12 @@ impl SqliteDepot {
     /// Opens the SQLite database named by a URL, applying migrations.
     ///
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
-    /// database files are created.
-    pub async fn connect(url: &str) -> Result<Self, Error> {
-        Self::connect_with_clock(url, Arc::new(mttx_domain::SystemClock)).await
-    }
-
-    /// Connect using the supplied clock for all time-dependent operations.
-    pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    /// database files are created. `clock` stamps the rows the depot writes.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "file-mode setup creates the database directory before the pool opens it"
+    )]
+    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
         let is_memory = options.is_memory();
         let options = options
@@ -133,7 +129,7 @@ impl SqliteDepot {
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
-        let applied: HashSet<i64> = applied.into_iter().collect();
+        let applied: BTreeSet<i64> = applied.into_iter().collect();
 
         for (version, sql) in MIGRATIONS {
             if applied.contains(version) {
@@ -560,11 +556,26 @@ mttx_depot::oauth_depot_sql!(SqlitePool);
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::disallowed_methods,
+        reason = "test code uses the temp directory and removes its database files"
+    )]
+
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
     use super::*;
+
+    fn system_clock() -> Arc<dyn Clock> {
+        Arc::new(SystemClock)
+    }
+
+    fn new_id<T: Identifier>() -> T {
+        T::generate(&SystemClock, &SystemEntropy)
+    }
 
     #[tokio::test]
     async fn conformance() {
-        let depot = SqliteDepot::connect("sqlite::memory:")
+        let depot = SqliteDepot::connect("sqlite::memory:", system_clock())
             .await
             .expect("connect sqlite depot");
         mttx_depot::conformance::run(&depot).await;
@@ -612,11 +623,11 @@ mod tests {
     #[tokio::test]
     async fn time_dependent_operations_use_the_injected_clock() {
         let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
-        let depot = SqliteDepot::connect_with_clock("sqlite::memory:", Arc::new(FixedClock(now)))
+        let depot = SqliteDepot::connect("sqlite::memory:", Arc::new(FixedClock(now)))
             .await
             .expect("connect sqlite depot");
         let owner = Email::parse("clock@example.test").expect("parse email");
-        let tenant = TenantId::generate();
+        let tenant: TenantId = new_id();
         depot
             .tenant_create(
                 NewTenant {
@@ -646,7 +657,7 @@ mod tests {
     #[tokio::test]
     async fn conformance_on_file_database() {
         let path = temp_database_path();
-        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()))
+        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()), system_clock())
             .await
             .expect("connect file sqlite depot");
         mttx_depot::conformance::run(&depot).await;
@@ -657,7 +668,7 @@ mod tests {
     fn temp_database_path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "mttx-depot-sqlite-{}.db",
-            TenantId::generate().as_str()
+            new_id::<TenantId>().as_str()
         ))
     }
 
@@ -671,7 +682,7 @@ mod tests {
     async fn file_database_uses_wal_and_migrates_indexes() {
         let path = temp_database_path();
         let url = format!("sqlite://{}", path.display());
-        let depot = SqliteDepot::connect(&url)
+        let depot = SqliteDepot::connect(&url, system_clock())
             .await
             .expect("connect file sqlite depot");
         let journal_mode: String = mttx_sql::query_scalar("PRAGMA journal_mode")

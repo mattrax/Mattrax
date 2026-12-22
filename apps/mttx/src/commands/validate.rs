@@ -1,13 +1,11 @@
 //! `mttx validate`: resolve and check a configuration offline.
 
-use std::env;
 use std::path::PathBuf;
 
 use lexopt::prelude::*;
 
 use super::{Action, Command, block_on, print_config_warnings, resolve_config, server_url};
 use crate::error::{Error, Reported, Usage};
-use mttx_client::config as config_file;
 use mttx_client::deployment;
 use mttx_client::{Client, Credentials};
 
@@ -55,7 +53,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
 
     let path = match file {
         Some(path) => path,
-        None => config_file::load_path().map_err(crate::error::msg)?,
+        None => crate::host::load_path().map_err(crate::error::msg)?,
     };
     let resolved = resolve_config(&path)?;
     print_config_warnings(&resolved);
@@ -64,10 +62,8 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         println!("warning: --offline: skipping secret checks");
     } else {
         let server = server_url(&resolved);
-        let credentials = Credentials::load().map_err(crate::error::msg)?;
-        let has_env = env::var("MTTX_TOKEN")
-            .map(|token| !token.trim().is_empty())
-            .unwrap_or(false);
+        let credentials = Credentials::load(&crate::host::context()?).map_err(crate::error::msg)?;
+        let has_env = crate::host::context()?.env_token.is_some();
         let normalised = mttx_client::normalise_server(&server);
         let has_credentials = has_env || credentials.get(&normalised).is_some();
 
@@ -75,7 +71,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
             println!("warning: not signed in to {normalised}: skipping secret checks");
         } else if let Some(tenant_id) = resolved.config.tenant.id.clone() {
             let (diagnostics, status_warnings) = block_on(async {
-                let mut client = Client::new(&server)?;
+                let mut client = Client::new(&server, crate::host::context()?)?;
                 let diagnostics =
                     deployment::check_secrets(&mut client, &tenant_id, &resolved).await?;
                 let warnings = if super::apple::uses_apple(&resolved.config) {

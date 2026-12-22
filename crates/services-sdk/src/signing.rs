@@ -4,18 +4,20 @@
 //! sides are checked against `tests/fixtures/request_signature.json`.
 
 use std::fmt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use getrandom::{SysRng, fill as fill_random};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use ml_dsa::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _};
 use ml_dsa::{B32, EncodedVerifyingKey, Keypair as _, MlDsa65, Signature, VerifyingKey};
-use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::{Method, StatusCode};
+use mttx_domain::{Clock, Entropy, EntropyRng};
+use mttx_egress::{Egress, Policy, Request};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
+use url::Url;
 
 use crate::generated::types;
 
@@ -48,12 +50,13 @@ impl fmt::Debug for SigningKey {
 }
 
 impl SigningKey {
-    /// Generate a key from a fresh random seed, so it can always be exported as PKCS#8.
-    pub fn generate() -> Result<Self, SigningError> {
+    /// Generate a key from 32 bytes of injected entropy, so it can always be exported as PKCS#8.
+    pub fn generate(entropy: &dyn Entropy) -> Self {
         let mut seed = [0u8; 32];
-        fill_random(&mut seed)
-            .map_err(|_| SigningError("could not generate random key seed".to_owned()))?;
-        Self::from_seed(&seed)
+        entropy.fill_bytes(&mut seed);
+        Self {
+            key: ml_dsa::SigningKey::from_seed(&B32::from(seed)),
+        }
     }
 
     /// Derive a key deterministically from a 32-byte FIPS 204 seed.
@@ -114,11 +117,11 @@ impl SigningKey {
         )
     }
 
-    /// Sign `message` with pure ML-DSA-65 and an empty context string.
-    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SigningError> {
+    /// Sign `message` with pure ML-DSA-65 and an empty context string, using the injected entropy for the signature's randomness.
+    pub fn sign(&self, message: &[u8], entropy: &dyn Entropy) -> Result<Vec<u8>, SigningError> {
         self.key
             .expanded_key()
-            .sign_randomized(message, &[], &mut SysRng)
+            .sign_randomized(message, &[], &mut EntropyRng::new(entropy))
             .map(|signature| signature.encode().to_vec())
             .map_err(|_| SigningError("could not sign request".to_owned()))
     }
@@ -270,7 +273,7 @@ pub enum SignedError {
         retry_after: Option<String>,
         billing_status: Option<String>,
     },
-    Transport(reqwest::Error),
+    Transport(mttx_egress::Error),
     Decode(serde_json::Error),
     Signing(SigningError),
 }
@@ -316,8 +319,8 @@ impl fmt::Display for SignedError {
 
 impl std::error::Error for SignedError {}
 
-impl From<reqwest::Error> for SignedError {
-    fn from(error: reqwest::Error) -> Self {
+impl From<mttx_egress::Error> for SignedError {
+    fn from(error: mttx_egress::Error) -> Self {
         Self::Transport(error)
     }
 }
@@ -329,6 +332,14 @@ pub struct ApiResponse<T> {
     pub billing_status: Option<String>,
 }
 
+/// The clock, entropy and outbound HTTP a Services client runs on.
+#[derive(Clone)]
+pub struct Transport {
+    pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
+    pub egress: Arc<dyn Egress>,
+}
+
 /// A Services client that signs every request with one ML-DSA-65 key.
 #[derive(Clone)]
 pub struct SignedClient {
@@ -336,7 +347,7 @@ pub struct SignedClient {
     key: SigningKey,
     key_id: String,
     server_version: Option<String>,
-    http: reqwest::Client,
+    transport: Transport,
 }
 
 impl fmt::Debug for SignedClient {
@@ -355,14 +366,20 @@ impl SignedClient {
         key: SigningKey,
         link_id: impl Into<String>,
         server_version: Option<String>,
+        transport: Transport,
     ) -> Self {
-        Self::with_key_id(base_url, key, link_id.into(), server_version)
+        Self::with_key_id(base_url, key, link_id.into(), server_version, transport)
     }
 
     /// Sign link creation or re-keying with a new key (key ID is its fingerprint).
-    pub fn for_new_key(base_url: &str, key: SigningKey, server_version: Option<String>) -> Self {
+    pub fn for_new_key(
+        base_url: &str,
+        key: SigningKey,
+        server_version: Option<String>,
+        transport: Transport,
+    ) -> Self {
         let key_id = key.fingerprint();
-        Self::with_key_id(base_url, key, key_id, server_version)
+        Self::with_key_id(base_url, key, key_id, server_version, transport)
     }
 
     /// Sign Cloud platform calls (`X-Mattrax-Key-Id: platform:<n>`).
@@ -371,8 +388,9 @@ impl SignedClient {
         key: SigningKey,
         key_id: impl Into<String>,
         server_version: Option<String>,
+        transport: Transport,
     ) -> Self {
-        Self::with_key_id(base_url, key, key_id.into(), server_version)
+        Self::with_key_id(base_url, key, key_id.into(), server_version, transport)
     }
 
     fn with_key_id(
@@ -380,19 +398,14 @@ impl SignedClient {
         key: SigningKey,
         key_id: String,
         server_version: Option<String>,
+        transport: Transport,
     ) -> Self {
-        crate::install_tls_provider();
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             base_url: base_url.trim().trim_end_matches('/').to_owned(),
             key,
             key_id,
             server_version,
-            http,
+            transport,
         }
     }
 
@@ -576,10 +589,10 @@ impl SignedClient {
         };
         let body_slice = body_bytes.as_deref().unwrap_or(&[]);
         let hash = body_sha256(body_slice);
-        let timestamp = unix_now().map_err(SignedError::Signing)?.to_string();
+        let timestamp = self.unix_now()?.to_string();
         let request_id = match request_id {
             Some(id) => id.to_owned(),
-            None => random_request_id().map_err(SignedError::Signing)?,
+            None => self.random_request_id(),
         };
         let canonical = canonical_request(
             method.as_str(),
@@ -591,36 +604,47 @@ impl SignedClient {
         );
         let signature = self
             .key
-            .sign(canonical.as_bytes())
+            .sign(canonical.as_bytes(), &*self.transport.entropy)
             .map_err(SignedError::Signing)?;
         let authorization = format!(
             "Mattrax-Signature ml-dsa-65={}",
             URL_SAFE_NO_PAD.encode(signature)
         );
 
-        let mut builder = self
-            .http
-            .request(method, format!("{}{}", self.base_url, target))
-            .header("accept", "application/json")
-            .header("x-mattrax-key-id", &self.key_id)
-            .header("x-mattrax-request-id", &request_id)
-            .header("x-mattrax-timestamp", &timestamp)
-            .header("authorization", authorization);
+        let url = Url::parse(&format!("{}{}", self.base_url, target)).map_err(|error| {
+            SignedError::Transport(mttx_egress::Error::new(format!(
+                "invalid Mattrax Services URL: {error}"
+            )))
+        })?;
+        let mut headers = vec![
+            ("accept", "application/json".to_owned()),
+            ("x-mattrax-key-id", self.key_id.clone()),
+            ("x-mattrax-request-id", request_id),
+            ("x-mattrax-timestamp", timestamp),
+            ("authorization", authorization),
+        ];
         if let Some(version) = &self.server_version {
-            builder = builder.header("x-mattrax-server-version", version);
+            headers.push(("x-mattrax-server-version", version.clone()));
+        }
+        if body_bytes.is_some() {
+            headers.push(("content-type", "application/json".to_owned()));
+        }
+        let mut request = Request::new(method, url);
+        for (name, value) in headers {
+            let value = HeaderValue::from_str(&value).map_err(|_| {
+                SignedError::Signing(SigningError("invalid request header value".to_owned()))
+            })?;
+            request.headers.insert(HeaderName::from_static(name), value);
         }
         if let Some(body) = body_bytes {
-            builder = builder
-                .header("content-type", "application/json")
-                .body(body);
+            request.body = Bytes::from(body);
         }
 
-        let response = builder.send().await?;
-        let status = response.status();
-        let headers = response.headers().clone();
-        let billing_status = header_string(&headers, "mattrax-billing-status");
-        let retry_after = header_string(&headers, "retry-after");
-        let bytes = response.bytes().await?;
+        let response = self.transport.egress.send(Policy::Trusted, request).await?;
+        let status = response.status;
+        let billing_status = header_string(&response.headers, "mattrax-billing-status");
+        let retry_after = header_string(&response.headers, "retry-after");
+        let bytes = response.body;
         if status.is_success() {
             let value = if bytes.is_empty() {
                 serde_json::from_slice(b"null").map_err(SignedError::Decode)?
@@ -648,6 +672,20 @@ impl SignedClient {
             billing_status,
         })
     }
+
+    fn unix_now(&self) -> Result<u64, SignedError> {
+        u64::try_from(self.transport.clock.now().unix_timestamp()).map_err(|_| {
+            SignedError::Signing(SigningError(
+                "system clock is before the Unix epoch".to_owned(),
+            ))
+        })
+    }
+
+    fn random_request_id(&self) -> String {
+        let mut bytes = [0u8; 16];
+        self.transport.entropy.fill_bytes(&mut bytes);
+        format!("req_{}", hex::encode(bytes))
+    }
 }
 
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -657,18 +695,4 @@ fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-}
-
-fn unix_now() -> Result<u64, SigningError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .map_err(|_| SigningError("system clock is before the Unix epoch".to_owned()))
-}
-
-fn random_request_id() -> Result<String, SigningError> {
-    let mut bytes = [0u8; 16];
-    fill_random(&mut bytes)
-        .map_err(|_| SigningError("could not generate a request id".to_owned()))?;
-    Ok(format!("req_{}", hex::encode(bytes)))
 }

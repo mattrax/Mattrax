@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Uploading and downloading files through signed blob URLs on filesystem
 //! storage.
 

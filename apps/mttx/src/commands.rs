@@ -11,7 +11,6 @@
 use std::path::Path;
 
 use lexopt::prelude::*;
-use mttx_client::config as config_file;
 use mttx_client::{CLOUD_URL, Client};
 use mttx_domain::TenantId;
 
@@ -146,9 +145,9 @@ pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, 
 
 /// Run with a client for the server named by the repository's configuration.
 pub fn with_client<T>(run: impl AsyncFnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Error> {
-    let server = config_file::load_metadata()?.server_url();
+    let server = crate::host::load_metadata()?.server_url();
     block_on(async {
-        let mut client = Client::new(&server)?;
+        let mut client = Client::new(&server, crate::host::context()?)?;
         run(&mut client).await
     })
 }
@@ -159,21 +158,22 @@ pub fn with_tenant<T>(
     tenant: Option<TenantId>,
     run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let metadata = config_file::load_metadata()?;
+    let metadata = crate::host::load_metadata()?;
     let tenant = match tenant {
         Some(tenant) => tenant,
         None => metadata.tenant_id()?,
     };
     let server = metadata.server_url();
     block_on(async {
-        let mut client = Client::new(&server)?;
+        let mut client = Client::new(&server, crate::host::context()?)?;
         run(&mut client, &tenant).await
     })
 }
 
 /// Resolve a configuration, rendering its diagnostics on failure.
 pub fn resolve_config(path: &Path) -> Result<mttx_config::Resolved, Error> {
-    mttx_config::resolve(path).map_err(|diagnostics| Reported(diagnostics.render()).into())
+    mttx_config::resolve(path, &crate::host::config_files()?)
+        .map_err(|diagnostics| Reported(diagnostics.render()).into())
 }
 
 /// Print a resolved configuration's warnings to stderr.

@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -187,7 +193,7 @@ async fn file_upload_download_blob_tokens_and_validation() {
     let (status, _, body) = send_raw(&app, "PUT", "/api/v1/blobs/not-a-token", &[], None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
 
-    let ghost = TenantId::generate();
+    let ghost = mttx_testkit::new_id::<TenantId>();
     for (op, method) in [(BlobOp::Put, "PUT"), (BlobOp::Get, "GET")] {
         let token = blob_token::sign_blob(
             &app.state.crypto,
@@ -259,7 +265,7 @@ async fn file_upload_download_blob_tokens_and_validation() {
     assert_eq!(json(&body)["uploads"].as_array().unwrap().len(), 1);
 
     let token = multipart_token(&app, &tenant, &second);
-    let wrong_tenant = multipart_token(&app, &TenantId::generate(), &second);
+    let wrong_tenant = multipart_token(&app, &mttx_testkit::new_id::<TenantId>(), &second);
     let parts_url = tenant_path(&tenant_text, &format!("/files/uploads/{token}/parts"));
     let (status, _, body) = post_auth_json(&app, &parts_url, &alice, json!({ "parts": [2] })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

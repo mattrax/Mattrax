@@ -6,14 +6,15 @@ use mttx_api::Registration;
 use mttx_api_backend::crypto::{SecretCrypto, TokenPrefix, format_token, hash_secret};
 use mttx_api_backend::mail::{MailError, Mailer};
 use mttx_api_backend::oidc::OidcVerifier;
-use mttx_api_backend::state::ApiState;
-use mttx_api_backend::{apple_device, auth_ui, enrollment, oauth, sso};
+use mttx_api_backend::settings::Settings;
+use mttx_api_backend::state::{ApiState, Seams};
+use mttx_api_backend::{apple_device, auth_ui, enrollment, install_tls_provider, oauth, sso};
 use mttx_depot::{Depot, NewSession, NewTenant};
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{
-    Clock, Email, SessionId, SessionKind, SessionPrincipal, SystemClock, TenantId, Timestamp,
-    TokenId,
+    Clock, Email, SessionId, SessionKind, SessionPrincipal, SystemClock, TenantId, TokenId,
 };
+use mttx_egress::{Egress, ReqwestEgress};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 
@@ -22,6 +23,8 @@ use ruse::test::TestRequest;
 use crate::util::{TestDir, all_scopes};
 
 pub const PUBLIC_URL: &str = "http://mattrax.test";
+const TEST_ADMIN_TOKEN: &str = "test-admin-token";
+const TEST_EMAIL_FROM: &str = "Mattrax <noreply@mattrax.test>";
 
 /// One sign-in code sent by the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,9 +76,10 @@ pub struct TestServerBuilder {
     apns_url: String,
     crypto_key: [u8; 32],
     clock: Option<Arc<dyn Clock>>,
-    cloud_platform_key: Option<(String, String)>,
+    cloud_platform_key: Option<String>,
     ses_url: Option<String>,
     github_jwks_url: Option<String>,
+    listen: bool,
 }
 
 impl TestServerBuilder {
@@ -114,13 +118,9 @@ impl TestServerBuilder {
         self
     }
 
-    /// Configure the Cloud platform private key (base64 PKCS#8) and key ID.
-    pub fn cloud_platform_key(
-        mut self,
-        key_base64: impl Into<String>,
-        key_id: impl Into<String>,
-    ) -> Self {
-        self.cloud_platform_key = Some((key_base64.into(), key_id.into()));
+    /// Set `MATTRAX_CLOUD_PLATFORM_KEY` to the base64 PKCS#8 key.
+    pub fn cloud_platform_key(mut self, key_base64: impl Into<String>) -> Self {
+        self.cloud_platform_key = Some(key_base64.into());
         self
     }
 
@@ -137,45 +137,85 @@ impl TestServerBuilder {
         self
     }
 
+    /// Serve the router on `127.0.0.1` at a free port, and use that address
+    /// as the public URL, so a CLI can reach the server over HTTP. The router
+    /// stays usable in process as well.
+    pub fn listening(mut self) -> Self {
+        self.listen = true;
+        self
+    }
+
     pub async fn build(self) -> TestServer {
+        install_tls_provider();
         let dir = TestDir::new("server");
+        let listener = if self.listen {
+            Some(
+                tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind test server"),
+            )
+        } else {
+            None
+        };
+        let public_url = match &listener {
+            Some(listener) => format!("http://{}", listener.local_addr().expect("local addr")),
+            None => PUBLIC_URL.to_owned(),
+        };
+        let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
         let storage: Arc<dyn Storage> = Arc::new(
             FsStorage::from_url(&format!("fs://{}", dir.join("storage").display()))
                 .expect("fs storage"),
         );
         let depot: Arc<dyn Depot> = Arc::new(
-            SqliteDepot::connect("sqlite::memory:")
+            SqliteDepot::connect("sqlite::memory:", Arc::clone(&clock))
                 .await
                 .expect("sqlite depot"),
         );
         let mail = MailBox::default();
-        let mailer: Option<Arc<dyn Mailer>> =
-            self.mail.then(|| Arc::new(mail.clone()) as Arc<dyn Mailer>);
-        let clock = self.clock.unwrap_or_else(|| Arc::new(SystemClock));
-        let mut state = ApiState::new_with_clock(
+
+        let mut settings = Settings::for_tests(&public_url);
+        settings.admin_token = match (self.admin_token, &self.registration) {
+            (None, Registration::Admin) => Some(TEST_ADMIN_TOKEN.to_owned()),
+            (token, _) => token,
+        };
+        if matches!(self.registration, Registration::Open) {
+            settings.smtp_url = Some("log:".to_owned());
+            settings.email_from = Some(TEST_EMAIL_FROM.to_owned());
+        }
+        settings.aws_region = self
+            .cloud_platform_key
+            .as_ref()
+            .map(|_| "us-east-1".to_owned());
+        settings.registration = Some(
+            match self.registration {
+                Registration::Disabled => "disabled",
+                Registration::Admin => "admin",
+                Registration::Open => "open",
+            }
+            .to_owned(),
+        );
+        settings.services_url = self.services_url;
+        settings.apns_url = self.apns_url;
+        settings.cloud_platform_key = self.cloud_platform_key;
+        let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
+        let seams = Seams {
+            clock: Arc::clone(&clock),
+            ..Seams::production(Arc::clone(&egress))
+        };
+        let entropy = Arc::clone(&seams.entropy);
+        let mut state = ApiState::new(
+            &settings,
             storage,
             depot,
-            SecretCrypto::new(self.crypto_key),
-            mailer,
-            Some(PUBLIC_URL.to_owned()),
-            self.admin_token,
-            self.registration,
-            self.services_url,
-            self.apns_url,
-            Arc::clone(&clock),
-        );
-        if let Some(url) = self.github_jwks_url {
-            Arc::get_mut(&mut state).expect("unshared state").oidc =
-                OidcVerifier::with_jwks_url(clock, url);
-        }
-        ApiState::trust_apple_device_identity_ca(
-            &mut state,
-            crate::apple::fake_apple_device_ca().0.clone(),
+            SecretCrypto::new(self.crypto_key, entropy),
+            seams,
         )
-        .expect("trust the fake Apple device CA");
-        if let Some((key, key_id)) = self.cloud_platform_key {
-            ApiState::configure_cloud(&mut state, &key, &key_id)
-                .expect("configure cloud platform key");
+        .expect("api state");
+
+        let inner = Arc::get_mut(&mut state).expect("unshared state");
+        inner.mailer = self.mail.then(|| Arc::new(mail.clone()) as Arc<dyn Mailer>);
+        if let Some(url) = self.github_jwks_url {
+            inner.oidc = OidcVerifier::with_jwks_url(clock, egress, url);
         }
         if let Some(url) = self.ses_url {
             let credentials = mttx_aws::CredentialsProvider::fixed(mttx_aws::Credentials {
@@ -183,19 +223,36 @@ impl TestServerBuilder {
                 secret_access_key: "test-secret".to_owned(),
                 session_token: Some("test-token".to_owned()),
             });
-            let ses = mttx_aws::Ses::with_endpoint(
-                "us-east-1",
-                url::Url::parse(&url).expect("SES URL"),
-                credentials,
-            )
-            .expect("SES client");
-            ApiState::configure_ses(&mut state, ses).expect("configure SES");
+            inner.ses = Some(
+                mttx_aws::Ses::with_endpoint(
+                    "us-east-1",
+                    url::Url::parse(&url).expect("SES URL"),
+                    credentials,
+                )
+                .expect("SES client"),
+            );
         }
+        ApiState::trust_apple_device_identity_ca(
+            &mut state,
+            crate::apple::fake_apple_device_ca().0.clone(),
+        )
+        .expect("trust the fake Apple device CA");
+
         let router = app_router(&state);
+        let listening = listener.map(|listener| {
+            let serve = ruse_hyper::serve(listener, app_router(&state));
+            Listening {
+                url: public_url,
+                task: tokio::spawn(async move {
+                    let _ = serve.await;
+                }),
+            }
+        });
         TestServer {
             state,
             router,
             mail,
+            listening,
             _dir: dir,
         }
     }
@@ -223,7 +280,19 @@ pub struct TestServer {
     pub router: ruse::Router,
     /// Sign-in codes the server has sent.
     pub mail: MailBox,
+    listening: Option<Listening>,
     _dir: TestDir,
+}
+
+struct Listening {
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// A tenant with an owner account and an access token holding every scope.
@@ -251,7 +320,18 @@ impl TestServer {
             cloud_platform_key: None,
             ses_url: None,
             github_jwks_url: None,
+            listen: false,
         }
+    }
+
+    /// The address a listening server answers on, such as `http://127.0.0.1:9123`.
+    /// Panics unless the server was built with [`TestServerBuilder::listening`].
+    pub fn base_url(&self) -> &str {
+        &self
+            .listening
+            .as_ref()
+            .expect("server is not listening")
+            .url
     }
 
     pub fn depot(&self) -> &dyn Depot {
@@ -290,13 +370,13 @@ impl TestServer {
 
     pub async fn tenant_named(&self, name: &str) -> TestTenant {
         let owner = unique_email("owner");
-        let id = TenantId::generate();
+        let id = crate::new_id::<TenantId>();
         self.depot()
             .tenant_create(
                 NewTenant {
                     id: id.clone(),
                     name: name.to_owned(),
-                    created_at: Timestamp::now(),
+                    created_at: crate::now(),
                 },
                 &owner,
             )
@@ -319,13 +399,13 @@ impl TestServer {
     }
 
     async fn issue_token(&self, email: &Email, scopes: &str, idp: Option<&str>) -> String {
-        let token_id = TokenId::generate();
-        let secret = format!("test-secret-{}", ulid::Ulid::generate());
-        let now = Timestamp::now();
+        let token_id = crate::new_id::<TokenId>();
+        let secret = format!("test-secret-{}", crate::new_ulid());
+        let now = crate::now();
         self.depot()
             .session_create(NewSession {
                 email: email.clone(),
-                session_id: SessionId::generate(),
+                session_id: crate::new_id::<SessionId>(),
                 kind: SessionKind::OAuth,
                 principal: SessionPrincipal::Account,
                 client_id: "mttx-cli".to_owned(),
@@ -349,7 +429,7 @@ impl TestServer {
 pub fn unique_email(tag: &str) -> Email {
     Email::parse(format!(
         "{tag}-{}@example.test",
-        ulid::Ulid::generate().to_string().to_lowercase()
+        crate::new_ulid().to_string().to_lowercase()
     ))
     .expect("valid email")
 }

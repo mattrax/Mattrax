@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Hosted Cloud provisioning, redirects, metering and the free-tier device limit.
 
 #![allow(clippy::unwrap_used)]
@@ -40,7 +46,7 @@ impl Clock for TestClock {
 }
 
 fn platform_key() -> (SigningKey, String) {
-    let key = SigningKey::generate().unwrap();
+    let key = SigningKey::generate(&mttx_domain::SystemEntropy);
     let encoded = base64::engine::general_purpose::STANDARD.encode(key.to_pkcs8_der().unwrap());
     (key, encoded)
 }
@@ -55,7 +61,7 @@ async fn cloud_server_with_clock(
         .admin_token(ADMIN_TOKEN)
         .registration(Registration::Admin)
         .services_url(fake.url())
-        .cloud_platform_key(key, "platform:1")
+        .cloud_platform_key(key)
         .clock(clock)
         .build()
         .await
@@ -86,7 +92,7 @@ async fn create_cloud_tenant(
     fake: &FakeHttp,
     owner_email: &str,
 ) -> (TestTenant, String) {
-    let link_id = format!("tl_{}", ulid::Ulid::generate());
+    let link_id = format!("tl_{}", mttx_testkit::new_ulid());
     fake.enqueue(hosted_link_response(&link_id, "free"));
     let created = server
         .post("/api/v1/tenants")
@@ -115,7 +121,7 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
         Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
     ));
     let server = cloud_server_with_clock(&fake, clock.clone(), &encoded).await;
-    let link_id = format!("tl_{}", ulid::Ulid::generate());
+    let link_id = format!("tl_{}", mttx_testkit::new_ulid());
     fake.enqueue(hosted_link_response(&link_id, "free"));
     let owner = "owner@example.test";
     let created = server
@@ -131,7 +137,11 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
     let request = fake.requests().pop().unwrap();
     assert_eq!(request.method, mttx_testkit::Method::POST);
     assert_eq!(request.path, "/services/api/v1/internal/cloud/tenants");
-    assert_eq!(request.header("x-mattrax-key-id"), Some("platform:1"));
+    assert!(
+        request
+            .header("x-mattrax-key-id")
+            .is_some_and(|id| id.starts_with("platform:"))
+    );
     assert_eq!(
         request.header("x-mattrax-server-version"),
         Some(mttx_version::version!())
@@ -154,7 +164,7 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
         request.header("x-mattrax-timestamp").unwrap(),
         request.header("x-mattrax-request-id").unwrap(),
         &body_sha256(&request.body),
-        "platform:1",
+        request.header("x-mattrax-key-id").unwrap(),
     );
     let signature = request
         .header("authorization")
@@ -253,7 +263,7 @@ async fn failed_provisioning_keeps_the_key_and_retries() {
     assert!(codes.contains(&"services_link_error"), "{codes:?}");
 
     clock.advance(60);
-    let link_id = format!("tl_{}", ulid::Ulid::generate());
+    let link_id = format!("tl_{}", mttx_testkit::new_ulid());
     fake.enqueue(hosted_link_response(&link_id, "free"));
     mttx_api_backend::cloud::retry_provisioning(&server.state)
         .await
@@ -310,7 +320,11 @@ async fn checkout_and_portal_return_urls_and_update_billing_status() {
         request.path,
         format!("/services/api/v1/internal/cloud/tenants/{link_id}/checkout")
     );
-    assert_eq!(request.header("x-mattrax-key-id"), Some("platform:1"));
+    assert!(
+        request
+            .header("x-mattrax-key-id")
+            .is_some_and(|id| id.starts_with("platform:"))
+    );
     assert!(request.body.is_empty());
 
     fake.enqueue(
@@ -370,7 +384,11 @@ async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
         first_usage.path,
         format!("/services/api/v1/internal/cloud/tenants/{link_id}/usage")
     );
-    assert_eq!(first_usage.header("x-mattrax-key-id"), Some("platform:1"));
+    assert!(
+        first_usage
+            .header("x-mattrax-key-id")
+            .is_some_and(|id| id.starts_with("platform:"))
+    );
     assert_eq!(
         first_usage.json()["period_start"],
         start.unix_timestamp() - 34 * 24 * 3600
@@ -426,7 +444,7 @@ async fn usage_metering_uses_returned_period_and_reports_before_period_end() {
 async fn device_limit_warns_and_emails_admins_once() {
     let fake = FakeHttp::start().await;
     let (_, encoded) = platform_key();
-    let start = Timestamp::now();
+    let start = mttx_testkit::now();
     let clock = std::sync::Arc::new(TestClock::new(start));
     let server = cloud_server_with_clock(&fake, clock.clone(), &encoded).await;
     let (tenant, link_id) = create_cloud_tenant(&server, &fake, "devices@example.test").await;

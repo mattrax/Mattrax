@@ -285,7 +285,7 @@ pub fn device_facts_from_auth(
 /// Extract Apple device facts from a DDM status report's status items.
 /// The value at `path` in a status report's nested dictionaries.
 fn nested_value<'a>(
-    items: &'a std::collections::HashMap<String, plist::Value>,
+    items: &'a std::collections::BTreeMap<String, plist::Value>,
     path: &[&str],
 ) -> Option<&'a plist::Value> {
     let (first, rest) = path.split_first()?;
@@ -298,7 +298,7 @@ fn nested_value<'a>(
 
 pub fn facts_from_status_items(
     existing: &DeviceFacts,
-    items: &std::collections::HashMap<String, plist::Value>,
+    items: &std::collections::BTreeMap<String, plist::Value>,
 ) -> DeviceFacts {
     let mut facts = existing.clone();
     let text = |path: &[&str]| {
@@ -360,7 +360,7 @@ pub fn facts_from_status_items(
 
 /// Extract Apple supervision from a DDM status report, if present.
 pub fn supervised_from_status_items(
-    items: &std::collections::HashMap<String, plist::Value>,
+    items: &std::collections::BTreeMap<String, plist::Value>,
 ) -> Option<bool> {
     let nested = nested_value(items, &["device", "operating-system", "supervised"])
         .and_then(|value| value.as_boolean());
@@ -624,12 +624,12 @@ pub async fn active_manifest_for_device(
         return Ok(None);
     }
     let facts = facts_from_record(record);
-    let origin = state.public_url.clone().unwrap_or_default();
+    let origin = state.base_url();
     Ok(Some(build_manifest(
         &bundle,
         &facts,
         &tenant_record.name,
-        &origin,
+        origin,
     )))
 }
 

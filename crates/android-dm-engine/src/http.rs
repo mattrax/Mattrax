@@ -6,6 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test-only root store is never built in production"
+)]
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -151,6 +155,10 @@ struct Exchange {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test-only root store is never built in production"
+)]
 static TEST_PUBLIC_ROOTS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 #[cfg(test)]

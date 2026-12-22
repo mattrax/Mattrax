@@ -1,0 +1,32 @@
+//! What the client needs from its host: time, outbound HTTP, files and the few
+//! environment values it may use. The application builds one `Context` at
+//! startup; the client never reads the process environment itself.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mttx_domain::Clock;
+use mttx_egress::Egress;
+
+use crate::files::Files;
+
+#[derive(Clone)]
+pub struct Context {
+    pub clock: Arc<dyn Clock>,
+    pub egress: Arc<dyn Egress>,
+    pub files: Arc<dyn Files>,
+    /// The credentials file. Refresh locks sit beside it.
+    pub credentials_path: PathBuf,
+    /// `MTTX_TOKEN`, when set and not blank.
+    pub env_token: Option<String>,
+    /// GitHub Actions' OIDC request, when the job has one.
+    pub github_oidc: Option<GithubOidc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubOidc {
+    /// `ACTIONS_ID_TOKEN_REQUEST_URL`.
+    pub request_url: String,
+    /// `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, sent as the bearer token.
+    pub request_token: String,
+}

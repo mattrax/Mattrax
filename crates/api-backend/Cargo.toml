@@ -34,6 +34,7 @@ mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-domain.workspace = true
+mttx-egress.workspace = true
 mttx-storage.workspace = true
 rand = "0.10"
 mttx-services-sdk = { path = "../services-sdk" }
@@ -52,7 +53,6 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 ulid = "3"
-passkey-auth = "0.3.2"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8"] }
 saml = { version = "0.1.0-alpha.6", default-features = false, features = [
     "ecdsa-sha",

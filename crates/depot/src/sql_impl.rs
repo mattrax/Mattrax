@@ -2060,7 +2060,7 @@ impl Depot for $depot {
             for reference in &secret_refs {
                 query = query.bind(reference.name.as_str());
             }
-            let latest_versions: HashMap<String, Option<i64>> = query
+            let latest_versions: std::collections::BTreeMap<String, Option<i64>> = query
                 .fetch_all(&mut *tx)
                 .await
                 .db(OP)?
@@ -2127,7 +2127,7 @@ impl Depot for $depot {
                 .fetch_all(&mut *tx)
                 .await
                 .db(OP)?;
-                let copied: HashSet<&str> = copied.iter().map(|(sha,)| sha.as_str()).collect();
+                let copied: std::collections::BTreeSet<&str> = copied.iter().map(|(sha,)| sha.as_str()).collect();
                 let missing: Vec<Sha256> = file_hashes
                     .iter()
                     .filter(|sha| !copied.contains(sha.as_hex()))
@@ -2603,7 +2603,7 @@ impl Depot for $depot {
             query = query.bind(hash.as_hex());
         }
         let present: Vec<String> = query.fetch_all(&self.pool).await.db(OP)?;
-        let present: HashSet<String> = present.into_iter().collect();
+        let present: std::collections::BTreeSet<String> = present.into_iter().collect();
         Ok(hashes
             .iter()
             .filter(|hash| !present.contains(hash.as_hex()))
@@ -2656,7 +2656,7 @@ impl Depot for $depot {
                 .bind(reference.token.as_hex());
         }
         let rows = query.fetch_all(&self.pool).await.db(OP)?;
-        let contents: HashMap<(&str, &str), &str> = rows
+        let contents: std::collections::BTreeMap<(&str, &str), &str> = rows
             .iter()
             .map(|(id, token, content)| ((id.as_str(), token.as_str()), content.as_str()))
             .collect();
@@ -3121,8 +3121,8 @@ impl Depot for $depot {
             Option<String>,
             Option<String>,
         );
-        let action_states: HashMap<String, ActionStateRow> = if update.command_acks.is_empty() {
-            HashMap::new()
+        let action_states: std::collections::BTreeMap<String, ActionStateRow> = if update.command_acks.is_empty() {
+            std::collections::BTreeMap::new()
         } else {
             let sql = format!(
                 "SELECT id, action_type, acknowledged_at, completed_at, cancelled_at, failed_at
@@ -4082,6 +4082,170 @@ impl Depot for $depot {
             .db(OP)?;
         Ok(result.rows_affected() > 0)
     }
+
+        async fn ephemeral_insert(
+            &self,
+            kind: &str,
+            key: &str,
+            value: &[u8],
+            expires_at: Timestamp,
+            now: Timestamp,
+        ) -> Result<bool, Error> {
+            const OP: &str = "insert ephemeral value";
+            let now_text = encode_ts(now);
+            let expires_text = encode_ts(expires_at);
+            let sql = format!(
+                "SELECT expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
+                row_lock_clause()
+            );
+            let mut tx = begin_tx(&self.pool, OP).await?;
+            let existing: Option<(String,)> = mttx_sql::query_as(sql.as_str())
+                .bind(kind)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+            let inserted = match existing {
+                Some((expires,)) if expires > now_text => false,
+                Some(_) => {
+                    mttx_sql::query(
+                        "UPDATE ephemeral_values SET value = ?, expires_at = ? WHERE kind = ? AND `key` = ?",
+                    )
+                    .bind(value)
+                    .bind(&expires_text)
+                    .bind(kind)
+                    .bind(key)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    true
+                }
+                None => {
+                    mttx_sql::query(
+                        "INSERT INTO ephemeral_values (kind, `key`, value, expires_at) VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(kind)
+                    .bind(key)
+                    .bind(value)
+                    .bind(&expires_text)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    true
+                }
+            };
+            tx.commit().await.db(OP)?;
+            Ok(inserted)
+        }
+
+        async fn ephemeral_get(
+            &self,
+            kind: &str,
+            key: &str,
+            now: Timestamp,
+        ) -> Result<Option<Vec<u8>>, Error> {
+            const OP: &str = "get ephemeral value";
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(
+                "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?",
+            )
+            .bind(kind)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .db(OP)?;
+            Ok(match row {
+                Some((value, expires)) if expires > encode_ts(now) => {
+                    Some(value.unwrap_or_default())
+                }
+                _ => None,
+            })
+        }
+
+        async fn ephemeral_update(
+            &self,
+            kind: &str,
+            key: &str,
+            expected_sha256: &Sha256,
+            new_value: &[u8],
+            now: Timestamp,
+        ) -> Result<bool, Error> {
+            const OP: &str = "update ephemeral value";
+            let now_text = encode_ts(now);
+            let sql = format!(
+                "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
+                row_lock_clause()
+            );
+            let mut tx = begin_tx(&self.pool, OP).await?;
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(sql.as_str())
+                .bind(kind)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+            let swapped = match row {
+                Some((Some(current), expires))
+                    if expires > now_text && Sha256::from_bytes(&current) == *expected_sha256 =>
+                {
+                    mttx_sql::query(
+                        "UPDATE ephemeral_values SET value = ? WHERE kind = ? AND `key` = ?",
+                    )
+                    .bind(new_value)
+                    .bind(kind)
+                    .bind(key)
+                    .execute(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    true
+                }
+                _ => false,
+            };
+            tx.commit().await.db(OP)?;
+            Ok(swapped)
+        }
+
+        async fn ephemeral_take(
+            &self,
+            kind: &str,
+            key: &str,
+            now: Timestamp,
+        ) -> Result<Option<Vec<u8>>, Error> {
+            const OP: &str = "take ephemeral value";
+            let sql = format!(
+                "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
+                row_lock_clause()
+            );
+            let mut tx = begin_tx(&self.pool, OP).await?;
+            let row: Option<(Option<Vec<u8>>, String)> = mttx_sql::query_as(sql.as_str())
+                .bind(kind)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await
+                .db(OP)?;
+            let taken = match row {
+                Some((value, expires)) => {
+                    mttx_sql::query("DELETE FROM ephemeral_values WHERE kind = ? AND `key` = ?")
+                        .bind(kind)
+                        .bind(key)
+                        .execute(&mut *tx)
+                        .await
+                        .db(OP)?;
+                    (expires > encode_ts(now)).then(|| value.unwrap_or_default())
+                }
+                None => None,
+            };
+            tx.commit().await.db(OP)?;
+            Ok(taken)
+        }
+
+        async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error> {
+            const OP: &str = "purge ephemeral values";
+            let result = mttx_sql::query("DELETE FROM ephemeral_values WHERE expires_at <= ?")
+                .bind(encode_ts(now))
+                .execute(&self.pool)
+                .await
+                .db(OP)?;
+            Ok(result.rows_affected())
+        }
 
         async fn android_cleanup(
         &self,

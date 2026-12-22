@@ -41,10 +41,10 @@ vendor certificate or SMTP setup. See
   before then and you pay nothing.
 - **Billed per tenant.** One Services account can link many tenants. Each has
   its own subscription, and all of them bill to the account's card.
-- **Moving servers is free.** Re-keying a link to a new server keeps the same
-  subscription.
-- **Cancel any time** from the tenant's page on mattrax.app. The server keeps
-  managing devices. Only APNs signing and Services email stop.
+- **Moving servers is free.** A tenant moved with its database keeps its link and
+  subscription. Otherwise, revoke the old link on mattrax.app and link the new server.
+- **Cancel any time** by revoking the tenant's link on mattrax.app. The server keeps
+  managing devices. Only APNs signing and billing stop.
 
 ## Mattrax Cloud
 

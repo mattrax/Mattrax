@@ -6,12 +6,14 @@
 //! schema in `mttx-config-schema`.
 
 mod diagnostic;
+mod files;
 mod node;
 mod resolve;
 
 pub use diagnostic::{
     Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
 };
+pub use files::{ConfigFiles, DiskFiles};
 pub use mttx_config_schema::{
     AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy, AppleConfig,
     AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, Ci, ConfigAccount,

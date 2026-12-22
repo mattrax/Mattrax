@@ -8,12 +8,16 @@
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod context;
 pub mod credentials;
 pub mod deployment;
 pub mod error;
+pub mod files;
 pub mod secret;
 pub mod transfer;
 
 pub use client::{CLOUD_URL, Client, DeviceAuthorization, DeviceTokenOutcome, normalise_server};
+pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredCredential};
 pub use error::{ApiError, Error};
+pub use files::{Files, Mode};

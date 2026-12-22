@@ -1,7 +1,6 @@
 //! High-level deployment operations shared by Mattrax clients.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use mttx_api::DeploymentList;
@@ -11,6 +10,7 @@ use mttx_domain::{Deployment, DeploymentVersion, Sha256, TenantId};
 
 use crate::client::Client;
 use crate::error::Error;
+use crate::files::Mode;
 use crate::transfer;
 
 /// Check every secret referenced by the configuration against the server.
@@ -98,13 +98,6 @@ pub async fn export(
     let mut assets: BTreeMap<Sha256, AssetFile> = BTreeMap::new();
     collect_assets(&value, &mut assets);
 
-    fs::create_dir_all(directory).map_err(|error| {
-        Error::Other(format!(
-            "could not create '{}': {error}",
-            directory.display()
-        ))
-    })?;
-
     let hashes: Vec<Sha256> = assets.keys().cloned().collect();
     let downloads = if hashes.is_empty() {
         BTreeMap::new()
@@ -117,7 +110,7 @@ pub async fn export(
             .collect::<BTreeMap<_, _>>()
     };
 
-    let http = client.http().clone();
+    let context = client.context().clone();
     let mut relative_paths: BTreeMap<Sha256, String> = BTreeMap::new();
     for (sha, file) in &assets {
         let extension = Path::new(&file.name)
@@ -133,7 +126,7 @@ pub async fn export(
         let url = downloads.get(sha).ok_or_else(|| {
             Error::Other(format!("server did not return a download URL for {sha}"))
         })?;
-        transfer::download_file(&http, url, &destination, sha).await?;
+        transfer::download_file(&context, url, &destination, sha).await?;
         relative_paths.insert(sha.clone(), relative);
     }
 
@@ -141,12 +134,15 @@ pub async fn export(
     let config_path = directory.join("mattrax.json");
     let text = serde_json::to_string_pretty(&rewritten)
         .map_err(|error| Error::Other(format!("could not encode config: {error}")))?;
-    fs::write(&config_path, format!("{text}\n")).map_err(|error| {
-        Error::Other(format!(
-            "could not write '{}': {error}",
-            config_path.display()
-        ))
-    })?;
+    context
+        .files
+        .write(&config_path, format!("{text}\n").as_bytes(), Mode::Shared)
+        .map_err(|error| {
+            Error::Other(format!(
+                "could not write '{}': {error}",
+                config_path.display()
+            ))
+        })?;
     Ok(config_path)
 }
 

@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -142,7 +148,7 @@ async fn email_login_session_and_logout_flow() {
 }
 
 #[tokio::test]
-async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
+async fn email_code_expires_and_locks_out() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let (csrf_pair, csrf) = csrf_headers(&app).await;
     let headers = session_csrf_headers(&csrf_pair, &csrf);
@@ -198,40 +204,10 @@ async fn email_code_expires_locks_out_and_resend_is_rate_limited() {
     )
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
-
-    for attempt in 0..5 {
-        let (status, _, body) = post_json(
-            &app,
-            "/auth/email/start",
-            &headers,
-            json!({ "email": "ratelimit@example.com" }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "attempt {attempt}: {body}");
-    }
-    let (status, response_headers, body) = post_json(
-        &app,
-        "/auth/email/start",
-        &headers,
-        json!({ "email": "ratelimit@example.com" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert!(header(&response_headers, "retry-after").is_some());
-    assert!(body.contains("too-many-requests"), "{body}");
-    app.clock.advance_seconds(60 * 60);
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/email/start",
-        &headers,
-        json!({ "email": "ratelimit@example.com" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
 
 #[tokio::test]
-async fn email_login_disabled_and_passkey_boundaries() {
+async fn email_login_disabled() {
     let app = setup(Registration::Disabled, None, false, fixed_time()).await;
     let (csrf_pair, csrf) = csrf_headers(&app).await;
     let headers = session_csrf_headers(&csrf_pair, &csrf);
@@ -244,36 +220,6 @@ async fn email_login_disabled_and_passkey_boundaries() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("email-login-disabled"), "{body}");
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/options",
-        &headers,
-        json!({ "mode": "login", "email": "alice@example.com" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("no-passkeys"), "{body}");
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/options",
-        &headers,
-        json!({ "mode": "register" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert!(body.contains("not-signed-in"), "{body}");
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/verify",
-        &headers,
-        json!({ "challenge_id": "missing" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid-challenge"), "{body}");
 }
 
 #[tokio::test]
@@ -391,73 +337,4 @@ async fn open_registration_scopes_tenants_to_their_owner() {
     let (status, _, body) = get_auth(&app, &tenant_path(&tenant_id, ""), &bob).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("tenant-not-found"), "{body}");
-}
-
-#[tokio::test]
-async fn passkey_options_issue_challenges_and_verify_consumes_them() {
-    let app = setup(Registration::Disabled, None, true, fixed_time()).await;
-    let (cookie, csrf) = sign_in_email(&app, "alice@example.com").await;
-    let headers = session_csrf_headers(&cookie, &csrf);
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/options",
-        &headers,
-        json!({ "mode": "login" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("email-required"), "{body}");
-
-    let (status, response_headers, body) = post_json(
-        &app,
-        "/auth/passkey/options",
-        &headers,
-        json!({ "mode": "register" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(header(&response_headers, "cache-control"), Some("no-store"));
-    let options = json(&body);
-    let challenge_id = options["challenge_id"]
-        .as_str()
-        .expect("challenge id")
-        .to_owned();
-    assert!(!challenge_id.is_empty());
-    assert_eq!(options["publicKey"]["rp"]["id"], "mattrax.test");
-    assert_eq!(options["publicKey"]["rp"]["name"], "Mattrax");
-    assert_eq!(options["publicKey"]["user"]["name"], "alice@example.com");
-    assert!(options["publicKey"]["challenge"].is_string());
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/verify",
-        &headers,
-        json!({ "challenge_id": challenge_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        body.contains("invalid passkey registration response"),
-        "{body}"
-    );
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/verify",
-        &headers,
-        json!({ "challenge_id": challenge_id }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid-challenge"), "{body}");
-
-    let (status, _, body) = post_json(
-        &app,
-        "/auth/passkey/verify",
-        &[("cookie", cookie.as_str())],
-        json!({ "challenge_id": "missing" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.contains("csrf-failed"), "{body}");
 }

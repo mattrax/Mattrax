@@ -2,6 +2,7 @@ use std::fmt;
 
 use pkcs1::DecodeRsaPrivateKey;
 use pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
+use rand::CryptoRng;
 use spki::EncodePublicKey;
 
 use crate::pem;
@@ -76,9 +77,8 @@ impl PrivateKey {
         Ok(pem.to_string())
     }
 
-    pub fn generate_rsa_2048() -> Result<Self> {
-        let mut rng = getrandom::SysRng;
-        let inner = rsa::PrivateKey::new(&mut rng, 2048)
+    pub fn generate_rsa_2048(rng: &mut impl CryptoRng) -> Result<Self> {
+        let inner = rsa::PrivateKey::new(rng, 2048)
             .map_err(|err| Error::Key(format!("RSA key generation failed: {err}")))?;
         Ok(Self::from_rsa(inner))
     }
@@ -100,10 +100,4 @@ impl PrivateKey {
             .pkcs1v15_sign::<sha2::Sha256>(msg)
             .map_err(|err| Error::Crypto(format!("RSA signing failed: {err}")))
     }
-}
-
-pub(crate) fn random_bytes(len: usize) -> Result<Vec<u8>> {
-    let mut out = vec![0u8; len];
-    getrandom::fill(&mut out).map_err(|err| Error::Crypto(format!("RNG failed: {err}")))?;
-    Ok(out)
 }

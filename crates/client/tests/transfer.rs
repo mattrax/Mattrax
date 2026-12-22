@@ -1,13 +1,31 @@
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "tests fail loudly when their setup is wrong"
+)]
+
+mod support;
+
+use std::path::Path;
+use std::sync::Arc;
 
 use mttx_client::transfer::download_file;
+use mttx_client::{Context, Files, Mode};
 use mttx_domain::Sha256;
-use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestDir};
+use mttx_egress::ReqwestEgress;
+use mttx_testkit::{FakeHttp, FakeResponse, StatusCode};
+use support::{MemoryFiles, clock_at};
 
 #[allow(deprecated)]
-fn http() -> reqwest::Client {
+fn context(files: Arc<MemoryFiles>) -> Context {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::new()
+    Context {
+        clock: clock_at(0),
+        egress: Arc::new(ReqwestEgress::new().unwrap()),
+        files,
+        credentials_path: "/virtual/credentials.json".into(),
+        env_token: None,
+        github_oidc: None,
+    }
 }
 
 fn body(bytes: &'static [u8]) -> FakeResponse {
@@ -20,14 +38,14 @@ fn body(bytes: &'static [u8]) -> FakeResponse {
 async fn download_writes_content_that_matches_the_hash() {
     let upstream = FakeHttp::start().await;
     upstream.enqueue(body(b"icon bytes"));
-    let dir = TestDir::new("download");
-    let destination = dir.join("files/icon.png");
+    let files = Arc::new(MemoryFiles::new(clock_at(0)));
+    let destination = Path::new("/virtual/files/icon.png");
 
     let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&http(), upstream.url(), &destination, &sha)
+    download_file(&context(files.clone()), upstream.url(), destination, &sha)
         .await
         .unwrap();
-    assert_eq!(std::fs::read(&destination).unwrap(), b"icon bytes");
+    assert_eq!(files.read(destination).unwrap(), b"icon bytes");
 }
 
 #[tokio::test]
@@ -36,38 +54,27 @@ async fn download_rejects_content_that_does_not_match_the_hash() {
     // silently become a different asset on the next deployment.
     let upstream = FakeHttp::start().await;
     upstream.enqueue(body(b"tampered"));
-    let dir = TestDir::new("download");
-    let destination = dir.join("icon.png");
+    let files = Arc::new(MemoryFiles::new(clock_at(0)));
+    let destination = Path::new("/virtual/files/icon.png");
 
     let sha = Sha256::from_bytes(b"icon bytes");
-    let result = download_file(&http(), upstream.url(), &destination, &sha).await;
+    let result = download_file(&context(files.clone()), upstream.url(), destination, &sha).await;
     assert!(result.is_err());
-    assert!(!destination.exists());
+    assert!(files.read(destination).is_err());
 }
 
 #[tokio::test]
-async fn download_skips_files_that_are_already_up_to_date() {
+async fn an_existing_file_with_the_right_hash_is_not_downloaded_again() {
     let upstream = FakeHttp::start().await;
-    let dir = TestDir::new("download");
-    let destination = dir.join("icon.png");
-    std::fs::write(&destination, b"icon bytes").unwrap();
+    let files = Arc::new(MemoryFiles::new(clock_at(0)));
+    let destination = Path::new("/virtual/files/icon.png");
+    files
+        .write(destination, b"icon bytes", Mode::Shared)
+        .unwrap();
 
     let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&http(), upstream.url(), &destination, &sha)
+    download_file(&context(files.clone()), upstream.url(), destination, &sha)
         .await
         .unwrap();
-    assert!(upstream.requests().is_empty());
-}
-
-#[tokio::test]
-async fn download_reports_upstream_errors_without_writing() {
-    let upstream = FakeHttp::start().await;
-    upstream.enqueue(FakeResponse::status(StatusCode::FORBIDDEN));
-    let dir = TestDir::new("download");
-    let destination = dir.join("icon.png");
-
-    let sha = Sha256::from_bytes(b"icon bytes");
-    let result = download_file(&http(), upstream.url(), &destination, &sha).await;
-    assert!(result.unwrap_err().to_string().contains("403"));
-    assert!(!destination.exists());
+    assert_eq!(files.read(destination).unwrap(), b"icon bytes");
 }

@@ -8,16 +8,16 @@ use crate::state::ApiState;
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_CERT_CUTOFF_DAYS: i64 = 7;
 
-/// Run one maintenance pass then repeat until dropped.
+/// Runs one maintenance pass now, then one every 30 minutes until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
     loop {
-        worker_once(&state).await;
+        run_once(&state).await;
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
 /// Ensure the management key exists and clean expired enrollment material.
-pub async fn worker_once(state: &ApiState) {
+pub async fn run_once(state: &ApiState) {
     if let Err(error) = state.management_key.info().await {
         tracing::error!(%error, "android management key: could not ensure key");
     }

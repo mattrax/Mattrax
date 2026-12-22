@@ -647,6 +647,51 @@ pub trait Depot: Send + Sync {
         Err(unsupported("lease release"))
     }
 
+    /// Insert a value unless a live one exists under `kind` and `key`. A value
+    /// whose `expires_at` is not after `now` counts as absent. Returns whether
+    /// the value was inserted.
+    async fn ephemeral_insert(
+        &self,
+        kind: &str,
+        key: &str,
+        value: &[u8],
+        expires_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<bool, Error>;
+
+    /// The live value under `kind` and `key`, if any.
+    async fn ephemeral_get(
+        &self,
+        kind: &str,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Replace a live value with `new_value` only if its SHA-256 is
+    /// `expected_sha256`. Returns whether the value was replaced. The expiry
+    /// is unchanged.
+    async fn ephemeral_update(
+        &self,
+        kind: &str,
+        key: &str,
+        expected_sha256: &Sha256,
+        new_value: &[u8],
+        now: Timestamp,
+    ) -> Result<bool, Error>;
+
+    /// Atomically delete a live value and return it. Expired values are
+    /// deleted and return `None`.
+    async fn ephemeral_take(
+        &self,
+        kind: &str,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Delete every value that has expired at `now`. Returns the number of
+    /// rows deleted.
+    async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error>;
+
     /// Clean expired enrollment material and old manifests, and move devices
     /// whose work profile disappeared past the confirmation window to
     /// `unenroll_unconfirmed`.

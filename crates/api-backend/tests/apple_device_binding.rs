@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Apple devices are bound to the certificates issued to them: a device proves
 //! its UDID and serial number with its Apple device identity before it gets a
 //! SCEP challenge, and every check-in must come from the certificate bound to
@@ -8,7 +14,6 @@
 use futures_util::future::join_all;
 use mttx_api_backend::crypto::hash_secret;
 use mttx_depot::{AppleDeviceState, NewAppleEnrollment};
-use mttx_domain::Timestamp;
 use mttx_testkit::{
     AppleDevice, AppleDeviceIdentity, AppleTenant, ScepClient, StatusCode, TestResponseExt,
     TestServer, plist_xml, pstr,
@@ -29,12 +34,12 @@ fn with_max_devices(max: u32) -> impl FnOnce(&mut mttx_config_schema::ResolvedCo
 }
 
 async fn enrollment_link(server: &TestServer, apple: &AppleTenant, max_devices: u32) -> String {
-    let token = format!("aple_test_{}", ulid::Ulid::generate());
-    let now = Timestamp::now();
+    let token = format!("aple_test_{}", mttx_testkit::new_ulid());
+    let now = mttx_testkit::now();
     server
         .depot()
         .apple_enrollment_create(NewAppleEnrollment {
-            id: format!("aen_{}", ulid::Ulid::generate()),
+            id: format!("aen_{}", mttx_testkit::new_ulid()),
             tenant_id: apple.id().clone(),
             token_sha256: hash_secret(&token),
             expires_at: now.add_days(1),
@@ -177,11 +182,17 @@ async fn device_attributes_must_be_signed_by_an_apple_device_identity() {
     let apple = server.apple_tenant().await;
     let service = server.apple_profile_service(&apple.enrollment_token).await;
     let genuine = AppleDeviceIdentity::new("UDID-1");
-    let now = Timestamp::now().unix_timestamp();
-    let not_apple_key = apple_certs::PrivateKey::generate_rsa_2048().unwrap();
-    let not_apple =
-        apple_certs::Certificate::self_signed_ca(&not_apple_key, "Not Apple", now - 60, now + 3600)
-            .unwrap();
+    let now = mttx_testkit::now().unix_timestamp();
+    let not_apple_key =
+        apple_certs::PrivateKey::generate_rsa_2048(&mut mttx_testkit::test_rng()).unwrap();
+    let not_apple = apple_certs::Certificate::self_signed_ca(
+        &mut mttx_testkit::test_rng(),
+        &not_apple_key,
+        "Not Apple",
+        now - 60,
+        now + 3600,
+    )
+    .unwrap();
     let forged = AppleDeviceIdentity::issued_by("UDID-1", &not_apple, &not_apple_key);
     let tenant_identity = server.apple_device(apple.id(), "UDID-2").await;
     let signed_by_tenant_identity = apple_certs::cms_sign_with_attributes(

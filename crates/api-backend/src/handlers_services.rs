@@ -367,8 +367,7 @@ fn start_link(state: Arc<ApiState>) -> Handled<Services> {
         let state = Arc::clone(&state);
         async move {
             let tenant_id = req.path.tenant.clone();
-            let headers = req.raw().headers.clone();
-            let server_origin = state.base_url(&headers).trim_end_matches('/').to_owned();
+            let server_origin = state.base_url().trim_end_matches('/').to_owned();
             let tenant = state
                 .depot
                 .tenant_get(&tenant_id)
@@ -513,13 +512,7 @@ async fn start_new(
         }
     }
 
-    let key = SigningKey::generate().map_err(|error| {
-        HandlerError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal-error",
-            error.to_string(),
-        )
-    })?;
+    let key = SigningKey::generate(&*state.entropy);
     let fingerprint = key.fingerprint();
     let body = types::CreateLinkRequest {
         public_key: key.public_key_base64(),
@@ -597,15 +590,7 @@ async fn rekey(
         .as_ref()
         .is_some_and(|link| link.status == TenantServiceLinkStatus::Active);
     let previous = existing.clone();
-    let generate_key = || {
-        SigningKey::generate().map_err(|error| {
-            HandlerError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal-error",
-                error.to_string(),
-            )
-        })
-    };
+    let generate_key = || SigningKey::generate(&*state.entropy);
     let key = if in_place {
         let Some(mut link) = existing else {
             return Err(HandlerError::new(
@@ -618,7 +603,7 @@ async fn rekey(
             // Reuse the saved key so a retry after a lost response can finish.
             decrypt_key_bytes(state, &tenant.id, &link_id, bytes)?
         } else {
-            let key = generate_key()?;
+            let key = generate_key();
             let encrypted =
                 services::encrypt_link_key(state, &tenant.id, &link_id, &key).map_err(|error| {
                     HandlerError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error)
@@ -632,7 +617,7 @@ async fn rekey(
             key
         }
     } else {
-        let key = generate_key()?;
+        let key = generate_key();
         let encrypted =
             services::encrypt_link_key(state, &tenant.id, &link_id, &key).map_err(|error| {
                 HandlerError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error)

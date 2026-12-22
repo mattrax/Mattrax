@@ -4,6 +4,11 @@
 //! do is described by [`Platform`]. The Android build implements it over JNI;
 //! tests use [`FakePlatform`], an in-memory implementation.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "FakePlatform is the in-memory test double; its std locks are never held across an await"
+)]
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Mutex;

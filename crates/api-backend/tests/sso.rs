@@ -1,11 +1,16 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Tenant SSO discovery and the sign-in endpoints that can be exercised
 //! without a real identity provider.
 
 #![allow(clippy::unwrap_used)]
 
 use mttx_testkit::{
-    FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant, config_json,
-    query_param,
+    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, config_json, query_param,
 };
 use serde_json::{Value, json};
 
@@ -31,7 +36,6 @@ async fn providers_for(server: &TestServer, email: &str) -> Vec<Value> {
             "/auth/sso/providers?email={}",
             email.replace('+', "%2B")
         ))
-        .header("x-forwarded-for", ulid::Ulid::generate().to_string())
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -116,24 +120,6 @@ async fn providers_stop_being_discovered_when_removed_or_the_tenant_is_deleted()
         .await
         .assert_status(StatusCode::OK);
     assert!(providers_for(&server, &email).await.is_empty());
-}
-
-#[tokio::test]
-async fn provider_discovery_is_rate_limited_per_address() {
-    let server = TestServer::new().await;
-    let lookup = |ip: &'static str| {
-        server
-            .get("/auth/sso/providers?email=someone%40example.test")
-            .header("x-forwarded-for", ip)
-            .send()
-    };
-    for _ in 0..60 {
-        lookup("203.0.113.7").await.assert_status(StatusCode::OK);
-    }
-    lookup("203.0.113.7")
-        .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
-    lookup("203.0.113.8").await.assert_status(StatusCode::OK);
 }
 
 #[tokio::test]

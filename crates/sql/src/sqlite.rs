@@ -185,6 +185,10 @@ fn invalid_url(message: String) -> Error {
 
 struct Shared {
     options: SqliteOptions,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the SQLite worker-thread mode locks the idle list only briefly, never across an await"
+    )]
     idle: Mutex<Vec<Worker>>,
     permits: Arc<Semaphore>,
 }
@@ -206,6 +210,10 @@ impl fmt::Debug for SqlitePool {
 
 impl SqlitePool {
     /// Opens a pool and checks that a first connection can be opened.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the SQLite worker-thread mode locks the idle list only briefly, never across an await"
+    )]
     pub async fn connect(options: SqliteOptions) -> Result<Self, Error> {
         let pool = Self {
             shared: Arc::new(Shared {
@@ -264,6 +272,10 @@ struct Worker {
 }
 
 impl Worker {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SQLite connections run on their own OS thread; the same-thread mode for the simulation is a separate backend"
+    )]
     async fn spawn(options: SqliteOptions) -> Result<Self, Error> {
         let (jobs, receiver) = mpsc::channel::<Job>();
         let (opened, opened_rx) = oneshot::channel();

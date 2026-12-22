@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::disallowed_methods, reason = "tests may read the wall clock")]
 
 use mttx_domain::{
-    DeploymentVersion, Email, SecretName, SecretRef, Sha256, TenantId, Timestamp, TokenId,
+    DeploymentVersion, Email, Identifier, SecretName, SecretRef, Sha256, SystemClock,
+    SystemEntropy, TenantId, Timestamp, TokenId,
 };
 
 const TENANT: &str = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -35,7 +37,7 @@ fn identifiers_reject_wrong_prefix_length_and_overflow() {
 
 #[test]
 fn generated_identifiers_round_trip() {
-    let id = TenantId::generate();
+    let id = TenantId::generate(&SystemClock, &SystemEntropy);
     assert_eq!(TenantId::parse(id.as_str()).unwrap(), id);
 }
 

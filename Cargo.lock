@@ -90,7 +90,6 @@ dependencies = [
  "futures-executor",
  "mttx-domain",
  "p256",
- "rand",
  "rcgen",
  "rusqlite",
  "rustls",
@@ -183,10 +182,11 @@ dependencies = [
  "base64",
  "cbc",
  "der",
- "getrandom",
+ "mttx-domain",
  "pkcs1",
  "pkcs8",
  "plist",
+ "rand",
  "rsa",
  "serde",
  "sha1",
@@ -929,11 +929,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi",
  "rand_core",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1469,6 +1467,7 @@ dependencies = [
  "mttx-depot",
  "mttx-depot-mysql",
  "mttx-depot-sqlite",
+ "mttx-egress",
  "mttx-storage",
  "mttx-storage-fs",
  "mttx-storage-s3",
@@ -1569,9 +1568,10 @@ dependencies = [
  "mttx-client",
  "mttx-config",
  "mttx-domain",
+ "mttx-egress",
  "mttx-version",
- "rand",
  "rpassword",
+ "rustls",
  "serde_json",
  "sha2",
  "tokio",
@@ -1620,13 +1620,13 @@ dependencies = [
  "mttx-depot",
  "mttx-depot-sqlite",
  "mttx-domain",
+ "mttx-egress",
  "mttx-services-sdk",
  "mttx-storage",
  "mttx-storage-fs",
  "mttx-testkit",
  "mttx-version",
  "p256",
- "passkey-auth",
  "pkcs1",
  "plist",
  "rand",
@@ -1662,6 +1662,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
  "url",
 ]
 
@@ -1671,16 +1672,18 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "http",
  "mttx-api",
  "mttx-config",
  "mttx-domain",
+ "mttx-egress",
  "mttx-testkit",
- "reqwest",
  "rustls",
  "serde",
  "serde_json",
  "serde_norway",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1758,6 +1761,7 @@ dependencies = [
 name = "mttx-domain"
 version = "0.0.0"
 dependencies = [
+ "rand",
  "serde",
  "specta",
  "time",
@@ -1765,13 +1769,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-egress"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "reqwest",
+ "url",
+]
+
+[[package]]
 name = "mttx-services-sdk"
 version = "0.0.0"
 dependencies = [
  "base64",
- "getrandom",
+ "bytes",
  "hex",
+ "http",
  "ml-dsa",
+ "mttx-domain",
+ "mttx-egress",
  "progenitor-client",
  "reqwest",
  "rustls",
@@ -1779,6 +1796,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1835,6 +1853,7 @@ dependencies = [
  "rusty-s3",
  "serde_json",
  "sha2",
+ "tokio",
  "url",
 ]
 
@@ -1857,12 +1876,15 @@ dependencies = [
  "mttx-depot",
  "mttx-depot-sqlite",
  "mttx-domain",
+ "mttx-egress",
  "mttx-storage",
  "mttx-storage-fs",
  "p256",
  "pkcs1",
  "plist",
  "ruse",
+ "ruse-hyper",
+ "saml",
  "scep",
  "serde",
  "serde_json",
@@ -2131,26 +2153,6 @@ dependencies = [
  "primefield",
  "primeorder",
  "sha2",
-]
-
-[[package]]
-name = "passkey-auth"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c67338828ab6a95717cb36320dc3b0ed69165ba09c2e466308aefd40bce13b26"
-dependencies = [
- "base64",
- "const-oid",
- "ed25519-dalek",
- "p256",
- "rand",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "url",
- "x509-cert",
 ]
 
 [[package]]
@@ -2862,6 +2864,7 @@ dependencies = [
  "apple-certs",
  "base64",
  "der",
+ "mttx-domain",
  "rand",
  "x509-cert",
 ]

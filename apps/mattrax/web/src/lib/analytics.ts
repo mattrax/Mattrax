@@ -92,8 +92,8 @@ function encodePath(path: string): string {
 }
 
 /**
- * Query strings carry OAuth state, login hints and device codes, and enroll
- * paths carry an enrollment session, so URLs on this origin are reduced to a
+ * Query strings carry sign-in state and device codes, and enrollment and
+ * approval paths carry tokens, so URLs on this origin are reduced to a
  * redacted path before an event leaves the browser.
  */
 function redact(properties: Properties): Properties {
@@ -111,5 +111,7 @@ function redact(properties: Properties): Properties {
 }
 
 function redactPath(path: string): string {
-  return path.replace(/^\/enroll\/[^/]+/, "/enroll/:session");
+  return path
+    .replace(/^\/enroll\/[^/]+/, "/enroll/:token")
+    .replace(/^\/approvals\/[^/]+/, "/approvals/:id");
 }

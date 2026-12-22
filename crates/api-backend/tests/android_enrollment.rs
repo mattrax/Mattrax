@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Android enrollment: discovery, token and email enrollment, browser
 //! approval and the admin enrollment API.
 
@@ -182,7 +188,7 @@ async fn unknown_and_expired_tokens_are_rejected() {
     let server = TestServer::new().await;
     let tenant = server.android_tenant().await;
     let expired = server
-        .enrollment_token_expiring(&tenant.id, None, Timestamp::now().add_seconds(-1))
+        .enrollment_token_expiring(&tenant.id, None, mttx_testkit::now().add_seconds(-1))
         .await;
 
     server
@@ -346,7 +352,7 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
         .assert_error(StatusCode::BAD_REQUEST, "invalid-grant");
     server
         .complete_enrollment(
-            &EnrollmentSessionId::generate(),
+            &mttx_testkit::new_id::<EnrollmentSessionId>(),
             &start.complete_request(&session.session_id, &code),
         )
         .await
@@ -362,8 +368,8 @@ async fn an_expired_session_cannot_be_completed() {
     let server = TestServer::new().await;
     let tenant = server.android_tenant().await;
     let start = EnrollmentStart::token("unused", ManagementMode::DeviceOwner);
-    let session_id = EnrollmentSessionId::generate();
-    let now = Timestamp::now();
+    let session_id = mttx_testkit::new_id::<EnrollmentSessionId>();
+    let now = mttx_testkit::now();
     server
         .depot()
         .enrollment_session_create(NewEnrollmentSession {
@@ -716,7 +722,7 @@ async fn admin_enrollment_expiry_is_clamped_to_between_a_minute_and_a_day() {
             .json(json!({ "platform": "android", "expires_in_seconds": seconds }))
     };
 
-    let before = Timestamp::now();
+    let before = mttx_testkit::now();
     let short = create(1)
         .send()
         .await
@@ -732,8 +738,8 @@ async fn admin_enrollment_expiry_is_clamped_to_between_a_minute_and_a_day() {
         serde_json::from_value(value["expires_at"].clone()).unwrap()
     };
     assert!(expires(&short) >= before.add_seconds(60));
-    assert!(expires(&short) <= Timestamp::now().add_seconds(60));
-    assert!(expires(&long) <= Timestamp::now().add_days(1));
+    assert!(expires(&short) <= mttx_testkit::now().add_seconds(60));
+    assert!(expires(&long) <= mttx_testkit::now().add_days(1));
     assert!(expires(&long) >= before.add_days(1));
 }
 

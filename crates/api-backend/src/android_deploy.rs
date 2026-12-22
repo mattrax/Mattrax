@@ -80,7 +80,7 @@ pub async fn prepare_android_compilation(
             })?;
         let policy_id = existing
             .map(|(id, _)| id)
-            .unwrap_or_else(PolicyId::generate);
+            .unwrap_or_else(|| state.new_id::<PolicyId>());
         mappings.insert(source_key.clone(), policy_id.clone());
         validated.push((policy_id, source_key, document));
     }

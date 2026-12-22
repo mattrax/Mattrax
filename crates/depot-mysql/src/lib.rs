@@ -1,6 +1,6 @@
 //! MySQL implementation of the Mattrax metadata depot.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
@@ -44,10 +44,7 @@ use mttx_domain::{
 };
 use mttx_sql::mysql::{MysqlPool, MysqlTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_tenant_sso_domains.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 use mttx_depot::sql::*;
 
@@ -70,12 +67,8 @@ impl MysqlDepot {
     /// Connects to the MySQL database named by a URL, applying migrations.
     ///
     /// The URL uses the standard form mysql://user:password@host:port/database.
-    pub async fn connect(url: &str) -> Result<Self, Error> {
-        Self::connect_with_clock(url, Arc::new(mttx_domain::SystemClock)).await
-    }
-
-    /// Connect using the supplied clock for all time-dependent operations.
-    pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    /// `clock` stamps the rows the depot writes.
+    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         const OP: &str = "connect to MySQL depot";
         let pool = MysqlPool::connect(url, 10, 256).await.db(OP)?;
         let depot = Self { pool, clock };
@@ -99,7 +92,7 @@ impl MysqlDepot {
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
-        let applied: HashSet<i64> = applied.into_iter().collect();
+        let applied: BTreeSet<i64> = applied.into_iter().collect();
 
         for (version, sql) in MIGRATIONS {
             if applied.contains(version) {
@@ -541,7 +534,18 @@ mttx_depot::oauth_depot_sql!(MysqlPool);
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::disallowed_methods,
+        reason = "test code reads the test database URL from the environment"
+    )]
+
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
     use super::*;
+
+    fn new_id<T: Identifier>() -> T {
+        T::generate(&SystemClock, &SystemEntropy)
+    }
 
     #[tokio::test]
     async fn conformance() {
@@ -549,7 +553,7 @@ mod tests {
             return;
         };
         let (url, database) = fresh_database(&url).await;
-        let depot = MysqlDepot::connect(&url)
+        let depot = MysqlDepot::connect(&url, Arc::new(SystemClock))
             .await
             .expect("connect mysql depot");
         mttx_depot::conformance::run(&depot).await;
@@ -590,7 +594,7 @@ mod tests {
     /// Create an empty database next to the one in `url`, so every run starts
     /// from a fresh migration and fixed ids in the suite never collide.
     async fn fresh_database(url: &str) -> (String, String) {
-        let database = format!("mttx_test_{}", TenantId::generate().as_str().to_lowercase());
+        let database = format!("mttx_test_{}", new_id::<TenantId>().as_str().to_lowercase());
         let pool = MysqlPool::connect(url, 1, 0)
             .await
             .expect("connect mysql server");

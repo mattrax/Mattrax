@@ -1,11 +1,13 @@
 //! Tenant SSO: discovery, SAML 2.0 and OIDC sign-in.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bytes::Bytes;
+use http::{HeaderValue, Method};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mttx_api::{
@@ -14,6 +16,7 @@ use mttx_api::{
 };
 use mttx_config_schema::{ResolvedConfig, SsoProtocol, Text};
 use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
+use mttx_egress::{Policy, Request};
 use ruse::{Body, Errors, Group, Handled, Responses, SameSite, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
@@ -25,13 +28,14 @@ use saml::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use url::Url;
 
-use crate::auth::client_ip;
-use crate::auth_ui::{check_rate, cookie_value, create_browser_session_with, session_cookie};
+use crate::auth_ui::{cookie_value, create_browser_session_with, session_cookie};
 use crate::crypto;
 use crate::http_util::OrInternal as _;
-use crate::http_util::{build, env_trimmed};
+use crate::http_util::build;
 use crate::oauth::{parse_form, redirect_response};
+use crate::settings::Settings;
 use crate::state::ApiState;
 
 const STATE_TTL_SECONDS: i64 = 600;
@@ -186,7 +190,7 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-fn resolve_text(text: &Text, secrets: &HashMap<SecretRef, String>) -> Result<String, String> {
+fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
     match text {
         Text::Plain(value) => Ok(value.clone()),
         Text::Secret { name, version } => {
@@ -204,7 +208,7 @@ fn resolve_text(text: &Text, secrets: &HashMap<SecretRef, String>) -> Result<Str
 
 fn resolve_opt(
     text: &Option<Text>,
-    secrets: &HashMap<SecretRef, String>,
+    secrets: &BTreeMap<SecretRef, String>,
 ) -> Result<Option<String>, String> {
     text.as_ref()
         .map(|text| resolve_text(text, secrets))
@@ -246,10 +250,10 @@ async fn tenant_providers(
     let Some(config) = state.active_config(tenant, version).await? else {
         return Ok(Vec::new());
     };
-    let Some(sso) = &config.tenant.sso else {
+    let Some(sso) = &config.config.tenant.sso else {
         return Ok(Vec::new());
     };
-    let secrets = crate::deployment_secrets::load_secret_map(state, tenant, version).await?;
+    let secrets = &config.secrets;
     let mut out = Vec::new();
     for provider in &sso.providers {
         if provider.id.trim().is_empty() {
@@ -257,7 +261,7 @@ async fn tenant_providers(
         }
         let key = format!("{tenant}~{}", provider.id);
         let name = match &provider.name {
-            Some(text) => resolve_text(text, &secrets)?,
+            Some(text) => resolve_text(text, secrets)?,
             None => provider.id.clone(),
         };
         let (saml, oidc) = match provider.protocol {
@@ -266,11 +270,11 @@ async fn tenant_providers(
                     continue;
                 };
                 let saml = ResolvedSaml {
-                    metadata_xml: resolve_opt(&cfg.metadata, &secrets)?,
-                    metadata_url: resolve_opt(&cfg.metadata_url, &secrets)?,
-                    issuer: resolve_opt(&cfg.issuer, &secrets)?,
-                    sso_url: resolve_opt(&cfg.sso_url, &secrets)?,
-                    certificate: resolve_opt(&cfg.certificate, &secrets)?,
+                    metadata_xml: resolve_opt(&cfg.metadata, secrets)?,
+                    metadata_url: resolve_opt(&cfg.metadata_url, secrets)?,
+                    issuer: resolve_opt(&cfg.issuer, secrets)?,
+                    sso_url: resolve_opt(&cfg.sso_url, secrets)?,
+                    certificate: resolve_opt(&cfg.certificate, secrets)?,
                     email_attribute: cfg
                         .email_attribute
                         .clone()
@@ -283,9 +287,9 @@ async fn tenant_providers(
                     continue;
                 };
                 let oidc = ResolvedOidc {
-                    issuer: resolve_text(&cfg.issuer, &secrets)?,
-                    client_id: resolve_text(&cfg.client_id, &secrets)?,
-                    client_secret: resolve_opt(&cfg.client_secret, &secrets)?,
+                    issuer: resolve_text(&cfg.issuer, secrets)?,
+                    client_id: resolve_text(&cfg.client_id, secrets)?,
+                    client_secret: resolve_opt(&cfg.client_secret, secrets)?,
                     scopes: if cfg.scopes.is_empty() {
                         default_scopes()
                     } else {
@@ -313,60 +317,68 @@ async fn tenant_providers(
     Ok(out)
 }
 
-fn env_providers() -> Vec<ResolvedProvider> {
+fn server_providers(settings: &Settings) -> Vec<ResolvedProvider> {
     let mut providers = Vec::new();
-    let domains = |name: &str| {
-        parse_domains(
-            std::env::var(name)
-                .unwrap_or_default()
-                .split(',')
-                .map(str::to_owned),
-        )
+    let domains = |value: Option<&str>| {
+        parse_domains(value.unwrap_or_default().split(',').map(str::to_owned))
     };
-    if let (Some(issuer), Some(client_id)) = (
-        env_trimmed("MATTRAX_OIDC_ISSUER"),
-        env_trimmed("MATTRAX_OIDC_CLIENT_ID"),
-    ) {
+    if let (Some(issuer), Some(client_id)) = (&settings.oidc_issuer, &settings.oidc_client_id) {
         providers.push(ResolvedProvider {
             key: "env~oidc".to_owned(),
             id: "oidc".to_owned(),
-            name: env_trimmed("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: settings
+                .oidc_name
+                .clone()
+                .unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
-            allowed_domains: domains("MATTRAX_OIDC_ALLOWED_DOMAINS"),
+            allowed_domains: domains(settings.oidc_allowed_domains.as_deref()),
             saml: None,
             oidc: Some(ResolvedOidc {
-                issuer,
-                client_id,
-                client_secret: env_trimmed("MATTRAX_OIDC_CLIENT_SECRET"),
+                issuer: issuer.clone(),
+                client_id: client_id.clone(),
+                client_secret: settings.oidc_client_secret.clone(),
                 scopes: default_scopes(),
                 email_claim: "email".to_owned(),
             }),
         });
     }
-    if env_trimmed("MATTRAX_SAML_METADATA").is_some()
-        || env_trimmed("MATTRAX_SAML_METADATA_URL").is_some()
-        || env_trimmed("MATTRAX_SAML_SSO_URL").is_some()
+    if settings.saml_metadata.is_some()
+        || settings.saml_metadata_url.is_some()
+        || settings.saml_sso_url.is_some()
     {
         providers.push(ResolvedProvider {
             key: "env~saml".to_owned(),
             id: "saml".to_owned(),
-            name: env_trimmed("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: settings
+                .saml_name
+                .clone()
+                .unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Saml,
             tenant_id: None,
-            allowed_domains: domains("MATTRAX_SAML_ALLOWED_DOMAINS"),
+            allowed_domains: domains(settings.saml_allowed_domains.as_deref()),
             saml: Some(ResolvedSaml {
-                metadata_xml: env_trimmed("MATTRAX_SAML_METADATA"),
-                metadata_url: env_trimmed("MATTRAX_SAML_METADATA_URL"),
-                issuer: env_trimmed("MATTRAX_SAML_ISSUER"),
-                sso_url: env_trimmed("MATTRAX_SAML_SSO_URL"),
-                certificate: env_trimmed("MATTRAX_SAML_CERTIFICATE"),
+                metadata_xml: settings.saml_metadata.clone(),
+                metadata_url: settings.saml_metadata_url.clone(),
+                issuer: settings.saml_issuer.clone(),
+                sso_url: settings.saml_sso_url.clone(),
+                certificate: settings.saml_certificate.clone(),
                 email_attribute: "email".to_owned(),
             }),
             oidc: None,
         });
     }
     providers
+}
+
+/// Server providers come from the operator's settings, so their endpoints are
+/// trusted. Tenant providers take their endpoints from tenant configuration.
+fn policy_for(provider: &ResolvedProvider) -> Policy {
+    if provider.tenant_id.is_some() {
+        Policy::Safe
+    } else {
+        Policy::Trusted
+    }
 }
 
 fn email_domain(email: &Email) -> Option<String> {
@@ -406,7 +418,7 @@ pub async fn sync_sso_domains(
 
 async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedProvider>, String> {
     if let Some(id) = key.strip_prefix("env~") {
-        return Ok(env_providers()
+        return Ok(server_providers(&state.settings)
             .into_iter()
             .find(|provider| provider.id == id));
     }
@@ -427,7 +439,9 @@ pub(crate) fn is_tenant_provider(idp: &str) -> bool {
 
 pub(crate) async fn idp_allowed_for_tenant(state: &ApiState, tenant: &TenantId, idp: &str) -> bool {
     if !is_tenant_provider(idp) {
-        return env_providers().iter().any(|provider| provider.key == idp);
+        return server_providers(&state.settings)
+            .iter()
+            .any(|provider| provider.key == idp);
     }
     match tenant_providers(state, tenant).await {
         Ok(providers) => providers
@@ -463,13 +477,6 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
     GET_SSO_PROVIDERS.handle(move |req| {
         let state = Arc::clone(&state);
         async move {
-            let ip = client_ip(&req.raw().headers);
-            check_rate::<()>(
-                &state,
-                &format!("sso-providers:{ip}"),
-                60,
-                "too many sign-in lookups from this address",
-            )?;
             let Some(email) = req
                 .query
                 .email
@@ -501,7 +508,7 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                 );
             }
             providers.extend(
-                env_providers()
+                server_providers(&state.settings)
                     .into_iter()
                     .filter(|provider| domain_matches(provider, &email)),
             );
@@ -541,28 +548,36 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    crate::install_tls_provider();
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|error| error.to_string())
+fn parse_url(value: &str) -> Result<Url, String> {
+    Url::parse(value).map_err(|error| error.to_string())
 }
 
-async fn idp_descriptor(saml: &ResolvedSaml) -> Result<IdpDescriptor, String> {
+/// The `application/x-www-form-urlencoded` body of a token request.
+fn form_body(form: &[(&str, &str)]) -> Bytes {
+    Bytes::from(
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form.iter().copied())
+            .finish(),
+    )
+}
+
+async fn idp_descriptor(
+    state: &ApiState,
+    policy: Policy,
+    saml: &ResolvedSaml,
+) -> Result<IdpDescriptor, String> {
     let metadata = if let Some(xml) = &saml.metadata_xml {
         xml.clone()
     } else if let Some(url) = &saml.metadata_url {
-        let client = http_client()?;
-        let response = client
-            .get(url)
-            .send()
+        let response = state
+            .egress
+            .send(policy, Request::new(Method::GET, parse_url(url)?))
             .await
             .map_err(|error| format!("could not fetch SAML metadata: {error}"))?;
-        if !response.status().is_success() {
+        if !response.status.is_success() {
             return Err("SAML metadata endpoint returned an error".to_owned());
         }
-        response.text().await.map_err(|error| error.to_string())?
+        String::from_utf8_lossy(&response.body).into_owned()
     } else {
         let issuer = saml
             .issuer
@@ -621,20 +636,20 @@ fn service_provider(base: &str, key: &str) -> Result<ServiceProvider, String> {
     .map_err(|error| error.to_string())
 }
 
-async fn discovery(oidc: &ResolvedOidc) -> Result<Value, String> {
-    let url = format!(
+async fn discovery(state: &ApiState, policy: Policy, oidc: &ResolvedOidc) -> Result<Value, String> {
+    let url = parse_url(&format!(
         "{}/.well-known/openid-configuration",
         oidc.issuer.trim_end_matches('/')
-    );
-    let response = http_client()?
-        .get(url)
-        .send()
+    ))?;
+    let response = state
+        .egress
+        .send(policy, Request::new(Method::GET, url))
         .await
         .map_err(|error| format!("could not fetch OIDC discovery: {error}"))?;
-    if !response.status().is_success() {
+    if !response.status.is_success() {
         return Err("OIDC discovery returned an error".to_owned());
     }
-    response.json().await.map_err(|error| error.to_string())
+    serde_json::from_slice(&response.body).map_err(|error| error.to_string())
 }
 
 fn hidden_input(name: &str, value: Option<String>) -> String {
@@ -663,10 +678,11 @@ async fn start_inner(
         .as_deref()
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
-    let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
+    let policy = policy_for(&provider);
+    let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>(&*state.entropy));
+    let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>(&*state.entropy));
     let exp = state.now().unix_timestamp() + STATE_TTL_SECONDS;
-    let browser = crypto::generate_secret();
+    let browser = crypto::generate_secret(&*state.entropy);
     let cookie = browser_cookie(
         &browser,
         provider.protocol,
@@ -679,7 +695,7 @@ async fn start_inner(
                 .saml
                 .as_ref()
                 .ok_or_else(|| "SAML is not configured".to_owned())?;
-            let idp = idp_descriptor(saml).await?;
+            let idp = idp_descriptor(state, policy, saml).await?;
             let sp = service_provider(base, key)?;
             let result = sp
                 .start_login(
@@ -734,7 +750,7 @@ async fn start_inner(
                 .oidc
                 .as_ref()
                 .ok_or_else(|| "OIDC is not configured".to_owned())?;
-            let discovery = discovery(oidc).await?;
+            let discovery = discovery(state, policy, oidc).await?;
             let authorization_endpoint = discovery
                 .get("authorization_endpoint")
                 .and_then(Value::as_str)
@@ -783,10 +799,7 @@ fn start(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let base = state
-                .base_url(&req.raw().headers)
-                .trim_end_matches('/')
-                .to_owned();
+            let base = state.base_url().trim_end_matches('/').to_owned();
             let response = match start_inner(&state, &key, &req.query, &base).await {
                 Ok(response) => response,
                 Err(message) => error_page(&message),
@@ -813,7 +826,7 @@ async fn principal_for_email(
     else {
         return SessionPrincipal::User;
     };
-    if config.accounts.iter().any(|account| {
+    if config.config.accounts.iter().any(|account| {
         account
             .email
             .as_plain()
@@ -868,7 +881,7 @@ async fn finish_login(
 async fn acs_inner(
     state: &ApiState,
     key: &str,
-    form: &HashMap<String, String>,
+    form: &BTreeMap<String, String>,
     headers: &http::HeaderMap,
     base: &str,
 ) -> Result<http::Response<Body>, String> {
@@ -902,11 +915,11 @@ async fn acs_inner(
     let tracker = LoginTracker::open(
         tracker_blob,
         &saml_tracker_key(state),
-        SystemTime::now(),
+        system_time(state.now()),
         Duration::from_secs(STATE_TTL_SECONDS as u64),
     )
     .map_err(|error| format!("invalid SAML login tracker: {error}"))?;
-    let idp = idp_descriptor(saml).await?;
+    let idp = idp_descriptor(state, policy_for(&provider), saml).await?;
     let sp = service_provider(base, key)?;
     let acs_url = format!("{base}/auth/sso/{key}/acs");
     let identity = sp
@@ -925,16 +938,22 @@ async fn acs_inner(
             holder_of_key_cert: None,
         })
         .map_err(|error| error.to_string())?;
-    {
-        let assertion_id = identity.assertion_id().to_owned();
-        let now = state.now();
-        if !state.oauth.sso_replays.insert_if_absent(
-            assertion_id,
-            now.add_seconds(STATE_TTL_SECONDS),
-            now,
-        ) {
-            return Err("SAML assertion replay detected".to_owned());
-        }
+    let now = state.now();
+    let replay_key = hex::encode(Sha256::digest(identity.assertion_id().as_bytes()));
+    let replay_expires_at = identity
+        .not_on_or_after()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
+        .unwrap_or_else(|| now.add_seconds(3600));
+    let first_use = state
+        .depot
+        .ephemeral_insert("saml-assertion", &replay_key, &[], replay_expires_at, now)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !first_use {
+        return Err("SAML assertion replay detected".to_owned());
     }
     let attr = |name: &str| -> Option<String> {
         identity
@@ -973,7 +992,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
         async move {
             let key = req.path.provider.clone();
             let headers = req.raw().headers.clone();
-            let base = state.base_url(&headers).trim_end_matches('/').to_owned();
+            let base = state.base_url().trim_end_matches('/').to_owned();
             let bytes = match req.payload.collect().await {
                 Ok(bytes) => bytes,
                 Err(_) => {
@@ -1023,7 +1042,8 @@ async fn callback_inner(
         .oidc
         .as_ref()
         .ok_or_else(|| "OIDC is not configured".to_owned())?;
-    let discovery = discovery(oidc).await?;
+    let policy = policy_for(&provider);
+    let discovery = discovery(state, policy, oidc).await?;
     let token_endpoint = discovery
         .get("token_endpoint")
         .and_then(Value::as_str)
@@ -1033,7 +1053,6 @@ async fn callback_inner(
         .and_then(Value::as_str)
         .ok_or_else(|| "OIDC discovery has no jwks_uri".to_owned())?;
     let redirect_uri = format!("{base}/auth/sso/{key}/callback");
-    let client = http_client()?;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
@@ -1046,13 +1065,17 @@ async fn callback_inner(
     if let Some(verifier) = sso_state.pkce.as_deref() {
         form.push(("code_verifier", verifier));
     }
-    let token_response = match client.post(token_endpoint).form(&form).send().await {
-        Ok(response) if response.status().is_success() => response,
+    let mut token_request = Request::new(Method::POST, parse_url(token_endpoint)?);
+    token_request.headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    token_request.body = form_body(&form);
+    let token_response = match state.egress.send(policy, token_request).await {
+        Ok(response) if response.status.is_success() => response,
         _ => return Err("OIDC token exchange failed".to_owned()),
     };
-    let token_value: Value = token_response
-        .json()
-        .await
+    let token_value: Value = serde_json::from_slice(&token_response.body)
         .map_err(|_| "invalid OIDC token response".to_owned())?;
     let id_token = token_value
         .get("id_token")
@@ -1062,11 +1085,11 @@ async fn callback_inner(
     if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
         return Err("unsupported id_token algorithm".to_owned());
     }
-    let jwks: JwkSet = match client.get(jwks_uri).send().await {
-        Ok(response) if response.status().is_success() => response
-            .json()
-            .await
-            .map_err(|_| "invalid OIDC JWKS".to_owned())?,
+    let jwks_request = Request::new(Method::GET, parse_url(jwks_uri)?);
+    let jwks: JwkSet = match state.egress.send(policy, jwks_request).await {
+        Ok(response) if response.status.is_success() => {
+            serde_json::from_slice(&response.body).map_err(|_| "invalid OIDC JWKS".to_owned())?
+        }
         _ => return Err("could not fetch OIDC JWKS".to_owned()),
     };
     let jwk = jwks
@@ -1080,7 +1103,7 @@ async fn callback_inner(
     validation.set_audience(&[oidc.client_id.as_str()]);
     validation.set_issuer(&[oidc.issuer.as_str()]);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-    let claims = decode::<HashMap<String, Value>>(id_token, &key, &validation)
+    let claims = decode::<BTreeMap<String, Value>>(id_token, &key, &validation)
         .map_err(|error| error.to_string())?
         .claims;
     if claims
@@ -1106,10 +1129,7 @@ fn callback(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let base = state
-                .base_url(&req.raw().headers)
-                .trim_end_matches('/')
-                .to_owned();
+            let base = state.base_url().trim_end_matches('/').to_owned();
             let response =
                 match callback_inner(&state, &key, &req.query, &req.raw().headers, &base).await {
                     Ok(response) => response,
@@ -1128,24 +1148,31 @@ mod tests {
 
     use super::*;
     use crate::crypto::SecretCrypto;
+    use crate::settings::Settings;
+    use crate::state::Seams;
+    use mttx_domain::{SystemClock, SystemEntropy};
+    use mttx_egress::ReqwestEgress;
 
     async fn api_state(key: u8) -> Arc<ApiState> {
-        let dir = std::env::temp_dir().join(format!("mattrax-sso-test-{}", ulid::Ulid::generate()));
+        let dir = std::env::temp_dir().join(format!(
+            "mattrax-sso-test-{}",
+            mttx_domain::new_ulid(&SystemClock, &SystemEntropy)
+        ));
         let storage: Arc<dyn mttx_storage::Storage> = Arc::new(
             mttx_storage_fs::FsStorage::from_url(&format!("fs://{}", dir.display())).unwrap(),
         );
-        let depot = mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let depot =
+            mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:", Arc::new(SystemClock))
+                .await
+                .unwrap();
         ApiState::new(
+            &Settings::for_tests("http://mattrax.test"),
             storage,
             Arc::new(depot),
-            SecretCrypto::new([key; 32]),
-            None,
-            Some("http://mattrax.test".to_owned()),
-            None,
-            mttx_api::Registration::Disabled,
+            SecretCrypto::new([key; 32], Arc::new(SystemEntropy)),
+            Seams::production(Arc::new(ReqwestEgress::new().unwrap())),
         )
+        .unwrap()
     }
 
     fn sso_state(exp: i64) -> SsoState {

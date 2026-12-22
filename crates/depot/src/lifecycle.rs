@@ -246,10 +246,11 @@ mod tests {
     #[test]
     fn enrollment_completion_follows_session_phase_and_identity() {
         use android_dm_protocol::EnrollmentSessionId;
+        use mttx_domain::{Identifier, SystemClock, SystemEntropy};
 
-        let tenant = TenantId::generate();
-        let session_id = EnrollmentSessionId::generate();
-        let device_id = DeviceId::generate();
+        let tenant = TenantId::generate(&SystemClock, &SystemEntropy);
+        let session_id = EnrollmentSessionId::new("session-test");
+        let device_id = DeviceId::new("device-test");
         let now = Timestamp::UNIX_EPOCH.add_seconds(100);
         let session = |consumed: bool| EnrollmentSessionRecord {
             id: session_id.clone(),
@@ -266,7 +267,7 @@ mod tests {
             approved_at: None,
             consumed_at: consumed.then_some(now),
             device_id: consumed.then(|| device_id.clone()),
-            certificate_id: consumed.then(CertificateId::generate),
+            certificate_id: consumed.then(|| CertificateId::generate(&SystemClock, &SystemEntropy)),
             created_at: Timestamp::UNIX_EPOCH,
         };
         let completion = |device: &DeviceId| EnrollmentCompletion {
@@ -296,7 +297,10 @@ mod tests {
             EnrollmentCompleteCheck::AlreadyEnrolled
         );
         assert_eq!(
-            check_enrollment_completion(&session(true), &completion(&DeviceId::generate())),
+            check_enrollment_completion(
+                &session(true),
+                &completion(&DeviceId::new("device-other"))
+            ),
             EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::SessionConsumed)
         );
 

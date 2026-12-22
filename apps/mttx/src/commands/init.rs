@@ -1,7 +1,5 @@
 //! `mttx init`: create a tenant and initial configuration.
 
-use std::env;
-use std::fs;
 use std::path::Path;
 
 use lexopt::prelude::*;
@@ -58,13 +56,13 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
 
     let directory = path.unwrap_or_else(|| ".".to_owned());
     let directory = Path::new(&directory);
-    if directory.exists() && !directory.is_dir() {
+    if crate::host::is_file(directory)? {
         return Err(format!("'{}' is not a directory", directory.display()).into());
     }
-    if directory.is_dir() {
+    if crate::host::is_dir(directory)? {
         for name in CONFIG_NAMES {
             let candidate = directory.join(name);
-            if candidate.exists() {
+            if crate::host::is_file(&candidate)? {
                 return Err(format!(
                     "a configuration already exists at '{}'; run `mttx auth login` to use it",
                     candidate.display()
@@ -85,7 +83,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
         (answer.trim().trim_end_matches('/').to_owned(), false)
     };
 
-    let mut probe = Client::new(&server)?;
+    let mut probe = Client::new(&server, crate::host::context()?)?;
     let health = probe.health().await.map_err(|error| {
         crate::error::msg(format!("server '{}' is not usable: {error}", server))
     })?;
@@ -103,9 +101,9 @@ async fn init(directory: &Path) -> Result<(), Error> {
 
     let (tenant, owner_email, owner_name) = match health.registration {
         Registration::Admin => {
-            let admin_token = match env::var("MATTRAX_ADMIN_TOKEN") {
-                Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
-                _ => prompt::ask_hidden("Admin token: ")?,
+            let admin_token = match crate::host::admin_token()? {
+                Some(token) => token,
+                None => prompt::ask_hidden("Admin token: ")?,
             };
             let suggested = prompt::git_config("user.email");
             let owner_text = match &suggested {
@@ -121,7 +119,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
                 mttx_domain::Email::parse(&owner_text).map_err(|error| error.to_string())?;
             let name = ask_tenant_name()?;
 
-            let mut client = Client::with_token(&server, admin_token)?;
+            let mut client = Client::with_token(&server, admin_token, crate::host::context()?)?;
             let response = client
                 .create_tenant(name, Some(owner_email.clone()))
                 .await?;
@@ -129,6 +127,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
                 crate::error::msg("server did not return an owner OAuth grant".to_owned())
             })?;
             auth::save_credential(
+                &crate::host::context()?,
                 &server,
                 signin::credential_from_grant(owner_email.clone(), grant)?,
             )?;
@@ -139,18 +138,17 @@ async fn init(directory: &Path) -> Result<(), Error> {
             )
         }
         Registration::Open => {
-            let credentials = Credentials::load().map_err(crate::error::msg)?;
+            let credentials =
+                Credentials::load(&crate::host::context()?).map_err(crate::error::msg)?;
             let has_stored = credentials
                 .get(&mttx_client::normalise_server(&server))
                 .is_some();
-            let has_env = env::var("MTTX_TOKEN")
-                .map(|token| !token.trim().is_empty())
-                .unwrap_or(false);
+            let has_env = crate::host::context()?.env_token.is_some();
             if !has_stored && !has_env {
                 let credential = signin::sign_in(&server, false).await?;
-                auth::save_credential(&server, credential)?;
+                auth::save_credential(&crate::host::context()?, &server, credential)?;
             }
-            let mut client = Client::new(&server)?;
+            let mut client = Client::new(&server, crate::host::context()?)?;
             let me = client.get_me().await?;
             let owner_email = me.account.email;
             let name = ask_tenant_name()?;
@@ -164,8 +162,6 @@ async fn init(directory: &Path) -> Result<(), Error> {
         Registration::Disabled => unreachable!(),
     };
 
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("could not create '{}': {error}", directory.display()))?;
     let config_path = directory.join("mattrax.yaml");
     let mut yaml = String::new();
     yaml.push_str("tenant:\n");
@@ -187,21 +183,19 @@ async fn init(directory: &Path) -> Result<(), Error> {
             yaml_string(owner_email.as_str())
         ));
     }
-    fs::write(&config_path, yaml)
-        .map_err(|error| format!("could not write '{}': {error}", config_path.display()))?;
+    crate::host::write_file(&config_path, yaml.as_bytes())?;
 
     println!("Created tenant {}", tenant.id);
     println!("Wrote {}", config_path.display());
 
     let agents_path = directory.join("AGENTS.md");
-    if agents_path.exists() {
+    if crate::host::is_file(&agents_path)? {
         println!(
             "Skipped {} because it already exists",
             agents_path.display()
         );
     } else {
-        fs::write(&agents_path, AGENTS_MD)
-            .map_err(|error| format!("could not write '{}': {error}", agents_path.display()))?;
+        crate::host::write_file(&agents_path, AGENTS_MD.as_bytes())?;
         println!("Wrote {}", agents_path.display());
     }
     if prompt::stdin_is_terminal()
@@ -210,7 +204,7 @@ async fn init(directory: &Path) -> Result<(), Error> {
             false,
         )?
     {
-        match Client::new(&server) {
+        match Client::new(&server, crate::host::context()?) {
             Ok(mut client) => {
                 if let Err(error) =
                     super::services::link_tenant(&mut client, &tenant.id, None, None, true).await

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use mttx_domain::{Email, percent_decode};
+use mttx_domain::{Clock, Email, Timestamp, percent_decode};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
@@ -21,7 +21,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use url::Url;
 
-use crate::http_util::env_trimmed;
+use crate::settings::Settings;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -77,19 +77,20 @@ impl Mailer for LogMailer {
 pub struct SmtpMailer {
     config: Arc<SmtpConfig>,
     from: Mailbox,
+    clock: Arc<dyn Clock>,
 }
 
 #[async_trait]
 impl Mailer for SmtpMailer {
     async fn send_code(&self, to: &Email, code: &str) -> Result<(), MailError> {
-        let message = format_message(&self.from, to.as_str(), code);
+        let message = format_message(&self.from, to.as_str(), code, self.clock.now());
         send_smtp(&self.config, &self.from.address, to.as_str(), &message)
             .await
             .map_err(|error| MailError(format!("could not send email: {error}")))
     }
 
     async fn send_raw(&self, to: &Email, subject: &str, body: &str) -> Result<(), MailError> {
-        let message = format_raw_message(&self.from, to.as_str(), subject, body);
+        let message = format_raw_message(&self.from, to.as_str(), subject, body, self.clock.now());
         send_smtp(&self.config, &self.from.address, to.as_str(), &message)
             .await
             .map_err(|error| MailError(format!("could not send email: {error}")))
@@ -99,26 +100,30 @@ impl Mailer for SmtpMailer {
 /// Build the mailer from `MATTRAX_SMTP_URL` and `MATTRAX_EMAIL_FROM`.
 ///
 /// `MATTRAX_SMTP_URL=log:` logs codes. Returns `None` when email login is disabled.
-pub fn from_env() -> Result<Option<Arc<dyn Mailer>>, MailError> {
-    let Some(url) = env_trimmed("MATTRAX_SMTP_URL") else {
+pub fn from_settings(
+    settings: &Settings,
+    clock: Arc<dyn Clock>,
+) -> Result<Option<Arc<dyn Mailer>>, MailError> {
+    let Some(url) = settings.smtp_url.as_deref() else {
         return Ok(None);
     };
     if url == "log:" || url == "log" {
         return Ok(Some(Arc::new(LogMailer)));
     }
 
-    let from = env_trimmed("MATTRAX_EMAIL_FROM").ok_or_else(|| {
+    let from = settings.email_from.as_deref().ok_or_else(|| {
         MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
     })?;
-    let from = Mailbox::parse(&from)
+    let from = Mailbox::parse(from)
         .map_err(|error| MailError(format!("invalid MATTRAX_EMAIL_FROM: {error}")))?;
 
-    let config = SmtpConfig::parse(&url)
+    let config = SmtpConfig::parse(url)
         .map_err(|error| MailError(format!("invalid MATTRAX_SMTP_URL: {error}")))?;
 
     Ok(Some(Arc::new(SmtpMailer {
         config: Arc::new(config),
         from,
+        clock,
     })))
 }
 
@@ -252,10 +257,18 @@ impl SmtpConfig {
     }
 }
 
-fn format_message(from: &Mailbox, to: &str, code: &str) -> String {
-    let date = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc2822)
-        .unwrap_or_else(|_| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+fn rfc2822_date(now: Timestamp) -> String {
+    time::OffsetDateTime::from_unix_timestamp(now.unix_timestamp())
+        .ok()
+        .and_then(|date| {
+            date.format(&time::format_description::well_known::Rfc2822)
+                .ok()
+        })
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned())
+}
+
+fn format_message(from: &Mailbox, to: &str, code: &str, now: Timestamp) -> String {
+    let date = rfc2822_date(now);
     let body = format!(
         "Your Mattrax sign-in code is {code}.\r\n\r\nIt expires in 10 minutes. If you did not try to sign in you can ignore this email.\r\n"
     );
@@ -265,10 +278,14 @@ fn format_message(from: &Mailbox, to: &str, code: &str) -> String {
     )
 }
 
-fn format_raw_message(from: &Mailbox, to: &str, subject: &str, body: &str) -> String {
-    let date = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc2822)
-        .unwrap_or_else(|_| "Thu, 01 Jan 1970 00:00:00 +0000".to_owned());
+fn format_raw_message(
+    from: &Mailbox,
+    to: &str,
+    subject: &str,
+    body: &str,
+    now: Timestamp,
+) -> String {
+    let date = rfc2822_date(now);
     let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
     format!(
         "Date: {date}\r\nFrom: {}\r\nTo: <{to}>\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{body}",

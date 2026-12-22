@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! The admin API for Android devices: listing, device actions and removal.
 
 #![allow(clippy::unwrap_used)]
@@ -6,7 +12,6 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, MDM_PREFIX, SyncResponse,
 };
-use mttx_domain::Timestamp;
 use mttx_testkit::{
     AndroidDevice, StatusCode, TestResponse, TestResponseExt, TestServer, TestTenant,
 };
@@ -112,7 +117,7 @@ async fn available_actions(
 }
 
 async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str) -> String {
-    let now = Timestamp::now();
+    let now = mttx_testkit::now();
     let certificate = server
         .depot()
         .apple_certificate_create(mttx_depot::NewAppleIssuedCertificate {

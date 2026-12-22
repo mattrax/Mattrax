@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -102,7 +108,7 @@ async fn start_email_enrollment(
 async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
-    let tenant = TenantId::generate();
+    let tenant = mttx_testkit::new_id::<TenantId>();
     app.state
         .depot
         .tenant_create(
@@ -358,7 +364,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
 async fn user_approval_assigns_the_signed_in_user_not_the_requested_email() {
     let app = setup(Registration::Disabled, None, true, fixed_time()).await;
     let owner = Email::parse("owner@acme.example").unwrap();
-    let tenant = TenantId::generate();
+    let tenant = mttx_testkit::new_id::<TenantId>();
     let mut config = resolved_config(&tenant, "Acme");
     config.tenant.sso = Some(SsoConfig {
         providers: vec![SsoProvider {
@@ -385,7 +391,7 @@ async fn user_approval_assigns_the_signed_in_user_not_the_requested_email() {
         .unwrap();
 
     let bob = Email::parse("bob@acme.example").unwrap();
-    let session_id = SessionId::generate();
+    let session_id = mttx_testkit::new_id::<SessionId>();
     app.state
         .depot
         .session_create(NewSession {

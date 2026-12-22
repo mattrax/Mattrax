@@ -7,8 +7,9 @@
 //!
 //! Decisions:
 //! - The platform private key comes from `MATTRAX_CLOUD_PLATFORM_KEY` (base64
-//!   PKCS#8 DER) and its ID from `MATTRAX_CLOUD_PLATFORM_KEY_ID` (default
-//!   `platform:1`). `MATTRAX_PUBLIC_URL` is the `server_origin`.
+//!   PKCS#8 DER). Its ID is `platform:` plus the first 16 hex characters of the
+//!   SHA-256 of the public key, so it can't drift from the key. `MATTRAX_PUBLIC_URL`
+//!   is the `server_origin`.
 //! - Tenant provisioning saves a pending local row with the generated link key
 //!   before calling the Worker. If the call fails, the tenant is still created;
 //!   the key is kept encrypted in that row and the cloud tick retries with
@@ -20,17 +21,16 @@
 //!   `kind` field (and remembered in memory). Its free-tier warning/email uses
 //!   the trailing 30-day active device count.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mttx_api::TenantWarning;
 use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
-use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_domain::{Sha256, Tenant, TenantId, Timestamp};
 use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 use ruse::StatusCode;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::handlers_services::HandlerError;
-use crate::http_util::env_trimmed;
 use crate::services;
 use crate::state::ApiState;
 
@@ -67,11 +67,11 @@ impl std::fmt::Debug for Cloud {
 
 #[derive(Default)]
 struct Runtime {
-    hosted_links: HashSet<String>,
+    hosted_links: BTreeSet<String>,
     last_cycle_at: Option<i64>,
-    provisioning: HashMap<TenantId, Backoff>,
-    usage: HashMap<String, UsageState>,
-    limit_notified: HashSet<String>,
+    provisioning: BTreeMap<TenantId, Backoff>,
+    usage: BTreeMap<String, UsageState>,
+    limit_notified: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -90,27 +90,20 @@ struct UsageState {
 }
 
 impl Cloud {
-    /// Cloud mode from the environment, or `None` when
-    /// `MATTRAX_CLOUD_PLATFORM_KEY` is unset (a self-hosted server).
-    pub(crate) fn from_env() -> Result<Option<Self>, String> {
-        let Some(encoded) = env_trimmed("MATTRAX_CLOUD_PLATFORM_KEY") else {
+    /// Cloud mode from `MATTRAX_CLOUD_PLATFORM_KEY`, or `None` when it is unset
+    /// (a self-hosted server).
+    pub(crate) fn from_key(encoded: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(encoded) = encoded else {
             return Ok(None);
         };
-        let key_id =
-            env_trimmed("MATTRAX_CLOUD_PLATFORM_KEY_ID").unwrap_or_else(|| "platform:1".to_owned());
-        Self::from_pkcs8_base64(&encoded, key_id).map(Some)
+        Self::from_pkcs8_base64(encoded).map(Some)
     }
 
-    pub fn from_pkcs8_base64(encoded: &str, key_id: impl Into<String>) -> Result<Self, String> {
-        let key_id = key_id.into();
-        if !key_id.starts_with("platform:") || key_id.len() <= "platform:".len() {
-            return Err(format!(
-                "MATTRAX_CLOUD_PLATFORM_KEY_ID must look like platform:1, got '{key_id}'"
-            ));
-        }
+    pub fn from_pkcs8_base64(encoded: &str) -> Result<Self, String> {
         let key = SigningKey::from_pkcs8_base64(encoded).map_err(|error| {
             format!("MATTRAX_CLOUD_PLATFORM_KEY is not a valid base64 ML-DSA-65 PKCS#8 private key: {error}")
         })?;
+        let key_id = platform_key_id(&key);
         Ok(Self {
             key,
             key_id,
@@ -119,11 +112,13 @@ impl Cloud {
     }
 }
 
-fn runtime(cloud: &Cloud) -> std::sync::MutexGuard<'_, Runtime> {
-    cloud
-        .runtime
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
+fn platform_key_id(key: &SigningKey) -> String {
+    let digest = Sha256::from_bytes(&key.public_key_raw());
+    format!("platform:{}", &digest.as_hex()[..16])
+}
+
+async fn runtime(cloud: &Cloud) -> MutexGuard<'_, Runtime> {
+    cloud.runtime.lock().await
 }
 
 fn platform_client(state: &ApiState, cloud: &Cloud) -> SignedClient {
@@ -132,11 +127,12 @@ fn platform_client(state: &ApiState, cloud: &Cloud) -> SignedClient {
         cloud.key.clone(),
         cloud.key_id.clone(),
         services::server_version(),
+        services::transport(state),
     )
 }
 
-fn is_hosted(cloud: &Cloud, link: &TenantServiceLink) -> bool {
-    runtime(cloud).hosted_links.contains(&link.link_id)
+async fn is_hosted(cloud: &Cloud, link: &TenantServiceLink) -> bool {
+    runtime(cloud).await.hosted_links.contains(&link.link_id)
         || link.billing_status.as_deref() == Some("free")
 }
 
@@ -183,7 +179,7 @@ pub(crate) async fn provision_tenant(
     let Some(cloud) = state.cloud.clone() else {
         return Ok(());
     };
-    let key = SigningKey::generate().map_err(|error| error.to_string())?;
+    let key = SigningKey::generate(&*state.entropy);
     let placeholder = format!("{PENDING_PREFIX}{}", key.fingerprint());
     let encrypted = services::encrypt_link_key(state, &tenant.id, &placeholder, &key)?;
     let now = state.now();
@@ -244,7 +240,7 @@ async fn create_hosted_link(
                 .tenant_service_link_save(&updated)
                 .await
                 .map_err(|error| error.to_string())?;
-            let mut state = runtime(cloud);
+            let mut state = runtime(cloud).await;
             state.hosted_links.insert(link_id);
             state.provisioning.remove(&tenant.id);
             Ok(())
@@ -258,7 +254,7 @@ async fn create_hosted_link(
                 .tenant_service_link_save(&updated)
                 .await
                 .map_err(|error| error.to_string())?;
-            let mut state = runtime(cloud);
+            let mut state = runtime(cloud).await;
             let entry = state.provisioning.entry(tenant.id.clone()).or_default();
             entry.attempts = entry.attempts.saturating_add(1);
             let delay = services::retry_delay_seconds(entry.attempts);
@@ -287,7 +283,7 @@ pub async fn retry_provisioning(state: &ApiState) -> Result<(), String> {
             continue;
         }
         let due = {
-            let state = runtime(&cloud);
+            let state = runtime(&cloud).await;
             state
                 .provisioning
                 .get(&link.tenant_id)
@@ -305,11 +301,7 @@ pub async fn retry_provisioning(state: &ApiState) -> Result<(), String> {
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "tenant no longer exists".to_owned())?;
-            let origin = state
-                .public_url
-                .clone()
-                .ok_or_else(|| "MATTRAX_PUBLIC_URL is not configured".to_owned())?;
-            create_hosted_link(state, &cloud, &tenant, &link, &key, &origin).await
+            create_hosted_link(state, &cloud, &tenant, &link, &key, state.base_url()).await
         }
         .await;
         if let Err(error) = result {
@@ -330,7 +322,7 @@ pub async fn tick(state: &ApiState) {
     }
     let now_sec = state.now().unix_timestamp();
     let due = {
-        let state = runtime(&cloud);
+        let state = runtime(&cloud).await;
         state
             .last_cycle_at
             .is_none_or(|last| now_sec >= last.saturating_add(CYCLE_SECONDS))
@@ -339,7 +331,7 @@ pub async fn tick(state: &ApiState) {
         return;
     }
     {
-        let mut state = runtime(&cloud);
+        let mut state = runtime(&cloud).await;
         state.last_cycle_at = Some(now_sec);
     }
     if let Err(error) = run_cycle(state).await {
@@ -363,7 +355,7 @@ pub async fn run_cycle(state: &ApiState) -> Result<(), String> {
             continue;
         }
         if let Some((updated, tenant)) = services::refresh_active_link(state, link.clone()).await? {
-            let mut state = runtime(&cloud);
+            let mut state = runtime(&cloud).await;
             match tenant.kind {
                 types::TenantResponseKind::Hosted => {
                     state.hosted_links.insert(updated.link_id);
@@ -382,7 +374,7 @@ pub async fn run_cycle(state: &ApiState) -> Result<(), String> {
     for link in &links {
         if link.status != TenantServiceLinkStatus::Active
             || link.encrypted_private_key.is_none()
-            || !is_hosted(&cloud, link)
+            || !is_hosted(&cloud, link).await
             || !is_subscription(link.billing_status.as_deref())
         {
             continue;
@@ -394,7 +386,7 @@ pub async fn run_cycle(state: &ApiState) -> Result<(), String> {
     for link in &links {
         if link.status != TenantServiceLinkStatus::Active
             || link.encrypted_private_key.is_none()
-            || !is_hosted(&cloud, link)
+            || !is_hosted(&cloud, link).await
             || is_paid(link.billing_status.as_deref())
         {
             continue;
@@ -441,7 +433,7 @@ async fn report_usage(
 ) -> Result<(), String> {
     let now_sec = now.unix_timestamp();
     let snapshot = {
-        let state = runtime(cloud);
+        let state = runtime(cloud).await;
         state.usage.get(&link.link_id).cloned().unwrap_or_default()
     };
     let Some((period_start, period_end)) = decide_usage_report(&snapshot, now_sec) else {
@@ -464,7 +456,7 @@ async fn report_usage(
     match client.report_hosted_usage(&link.link_id, None, &body).await {
         Ok(response) => {
             {
-                let mut state = runtime(cloud);
+                let mut state = runtime(cloud).await;
                 let usage = state.usage.entry(link.link_id.clone()).or_default();
                 usage.period_start = Some(response.value.period_start);
                 usage.period_end = Some(response.value.period_end);
@@ -489,7 +481,7 @@ async fn report_usage(
                 services::retry_delay_seconds(snapshot.attempts.saturating_add(1))
             };
             {
-                let mut state = runtime(cloud);
+                let mut state = runtime(cloud).await;
                 let usage = state.usage.entry(link.link_id.clone()).or_default();
                 usage.attempts = usage.attempts.saturating_add(1);
                 usage.next_attempt_at = Some(now_sec.saturating_add(delay));
@@ -527,7 +519,7 @@ pub async fn device_limit_warning(
     };
     if link.status != TenantServiceLinkStatus::Active
         || is_paid(link.billing_status.as_deref())
-        || !is_hosted(cloud, link)
+        || !is_hosted(cloud, link).await
     {
         return Ok(None);
     }
@@ -555,7 +547,7 @@ async fn maybe_queue_device_limit_email(
     if count <= FREE_DEVICE_LIMIT {
         return Ok(());
     }
-    if runtime(cloud).limit_notified.contains(&link.link_id) {
+    if runtime(cloud).await.limit_notified.contains(&link.link_id) {
         return Ok(());
     }
     let accounts = state
@@ -572,7 +564,10 @@ async fn maybe_queue_device_limit_email(
     for account in &accounts {
         crate::mail::route::queue(state, &link.tenant_id, account, &template, now).await?;
     }
-    runtime(cloud).limit_notified.insert(link.link_id.clone());
+    runtime(cloud)
+        .await
+        .limit_notified
+        .insert(link.link_id.clone());
     Ok(())
 }
 

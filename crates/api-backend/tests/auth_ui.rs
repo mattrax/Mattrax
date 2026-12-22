@@ -1,15 +1,21 @@
-//! The sign-in UI API: email codes, browser sessions, CSRF and passkeys.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
+//! The sign-in UI API: email codes, browser sessions and CSRF.
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::{Email, SessionPrincipal};
+use mttx_domain::{Email, LoginId, SessionPrincipal};
 use mttx_testkit::{OAuthClient, Pkce, StatusCode, TestResponseExt as _, TestServer};
 use serde_json::json;
 
 fn email(tag: &str) -> Email {
     Email::parse(format!(
         "{tag}-{}@example.test",
-        ulid::Ulid::generate().to_string().to_lowercase()
+        mttx_testkit::new_ulid().to_string().to_lowercase()
     ))
     .unwrap()
 }
@@ -114,7 +120,7 @@ async fn a_code_only_works_for_the_login_it_was_sent_for() {
 async fn unknown_login_id_is_gone() {
     let server = TestServer::new().await;
     let mut browser = server.browser().await;
-    let login_id = mttx_domain::LoginId::generate();
+    let login_id = mttx_testkit::new_id::<LoginId>();
     browser
         .verify_email_code(login_id.as_str(), "123456")
         .await
@@ -149,15 +155,11 @@ async fn sign_in_endpoints_require_a_matching_csrf_token() {
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
-    let login_id = mttx_domain::LoginId::generate();
-    for (path, body) in [
-        (
-            "/auth/email/verify",
-            json!({ "login_id": login_id.as_str(), "code": "123456" }),
-        ),
-        ("/auth/passkey/options", json!({ "mode": "register" })),
-        ("/auth/passkey/verify", json!({ "challenge_id": "x" })),
-    ] {
+    let login_id = mttx_testkit::new_id::<LoginId>();
+    for (path, body) in [(
+        "/auth/email/verify",
+        json!({ "login_id": login_id.as_str(), "code": "123456" }),
+    )] {
         server
             .post(path)
             .header("cookie", browser.cookie_header())
@@ -167,50 +169,6 @@ async fn sign_in_endpoints_require_a_matching_csrf_token() {
             .assert_error(StatusCode::FORBIDDEN, "csrf-failed");
     }
     assert!(server.mail.all().is_empty());
-}
-
-#[tokio::test]
-async fn sign_in_emails_are_rate_limited_per_address_in_any_case() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
-    let alice = email("alice");
-    for _ in 0..5 {
-        browser.start_email_login(alice.as_str()).await;
-    }
-    let shouted = alice.as_str().to_uppercase();
-    let limited = browser
-        .post("/auth/email/start")
-        .json(json!({ "email": shouted }))
-        .send()
-        .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
-    assert!(limited.header("retry-after").is_some());
-
-    browser.start_email_login(email("bob").as_str()).await;
-}
-
-#[tokio::test]
-async fn sign_in_emails_are_rate_limited_per_client_address() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
-    let start = |address: Email, ip: &'static str| {
-        browser
-            .post("/auth/email/start")
-            .header("x-forwarded-for", ip)
-            .json(json!({ "email": address.as_str() }))
-            .send()
-    };
-    for _ in 0..20 {
-        start(email("user"), "192.0.2.10")
-            .await
-            .assert_status(StatusCode::ACCEPTED);
-    }
-    start(email("user"), "192.0.2.10")
-        .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
-    start(email("user"), "192.0.2.11")
-        .await
-        .assert_status(StatusCode::ACCEPTED);
 }
 
 #[tokio::test]
@@ -310,106 +268,6 @@ async fn organisation_users_cannot_approve_oauth_requests() {
     user.decide(&request_id, "approve")
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
-}
-
-#[tokio::test]
-async fn passkey_sign_in_needs_an_email_with_passkeys() {
-    let server = TestServer::new().await;
-    let browser = server.browser().await;
-    browser
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "login" }))
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "email-required");
-    browser
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "login", "email": "alice@example.test" }))
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "no-passkeys");
-}
-
-#[tokio::test]
-async fn passkey_registration_needs_a_signed_in_account() {
-    let server = TestServer::new().await;
-    let anonymous = server.browser().await;
-    anonymous
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "register" }))
-        .send()
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "not-signed-in");
-
-    let browser = server.signed_in_browser(&email("alice")).await;
-    let options = browser
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "register" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert!(options["challenge_id"].is_string());
-    assert!(options["publicKey"].is_object());
-}
-
-/// A tenant's administrators control its identity provider, which can assert
-/// any email address. A passkey registered from such a session would sign in
-/// as that address everywhere.
-#[tokio::test]
-async fn passkeys_cannot_be_added_from_a_tenant_identity_provider_session() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let victim = email("victim");
-    let idp = format!("{}~okta", tenant.id);
-    let browser = server
-        .browser_with_session(&victim, SessionPrincipal::Account, Some(&idp))
-        .await;
-
-    browser
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "register" }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "passkey-not-allowed");
-
-    // A server-wide provider is configured by the operator and is trusted.
-    let operator_sso = server
-        .browser_with_session(&victim, SessionPrincipal::Account, Some("env~oidc"))
-        .await;
-    operator_sso
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "register" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
-}
-
-#[tokio::test]
-async fn passkey_challenges_are_single_use() {
-    let server = TestServer::new().await;
-    let browser = server.signed_in_browser(&email("alice")).await;
-    let options = browser
-        .post("/auth/passkey/options")
-        .json(json!({ "mode": "register" }))
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    let challenge_id = options["challenge_id"].as_str().unwrap();
-
-    browser
-        .post("/auth/passkey/verify")
-        .json(json!({ "challenge_id": challenge_id, "id": "x" }))
-        .send()
-        .await
-        .assert_status(StatusCode::BAD_REQUEST);
-    browser
-        .post("/auth/passkey/verify")
-        .json(json!({ "challenge_id": challenge_id, "id": "x" }))
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "invalid-challenge");
 }
 
 #[tokio::test]

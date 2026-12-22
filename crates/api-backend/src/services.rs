@@ -9,7 +9,7 @@ use mttx_depot::{
     TenantServiceLink, TenantServiceLinkStatus,
 };
 use mttx_domain::{Email, TenantId, Timestamp};
-use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, types};
+use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, Transport, types};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,6 +65,14 @@ pub(crate) fn server_version() -> Option<String> {
     Some(mttx_version::version!().to_owned())
 }
 
+pub(crate) fn transport(state: &ApiState) -> Transport {
+    Transport {
+        clock: Arc::clone(&state.clock),
+        entropy: Arc::clone(&state.entropy),
+        egress: Arc::clone(&state.egress),
+    }
+}
+
 pub(crate) fn signer_for_link(
     state: &ApiState,
     link: &TenantServiceLink,
@@ -75,15 +83,19 @@ pub(crate) fn signer_for_link(
         key,
         link.link_id.clone(),
         server_version(),
+        transport(state),
     )
 }
 
 pub(crate) fn signer_for_new_key(state: &ApiState, key: SigningKey) -> SignedClient {
-    SignedClient::for_new_key(&state.services_url, key, server_version())
+    SignedClient::for_new_key(&state.services_url, key, server_version(), transport(state))
 }
 
-pub(crate) fn random_outbox_id() -> String {
-    format!("so_{}", ulid::Ulid::generate())
+pub(crate) fn random_outbox_id(state: &ApiState) -> String {
+    format!(
+        "so_{}",
+        mttx_domain::new_ulid(state.clock.as_ref(), state.entropy.as_ref())
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -131,7 +143,7 @@ pub(crate) async fn enqueue_email(
     params: Value,
     now: Timestamp,
 ) -> Result<ServiceOutboxRow, String> {
-    let id = random_outbox_id();
+    let id = random_outbox_id(state);
     let payload = encrypt_payload(
         state,
         &id,
@@ -163,7 +175,7 @@ pub(crate) async fn enqueue_apns_sign(
     apns_request_id: &str,
     now: Timestamp,
 ) -> Result<ServiceOutboxRow, String> {
-    let id = random_outbox_id();
+    let id = random_outbox_id(state);
     let payload = encrypt_payload(
         state,
         &id,
@@ -884,10 +896,7 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
                 .map_err(|error| error.to_string())?
                 .map(|tenant| tenant.name)
                 .unwrap_or_else(|| link.tenant_id.to_string());
-            let origin = state
-                .public_url
-                .clone()
-                .unwrap_or_else(|| "this server".to_owned());
+            let origin = state.base_url();
             let expires_at = not_after.unix_timestamp();
             let date = crate::mail::templates::iso_date(expires_at);
             let subject = "Your Apple push certificate expires soon";
@@ -1035,15 +1044,16 @@ pub(crate) async fn has_active_link(state: &ApiState) -> Result<bool, String> {
     }))
 }
 
-/// Background loop: pending link polling, outbox draining and expiry notices.
+/// Runs the pending link polling, outbox draining and expiry notices every five seconds until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
     loop {
-        tick(&state).await;
+        run_once(&state).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
-pub async fn tick(state: &ApiState) {
+/// One pass of pending link polling, outbox draining and expiry notices.
+pub async fn run_once(state: &ApiState) {
     if let Err(error) = poll_pending_links(state).await {
         tracing::error!(%error, "services: pending link poll failed");
     }

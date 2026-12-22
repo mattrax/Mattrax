@@ -1,6 +1,8 @@
 //! Apple enrollment, profile delivery and SCEP routes.
 
 use super::*;
+use crate::config_cache::CachedConfig;
+use mttx_domain::EntropyRng;
 
 pub(super) async fn enrollment_for_token(
     state: &ApiState,
@@ -74,13 +76,7 @@ pub(super) fn query_param(query: Option<&str>, name: &str) -> Option<String> {
 pub(super) async fn enrollment_config(
     state: &ApiState,
     tenant: &TenantId,
-) -> Result<
-    (
-        mttx_config_schema::ResolvedConfig,
-        mttx_domain::DeploymentVersion,
-    ),
-    Response<Body>,
-> {
+) -> Result<Arc<CachedConfig>, Response<Body>> {
     let record = state
         .depot
         .tenant_get(tenant)
@@ -117,17 +113,15 @@ pub(super) async fn enrollment_config(
             "tenant configuration not found",
         ));
     };
-    Ok((config, version))
+    Ok(config)
 }
 
-pub(super) async fn verify_enrollment_code(
-    state: &ApiState,
-    tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
-    config: &mttx_config_schema::ResolvedConfig,
+pub(super) fn verify_enrollment_code(
+    config: &CachedConfig,
     code: Option<&str>,
 ) -> Result<bool, Response<Body>> {
     let Some(enrollment) = config
+        .config
         .tenant
         .apple
         .as_ref()
@@ -155,12 +149,7 @@ pub(super) async fn verify_enrollment_code(
                 name: name.clone(),
                 version: *secret_version,
             };
-            let secrets = crate::deployment_secrets::load_secret_map(state, tenant, version)
-                .await
-                .map_err(|error| {
-                    problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error)
-                })?;
-            secrets.get(&reference).cloned().ok_or_else(|| {
+            config.secrets.get(&reference).cloned().ok_or_else(|| {
                 problem(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "missing-secret",
@@ -184,31 +173,24 @@ pub(super) async fn enroll_page_response(
         Ok(enrollment) => enrollment,
         Err(response) => return response,
     };
-    let (config, version) = match enrollment_config(state, &enrollment.tenant_id).await {
+    let config = match enrollment_config(state, &enrollment.tenant_id).await {
         Ok(value) => value,
         Err(response) => return response,
     };
     let provided_code = query_param(query, "code");
-    let code_ok = match verify_enrollment_code(
-        state,
-        &enrollment.tenant_id,
-        version,
-        &config,
-        provided_code.as_deref(),
-    )
-    .await
-    {
+    let code_ok = match verify_enrollment_code(&config, provided_code.as_deref()) {
         Ok(value) => value,
         Err(response) => return response,
     };
     let code_required = config
+        .config
         .tenant
         .apple
         .as_ref()
         .and_then(|apple| apple.enrollment.as_ref())
         .and_then(|enrollment| enrollment.code.as_ref())
         .is_some();
-    let title = html_escape(&config.tenant.name);
+    let title = html_escape(&config.config.tenant.name);
     let body = if code_required && !code_ok {
         format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} - Apple Enrollment</title></head><body><h1>{title}</h1><p>Enter the enrollment code to download the Apple enrollment profile.</p><form method=\"get\"><label>Code <input name=\"code\" autocomplete=\"off\"></label><button type=\"submit\">Continue</button></form></body></html>"
@@ -272,25 +254,11 @@ async fn authorize_enrollment(
     state: &ApiState,
     token: &str,
     query: Option<&str>,
-) -> Result<
-    (
-        mttx_depot::AppleEnrollmentRecord,
-        mttx_config_schema::ResolvedConfig,
-    ),
-    Response<Body>,
-> {
+) -> Result<(mttx_depot::AppleEnrollmentRecord, Arc<CachedConfig>), Response<Body>> {
     let enrollment = enrollment_for_token(state, token).await?;
-    let (config, version) = enrollment_config(state, &enrollment.tenant_id).await?;
+    let config = enrollment_config(state, &enrollment.tenant_id).await?;
     let provided_code = query_param(query, "code");
-    if !verify_enrollment_code(
-        state,
-        &enrollment.tenant_id,
-        version,
-        &config,
-        provided_code.as_deref(),
-    )
-    .await?
-    {
+    if !verify_enrollment_code(&config, provided_code.as_deref())? {
         return Err(problem(
             StatusCode::FORBIDDEN,
             "invalid-enrollment-code",
@@ -384,7 +352,6 @@ pub(super) async fn enroll_profile_response(
     state: &ApiState,
     token: &str,
     query: Option<&str>,
-    headers: &HeaderMap,
 ) -> Response<Body> {
     let (enrollment, _) = match authorize_enrollment(state, token, query).await {
         Ok(authorized) => authorized,
@@ -400,7 +367,7 @@ pub(super) async fn enroll_profile_response(
     let code_query = query_param(query, "code")
         .map(|code| format!("?code={}", percent_encode(&code)))
         .unwrap_or_default();
-    let base = state.base_url(headers).trim_end_matches('/').to_owned();
+    let base = state.base_url().trim_end_matches('/').to_owned();
     let params = ProfileServiceParams {
         organization,
         url: format!(
@@ -422,7 +389,6 @@ pub(super) async fn enroll_device_response(
     state: &ApiState,
     token: &str,
     query: Option<&str>,
-    headers: &HeaderMap,
     body: &[u8],
 ) -> Response<Body> {
     let (enrollment, config) = match authorize_enrollment(state, token, query).await {
@@ -478,7 +444,7 @@ pub(super) async fn enroll_device_response(
         Err(error) => return internal_error(error),
     };
     if !known {
-        match device_limit_reached(state, &enrollment, &config).await {
+        match device_limit_reached(state, &enrollment, &config.config).await {
             Ok(false) => {}
             Ok(true) => {
                 return problem(
@@ -498,7 +464,7 @@ pub(super) async fn enroll_device_response(
         Ok(name) => name,
         Err(response) => return response,
     };
-    let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>());
+    let challenge = crypto::SecretCrypto::base64url(&crypto::random_bytes::<24>(&*state.entropy));
     if let Err(error) = state
         .depot
         .apple_scep_challenge_create(NewAppleScepChallenge {
@@ -514,7 +480,7 @@ pub(super) async fn enroll_device_response(
     {
         return internal_error(error);
     }
-    let base = state.base_url(headers).trim_end_matches('/').to_owned();
+    let base = state.base_url().trim_end_matches('/').to_owned();
     let params = EnrollmentProfileParams {
         organization,
         server_url: format!("{base}/mdm/apple/mdm"),
@@ -617,6 +583,7 @@ pub(super) async fn scep_response(
             };
             let Some(binding) = binding else {
                 let failure_response = scep::build_cert_rep_failure(
+                    &mut EntropyRng::new(&*state.entropy),
                     &ca_cert,
                     &ca_key,
                     &request.signer_certificate,
@@ -657,6 +624,7 @@ pub(super) async fn scep_response(
                     }
                 };
             match scep::build_cert_rep_success(
+                &mut EntropyRng::new(&*state.entropy),
                 &ca_cert,
                 &ca_key,
                 &chain[0],

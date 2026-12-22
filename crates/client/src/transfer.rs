@@ -1,21 +1,22 @@
-//! Parallel file uploads and downloads for deployments.
+//! Asset transfer: presigned uploads and downloads, through the egress and files seams.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt as _;
+use http::Method;
+use http::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
 use mttx_api::FileUploadSpec;
 use mttx_config::AssetPath;
 use mttx_domain::{MultipartUpload, PartUpload, Sha256, SingleUpload, TenantId, UploadTarget};
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use mttx_egress::{Policy, Request, Response};
 
-use crate::client::Client;
+use crate::client::{Client, parse_url};
+use crate::context::Context;
 use crate::error::Error;
-
-const CHUNK_SIZE: usize = 1024 * 1024;
+use crate::files::Mode;
 
 /// Upload every asset that the server does not already have.
 pub async fn upload_assets(
@@ -44,7 +45,7 @@ pub async fn upload_assets(
         return Ok(());
     }
 
-    let http = client.http().clone();
+    let context = client.context().clone();
     let mut single = Vec::new();
     let mut multipart = Vec::new();
     for target in response.uploads {
@@ -56,9 +57,9 @@ pub async fn upload_assets(
 
     let results: Vec<Result<(), Error>> = futures_util::stream::iter(single)
         .map(|upload| {
-            let http = http.clone();
+            let context = context.clone();
             let paths = paths.clone();
-            async move { upload_single(&http, &paths, upload).await }
+            async move { upload_single(&context, &paths, upload).await }
         })
         .buffer_unordered(jobs)
         .collect()
@@ -68,7 +69,7 @@ pub async fn upload_assets(
     }
 
     for upload in multipart {
-        upload_multipart(client, &http, &paths, tenant, upload, jobs).await?;
+        upload_multipart(client, &context, &paths, tenant, upload, jobs).await?;
     }
     Ok(())
 }
@@ -81,10 +82,12 @@ fn local_path(paths: &BTreeMap<Sha256, PathBuf>, sha256: &Sha256) -> Result<Path
         .ok_or_else(|| Error::Other(format!("no local path for {sha256}")))
 }
 
-async fn open_file(path: &Path) -> Result<tokio::fs::File, Error> {
-    tokio::fs::File::open(path)
-        .await
-        .map_err(|error| Error::Other(format!("could not open '{}': {error}", path.display())))
+fn read_local(context: &Context, path: &Path) -> Result<Bytes, Error> {
+    context
+        .files
+        .read(path)
+        .map(Bytes::from)
+        .map_err(|error| Error::Other(format!("could not read '{}': {error}", path.display())))
 }
 
 /// Wait before retry `attempt` (0-based): 250ms, 500ms, 1s, ...
@@ -94,36 +97,63 @@ async fn backoff(attempt: u32) {
 
 /// Add a presigned request's signed headers, plus content-length when the
 /// signature didn't cover it.
-fn with_headers(
-    mut request: reqwest::RequestBuilder,
+fn apply_headers(
+    request: &mut Request,
     headers: &BTreeMap<String, String>,
     size: u64,
-) -> reqwest::RequestBuilder {
+) -> Result<(), Error> {
     for (name, value) in headers {
-        request = request.header(name, value);
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| Error::Other(format!("invalid upload header '{name}': {error}")))?;
+        request.headers.insert(name, header_value(value)?);
     }
     if !headers
         .keys()
         .any(|key| key.eq_ignore_ascii_case("content-length"))
     {
-        request = request.header("content-length", size.to_string());
+        request
+            .headers
+            .insert(CONTENT_LENGTH, header_value(&size.to_string())?);
     }
-    request
+    Ok(())
+}
+
+fn header_value(value: &str) -> Result<HeaderValue, Error> {
+    HeaderValue::from_str(value)
+        .map_err(|error| Error::Other(format!("invalid header value: {error}")))
+}
+
+async fn send_put(
+    context: &Context,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let size = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    let mut request = Request::new(Method::PUT, parse_url(url)?);
+    apply_headers(&mut request, headers, size)?;
+    request.body = body;
+    context
+        .egress
+        .send(Policy::Trusted, request)
+        .await
+        .map_err(Error::Http)
 }
 
 async fn upload_single(
-    http: &reqwest::Client,
+    context: &Context,
     paths: &BTreeMap<Sha256, PathBuf>,
     upload: SingleUpload,
 ) -> Result<(), Error> {
     let path = local_path(paths, &upload.sha256)?;
+    let body = read_local(context, &path)?;
     let mut last_error = None;
     for attempt in 0..3u32 {
-        match send_single_once(http, &path, &upload).await {
-            Ok(response) if response.status().is_success() => return Ok(()),
+        match send_put(context, &upload.url, &upload.headers, body.clone()).await {
+            Ok(response) if response.status.is_success() => return Ok(()),
             Ok(response) => {
-                let status = response.status();
-                let text = response.text().await.unwrap_or_default();
+                let status = response.status;
+                let text = String::from_utf8_lossy(&response.body).into_owned();
                 if status.is_server_error() && attempt + 1 < 3 {
                     backoff(attempt).await;
                     continue;
@@ -146,72 +176,41 @@ async fn upload_single(
     )))
 }
 
-async fn send_single_once(
-    http: &reqwest::Client,
-    path: &Path,
-    upload: &SingleUpload,
-) -> Result<reqwest::Response, Error> {
-    let file = open_file(path).await?;
-    let size = file
-        .metadata()
-        .await
-        .map_err(|error| Error::Other(format!("could not stat '{}': {error}", path.display())))?
-        .len();
-    let stream = futures_util::stream::unfold((file, 0u64), move |(mut file, sent)| async move {
-        if sent >= size {
-            return None;
-        }
-        let mut buffer = vec![0u8; CHUNK_SIZE];
-        match file.read(&mut buffer).await {
-            Ok(0) => None,
-            Ok(read) => {
-                buffer.truncate(read);
-                Some((
-                    Ok::<Bytes, std::io::Error>(Bytes::from(buffer)),
-                    (file, sent + read as u64),
-                ))
-            }
-            Err(error) => Some((Err(error), (file, sent))),
-        }
-    });
-    let body = reqwest::Body::wrap_stream(stream);
-    with_headers(http.put(&upload.url).body(body), &upload.headers, size)
-        .send()
-        .await
-        .map_err(Error::Http)
-}
-
 /// Upload one part of a multipart upload, returning its number and ETag.
 async fn upload_part(
-    http: &reqwest::Client,
-    path: &Path,
+    context: &Context,
+    file: &Bytes,
     upload: &MultipartUpload,
     part: PartUpload,
 ) -> Result<(u32, String), Error> {
     let offset = u64::from(part.part_number - 1) * upload.part_size;
-    let remaining = upload.size.saturating_sub(offset);
-    let size = upload.part_size.min(remaining);
-    let mut file = open_file(path).await?;
-    file.seek(std::io::SeekFrom::Start(offset))
+    let size = upload.part_size.min(upload.size.saturating_sub(offset));
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let end = start.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
+    if end > file.len() {
+        return Err(Error::Other(format!(
+            "part {} is past the end of the file",
+            part.part_number
+        )));
+    }
+    let mut request = Request::new(Method::PUT, parse_url(&part.url)?);
+    apply_headers(&mut request, &part.headers, size)?;
+    request.body = file.slice(start..end);
+    let response = context
+        .egress
+        .send(Policy::Trusted, request)
         .await
-        .map_err(|error| Error::Other(format!("seek failed: {error}")))?;
-    let mut bytes = vec![0u8; usize::try_from(size).unwrap_or(usize::MAX)];
-    file.read_exact(&mut bytes)
-        .await
-        .map_err(|error| Error::Other(format!("read failed: {error}")))?;
-    let response = with_headers(http.put(&part.url).body(bytes), &part.headers, size)
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        .map_err(Error::Http)?;
+    if !response.status.is_success() {
+        let status = response.status;
+        let text = String::from_utf8_lossy(&response.body).into_owned();
         return Err(Error::Other(format!(
             "part {} upload failed with {status}: {text}",
             part.part_number
         )));
     }
     let etag = response
-        .headers()
+        .headers
         .get("etag")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
@@ -221,13 +220,14 @@ async fn upload_part(
 
 async fn upload_multipart(
     client: &mut Client,
-    http: &reqwest::Client,
+    context: &Context,
     paths: &BTreeMap<Sha256, PathBuf>,
     tenant: &TenantId,
     upload: MultipartUpload,
     jobs: usize,
 ) -> Result<(), Error> {
     let path = local_path(paths, &upload.sha256)?;
+    let file = read_local(context, &path)?;
     let mut parts = Vec::new();
     let batch_size = 500u32;
     let mut next_part = 1u32;
@@ -246,10 +246,10 @@ async fn upload_multipart(
         };
         let results: Vec<Result<(u32, String), Error>> = futures_util::stream::iter(urls.parts)
             .map(|part| {
-                let http = http.clone();
-                let path = path.clone();
+                let context = context.clone();
+                let file = file.clone();
                 let upload = &upload;
-                async move { upload_part(&http, &path, upload, part).await }
+                async move { upload_part(&context, &file, upload, part).await }
             })
             .buffer_unordered(jobs.max(1))
             .collect()
@@ -283,12 +283,12 @@ async fn upload_multipart(
 
 /// Download a URL to a file, skipping when the existing file matches `sha256`.
 pub async fn download_file(
-    http: &reqwest::Client,
+    context: &Context,
     url: &str,
     destination: &Path,
     sha256: &Sha256,
 ) -> Result<(), Error> {
-    match tokio::fs::read(destination).await {
+    match context.files.read(destination) {
         Ok(existing) if Sha256::from_bytes(&existing) == *sha256 => return Ok(()),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -299,60 +299,32 @@ pub async fn download_file(
             )));
         }
     }
-    let response = http.get(url).send().await?;
-    if !response.status().is_success() {
+    let request = Request::new(Method::GET, parse_url(url)?);
+    let response = context
+        .egress
+        .send(Policy::Trusted, request)
+        .await
+        .map_err(Error::Http)?;
+    if !response.status.is_success() {
         return Err(Error::Other(format!(
             "download failed with {}: {}",
-            response.status(),
-            response.text().await.unwrap_or_default()
+            response.status,
+            String::from_utf8_lossy(&response.body)
         )));
     }
-    let bytes = response.bytes().await?;
-    let actual = Sha256::from_bytes(&bytes);
+    let actual = Sha256::from_bytes(&response.body);
     if actual != *sha256 {
         return Err(Error::Other(format!(
             "download of {sha256} returned content with hash {actual}"
         )));
     }
-    write_file_atomic(destination, &bytes).await
-}
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-async fn write_file_atomic(destination: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let parent = destination.parent().ok_or_else(|| {
-        Error::Other(format!(
-            "destination '{}' has no parent directory",
-            destination.display()
-        ))
-    })?;
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|error| Error::Other(format!("could not create directory: {error}")))?;
-    let name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
+    context
+        .files
+        .write(destination, &response.body, Mode::Shared)
+        .map_err(|error| {
             Error::Other(format!(
-                "destination '{}' has an invalid file name",
+                "could not write '{}': {error}",
                 destination.display()
             ))
-        })?;
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".{name}.tmp-{}-{counter}", std::process::id()));
-    if let Err(error) = tokio::fs::write(&temp, bytes).await {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(Error::Other(format!(
-            "could not write '{}': {error}",
-            temp.display()
-        )));
-    }
-    if let Err(error) = tokio::fs::rename(&temp, destination).await {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(Error::Other(format!(
-            "could not replace '{}': {error}",
-            destination.display()
-        )));
-    }
-    Ok(())
+        })
 }

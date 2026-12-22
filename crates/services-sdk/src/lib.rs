@@ -7,7 +7,8 @@
 //!
 //! The generated client has no request-signing hooks, so [`SignedClient`] adds
 //! the ML-DSA-65 request signature every server call needs on top of the same
-//! generated types and error/response shapes.
+//! generated types and error/response shapes. [`SignedClient`] sends through the
+//! injected [`mttx_egress::Egress`], so the server never builds its own HTTP client.
 
 #[allow(
     clippy::all,
@@ -19,21 +20,6 @@ mod generated;
 pub mod signing;
 
 pub use generated::*;
-pub use signing::{ApiResponse, ErrorCode, SignedClient, SignedError, SigningError, SigningKey};
-
-/// Build a client for the services API at `base_url`, such as
-/// `https://mattrax.app`.
-pub fn client(base_url: &str) -> Client {
-    install_tls_provider();
-    Client::new_with_client(
-        base_url.trim().trim_end_matches('/'),
-        reqwest::Client::new(),
-    )
-}
-
-/// reqwest is built without a default rustls provider; use ring, like the
-/// rest of the workspace.
-#[allow(deprecated)]
-pub(crate) fn install_tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
+pub use signing::{
+    ApiResponse, ErrorCode, SignedClient, SignedError, SigningError, SigningKey, Transport,
+};

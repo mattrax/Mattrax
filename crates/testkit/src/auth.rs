@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_depot::NewSession;
-use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, Timestamp};
+use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal};
 use sha2::{Digest as _, Sha256};
 
 use http::StatusCode;
@@ -151,8 +151,8 @@ impl Pkce {
     pub fn generate() -> Self {
         Self::from_verifier(&format!(
             "verifier-{}-{}",
-            ulid::Ulid::generate(),
-            ulid::Ulid::generate()
+            crate::new_ulid(),
+            crate::new_ulid()
         ))
     }
 
@@ -253,8 +253,8 @@ impl TestServer {
         idp: Option<&str>,
     ) -> Browser<'_> {
         let mut browser = self.browser().await;
-        let session_id = SessionId::generate();
-        let now = Timestamp::now();
+        let session_id = crate::new_id::<SessionId>();
+        let now = crate::now();
         self.depot()
             .session_create(NewSession {
                 email: email.clone(),

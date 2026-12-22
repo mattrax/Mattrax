@@ -9,6 +9,10 @@ use std::str::FromStr;
 
 pub mod oauth;
 pub use oauth::*;
+mod fixed_hash;
+pub use fixed_hash::{FixedHashMap, FixedHashSet, FixedHasher};
+mod seams;
+pub use seams::{Entropy, EntropyRng, Identifier, SystemEntropy, new_ulid};
 mod percent;
 pub use percent::{PercentDecodeError, percent_decode, percent_encode};
 
@@ -77,12 +81,13 @@ macro_rules! id_type {
             }
         }
 
-        impl $name {
-            pub fn generate() -> Self {
-                let id = ulid::Ulid::generate().to_string();
-                Self(format!("{}{}", $prefix, id))
+        impl Identifier for $name {
+            fn generate(clock: &dyn Clock, entropy: &dyn Entropy) -> Self {
+                Self(format!("{}{}", $prefix, new_ulid(clock, entropy)))
             }
+        }
 
+        impl $name {
             pub fn parse(value: impl AsRef<str>) -> Result<Self, ParseError> {
                 let value = value.as_ref();
                 parse_prefixed_ulid(value, $prefix, stringify!($name)).map(|value| Self(value))
@@ -488,8 +493,18 @@ impl Type for Timestamp {
 }
 
 impl Timestamp {
+    /// The wall clock. Only `SystemClock` calls this; everything else takes a `Clock`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SystemClock is the production wall clock"
+    )]
     pub fn now() -> Self {
         Self(OffsetDateTime::now_utc())
+    }
+
+    /// Milliseconds since the Unix epoch.
+    pub fn unix_millis(self) -> i64 {
+        i64::try_from(self.0.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
     }
 
     /// Midpoint of the Unix epoch (1970-01-01T00:00:00Z).
@@ -654,13 +669,13 @@ pub trait Clock: Send + Sync + 'static {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SystemClock is the production wall-clock source"
+    )]
     fn now(&self) -> Timestamp {
         Timestamp::now()
     }
-}
-
-pub fn now() -> Timestamp {
-    Timestamp::now()
 }
 
 /// An organisation managed by Mattrax.

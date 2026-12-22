@@ -1,10 +1,29 @@
+use mttx_domain::EntropyRng;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Email, TenantId};
+use mttx_domain::{Clock as _, Email, Identifier, SystemClock, SystemEntropy, TenantId, Timestamp};
+use ulid::Ulid;
+
+/// The current time, read from the wall clock. Test code that needs a clock
+/// the test controls should use `TestServerBuilder::clock` instead.
+pub fn now() -> Timestamp {
+    SystemClock.now()
+}
+
+/// A fresh identifier of type `T`, from the operating system's clock and
+/// entropy.
+pub fn new_id<T: Identifier>() -> T {
+    T::generate(&SystemClock, &SystemEntropy)
+}
+
+/// A fresh ULID, from the operating system's clock and entropy.
+pub fn new_ulid() -> Ulid {
+    mttx_domain::new_ulid(&SystemClock, &SystemEntropy)
+}
 
 /// A temporary directory removed when dropped. Every instance is unique, even
 /// across tests running in parallel in the same process.
@@ -18,7 +37,7 @@ impl TestDir {
             "mattrax-test-{tag}-{}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed),
-            ulid::Ulid::generate()
+            new_ulid()
         ));
         std::fs::create_dir_all(&path).expect("create test dir");
         Self(path)
@@ -75,4 +94,11 @@ where
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+static SYSTEM_ENTROPY: SystemEntropy = SystemEntropy;
+
+/// A random number generator for key generation in tests.
+pub fn test_rng() -> EntropyRng<'static> {
+    EntropyRng::new(&SYSTEM_ENTROPY)
 }

@@ -537,7 +537,10 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         "Android devices do not support lock message or phone number",
                     ));
                 }
-                let action_id = format!("act_{}", ulid::Ulid::generate());
+                let action_id = format!(
+                    "act_{}",
+                    mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+                );
                 let outcome = state
                     .depot
                     .device_action_create(NewDeviceAction {
@@ -597,7 +600,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     let refresh_device = apple.clone();
-                    tokio::spawn(async move {
+                    state.spawn(async move {
                         let _ = crate::apple_push::push_device(
                             &push_state,
                             &push_tenant,
@@ -614,8 +617,11 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             }
             let needs_pin = matches!(kind, DeviceActionKind::Lock | DeviceActionKind::Wipe)
                 && caps.os == Some(apple_dm_policy::Os::Macos);
-            let pin = needs_pin.then(crate::crypto::generate_login_code);
-            let action_id = format!("act_{}", ulid::Ulid::generate());
+            let pin = needs_pin.then(|| crate::crypto::generate_login_code(&*state.entropy));
+            let action_id = format!(
+                "act_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            );
             let encrypted_secret = match &pin {
                 Some(pin) => Some(
                     state
@@ -684,7 +690,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             let push_state = Arc::clone(&state);
             let push_tenant = tenant.clone();
             let sync_action = (kind == DeviceActionKind::Sync).then(|| record.id.clone());
-            tokio::spawn(async move {
+            state.spawn(async move {
                 match sync_action {
                     Some(action_id) => {
                         crate::apple_push::push_sync(
@@ -909,11 +915,11 @@ pub async fn discovery_document_for(
         tenant_id: tenant.id.clone(),
         tenant_name: tenant.name,
         domain,
-        server_url: state.mdm.server_url.clone(),
+        server_url: state.base_url().to_owned(),
         server_key_id: key.key_id,
         server_public_key_spki_b64: key.public_key_spki_b64,
         supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
-        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.mdm.server_url),
+        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.base_url()),
     })
 }
 

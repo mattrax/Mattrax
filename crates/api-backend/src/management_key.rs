@@ -5,16 +5,17 @@
 //! state; the public key is published in discovery and enrollment responses.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use android_dm_protocol::envelope;
 use base64::Engine as _;
 use mttx_depot::{Depot, PkiStateRecord};
-use mttx_domain::{Clock, Timestamp};
+use mttx_domain::{Clock, Entropy, EntropyRng, Timestamp};
 use p256::SecretKey;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::SecretCrypto;
-use crate::lease::LeaseGuard;
+use crate::lease;
 
 const CURRENT_KEY: &str = "android:management-key:current";
 
@@ -46,6 +47,7 @@ pub struct ManagementKey {
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
     clock: Arc<dyn Clock>,
+    entropy: Arc<dyn Entropy>,
 }
 
 fn key_state_key(key_id: &str) -> String {
@@ -53,11 +55,17 @@ fn key_state_key(key_id: &str) -> String {
 }
 
 impl ManagementKey {
-    pub fn new(depot: Arc<dyn Depot>, crypto: SecretCrypto, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(
+        depot: Arc<dyn Depot>,
+        crypto: SecretCrypto,
+        clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
+    ) -> Self {
         Self {
             depot,
             crypto,
             clock,
+            entropy,
         }
     }
 
@@ -97,26 +105,34 @@ impl ManagementKey {
         if let Some(state) = self.current().await? {
             return Ok(state);
         }
-        let Some(_lease) = LeaseGuard::acquire(
-            &self.depot,
+        let acquired = lease::try_acquire(
+            self.depot.as_ref(),
             self.clock.as_ref(),
+            self.entropy.as_ref(),
             "mk",
             "android:management-key",
             60,
         )
         .await
-        .map_err(|error| error.to_string())?
-        else {
-            return Err(
-                "timed out waiting for another replica to generate the management key".to_owned(),
-            );
-        };
+        .map_err(|error| error.to_string())?;
+        if !acquired {
+            return lease::poll_until(Duration::from_secs(60), || self.current())
+                .await?
+                .ok_or_else(|| {
+                    "timed out waiting for another replica to generate the management key"
+                        .to_owned()
+                });
+        }
         if let Some(state) = self.current().await? {
             return Ok(state);
         }
-        let key_id = format!("mk_{}", ulid::Ulid::generate());
+        let key_id = format!(
+            "mk_{}",
+            mttx_domain::new_ulid(self.clock.as_ref(), self.entropy.as_ref())
+        );
         let (key_id, public_key_spki_b64, private_der) =
-            envelope::generate_server_key(&key_id).map_err(|error| error.to_string())?;
+            envelope::generate_server_key(&mut EntropyRng::new(self.entropy.as_ref()), &key_id)
+                .map_err(|error| error.to_string())?;
         let purpose = format!("mattrax android management key {key_id}");
         let private_key_encrypted = self
             .crypto

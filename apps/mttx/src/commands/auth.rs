@@ -5,7 +5,6 @@ use lexopt::prelude::*;
 use super::{Action, Command, block_on, print_action_help};
 use crate::error::{Error, Usage};
 use crate::signin;
-use mttx_client::config as config_file;
 use mttx_client::{Client, auth};
 
 pub const COMMAND: Command = Command {
@@ -40,7 +39,7 @@ fn server_from(args: Option<String>) -> Result<String, Error> {
     if let Some(server) = args {
         return Ok(server);
     }
-    let metadata = config_file::load_metadata()?;
+    let metadata = crate::host::load_metadata()?;
     Ok(metadata.server_url())
 }
 
@@ -64,13 +63,13 @@ fn login(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Err
     block_on(async {
         let credential = signin::sign_in(&server, device).await?;
         let email = credential.email().clone();
-        let key = auth::save_credential(&server, credential)?;
+        let key = auth::save_credential(&crate::host::context()?, &server, credential)?;
         println!("Signed in to {key} as {email}");
 
-        if let Ok(metadata) = config_file::load_metadata()
+        if let Ok(metadata) = crate::host::load_metadata()
             && let Some(tenant_id) = metadata.tenant_id
         {
-            let mut client = Client::new(&key)?;
+            let mut client = Client::new(&key, crate::host::context()?)?;
             match client.list_tenants(false).await {
                 Ok(list) => {
                     if !list.items.iter().any(|tenant| tenant.id == tenant_id) {
@@ -102,7 +101,7 @@ fn logout(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }
     let server = server_from(server_arg)?;
     block_on(async {
-        let outcome = auth::sign_out(&server).await?;
+        let outcome = auth::sign_out(&crate::host::context()?, &server).await?;
         if !outcome.was_signed_in {
             println!("Not signed in to {}", outcome.server);
             return Ok::<(), Error>(());
@@ -129,7 +128,7 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     }
     let server = server_from(server_arg)?;
     block_on(async {
-        let mut client = Client::new(&server)?;
+        let mut client = Client::new(&server, crate::host::context()?)?;
         let me = client.get_me().await?;
         let tenants = client.list_tenants(false).await?;
         println!("Server: {}", client.server());

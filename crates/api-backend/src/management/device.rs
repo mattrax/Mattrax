@@ -1,6 +1,7 @@
 //! Authenticated Android device routes and lifecycle transitions.
 
 use super::*;
+use mttx_domain::EntropyRng;
 
 /// An authenticated, decrypted device request.
 pub(super) struct AuthenticatedRequest {
@@ -80,6 +81,7 @@ fn parse_envelope_body(body: &[u8]) -> Result<EncryptedRequest, Response<RespBod
 }
 
 async fn seal_http_response(
+    state: &ApiState,
     opened: &envelope::OpenedRequest,
     response: ApiResult,
 ) -> Response<RespBody> {
@@ -88,7 +90,12 @@ async fn seal_http_response(
     };
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap_or_default();
-    match envelope::seal_response(&opened.response_key, &opened.context_hash, &bytes) {
+    match envelope::seal_response(
+        &mut EntropyRng::new(&*state.entropy),
+        &opened.response_key,
+        &opened.context_hash,
+        &bytes,
+    ) {
         Ok(sealed) => json_response(status, &sealed),
         Err(error) => internal_error(error),
     }
@@ -212,11 +219,11 @@ pub(super) async fn local_discovery_document(
         tenant_id: tenant.id.clone(),
         tenant_name: tenant.name,
         domain,
-        server_url: state.mdm.server_url.clone(),
+        server_url: state.base_url().to_owned(),
         server_key_id: key.key_id,
         server_public_key_spki_b64: key.public_key_spki_b64,
         supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
-        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.mdm.server_url),
+        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.base_url()),
     })
 }
 
@@ -235,7 +242,7 @@ pub(super) async fn sync_device(
         Err(response) => return response,
     };
     let result = sync_inner(state, &authenticated.device, &authenticated.payload).await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> ApiResult {
@@ -358,7 +365,7 @@ pub(super) async fn user_unenroll_request(
         }))
     })()
     .await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 pub(super) async fn unenroll_report(
@@ -404,7 +411,7 @@ pub(super) async fn unenroll_report(
         }))
     })()
     .await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 pub(super) async fn events(
@@ -440,11 +447,13 @@ pub(super) async fn events(
         Ok(id) => id,
         Err(error) => return internal_error(error),
     };
+    let entropy = Arc::clone(&state.entropy);
     let stream_state = (depot, device, initial, tokio::time::Instant::now());
     let stream =
         futures_util::stream::unfold(stream_state, move |(depot, device, last_id, heartbeat)| {
             let response_key = response_key;
             let context_hash = context_hash;
+            let entropy = Arc::clone(&entropy);
             async move {
                 loop {
                     let rows = match depot.wake_list_after(&device, last_id, 50).await {
@@ -474,8 +483,12 @@ pub(super) async fn events(
                                     break;
                                 }
                             };
-                            match envelope::seal_response(&response_key, &context_hash, &plaintext)
-                            {
+                            match envelope::seal_response(
+                                &mut EntropyRng::new(&*entropy),
+                                &response_key,
+                                &context_hash,
+                                &plaintext,
+                            ) {
                                 Ok(sealed) => {
                                     if let Ok(json) = serde_json::to_string(&sealed) {
                                         frames.push_str(&format!("event: wake\ndata: {json}\n\n"));

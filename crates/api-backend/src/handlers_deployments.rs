@@ -294,7 +294,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller<DeploymentsWrite> = req.provided.get();
             let actor = caller.actor();
             let tenant = req.path.tenant.clone();
-            let origin = state.base_url(&req.raw().headers);
+            let origin = state.base_url();
             let CreateDeploymentRequest { config, message } = req.payload;
 
             let mut issues = Vec::new();
@@ -325,7 +325,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .await
                 .map_err(|error| internal(format!("load active configuration: {error}")))?;
             let warnings = active
-                .map(|(active, _)| change_warnings(&active, &config, &collected.accounts))
+                .map(|(active, _)| change_warnings(&active.config, &config, &collected.accounts))
                 .unwrap_or_default();
 
             // Check secrets: every reference must point at the latest live version.
@@ -433,7 +433,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
-            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, &origin).await {
+            let prepared_apple = match prepare_apple_compilation(&state, &tenant, &config, origin).await {
                 Ok(prepared) => prepared,
                 Err(issues) => return Err(invalid_config(issues)),
             };
@@ -612,7 +612,7 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
                         "deployment configuration not found",
                     )
                 })?;
-            Ok(Responses::new(config))
+            Ok(Responses::new(config.config.clone()))
         }
     })
 }
@@ -653,7 +653,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     sync_discovery(&state, tenant, &config).await?;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
-                    tokio::spawn(async move {
+                    state.spawn(async move {
                         crate::apple_push::push_all(push_state, push_tenant).await;
                     });
                     Ok(Responses::new(deployment))
@@ -730,8 +730,8 @@ async fn ensure_actor_kept(
         .await
         .or_internal()?
         .ok_or_else(|| internal("the deployment's configuration could not be loaded"))?;
-    if config_accounts(&config).any(|account| &account == email) {
-        Ok(config)
+    if config_accounts(&config.config).any(|account| &account == email) {
+        Ok(config.config.clone())
     } else {
         Err(problem(
             StatusCode::CONFLICT,
@@ -764,7 +764,7 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     sync_discovery(&state, tenant, &config).await?;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
-                    tokio::spawn(async move {
+                    state.spawn(async move {
                         crate::apple_push::push_all(push_state, push_tenant).await;
                     });
                     Ok(Responses::new(deployment))

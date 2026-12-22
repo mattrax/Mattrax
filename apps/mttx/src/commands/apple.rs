@@ -3,7 +3,7 @@
 //! The APNs certificate is server state, not configuration. Importing a
 //! certificate makes it active immediately, so renewals need no deployment.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lexopt::prelude::*;
@@ -172,15 +172,14 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
 }
 
 fn finish_plist(
-    output_path: &PathBuf,
+    output_path: &Path,
     plist: &str,
     apple_id: &str,
     active: Option<&AppleApnsCertificateSummary>,
 ) -> Result<(), Error> {
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, plist)
         .map_err(|error| format!("invalid plist encoding: {error}"))?;
-    std::fs::write(output_path, bytes)
-        .map_err(|error| format!("could not write '{}': {error}", output_path.display()))?;
+    crate::host::write_file(output_path, &bytes)?;
     println!("Wrote {}", output_path.display());
     println!("Sign in to https://identity.apple.com/pushcert as {apple_id} and upload it.");
     if let Some(active) = active {
@@ -194,8 +193,8 @@ fn finish_plist(
     Ok(())
 }
 
-fn read(path: &PathBuf) -> Result<String, Error> {
-    std::fs::read_to_string(path)
+fn read(path: &Path) -> Result<String, Error> {
+    String::from_utf8(crate::host::read_file(path)?)
         .map_err(|error| format!("could not read '{}': {error}", path.display()).into())
 }
 
@@ -230,7 +229,7 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
     let file = file_arg.ok_or_else(|| Usage::new(USAGE))?;
-    let private_key = key_arg.as_ref().map(read).transpose()?;
+    let private_key = key_arg.as_deref().map(read).transpose()?;
     let apple_id = match (&private_key, apple_id_arg) {
         (Some(_), None) => Some(prompt::ask("Apple ID the certificate was created with: ")?),
         (_, apple_id) => apple_id,

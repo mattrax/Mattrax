@@ -1,5 +1,10 @@
 //! Filesystem implementation of Mattrax file storage.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the filesystem store is the production file backend: it sets up its own root and walks listings on a blocking thread"
+)]
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -1,7 +1,65 @@
+# Enforces the determinism seams in AGENTS.md and plans/refactor/01-foundations.md.
+# Exceptions are #[expect]s naming their reason, limited to the production seam implementations.
+
 disallowed-methods = [
-  { path = "mttx_api::access::AccountCaller::__from_auth", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
-  { path = "mttx_api::access::TenantCaller::__from_account", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
-  { path = "mttx_api::access::TenantCaller::__from_github", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
-  { path = "mttx_api::access::AdminOrScopeCaller::__admin", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
-  { path = "mttx_api::access::AdminOrScopeCaller::__account", reason = "access callers are only constructed by the auth guards in crates/api-backend/src/auth.rs" },
+  { path = "std::time::SystemTime::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
+  { path = "time::OffsetDateTime::now_utc", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
+  { path = "chrono::Utc::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
+  { path = "chrono::Local::now", reason = "use the injected Clock (mttx_domain::Clock), not the wall clock" },
+  { path = "mttx_domain::Timestamp::now", reason = "SystemClock is the only wall-clock reader; use the injected Clock" },
+  { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which a paused runtime controls" },
+  { path = "std::thread::sleep", reason = "use tokio::time::sleep, which a paused runtime controls" },
+  { path = "rand::rng", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "rand::random", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "rand::random_iter", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "rand::random_range", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "rand::fill", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "getrandom::fill", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "ulid::Ulid::generate", reason = "build the ULID from the injected Clock and Entropy (mttx_domain::new_ulid)" },
+  { path = "std::thread::spawn", reason = "work off the test world's thread is not replayable; use ApiState::spawn or async code" },
+  { path = "std::thread::Builder::spawn", reason = "work off the test world's thread is not replayable; use ApiState::spawn or async code" },
+  { path = "tokio::task::spawn_blocking", reason = "blocking work is not replayable; use async code on the caller's runtime" },
+  { path = "tokio::task::block_in_place", reason = "blocking work is not replayable; use async code on the caller's runtime" },
+  { path = "tokio::runtime::Builder::new_multi_thread", reason = "a second runtime is not replayable; use the caller's runtime" },
+  { path = "tokio::runtime::Runtime::new", reason = "a second runtime is not replayable; use the caller's runtime" },
+  { path = "futures::executor::block_on", reason = "blocking on a future is not replayable; use async code" },
+  { path = "tokio::spawn", reason = "use ApiState::spawn, so the test world can drain background work" },
+  { path = "tokio::task::spawn", reason = "use ApiState::spawn, so the test world can drain background work" },
+  { path = "reqwest::Client::new", reason = "send through the injected Egress (mttx_egress), not a bare reqwest client" },
+  { path = "reqwest::Client::builder", reason = "send through the injected Egress (mttx_egress), not a bare reqwest client" },
+  { path = "reqwest::get", reason = "send through the injected Egress (mttx_egress), not a bare reqwest client" },
+  { path = "std::env::var", reason = "read settings once at startup and pass them down, not through std::env" },
+  { path = "std::env::var_os", reason = "read settings once at startup and pass them down, not through std::env" },
+  { path = "std::env::vars", reason = "read settings once at startup and pass them down, not through std::env" },
+  { path = "std::fs::read", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::write", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::read_to_string", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::File::open", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::File::create", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::create_dir_all", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+  { path = "std::fs::remove_file", reason = "use Storage or tokio::fs in startup code, not blocking std::fs" },
+]
+
+disallowed-types = [
+  { path = "std::time::Instant", reason = "use tokio::time::Instant" },
+  { path = "std::collections::HashMap", reason = "use BTreeMap, or FixedHashMap where order is never observed" },
+  { path = "std::collections::HashSet", reason = "use BTreeSet, or FixedHashSet where order is never observed" },
+  { path = "std::hash::RandomState", reason = "seeded hashing is not replayable; use BTreeMap or FixedHashMap" },
+  { path = "rand::rngs::SysRng", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "rand::rngs::ThreadRng", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "getrandom::SysRng", reason = "use the injected Entropy (mttx_domain::Entropy), not OS randomness" },
+  { path = "std::sync::Mutex", reason = "use tokio::sync::Mutex, or parking_lot::Mutex for locks never held across an await" },
+  { path = "std::sync::RwLock", reason = "use tokio::sync::RwLock, or parking_lot::RwLock for locks never held across an await" },
+]
+
+disallowed-macros = [
+  { path = "tokio::select", reason = "without biased; the branch order comes from an OS-seeded RNG; use join or a biased select behind #[expect]" },
+  { path = "futures::select", reason = "without biased; the branch order comes from an OS-seeded RNG; use join or a biased select behind #[expect]" },
+]
+
+await-holding-invalid-types = [
+  { path = "parking_lot::MutexGuard", reason = "a guard held across an await deadlocks the executor" },
+  { path = "parking_lot::RwLockReadGuard", reason = "a guard held across an await deadlocks the executor" },
+  { path = "parking_lot::RwLockWriteGuard", reason = "a guard held across an await deadlocks the executor" },
+  { path = "tracing::span::Entered", reason = "an entered span held across an await leaks into other tasks" },
 ]

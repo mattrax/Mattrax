@@ -15,11 +15,19 @@ import "~/styles/app.css";
 
 // Service pages use @mattrax/ui; load them only on /services so the marketing
 // pages do not ship it.
-const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
+const ServicesIndexPage = lazy(() => import("~/routes/services/index"));
 const ServicesLoginPage = lazy(() => import("~/routes/services/login"));
 const ServicesAccountPage = lazy(() => import("~/routes/services/account"));
-const ServicesTenantPage = lazy(() => import("~/routes/services/tenant"));
-const ServicesAuthorizePage = lazy(() => import("~/routes/services/authorize"));
+const ServicesLinkPage = lazy(() => import("~/routes/services/link"));
+const ServicesConsentPage = lazy(() => import("~/routes/services/consent"));
+const ServicesLinkFinishPage = lazy(() => import("~/routes/services/link-finish"));
+const ServicesInvitationPage = lazy(() => import("~/routes/services/invitations"));
+const ServicesServersPage = lazy(() => import("~/routes/services/org/servers"));
+const ServicesServerPage = lazy(() => import("~/routes/services/org/server"));
+const ServicesMembersPage = lazy(() => import("~/routes/services/org/members"));
+const ServicesBillingPage = lazy(() => import("~/routes/services/org/billing"));
+const ServicesSettingsPage = lazy(() => import("~/routes/services/org/settings"));
+const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
 
 const routes = defineRoutes([
   { path: "/", component: HomePage },
@@ -28,11 +36,19 @@ const routes = defineRoutes([
   { path: "/legal/privacy", component: PrivacyPage },
   { path: "/legal/terms", component: TermsPage },
   { path: "/legal/security", component: SecurityPage },
-  { path: "/services/vendor", component: ServicesVendorPage },
+  { path: "/services", component: ServicesIndexPage },
   { path: "/services/login", component: ServicesLoginPage },
   { path: "/services/account", component: ServicesAccountPage },
-  { path: "/services/account/tenants/:id", component: ServicesTenantPage },
-  { path: "/services/authorize/:id", component: ServicesAuthorizePage },
+  { path: "/services/link", component: ServicesLinkPage },
+  { path: "/services/link/finish", component: ServicesLinkFinishPage },
+  { path: "/services/consent", component: ServicesConsentPage },
+  { path: "/services/invitations/:id", component: ServicesInvitationPage },
+  { path: "/services/o/:org", component: ServicesServersPage },
+  { path: "/services/o/:org/servers/:link", component: ServicesServerPage },
+  { path: "/services/o/:org/members", component: ServicesMembersPage },
+  { path: "/services/o/:org/billing", component: ServicesBillingPage },
+  { path: "/services/o/:org/settings", component: ServicesSettingsPage },
+  { path: "/services/vendor", component: ServicesVendorPage },
   { path: "*404", component: NotFoundPage },
 ]);
 

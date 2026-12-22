@@ -1,4 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "tests stamp fixtures with the wall clock, run a local server and write fixtures to a temporary directory"
+)]
 #![allow(clippy::unwrap_used)]
+
 //! Engine tests use `FakePlatform` for Android capabilities and a small
 //! local rustls HTTP server to exercise the real enrollment, encrypted sync and
 //! unenroll exchanges.
@@ -20,7 +27,7 @@ use android_dm_protocol::{
     EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange, SyncRequest, SyncResponse,
     UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
 };
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{EntropyRng, Sha256, SystemEntropy, TenantId, Timestamp};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -39,6 +46,10 @@ use crate::platform::{
     DpmScope, FakePlatform, GoogleAdapterRequest, ManagementRole, PackageInstallRequest,
     PackageProvider, Platform,
 };
+
+fn test_rng() -> EntropyRng<'static> {
+    EntropyRng::new(&SystemEntropy)
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -256,7 +267,7 @@ impl TestServer {
             unenroll_request_count: 0,
         }));
         let state_for_thread = Arc::clone(&state);
-        let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -265,19 +276,20 @@ impl TestServer {
             runtime.block_on(async move {
                 let listener = TcpListener::from_std(listener).expect("tokio listener");
                 let acceptor = TlsAcceptor::from(Arc::new(config));
-                loop {
-                    tokio::select! {
-                        _ = &mut shutdown_rx => break,
-                        accepted = listener.accept() => {
-                            let Ok((stream, _)) = accepted else { continue };
-                            let acceptor = acceptor.clone();
-                            let state = Arc::clone(&state_for_thread);
-                            tokio::spawn(async move {
-                                let _ = handle_connection(acceptor, stream, state).await;
-                            });
-                        }
+                let accept_loop = tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = listener.accept().await else {
+                            continue;
+                        };
+                        let acceptor = acceptor.clone();
+                        let state = Arc::clone(&state_for_thread);
+                        tokio::spawn(async move {
+                            let _ = handle_connection(acceptor, stream, state).await;
+                        });
                     }
-                }
+                });
+                let _ = shutdown_rx.await;
+                accept_loop.abort();
             });
         });
         Self {
@@ -417,6 +429,7 @@ async fn handle_connection(
                     };
                     let plaintext = serde_json::to_vec(&event).unwrap_or_default();
                     let sealed = envelope::seal_response(
+                        &mut test_rng(),
                         &opened.response_key,
                         &opened.context_hash,
                         &plaintext,
@@ -672,7 +685,12 @@ fn route(
         recorded.plaintext = Some(plaintext.clone());
     }
     let (status, plain_response) = route_authenticated(state, path, &plaintext);
-    match envelope::seal_response(&opened.response_key, &opened.context_hash, &plain_response) {
+    match envelope::seal_response(
+        &mut test_rng(),
+        &opened.response_key,
+        &opened.context_hash,
+        &plain_response,
+    ) {
         Ok(sealed) => json_response(status, &sealed),
         Err(_) => json_response(500, &serde_json::json!({"code": "seal-failed"})),
     }

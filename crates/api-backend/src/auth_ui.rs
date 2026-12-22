@@ -1,4 +1,4 @@
-//! Authorization-server UI API: browser sessions, email codes, passkeys and consent.
+//! Authorization-server UI API: browser sessions, email codes and consent.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,37 +8,26 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_api::{
     AuthDecision, AuthRequestContext, AuthRequestDecisionResponse, AuthRequestKind, AuthUi,
     BrowserSessionInfo, DECIDE_AUTH_UI_REQUEST, DELETE_AUTH_UI_SESSION, DecisionStatus,
-    GET_AUTH_UI_REQUEST, GET_AUTH_UI_SESSION, PASSKEY_UI_OPTIONS, PASSKEY_UI_VERIFY, PasskeyMode,
-    Problem, START_AUTH_UI_EMAIL, ScopeInfo, StartLoginResponse, VERIFY_AUTH_UI_EMAIL,
-    normalize_granted_scopes, scope_def,
+    GET_AUTH_UI_REQUEST, GET_AUTH_UI_SESSION, Problem, START_AUTH_UI_EMAIL, ScopeInfo,
+    StartLoginResponse, VERIFY_AUTH_UI_EMAIL, normalize_granted_scopes, scope_def,
 };
 use mttx_depot::{LoginVerify, NewLogin, NewSession, SessionRecord};
-use mttx_domain::{
-    Email, LoginId, NewPasskey, OAuthRequestRecord, SessionId, SessionKind, SessionPrincipal,
-};
-use passkey_auth::{
-    AuthenticationResponse, CosePublicKey, CredentialId, PasskeyCredential, RegistrationResponse,
-    Webauthn,
-};
-use ruse::{Body, Errors, Group, Handled, ResponseExt, Responses, SameSite, StatusCode};
+use mttx_domain::{Email, LoginId, OAuthRequestRecord, SessionId, SessionKind, SessionPrincipal};
+use ruse::{Errors, Group, Handled, ResponseExt, Responses, SameSite, StatusCode};
 use ruse_openapi::OpenAPI;
-use serde_json::{Value, json};
-use url::Url;
 
 use crate::auth::{
-    append_query, bad_request, client_ip, conflict, forbidden, gone, internal, internal_code,
-    not_found, problem, problem_with, rate_limited, rate_limited_exhausted, unauthorized_code,
+    append_query, conflict, forbidden, gone, internal, not_found, problem, problem_with,
+    unauthorized_code,
 };
 use crate::crypto;
 use crate::http_util::OrInternal as _;
-use crate::http_util::build;
-use crate::oauth::{ClientSnapshot, PasskeyChallenge, display_user_code};
-use crate::state::{ApiState, RATE_WINDOW};
+use crate::oauth::{ClientSnapshot, display_user_code};
+use crate::state::ApiState;
 
 const SESSION_COOKIE: &str = "mttx_session";
 const CSRF_COOKIE: &str = "mttx_csrf";
 const SESSION_DAYS: i64 = 30;
-const PASSKEY_TTL_SECONDS: u64 = 300;
 
 pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
     Group::<AuthUi>::new()
@@ -51,8 +40,6 @@ pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
         .with(delete_session(Arc::clone(&state)))
         .with(email_start(Arc::clone(&state)))
         .with(email_verify(Arc::clone(&state)))
-        .with(passkey_options(Arc::clone(&state)))
-        .with(passkey_verify(Arc::clone(&state)))
         .with(get_request(Arc::clone(&state)))
         .with(decide_request(state))
 }
@@ -74,10 +61,10 @@ pub(crate) fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<Stri
     None
 }
 
-fn csrf_token(headers: &http::HeaderMap) -> String {
+fn csrf_token(state: &ApiState, headers: &http::HeaderMap) -> String {
     cookie_value(headers, CSRF_COOKIE)
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(crypto::generate_secret)
+        .unwrap_or_else(|| crypto::generate_secret(&*state.entropy))
 }
 
 /// A secure, site-wide, `SameSite=Lax` cookie.
@@ -102,19 +89,6 @@ pub(crate) fn session_cookie(id: &SessionId) -> ruse::Cookie {
 
 fn clear_session_cookie() -> ruse::Cookie {
     auth_cookie(SESSION_COOKIE, "", true, Duration::ZERO)
-}
-
-/// Count a request against `key`, answering `429` once `limit` is reached.
-pub(crate) fn check_rate<L: ruse::ResponseSet>(
-    state: &ApiState,
-    key: &str,
-    limit: usize,
-    detail: &str,
-) -> Result<(), Errors<L>> {
-    state
-        .limits
-        .check(key, limit, RATE_WINDOW)
-        .map_err(|retry| rate_limited(detail, &retry.to_string()))
 }
 
 pub(crate) fn verify_csrf<L: ruse::ResponseSet>(
@@ -188,7 +162,7 @@ pub(crate) async fn create_browser_session_with(
     idp: Option<String>,
 ) -> Result<SessionRecord, Errors<()>> {
     let now = state.now();
-    let session_id = SessionId::generate();
+    let session_id = state.new_id::<SessionId>();
     let expires_at = now.add_days(SESSION_DAYS);
     state
         .depot
@@ -238,32 +212,12 @@ async fn require_session<S: ruse::ResponseSet>(
     }
 }
 
-/// Refuse sessions from a tenant's own identity provider. A tenant's
-/// administrators control that provider and can make it assert any email
-/// address, so its sessions are only trusted for that tenant. A passkey
-/// signs in without that restriction, so registering one needs a session
-/// whose email the server verified itself (email code, passkey or a
-/// server-wide provider).
-fn require_global_identity(session: &SessionRecord) -> Result<(), Errors<()>> {
-    if session
-        .idp
-        .as_deref()
-        .is_some_and(crate::sso::is_tenant_provider)
-    {
-        return Err(forbidden(
-            "passkey-not-allowed",
-            "sign in with an email code to add a passkey",
-        ));
-    }
-    Ok(())
-}
-
 fn get_session(state: Arc<ApiState>) -> Handled<AuthUi> {
     GET_AUTH_UI_SESSION.handle(move |req| {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
-            let csrf = csrf_token(&headers);
+            let csrf = csrf_token(&state, &headers);
             let session = current_browser_session(&state, &headers)
                 .await
                 .or_internal()?;
@@ -312,21 +266,8 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
                     "email sign-in is disabled on this server",
                 ));
             };
-            check_rate(
-                &state,
-                &format!("email:{}", email.as_str()),
-                5,
-                "too many sign-in emails requested for this address",
-            )?;
-            let ip = client_ip(&headers);
-            check_rate(
-                &state,
-                &format!("ip:{ip}"),
-                20,
-                "too many sign-in requests from this address",
-            )?;
-            let login_id = LoginId::generate();
-            let code = crypto::generate_login_code();
+            let login_id = state.new_id::<LoginId>();
+            let code = crypto::generate_login_code(&*state.entropy);
             let now = state.now();
             let expires_at = now.add_minutes(10);
             let code_hmac = state.crypto.login_code_hmac(&login_id, &code);
@@ -361,17 +302,6 @@ fn email_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
         async move {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
-            let ip = client_ip(&headers);
-            if let Err(retry) = state
-                .limits
-                .check(&format!("email-verify:{ip}"), 30, RATE_WINDOW)
-            {
-                let retry = retry.to_string();
-                return Err(rate_limited_exhausted(
-                    "too many code verification attempts",
-                    &retry,
-                ));
-            }
             let login_id = req.payload.login_id.clone();
             let code = req.payload.code.trim().to_owned();
             let hmac = state.crypto.login_code_hmac(&login_id, &code);
@@ -389,7 +319,7 @@ fn email_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                         None,
                     )
                     .await?;
-                    let csrf = csrf_token(&headers);
+                    let csrf = csrf_token(&state, &headers);
                     let info = BrowserSessionInfo {
                         account: Some(mttx_domain::Account {
                             email: session.email.clone(),
@@ -421,296 +351,6 @@ fn email_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
     })
 }
 
-fn webauthn_for(state: &ApiState, headers: &http::HeaderMap) -> Result<Webauthn, Errors<()>> {
-    let url = Url::parse(&state.base_url(headers))
-        .map_err(|_| internal_code("internal-error", "invalid server origin for WebAuthn"))?;
-    let rp_id = url
-        .host_str()
-        .ok_or_else(|| internal_code("internal-error", "server origin has no host for WebAuthn"))?;
-    let origin = url.origin().ascii_serialization();
-    Ok(Webauthn::new(rp_id, "Mattrax", &origin).require_user_verification(true))
-}
-
-fn raw_json(status: StatusCode, value: &Value, cookies: &[ruse::Cookie]) -> http::Response<Body> {
-    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    let mut response = build(
-        status,
-        &[
-            ("content-type", "application/json"),
-            ("cache-control", "no-store"),
-        ],
-        body,
-    );
-    for cookie in cookies {
-        response
-            .headers_mut()
-            .append(http::header::SET_COOKIE, cookie.to_header_value());
-    }
-    response
-}
-
-fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
-    PASSKEY_UI_OPTIONS.handle(move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let headers = req.raw().headers.clone();
-            verify_csrf::<()>(&headers)?;
-            let ip = client_ip(&headers);
-            check_rate(
-                &state,
-                &format!("passkey-options:{ip}"),
-                30,
-                "too many passkey requests",
-            )?;
-            let webauthn = webauthn_for(&state, &headers)?;
-            let mode = req.payload.mode;
-            let challenge_id = crypto::generate_secret();
-            let (response, challenge) = match mode {
-                PasskeyMode::Register => {
-                    let session = require_session::<()>(&state, &headers).await?;
-                    require_global_identity(&session)?;
-                    let email = session.email.clone();
-                    let existing = state.depot.passkey_list_for(&email).await.or_internal()?;
-                    let ids: Vec<_> = existing
-                        .iter()
-                        .filter_map(|passkey| {
-                            CredentialId::from_b64url(&passkey.credential_id).ok()
-                        })
-                        .collect();
-                    let (challenge, state_json) = webauthn.start_registration(
-                        email.as_str().as_bytes(),
-                        email.as_str(),
-                        email.as_str(),
-                        &ids,
-                    );
-                    let plan = PasskeyChallenge::Register {
-                        email,
-                        state: state_json,
-                    };
-                    (
-                        json!({ "challenge_id": challenge_id, "publicKey": challenge }),
-                        plan,
-                    )
-                }
-                PasskeyMode::Login => {
-                    let Some(email) = req.payload.email.clone() else {
-                        return Err(bad_request(
-                            "email-required",
-                            "email is required for passkey sign-in",
-                        ));
-                    };
-                    let records = state.depot.passkey_list_for(&email).await.or_internal()?;
-                    if records.is_empty() {
-                        return Err(bad_request("no-passkeys", "this account has no passkeys"));
-                    }
-                    let credentials: Vec<_> =
-                        records.iter().filter_map(passkey_credential).collect();
-                    let (challenge, state_json) =
-                        webauthn.start_authentication_with_creds(&credentials);
-                    let plan = PasskeyChallenge::Login {
-                        email,
-                        state: state_json,
-                    };
-                    (
-                        json!({ "challenge_id": challenge_id, "publicKey": challenge }),
-                        plan,
-                    )
-                }
-            };
-            let now = state.now();
-            state.oauth.passkey_challenges.insert(
-                challenge_id,
-                challenge,
-                now.add_seconds(PASSKEY_TTL_SECONDS as i64),
-                now,
-            );
-            Ok::<_, Errors<()>>(Responses::raw(raw_json(StatusCode::OK, &response, &[])))
-        }
-    })
-}
-
-fn passkey_credential(record: &mttx_domain::PasskeyRecord) -> Option<PasskeyCredential> {
-    let id = CredentialId::from_b64url(&record.credential_id).ok()?;
-    let mut credential = PasskeyCredential::new(
-        id,
-        CosePublicKey(record.public_key.clone()),
-        u32::try_from(record.sign_count).unwrap_or(0),
-    );
-    credential.transports = record
-        .transports
-        .as_deref()
-        .and_then(|value| serde_json::from_str(value).ok())
-        .unwrap_or_default();
-    Some(credential)
-}
-
-fn parse_passkey_verify(value: &Value) -> Result<(String, Value), String> {
-    let Some(object) = value.as_object() else {
-        return Err("body must be a JSON object".to_owned());
-    };
-    let Some(challenge_id) = object.get("challenge_id").and_then(Value::as_str) else {
-        return Err("challenge_id is required".to_owned());
-    };
-    let mut rest = object.clone();
-    rest.remove("challenge_id");
-    Ok((challenge_id.to_owned(), Value::Object(rest)))
-}
-
-fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
-    PASSKEY_UI_VERIFY.handle(move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let headers = req.raw().headers.clone();
-            verify_csrf::<()>(&headers)?;
-            let ip = client_ip(&headers);
-            check_rate(
-                &state,
-                &format!("passkey-verify:{ip}"),
-                30,
-                "too many passkey attempts",
-            )?;
-            let bytes = req
-                .payload
-                .collect()
-                .await
-                .map_err(|_| bad_request("invalid-request", "could not read request body"))?;
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| bad_request("invalid-request", "request body must be JSON"))?;
-            let (challenge_id, response_value) = parse_passkey_verify(&value)
-                .map_err(|message| bad_request("invalid-request", message))?;
-            let challenge = state
-                .oauth
-                .passkey_challenges
-                .remove(&challenge_id, state.now())
-                .ok_or_else(|| {
-                    bad_request(
-                        "invalid-challenge",
-                        "the passkey challenge is missing or already used",
-                    )
-                })?;
-            let webauthn = webauthn_for(&state, &headers)?;
-            match challenge {
-                PasskeyChallenge::Register {
-                    email,
-                    state: ceremony,
-                } => {
-                    let session = require_session::<()>(&state, &headers).await?;
-                    require_global_identity(&session)?;
-                    if session.email != email {
-                        return Err(bad_request(
-                            "invalid-challenge",
-                            "passkey registration must match the signed-in account",
-                        ));
-                    }
-                    if ceremony.is_expired(PASSKEY_TTL_SECONDS) {
-                        return Err(bad_request(
-                            "expired-challenge",
-                            "the passkey challenge has expired",
-                        ));
-                    }
-                    let response: RegistrationResponse = serde_json::from_value(response_value)
-                        .map_err(|_| {
-                            bad_request("invalid-request", "invalid passkey registration response")
-                        })?;
-                    let credential = webauthn
-                        .finish_registration(&ceremony, &response)
-                        .map_err(|error| bad_request("invalid-passkey", error.to_string()))?;
-                    let credential_id = credential.id.to_b64url();
-                    let transports = serde_json::to_string(&credential.transports).ok();
-                    let aaguid = hex::encode(credential.aaguid);
-                    state
-                        .depot
-                        .passkey_create(NewPasskey {
-                            credential_id: credential_id.clone(),
-                            email: email.clone(),
-                            public_key: credential.public_key_cose.as_bytes().to_vec(),
-                            sign_count: u64::from(credential.counter),
-                            transports,
-                            aaguid: Some(aaguid),
-                            name: "Passkey".to_owned(),
-                            created_at: state.now(),
-                        })
-                        .await
-                        .or_internal()?;
-                    Ok(Responses::raw(raw_json(
-                        StatusCode::CREATED,
-                        &json!({
-                            "credential_id": credential_id,
-                            "name": "Passkey",
-                        }),
-                        &[],
-                    )))
-                }
-                PasskeyChallenge::Login {
-                    email,
-                    state: ceremony,
-                } => {
-                    if ceremony.is_expired(PASSKEY_TTL_SECONDS) {
-                        return Err(bad_request(
-                            "expired-challenge",
-                            "the passkey challenge has expired",
-                        ));
-                    }
-                    let response: AuthenticationResponse = serde_json::from_value(response_value)
-                        .map_err(|_| {
-                        bad_request("invalid-request", "invalid passkey authentication response")
-                    })?;
-                    let record = state
-                        .depot
-                        .passkey_get(&response.id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .ok_or_else(|| {
-                            bad_request("invalid-passkey", "passkey is not registered")
-                        })?;
-                    if record.email != email {
-                        return Err(bad_request(
-                            "invalid-passkey",
-                            "passkey does not belong to this account",
-                        ));
-                    }
-                    let credential = passkey_credential(&record).ok_or_else(|| {
-                        bad_request("invalid-passkey", "passkey is not registered")
-                    })?;
-                    let outcome = webauthn
-                        .finish_authentication(&ceremony, &response, &credential)
-                        .map_err(|error| unauthorized_code("invalid-passkey", error.to_string()))?;
-                    let _ = state
-                        .depot
-                        .passkey_update_use(
-                            &record.credential_id,
-                            u64::from(outcome.new_counter),
-                            state.now(),
-                        )
-                        .await;
-                    let session = create_browser_session_with(
-                        &state,
-                        &email,
-                        SessionPrincipal::Account,
-                        None,
-                    )
-                    .await
-                    .map_err(|_| {
-                        internal_code("internal-error", "could not create browser session")
-                    })?;
-                    let csrf = csrf_token(&headers);
-                    let body = json!({
-                        "account": { "email": email },
-                        "expires_at": session.expires_at,
-                        "csrf_token": csrf,
-                    });
-                    Ok(Responses::raw(raw_json(
-                        StatusCode::OK,
-                        &body,
-                        &[session_cookie(&session.id), csrf_cookie(&csrf)],
-                    )))
-                }
-            }
-        }
-    })
-}
-
 async fn find_request(
     state: &ApiState,
     id: &str,
@@ -733,18 +373,9 @@ async fn find_request(
 /// same way as one that expired or was already used.
 async fn load_pending_request(
     state: &ApiState,
-    headers: &http::HeaderMap,
     id: &str,
 ) -> Result<OAuthRequestRecord, Errors<()>> {
     let by_user_code = !id.starts_with("oar_");
-    if by_user_code {
-        check_rate(
-            state,
-            &format!("user-code:{}", client_ip(headers)),
-            30,
-            "too many device codes tried from this address",
-        )?;
-    }
     let not_found = || not_found("request-not-found", "authorization request not found");
     let Some(request) = find_request(state, id).await? else {
         return Err(not_found());
@@ -766,7 +397,7 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
         let state = Arc::clone(&state);
         async move {
             let headers = req.raw().headers.clone();
-            let request = load_pending_request(&state, &headers, &req.path.id).await?;
+            let request = load_pending_request(&state, &req.path.id).await?;
             let snapshot: ClientSnapshot = serde_json::from_str(&request.client_snapshot)
                 .unwrap_or(ClientSnapshot {
                     client_id: request.client_id.clone(),
@@ -818,9 +449,9 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let session = require_session::<()>(&state, &headers).await?;
-            let request = load_pending_request(&state, &headers, &req.path.id).await?;
+            let request = load_pending_request(&state, &req.path.id).await?;
             let now = state.now();
-            let iss = state.base_url(&headers).trim_end_matches('/').to_owned();
+            let iss = state.base_url().trim_end_matches('/').to_owned();
             let decision = req.payload.decision;
             let is_device = request.device_code_hash.is_some();
             let handled = || {
@@ -875,7 +506,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                     status: DecisionStatus::Approved,
                 }));
             }
-            let code = URL_SAFE_NO_PAD.encode(crypto::generate_secret().as_bytes());
+            let code = URL_SAFE_NO_PAD.encode(crypto::generate_secret(&*state.entropy).as_bytes());
             let code_hash = crypto::hash_secret(&code);
             let code_expires_at = now.add_seconds(60);
             let Some(_) = state

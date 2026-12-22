@@ -52,7 +52,6 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let caller: &AdminOrScopeCaller<TenantsWrite> = req.provided.get();
-            let headers = req.raw().headers.clone();
             let CreateTenantRequest { name, owner_email } = req.payload;
             let name = name.trim().to_owned();
             if name.is_empty() || name.chars().count() > 200 {
@@ -108,7 +107,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 }
             };
 
-            let id = TenantId::generate();
+            let id = state.new_id::<TenantId>();
             let now = state.now();
             let result = state
                 .depot
@@ -125,7 +124,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
 
             match result {
                 TenantCreate::Created { tenant } => {
-                    let server_origin = state.base_url(&headers).trim_end_matches('/').to_owned();
+                    let server_origin = state.base_url().trim_end_matches('/').to_owned();
                     if let Err(error) =
                         crate::cloud::provision_tenant(&state, &tenant, server_origin).await
                     {

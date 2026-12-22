@@ -1,21 +1,57 @@
 //! Platform-key signing headers, canonical string and generated Cloud methods.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the test server runs beside the client on the test runtime"
+)]
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_services_sdk::SignedClient;
+use mttx_domain::{Clock, Entropy, Timestamp};
+use mttx_egress::ReqwestEgress;
 use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
-use mttx_services_sdk::types;
+use mttx_services_sdk::{SignedClient, SigningKey, Transport, types};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(1_800_000_000).unwrap()
+    }
+}
+
+struct FixedEntropy;
+
+impl Entropy for FixedEntropy {
+    fn fill_bytes(&self, dst: &mut [u8]) {
+        dst.fill(0x5a);
+    }
+}
+
+#[allow(deprecated, reason = "the workspace uses the ring TLS provider")]
+fn transport() -> Transport {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Transport {
+        clock: Arc::new(FixedClock),
+        entropy: Arc::new(FixedEntropy),
+        egress: Arc::new(ReqwestEgress::new().unwrap()),
+    }
+}
+
+fn key(seed: u8) -> SigningKey {
+    SigningKey::from_seed(&[seed; 32]).unwrap()
+}
 
 struct Captured {
     method: String,
     target: String,
-    headers: HashMap<String, String>,
+    headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -43,7 +79,7 @@ async fn one_response(
         let mut request_line = lines.next().unwrap().split_whitespace();
         let method = request_line.next().unwrap().to_owned();
         let target = request_line.next().unwrap().to_owned();
-        let mut headers = HashMap::new();
+        let mut headers = BTreeMap::new();
         let mut content_length = 0usize;
         for line in lines {
             let Some((name, value)) = line.split_once(':') else {
@@ -79,7 +115,7 @@ async fn one_response(
 
 #[tokio::test]
 async fn platform_client_signs_cloud_methods_with_platform_key_id() {
-    let key = mttx_services_sdk::SigningKey::generate().unwrap();
+    let key = key(1);
     let body = types::ReportHostedUsageRequest {
         period_start: 1_800_000_000,
         active_devices: 7,
@@ -90,8 +126,13 @@ async fn platform_client_signs_cloud_methods_with_platform_key_id() {
         "mattrax-billing-status: active\r\n",
     )
     .await;
-    let client =
-        SignedClient::for_platform(&url, key.clone(), "platform:1", Some("1.2.3".to_owned()));
+    let client = SignedClient::for_platform(
+        &url,
+        key.clone(),
+        "platform:1",
+        Some("1.2.3".to_owned()),
+        transport(),
+    );
     let response = client
         .report_hosted_usage("tl_example", Some("req_fixed"), &body)
         .await
@@ -161,9 +202,9 @@ async fn platform_client_calls_checkout_and_portal_without_bodies() {
             "portal",
         ),
     ] {
-        let key = mttx_services_sdk::SigningKey::generate().unwrap();
+        let key = key(2);
         let (url, server) = one_response("200 OK", body, "mattrax-billing-status: free\r\n").await;
-        let client = SignedClient::for_platform(&url, key.clone(), "platform:2", None);
+        let client = SignedClient::for_platform(&url, key.clone(), "platform:2", None, transport());
         let (captured, value) = if check == "checkout" {
             let response = client.create_hosted_checkout("tl_abc", None).await.unwrap();
             (server.await.unwrap(), response.value.checkout_url)
@@ -200,9 +241,9 @@ async fn platform_client_calls_checkout_and_portal_without_bodies() {
 
 #[test]
 fn pkcs8_base64_roundtrip() {
-    let key = mttx_services_sdk::SigningKey::generate().unwrap();
+    let key = key(3);
     let encoded = key.to_pkcs8_base64().unwrap();
-    let loaded = mttx_services_sdk::SigningKey::from_pkcs8_base64(&encoded).unwrap();
+    let loaded = SigningKey::from_pkcs8_base64(&encoded).unwrap();
     assert_eq!(loaded.public_key_raw(), key.public_key_raw());
-    assert!(mttx_services_sdk::SigningKey::from_pkcs8_base64("not base64").is_err());
+    assert!(SigningKey::from_pkcs8_base64("not base64").is_err());
 }

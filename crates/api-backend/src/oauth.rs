@@ -1,12 +1,11 @@
 //! OAuth 2.1 authorization server protocol, clients, CIMD and DCR.
 
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::Method;
 use mttx_api::{
     ALL_SCOPES, GET_OAUTH_AUTHORIZATION_SERVER_METADATA, GET_OAUTH_AUTHORIZE,
     GET_OAUTH_PROTECTED_RESOURCE_METADATA, OAuth, OAuthAuthorizeQuery,
@@ -19,6 +18,7 @@ use mttx_domain::{
     OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId,
     percent_encode,
 };
+use mttx_egress::{Policy, Request};
 use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -26,17 +26,14 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::auth::{PublicLayer, append_query, client_ip};
+use crate::auth::{PublicLayer, append_query};
 use crate::crypto::{self, TokenPrefix};
-use crate::expiring::ExpiringMap;
-use crate::http_util::{build, problem_body};
-use crate::state::{ApiState, RATE_WINDOW};
+use crate::http_util::build;
+use crate::state::ApiState;
 
 const CLIENT_WEB: &str = "mttx-web";
 const CLIENT_CLI: &str = "mttx-cli";
 const CLIENT_DESKTOP: &str = "mttx-desktop";
-const CIMD_CACHE_TTL: Duration = Duration::from_secs(300);
-const CIMD_TIMEOUT: Duration = Duration::from_secs(5);
 const CIMD_MAX_BYTES: usize = 64 * 1024;
 const DCR_MAX_CLIENTS: u64 = 1000;
 const AUTHORIZE_REQUEST_TTL_MINUTES: i64 = 10;
@@ -44,149 +41,6 @@ const DEVICE_CODE_TTL_MINUTES: i64 = 10;
 const DEVICE_POLL_INTERVAL: i64 = 5;
 const ACCESS_TOKEN_MINUTES: i64 = 15;
 const SESSION_DAYS: i64 = 30;
-
-pub struct OAuthService {
-    pub(crate) public_client: reqwest::Client,
-    pub(crate) cache: ExpiringMap<String, ClientInfo>,
-    pub(crate) passkey_challenges: ExpiringMap<String, PasskeyChallenge>,
-    pub(crate) sso_replays: ExpiringMap<String, ()>,
-}
-
-pub(crate) enum PasskeyChallenge {
-    Register {
-        email: mttx_domain::Email,
-        state: passkey_auth::RegistrationState,
-    },
-    Login {
-        email: mttx_domain::Email,
-        state: passkey_auth::AuthenticationState,
-    },
-}
-
-impl OAuthService {
-    pub fn from_env() -> Self {
-        let allow_private = std::env::var("MATTRAX_ALLOW_PRIVATE_CIMD")
-            .ok()
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes"
-                )
-            })
-            .unwrap_or(false);
-        Self {
-            public_client: build_client(allow_private),
-            cache: ExpiringMap::new(1024),
-            passkey_challenges: ExpiringMap::new(4096),
-            sso_replays: ExpiringMap::new(8192),
-        }
-    }
-}
-
-fn build_client(allow_private: bool) -> reqwest::Client {
-    crate::install_tls_provider();
-    reqwest::Client::builder()
-        .timeout(CIMD_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(SafeResolver { allow_private }))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
-struct SafeResolver {
-    allow_private: bool,
-}
-
-impl reqwest::dns::Resolve for SafeResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_owned();
-        let allow_private = self.allow_private;
-        Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
-            let filtered: Vec<SocketAddr> = addrs
-                .filter(|addr| allow_private || is_public_ip(addr.ip()))
-                .collect();
-            if filtered.is_empty() {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "no public address for host",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-            Ok(Box::new(filtered.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => is_public_v6(v6),
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    !(ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_multicast()
-        || ip.is_unspecified()
-        || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        || (octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
-        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
-        || octets[0] >= 240)
-}
-
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
-        return false;
-    }
-    let segments = ip.segments();
-    if (segments[0] & 0xfe00) == 0xfc00
-        || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] & 0xffc0) == 0xfec0
-    {
-        return false;
-    }
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_public_v4(v4);
-    }
-    // IPv4-compatible (::a.b.c.d), NAT64, discard-only, 6to4, Teredo,
-    // documentation and benchmarking prefixes are not routable public
-    // destinations for metadata fetches.
-    if segments[..6] == [0, 0, 0, 0, 0, 0] {
-        return false;
-    }
-    // NAT64 embeds an IPv4 address; allow it only when that address is public.
-    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
-        let octets = ip.octets();
-        return is_public_v4(Ipv4Addr::new(
-            octets[12], octets[13], octets[14], octets[15],
-        ));
-    }
-    if segments[0] == 0x0100 && segments[1..4] == [0, 0, 0] {
-        return false;
-    }
-    if segments[0] == 0x2002
-        || (segments[0] == 0x2001 && matches!(segments[1], 0x0000 | 0x0002 | 0x0db8))
-    {
-        return false;
-    }
-    true
-}
-
-impl std::fmt::Debug for OAuthService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OAuthService").finish_non_exhaustive()
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClientSnapshot {
@@ -403,16 +257,8 @@ fn validate_client_id_cimd(client_id: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn configured_base(state: &ApiState) -> String {
-    state
-        .public_url
-        .clone()
-        .unwrap_or_else(|| "http://localhost:9005".to_owned())
-}
-
 async fn resolve_client(state: &ApiState, client_id: &str) -> Result<ClientInfo, String> {
-    let base_url = configured_base(state);
-    if let Some(client) = builtin_client(client_id, &base_url) {
+    if let Some(client) = builtin_client(client_id, state.base_url()) {
         return Ok(client);
     }
     if client_id.starts_with("https://") {
@@ -454,25 +300,22 @@ fn client_from_record(record: &OAuthClientRecord) -> Result<ClientInfo, String> 
 
 async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, String> {
     let url = validate_client_id_cimd(client_id)?;
-    {
-        if let Some(info) = state.oauth.cache.get(&client_id.to_owned(), state.now()) {
-            return Ok(info);
-        }
-    }
-    let mut response = state
-        .oauth
-        .public_client
-        .get(url.as_str())
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
+    let mut request = Request::new(Method::GET, url.clone());
+    request.headers.insert(
+        http::header::ACCEPT,
+        http::HeaderValue::from_static("application/json"),
+    );
+    let response = state
+        .egress
+        .send(Policy::Safe, request)
         .await
         .map_err(|_| "could not fetch client metadata".to_owned())?;
-    if !response.status().is_success() {
+    if !response.status.is_success() {
         return Err("client metadata endpoint returned an error".to_owned());
     }
     let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
+        .headers
+        .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
     if !content_type
@@ -482,19 +325,11 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
     {
         return Err("client metadata must be application/json".to_owned());
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "could not read client metadata".to_owned())?
-    {
-        if bytes.len() + chunk.len() > CIMD_MAX_BYTES {
-            return Err("client metadata document is too large".to_owned());
-        }
-        bytes.extend_from_slice(&chunk);
+    if response.body.len() > CIMD_MAX_BYTES {
+        return Err("client metadata document is too large".to_owned());
     }
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "client metadata is not JSON".to_owned())?;
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "client metadata is not JSON".to_owned())?;
     let metadata_client_id = value
         .get("client_id")
         .and_then(Value::as_str)
@@ -528,22 +363,15 @@ async fn fetch_cimd(state: &ApiState, client_id: &str) -> Result<ClientInfo, Str
         redirect_uris,
         native_loopback: false,
     };
-    let now = state.now();
-    state.oauth.cache.insert(
-        client_id.to_owned(),
-        info.clone(),
-        now.add_seconds(CIMD_CACHE_TTL.as_secs() as i64),
-        now,
-    );
     Ok(info)
 }
 
-pub(crate) fn parse_form(body: &[u8]) -> Result<HashMap<String, String>, String> {
+pub(crate) fn parse_form(body: &[u8]) -> Result<BTreeMap<String, String>, String> {
     let text = std::str::from_utf8(body).map_err(|_| "form body is not UTF-8".to_owned())?;
     if text.len() > 128 * 1024 {
         return Err("form body is too large".to_owned());
     }
-    let mut map = HashMap::new();
+    let mut map = BTreeMap::new();
     for pair in text.split('&') {
         if pair.is_empty() {
             continue;
@@ -652,9 +480,9 @@ fn valid_pkce_challenge(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
-fn issue_user_code() -> String {
+fn issue_user_code(entropy: &dyn mttx_domain::Entropy) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    crypto::random_bytes::<8>()
+    crypto::random_bytes::<8>(entropy)
         .iter()
         .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
         .collect()
@@ -689,9 +517,9 @@ fn token_payload(access_token: String, refresh_token: Option<String>, scopes: &[
     value
 }
 
-fn new_token(kind: TokenPrefix) -> (TokenId, String, [u8; 32]) {
-    let id = TokenId::generate();
-    let secret = crypto::generate_secret();
+fn new_token(state: &ApiState, kind: TokenPrefix) -> (TokenId, String, [u8; 32]) {
+    let id = state.new_id::<TokenId>();
+    let secret = crypto::generate_secret(&*state.entropy);
     let token = crypto::format_token(kind, &id, &secret);
     (id, token, crypto::hash_secret(&secret))
 }
@@ -706,9 +534,8 @@ pub(crate) async fn issue_cli_grant(
     state: &ApiState,
     email: &mttx_domain::Email,
 ) -> Result<mttx_api::OAuthTokenGrant, String> {
-    let base_url = configured_base(state);
-    let client =
-        builtin_client(CLIENT_CLI, &base_url).ok_or_else(|| "missing CLI client".to_owned())?;
+    let client = builtin_client(CLIENT_CLI, state.base_url())
+        .ok_or_else(|| "missing CLI client".to_owned())?;
     let scopes: Vec<String> = mttx_api::all_scope_names()
         .split_whitespace()
         .map(str::to_owned)
@@ -731,13 +558,13 @@ pub(crate) async fn create_oauth_session(
     idp: Option<String>,
 ) -> Result<IssuedTokens, String> {
     let now = state.now();
-    let session_id = SessionId::generate();
-    let (access_id, access_token, access_hash) = new_token(TokenPrefix::Access);
+    let session_id = state.new_id::<SessionId>();
+    let (access_id, access_token, access_hash) = new_token(state, TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
     let session_expires_at = now.add_days(SESSION_DAYS);
     let offline = scopes.iter().any(|scope| scope == "offline_access");
     let (refresh_id, refresh_hash, refresh_token) = if offline {
-        let (id, token, hash) = new_token(TokenPrefix::Refresh);
+        let (id, token, hash) = new_token(state, TokenPrefix::Refresh);
         (Some(id), Some(hash), Some(token))
     } else {
         (None, None, None)
@@ -784,10 +611,10 @@ pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
 }
 
 fn authorization_server_metadata(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    GET_OAUTH_AUTHORIZATION_SERVER_METADATA.handle_with((PublicLayer,), move |req| {
+    GET_OAUTH_AUTHORIZATION_SERVER_METADATA.handle_with((PublicLayer,), move |_| {
         let state = Arc::clone(&state);
         async move {
-            let base = state.base_url(&req.raw().headers);
+            let base = state.base_url();
             let base = base.trim_end_matches('/').to_owned();
             let value = json!({
                 "issuer": base,
@@ -815,10 +642,10 @@ fn authorization_server_metadata(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
 }
 
 fn protected_resource_metadata(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
-    GET_OAUTH_PROTECTED_RESOURCE_METADATA.handle_with((PublicLayer,), move |req| {
+    GET_OAUTH_PROTECTED_RESOURCE_METADATA.handle_with((PublicLayer,), move |_| {
         let state = Arc::clone(&state);
         async move {
-            let base = state.base_url(&req.raw().headers);
+            let base = state.base_url();
             let base = base.trim_end_matches('/').to_owned();
             let value = json!({
                 "resource": format!("{base}/api/v1"),
@@ -858,7 +685,7 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
         let state = Arc::clone(&state);
         async move {
             let query: &OAuthAuthorizeQuery = &req.query;
-            let base = state.base_url(&req.raw().headers);
+            let base = state.base_url();
             let iss = base.trim_end_matches('/').to_owned();
             let Some(client_id) = query.client_id.as_deref().filter(|value| !value.is_empty())
             else {
@@ -918,7 +745,10 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                 )));
             }
             let now = state.now();
-            let request_id = format!("oar_{}", ulid::Ulid::generate());
+            let request_id = format!(
+                "oar_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            );
             if let Err(error) = state
                 .depot
                 .oauth_request_create(NewOAuthRequest {
@@ -953,7 +783,7 @@ fn authorize(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
     })
 }
 
-async fn read_form(body: Body) -> Result<HashMap<String, String>, http::Response<Body>> {
+async fn read_form(body: Body) -> Result<BTreeMap<String, String>, http::Response<Body>> {
     let bytes = body
         .collect()
         .await
@@ -962,7 +792,7 @@ async fn read_form(body: Body) -> Result<HashMap<String, String>, http::Response
 }
 
 fn require_param<'a>(
-    form: &'a HashMap<String, String>,
+    form: &'a BTreeMap<String, String>,
     key: &str,
 ) -> Result<&'a str, http::Response<Body>> {
     form.get(key)
@@ -1004,7 +834,7 @@ fn token(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
 
 async fn exchange_authorization_code(
     state: &ApiState,
-    form: &HashMap<String, String>,
+    form: &BTreeMap<String, String>,
 ) -> http::Response<Body> {
     let code = require!(form, "code");
     let client_id = require!(form, "client_id");
@@ -1096,7 +926,7 @@ async fn complete_approved_request(
 
 async fn exchange_refresh_token(
     state: &ApiState,
-    form: &HashMap<String, String>,
+    form: &BTreeMap<String, String>,
 ) -> http::Response<Body> {
     let refresh_token = require!(form, "refresh_token");
     let Some(parsed) =
@@ -1123,8 +953,10 @@ async fn exchange_refresh_token(
         );
     }
     let now = state.now();
-    let (next_refresh_id, next_refresh_token, next_refresh_hash) = new_token(TokenPrefix::Refresh);
-    let (next_access_id, next_access_token, next_access_hash) = new_token(TokenPrefix::Access);
+    let (next_refresh_id, next_refresh_token, next_refresh_hash) =
+        new_token(state, TokenPrefix::Refresh);
+    let (next_access_id, next_access_token, next_access_hash) =
+        new_token(state, TokenPrefix::Access);
     let access_expires_at = now.add_minutes(ACCESS_TOKEN_MINUTES);
     let refresh_expires_at = session.expires_at;
     match state
@@ -1164,7 +996,7 @@ async fn exchange_refresh_token(
 
 async fn exchange_device_code(
     state: &ApiState,
-    form: &HashMap<String, String>,
+    form: &BTreeMap<String, String>,
 ) -> http::Response<Body> {
     let device_code = require!(form, "device_code");
     let client_id = require!(form, "client_id");
@@ -1228,7 +1060,7 @@ fn revoke(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
     })
 }
 
-async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http::Response<Body> {
+async fn revoke_token(state: &ApiState, form: &BTreeMap<String, String>) -> http::Response<Body> {
     let token = require!(form, "token");
     let Some(parsed) = crypto::parse_token(token) else {
         return empty_no_store();
@@ -1286,7 +1118,6 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
     POST_OAUTH_DEVICE_AUTHORIZATION.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let headers = req.raw().headers.clone();
             let form = match read_form(req.payload).await {
                 Ok(form) => form,
                 Err(response) => return Ok(Responses::raw(response)),
@@ -1309,10 +1140,13 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                 }
             };
             let now = state.now();
-            let device_code = crypto::generate_secret();
+            let device_code = crypto::generate_secret(&*state.entropy);
             let device_hash = crypto::hash_secret(&device_code);
-            let user_code = issue_user_code();
-            let request_id = format!("oar_{}", ulid::Ulid::generate());
+            let user_code = issue_user_code(&*state.entropy);
+            let request_id = format!(
+                "oar_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            );
             if let Err(error) = state
                 .depot
                 .oauth_request_create(NewOAuthRequest {
@@ -1334,8 +1168,7 @@ fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
             {
                 return Ok(Responses::raw(server_error(&error.to_string())));
             }
-            let base = state.base_url(&headers);
-            let base = base.trim_end_matches('/').to_owned();
+            let base = state.base_url().trim_end_matches('/').to_owned();
             let verification_uri = format!("{base}/device");
             let display = display_user_code(&user_code);
             let verification_uri_complete =
@@ -1357,20 +1190,6 @@ fn register(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
     POST_OAUTH_REGISTER.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let headers = req.raw().headers.clone();
-            let ip = client_ip(&headers);
-            if let Err(retry) = state
-                .limits
-                .check(&format!("oauth-register:{ip}"), 10, RATE_WINDOW)
-            {
-                let retry = retry.to_string();
-                return Ok(Responses::raw(problem_response_with_retry(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "invalid_request",
-                    "too many client registrations from this address",
-                    &retry,
-                )));
-            }
             let bytes = match req.payload.collect().await {
                 Ok(bytes) => bytes,
                 Err(_) => {
@@ -1380,30 +1199,13 @@ fn register(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
                     )));
                 }
             };
-            let response = register_client(&state, &bytes, &ip).await;
+            let response = register_client(&state, &bytes).await;
             Ok(Responses::raw(response))
         }
     })
 }
 
-fn problem_response_with_retry(
-    status: StatusCode,
-    code: &str,
-    detail: &str,
-    retry: &str,
-) -> http::Response<Body> {
-    let body = serde_json::to_vec(&problem_body(status, code, detail)).unwrap_or_default();
-    build(
-        status,
-        &[
-            ("content-type", "application/problem+json"),
-            ("retry-after", retry),
-        ],
-        body,
-    )
-}
-
-async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Response<Body> {
+async fn register_client(state: &ApiState, body: &[u8]) -> http::Response<Body> {
     let value: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
         Err(_) => {
@@ -1445,7 +1247,9 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
     }
     let client_id = format!(
         "dcr_{}",
-        ulid::Ulid::generate().to_string().to_ascii_lowercase()
+        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            .to_string()
+            .to_ascii_lowercase()
     );
     let client_name = object
         .get("client_name")
@@ -1478,7 +1282,7 @@ async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Respo
             client_id: client_id.clone(),
             metadata: metadata_string,
             redirect_uris: uris_string.clone(),
-            registered_ip: Some(ip.to_owned()),
+            registered_ip: None,
             created_at: now,
         })
         .await
@@ -1507,40 +1311,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn cimd_resolver_rejects_non_public_destinations() {
-        for address in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "192.0.2.1",
-            "198.18.0.1",
-            "192.88.99.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::1",
-            "::",
-            "::ffff:127.0.0.1",
-            "::10.0.0.1",
-            "64:ff9b::a00:1",
-            "2001:db8::1",
-            "2001::1",
-            "2002:a00:1::1",
-            "fc00::1",
-            "fe80::1",
-            "fec0::1",
-            "ff02::1",
-        ] {
-            let ip: IpAddr = address.parse().expect("valid test address");
-            assert!(!is_public_ip(ip), "{address} should not be public");
-        }
-        for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
-            let ip: IpAddr = address.parse().expect("valid test address");
-            assert!(is_public_ip(ip), "{address} should be public");
-        }
-    }
-
     fn dcr(redirect_uris: &[&str]) -> ClientInfo {
         ClientInfo {
             client_id: "dcr_test".to_owned(),
@@ -1549,34 +1319,6 @@ mod tests {
             logo_uri: None,
             redirect_uris: redirect_uris.iter().map(|uri| (*uri).to_owned()).collect(),
             native_loopback: false,
-        }
-    }
-
-    #[test]
-    fn cimd_fetches_refuse_non_public_addresses() {
-        for ip in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "255.255.255.255",
-            "224.0.0.1",
-            "::1",
-            "::",
-            "fc00::1",
-            "fe80::1",
-            "::ffff:127.0.0.1",
-            "::ffff:169.254.169.254",
-            "64:ff9b::a9fe:a9fe",
-            "::7f00:1",
-        ] {
-            assert!(!is_public_ip(ip.parse().unwrap()), "{ip} must be refused");
-        }
-        for ip in ["93.184.216.34", "2606:2800:220:1::1", "64:ff9b::5db8:d822"] {
-            assert!(is_public_ip(ip.parse().unwrap()), "{ip} is public");
         }
     }
 
@@ -1698,7 +1440,7 @@ mod tests {
     #[test]
     fn user_codes_normalize_to_eight_unambiguous_characters() {
         for _ in 0..100 {
-            let code = issue_user_code();
+            let code = issue_user_code(&mttx_domain::SystemEntropy);
             assert_eq!(code.len(), 8);
             assert!(!code.contains(['0', '1', 'I', 'O']), "{code}");
             assert_eq!(normalize_user_code(&display_user_code(&code)), code);

@@ -14,6 +14,7 @@ use mttx_api::{
 };
 use mttx_depot::TenantServiceLinkStatus;
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
+use mttx_domain::EntropyRng;
 use mttx_domain::Timestamp;
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -34,8 +35,11 @@ pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
         .with(get_apns(state))
 }
 
-fn new_request_id() -> String {
-    format!("aar_{}", ulid::Ulid::generate())
+fn new_request_id(state: &ApiState) -> String {
+    format!(
+        "aar_{}",
+        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+    )
 }
 
 fn summary(record: &AppleApnsRequestRecord) -> Option<AppleApnsCertificateSummary> {
@@ -74,8 +78,8 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 ));
             }
             let now = state.now();
-            let id = new_request_id();
-            let key = apple_certs::PrivateKey::generate_rsa_2048()
+            let id = new_request_id(&state);
+            let key = apple_certs::PrivateKey::generate_rsa_2048(&mut EntropyRng::new(&*state.entropy))
                 .map_err(|error| internal(format!("generate APNs key: {error}")))?;
             let organization = state
                 .depot
@@ -229,7 +233,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                                 "apple_id is required when importing with a private key",
                             )
                         })?;
-                    let id = new_request_id();
+                    let id = new_request_id(&state);
                     let key_pem = key
                         .to_pkcs8_pem()
                         .map_err(|error| internal(error.to_string()))?;

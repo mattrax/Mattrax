@@ -1,9 +1,16 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
 use http::StatusCode;
 use mttx_api::Registration;
+use mttx_domain::{TenantId, TokenId};
 use serde_json::{Value, json};
 
 use common::*;
@@ -117,8 +124,8 @@ async fn bearer_tokens_enforce_authentication_expiry_and_scopes() {
     // Refresh tokens are never accepted as bearer credentials.
     let refresh = format!(
         "mttx_rt_{}_{}",
-        mttx_domain::TokenId::generate(),
-        mttx_api_backend::crypto::generate_secret()
+        mttx_testkit::new_id::<TokenId>(),
+        mttx_api_backend::crypto::generate_secret(&mttx_domain::SystemEntropy)
     );
     let (status, _, body) = get_auth(&app, "/api/v1/me", &refresh).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
@@ -349,7 +356,7 @@ async fn tenant_lifecycle_enforces_delete_restore_limits_and_ownership() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
-    let missing = mttx_domain::TenantId::generate();
+    let missing = mttx_testkit::new_id::<TenantId>();
     let (status, _, body) = delete_auth(&app, &format!("/api/v1/tenants/{missing}"), &alice).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, _, body) = send_auth_json(

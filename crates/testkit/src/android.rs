@@ -2,6 +2,7 @@
 //! configured, simulated devices with real Keystore-like keys, and envelope
 //! requests to the management routes.
 
+use crate::util::test_rng;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,7 +18,7 @@ use bytes::Bytes;
 use http::{Method, StatusCode};
 use mttx_api_backend::crypto::hash_secret;
 use mttx_depot::NewEnrollmentToken;
-use mttx_domain::{Email, TenantId, Timestamp};
+use mttx_domain::{Email, EntropyRng, SystemEntropy, TenantId, Timestamp};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
@@ -90,7 +91,7 @@ impl std::fmt::Debug for DeviceKey {
 
 impl DeviceKey {
     pub fn generate() -> Self {
-        let signing_key = SigningKey::generate();
+        let signing_key = SigningKey::generate_from_rng(&mut EntropyRng::new(&SystemEntropy));
         let der = signing_key
             .verifying_key()
             .to_public_key_der()
@@ -132,8 +133,8 @@ pub struct EnrollmentStart {
 impl EnrollmentStart {
     fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
         let key = DeviceKey::generate();
-        let verifier = format!("verifier-{}", ulid::Ulid::generate());
-        let state = format!("state-{}", ulid::Ulid::generate());
+        let verifier = format!("verifier-{}", crate::new_ulid());
+        let state = format!("state-{}", crate::new_ulid());
         let challenge = pkce_challenge(&verifier);
         let transcript = envelope::enrollment_start_transcript(
             mode,
@@ -284,6 +285,7 @@ impl MdmRequest<'_> {
             let issued_at = self.server.state.now();
             let sequence = device.next_sequence();
             let mut prepared = envelope::prepare_device_request(
+                &mut test_rng(),
                 &device.enrolled.server_public_key_spki_b64,
                 &device.tenant,
                 &device.id,
@@ -434,7 +436,7 @@ impl TestServer {
         tenant: &TenantId,
         mode: Option<ManagementMode>,
     ) -> String {
-        self.enrollment_token_expiring(tenant, mode, Timestamp::now().add_minutes(15))
+        self.enrollment_token_expiring(tenant, mode, crate::now().add_minutes(15))
             .await
     }
 
@@ -444,14 +446,14 @@ impl TestServer {
         mode: Option<ManagementMode>,
         expires_at: Timestamp,
     ) -> String {
-        let token = format!("mtenr_test_{}", ulid::Ulid::generate());
+        let token = format!("mtenr_test_{}", crate::new_ulid());
         self.depot()
             .enrollment_token_create(NewEnrollmentToken {
                 token_sha256: hash_secret(&token),
                 tenant_id: tenant.clone(),
                 mode,
                 expires_at,
-                created_at: Timestamp::now(),
+                created_at: crate::now(),
             })
             .await
             .expect("create enrollment token");

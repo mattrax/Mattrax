@@ -31,7 +31,7 @@ if (mode !== "price" && mode !== "webhook") {
 }
 
 const CURRENCY = "usd";
-const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/api/v1/stripe/webhook";
+const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/auth/stripe/webhook";
 const WEBHOOK_EVENTS = [
   "checkout.session.completed",
   "customer.subscription.created",
@@ -51,7 +51,6 @@ const CLOUD_DEVICES = {
   productName: "Mattrax Cloud Devices",
   description: "Metered active devices for a Mattrax Cloud tenant",
   lookupKey: "mattrax_cloud_device_monthly",
-  freeDevices: 5,
   unitAmount: 300, // $3.00 per active device a month
   meterEventName: "mattrax_cloud_active_devices",
 };
@@ -188,24 +187,15 @@ async function ensureMeter() {
 }
 
 function matchesCloudPrice(price, productId, meterId) {
-  const tiers = price.tiers ?? [];
-  const first = tiers.at(0);
-  const second = tiers.at(1);
-  const infinite = second?.up_to === null || second?.up_to === "inf";
   return (
     price.product === productId &&
     price.currency === CURRENCY &&
-    price.billing_scheme === "tiered" &&
-    price.tiers_mode === "graduated" &&
+    price.billing_scheme === "per_unit" &&
+    price.unit_amount === CLOUD_DEVICES.unitAmount &&
     price.recurring?.interval === "month" &&
     price.recurring?.interval_count === 1 &&
     price.recurring?.usage_type === "metered" &&
-    price.recurring?.meter === meterId &&
-    tiers.length === 2 &&
-    first?.up_to === CLOUD_DEVICES.freeDevices &&
-    first?.unit_amount === 0 &&
-    infinite &&
-    second?.unit_amount === CLOUD_DEVICES.unitAmount
+    price.recurring?.meter === meterId
   );
 }
 
@@ -229,12 +219,8 @@ async function ensureCloudPrice(product, meter) {
     price = await stripe("POST", "/v1/prices", {
       product: product.id,
       currency: CURRENCY,
-      billing_scheme: "tiered",
-      tiers_mode: "graduated",
-      tiers: [
-        { up_to: CLOUD_DEVICES.freeDevices, unit_amount: 0 },
-        { up_to: "inf", unit_amount: CLOUD_DEVICES.unitAmount },
-      ],
+      billing_scheme: "per_unit",
+      unit_amount: CLOUD_DEVICES.unitAmount,
       recurring: { interval: "month", interval_count: 1, usage_type: "metered", meter: meter.id },
       lookup_key: CLOUD_DEVICES.lookupKey,
       metadata: { mattrax_service: CLOUD_DEVICES.service },

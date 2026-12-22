@@ -18,7 +18,8 @@
     "posthog-js": "catalog:",
     "solid-js": "catalog:",
     "tailwindcss": "catalog:",
-    "tw-animate-css": "catalog:"
+    "tw-animate-css": "catalog:",
+    "uqr": "catalog:"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "catalog:",

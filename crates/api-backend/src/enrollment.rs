@@ -70,6 +70,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
             let created = match req.payload.platform {
                 DevicePlatform::Android => {
                     let Some(enrollment_config) = config
+                        .config
                         .tenant
                         .android
                         .as_ref()
@@ -91,7 +92,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                     let ttl_minutes = ttl_minutes(expires_in_seconds, default_ttl);
                     let now = state.now();
                     let expires_at = now.add_minutes(ttl_minutes);
-                    let token = format!("mtenr_{}", crypto::generate_secret());
+                    let token = format!("mtenr_{}", crypto::generate_secret(&*state.entropy));
                     let hash = crypto::hash_secret(&token);
                     state
                         .depot
@@ -107,7 +108,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                     let key = state.management_key.info().await.or_internal()?;
                     let key_pin =
                         crate::management_key::pin(&key.public_key_spki_b64).or_internal()?;
-                    let server_url = state.mdm.server_url.clone();
+                    let server_url = state.base_url().to_owned();
                     let mode_text = mode.as_str();
                     let enroll_uri = format!(
                         "mattrax://enroll?v=2&server={}&key={}&token={}&mode={}",
@@ -137,6 +138,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                 }
                 DevicePlatform::Apple => {
                     let Some(enrollment_config) = config
+                        .config
                         .tenant
                         .apple
                         .as_ref()
@@ -150,9 +152,12 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                     let ttl_minutes = ttl_minutes(expires_in_seconds, 60);
                     let now = state.now();
                     let expires_at = now.add_minutes(ttl_minutes);
-                    let token = format!("aple_{}", crypto::generate_secret());
+                    let token = format!("aple_{}", crypto::generate_secret(&*state.entropy));
                     let hash = crypto::hash_secret(&token);
-                    let id = format!("aen_{}", ulid::Ulid::generate());
+                    let id = format!(
+                        "aen_{}",
+                        mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+                    );
                     state
                         .depot
                         .apple_enrollment_create(NewAppleEnrollment {
@@ -165,7 +170,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                         })
                         .await
                         .or_internal()?;
-                    let base = state.base_url(&req.raw().headers);
+                    let base = state.base_url();
                     let enroll_url = format!("{base}/enroll/apple/{token}");
                     let profile_url = format!("{base}/enroll/apple/{token}/profile");
                     EnrollmentCreated {

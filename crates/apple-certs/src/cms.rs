@@ -1,5 +1,6 @@
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use rand::CryptoRng;
 
 use crate::ber::{self, Tlv};
 use crate::crypto::{self, DigestAlg};
@@ -620,21 +621,20 @@ pub fn cms_degenerate_certificates(certs: &[Certificate]) -> Result<Vec<u8>> {
     ]))
 }
 
-pub fn cms_enveloped_encrypt(content: &[u8], recipient_cert: &Certificate) -> Result<Vec<u8>> {
-    let key_vec = crate::key::random_bytes(16)?;
-    let iv_vec = crate::key::random_bytes(16)?;
-    let key: [u8; 16] = key_vec
-        .as_slice()
-        .try_into()
-        .map_err(|_| Error::Crypto("failed to generate AES key".into()))?;
-    let iv: [u8; 16] = iv_vec
-        .as_slice()
-        .try_into()
-        .map_err(|_| Error::Crypto("failed to generate AES IV".into()))?;
-    cms_enveloped_encrypt_with_key(content, recipient_cert, &key, &iv)
+pub fn cms_enveloped_encrypt(
+    rng: &mut impl CryptoRng,
+    content: &[u8],
+    recipient_cert: &Certificate,
+) -> Result<Vec<u8>> {
+    let mut key = [0u8; 16];
+    let mut iv = [0u8; 16];
+    rng.fill_bytes(&mut key);
+    rng.fill_bytes(&mut iv);
+    cms_enveloped_encrypt_with_key(rng, content, recipient_cert, &key, &iv)
 }
 
 pub fn cms_enveloped_encrypt_with_key(
+    rng: &mut impl CryptoRng,
     content: &[u8],
     recipient_cert: &Certificate,
     aes_key: &[u8; 16],
@@ -643,7 +643,7 @@ pub fn cms_enveloped_encrypt_with_key(
     let ciphertext = aes128_encrypt(aes_key, iv, content);
     let public = recipient_cert.rsa_public_key()?;
     let encrypted_key = public
-        .pkcs1v15_encrypt_with_rng(&mut getrandom::SysRng, aes_key)
+        .pkcs1v15_encrypt_with_rng(rng, aes_key)
         .map_err(|err| Error::Crypto(format!("RSA key encryption failed: {err}")))?;
     let enc_alg = ber::sequence(&[ber::oid_from_str(OID_AES128_CBC)?, ber::octet_string(iv)]);
     let encrypted_content = ber::context_primitive(0, &ciphertext);

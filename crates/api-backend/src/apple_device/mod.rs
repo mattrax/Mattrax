@@ -110,7 +110,10 @@ pub(crate) async fn ensure_device_information_queued(
     state
         .depot
         .apple_command_queue(NewAppleCommand {
-            id: format!("cmd_{}", ulid::Ulid::generate()),
+            id: format!(
+                "cmd_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            ),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
             user_id: None,
@@ -248,13 +251,9 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             move |req| {
                 let state = Arc::clone(&state);
                 async move {
-                    let response = enroll_profile_response(
-                        &state,
-                        &req.path.token,
-                        req.raw().uri.query(),
-                        &req.raw().headers,
-                    )
-                    .await;
+                    let response =
+                        enroll_profile_response(&state, &req.path.token, req.raw().uri.query())
+                            .await;
                     Ok::<_, ruse::Errors<()>>(Responses::raw(response))
                 }
             }
@@ -269,16 +268,9 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             let state = Arc::clone(&state);
             async move {
                 let query = req.raw().uri.query().map(str::to_owned);
-                let headers = req.raw().headers.clone();
                 let body = req.payload.collect().await.unwrap_or_default();
-                let response = enroll_device_response(
-                    &state,
-                    &req.path.token,
-                    query.as_deref(),
-                    &headers,
-                    &body,
-                )
-                .await;
+                let response =
+                    enroll_device_response(&state, &req.path.token, query.as_deref(), &body).await;
                 Ok::<_, ruse::Errors<()>>(Responses::raw(response))
             }
         }

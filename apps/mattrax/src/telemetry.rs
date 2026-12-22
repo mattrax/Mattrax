@@ -41,8 +41,6 @@ use crate::error::Error;
 ///
 /// Dropping the returned value flushes and shuts the exporters down.
 pub fn init() -> Result<Telemetry, Error> {
-    mttx_api_backend::install_tls_provider();
-
     // `Resource::builder` already applies `OTEL_SERVICE_NAME` and
     // `OTEL_RESOURCE_ATTRIBUTES`, and falls back to the binary name.
     let resource = Resource::builder().build();

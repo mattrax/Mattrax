@@ -1,5 +1,4 @@
 //! Authentication helpers, access guards and problem responses shared by handlers.
-#![allow(clippy::disallowed_methods)]
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -8,26 +7,15 @@ use mttx_api::{
     ALL_SCOPES, AccountCaller, AccountScope, AdminOrScope, AdminOrScopeCaller, Issue, Problem,
     Public, Registration, Scope, TenantCaller, TenantScope, normalize_granted_scopes,
 };
-use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Email, SessionId, TenantId, TokenInfo, percent_encode};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
+use crate::config_cache::CachedConfig;
 use crate::crypto::{self, TokenPrefix};
 use crate::http_util::{OrInternal as _, build};
 use crate::oidc;
-use crate::state::{ApiState, config_key};
-
-pub(crate) fn client_ip(headers: &http::HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_owned()
-}
+use crate::state::ApiState;
 
 pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
     let mut out = url.to_owned();
@@ -70,21 +58,6 @@ pub fn gone<L: ruse::ResponseSet>(code: &str, detail: impl Into<String>) -> Erro
     problem(StatusCode::GONE, code, detail)
 }
 
-pub fn rate_limited<L: ruse::ResponseSet>(detail: &str, retry: &str) -> Errors<L> {
-    problem_with(
-        Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail),
-        &[("retry-after", retry)],
-    )
-}
-
-pub fn rate_limited_exhausted<L: ruse::ResponseSet>(detail: &str, retry: &str) -> Errors<L> {
-    problem_with(
-        Problem::new(StatusCode::TOO_MANY_REQUESTS, "too-many-requests", detail)
-            .with_attempts_left(0),
-        &[("retry-after", retry)],
-    )
-}
-
 pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
@@ -120,11 +93,10 @@ pub fn internal<L: ruse::ResponseSet>(error: impl std::fmt::Display) -> Errors<L
 pub fn unauthorized_protected<L: ruse::ResponseSet>(
     detail: impl Into<String>,
     state: &ApiState,
-    headers: &http::HeaderMap,
 ) -> Errors<L> {
     let resource = format!(
         "{}/.well-known/oauth-protected-resource",
-        state.base_url(headers).trim_end_matches('/')
+        state.base_url().trim_end_matches('/')
     );
     let challenge = format!("Bearer resource_metadata=\"{resource}\"");
     problem_with(
@@ -159,7 +131,7 @@ pub fn global_identity_required<L: ruse::ResponseSet>() -> Errors<L> {
     problem(
         StatusCode::FORBIDDEN,
         "global-identity-required",
-        "this action needs a sign-in by email code, passkey or a server-wide identity provider",
+        "this action needs a sign-in by email code or a server-wide identity provider",
     )
 }
 
@@ -211,20 +183,15 @@ impl ApiState {
         ),
         Errors<()>,
     > {
-        let token = bearer(headers)
-            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
+        let token =
+            bearer(headers).ok_or_else(|| unauthorized_protected("missing bearer token", self))?;
         let Some(parsed) = crypto::parse_token(&token) else {
-            return Err(unauthorized_protected(
-                "invalid bearer token",
-                self,
-                headers,
-            ));
+            return Err(unauthorized_protected("invalid bearer token", self));
         };
         if parsed.kind == TokenPrefix::Refresh {
             return Err(unauthorized_protected(
                 "refresh tokens are not accepted here",
                 self,
-                headers,
             ));
         }
         let hash = crypto::hash_secret(&parsed.secret);
@@ -233,14 +200,14 @@ impl ApiState {
             .token_authenticate(&parsed.id, &hash)
             .await
             .or_internal()?
-            .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
+            .ok_or_else(|| unauthorized_protected("invalid or expired token", self))?;
         let session = caller.session;
         let info = self
             .depot
             .token_get(&parsed.id)
             .await
             .or_internal()?
-            .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
+            .ok_or_else(|| unauthorized_protected("invalid or expired token", self))?;
         let idp = self.session_idp(Some(&session)).await.or_internal()?;
         Ok((
             caller.email,
@@ -289,8 +256,8 @@ impl ApiState {
         headers: &http::HeaderMap,
         tenant: &TenantId,
     ) -> Result<TenantCaller<S>, Errors<()>> {
-        let token = bearer(headers)
-            .ok_or_else(|| unauthorized_protected("missing bearer token", self, headers))?;
+        let token =
+            bearer(headers).ok_or_else(|| unauthorized_protected("missing bearer token", self))?;
 
         if token.starts_with("mttx_") {
             let (email, info, session, scopes, idp) = self.bearer_account(headers).await?;
@@ -312,20 +279,14 @@ impl ApiState {
             }
             Ok(TenantCaller::__from_account(email, info, session))
         } else {
-            let public_url = self.public_url.as_deref().ok_or_else(|| {
-                forbidden(
-                    "github-not-allowed",
-                    "GitHub OIDC is not configured for this server",
-                )
-            })?;
             // A token that does not verify is not a credential at all, so it
             // gets the same 401 as an unknown access token. 403 is reserved
             // for verified GitHub tokens the tenant does not allow.
             let actor = self
                 .oidc
-                .verify(&token, public_url)
+                .verify(&token, self.base_url())
                 .await
-                .map_err(|_| unauthorized_protected("invalid bearer token", self, headers))?;
+                .map_err(|_| unauthorized_protected("invalid bearer token", self))?;
 
             let tenant_record = self
                 .depot
@@ -349,51 +310,32 @@ impl ApiState {
                         "tenant active configuration could not be loaded",
                     )
                 })?;
-            if !oidc::github_allowed(&actor, &config) {
+            if !oidc::github_allowed(&actor, &config.config) {
                 return Err(forbidden(
                     "github-not-allowed",
                     "GitHub OIDC token is not allowed for this tenant",
                 ));
             }
-            if !oidc::github_grants(&actor, &config, S::NAME) {
+            if !oidc::github_grants(&actor, &config.config, S::NAME) {
                 return Err(insufficient_scope(S::NAME));
             }
             Ok(TenantCaller::__from_github(actor))
         }
     }
 
-    /// Load the resolved configuration of a deployment.
+    /// Load the resolved configuration of a deployment, with its secrets.
     pub async fn active_config(
         &self,
         tenant: &TenantId,
         version: mttx_domain::DeploymentVersion,
-    ) -> Result<Option<ResolvedConfig>, String> {
-        let Some(sha) = self
-            .depot
-            .deployment_config(tenant, version)
-            .await
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
-        };
-        let key = config_key(tenant, &sha);
-        let Some(bytes) = self
-            .storage
-            .get(&key)
-            .await
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
-        };
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| format!("stored config is invalid JSON: {error}"))
+    ) -> Result<Option<Arc<CachedConfig>>, String> {
+        self.configs.resolved(self, tenant, version).await
     }
 
     pub async fn active_config_and_version(
         &self,
         tenant: &TenantId,
-    ) -> Result<Option<(ResolvedConfig, mttx_domain::DeploymentVersion)>, String> {
+    ) -> Result<Option<(Arc<CachedConfig>, mttx_domain::DeploymentVersion)>, String> {
         let Some(record) = self
             .depot
             .tenant_get(tenant)
@@ -412,7 +354,7 @@ impl ApiState {
     }
 
     /// Check an admin bearer token in constant time.
-    pub async fn authenticate_admin(&self, headers: &http::HeaderMap) -> Result<(), Errors<()>> {
+    pub fn authenticate_admin(&self, headers: &http::HeaderMap) -> Result<(), Errors<()>> {
         let expected = self.admin_token.as_deref().ok_or_else(|| {
             problem(
                 StatusCode::FORBIDDEN,
@@ -553,7 +495,7 @@ impl<S: Scope> ruse::Layer for AdminOrScopeLayer<S> {
     ) -> Result<http::Response<Body>, Errors<()>> {
         let caller = match self.state.registration {
             Registration::Admin => {
-                self.state.authenticate_admin(request.headers()).await?;
+                self.state.authenticate_admin(request.headers())?;
                 AdminOrScopeCaller::__admin()
             }
             Registration::Open => {

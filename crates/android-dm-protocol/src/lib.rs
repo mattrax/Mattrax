@@ -393,12 +393,22 @@ macro_rules! wire_id {
         #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         pub struct $name(String);
 
+        impl mttx_domain::Identifier for $name {
+            fn generate(
+                clock: &dyn mttx_domain::Clock,
+                entropy: &dyn mttx_domain::Entropy,
+            ) -> Self {
+                Self(format!(
+                    "{}{}",
+                    $prefix,
+                    mttx_domain::new_ulid(clock, entropy)
+                ))
+            }
+        }
+
         impl $name {
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
-            }
-            pub fn generate() -> Self {
-                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
             pub fn as_str(&self) -> &str {
                 &self.0

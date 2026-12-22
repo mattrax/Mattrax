@@ -13,16 +13,14 @@ export default defineConfig({
   server: {
     port: 9050,
     proxy: {
-      // The Vite dev server is the browser origin in development. API, OAuth and
-      // protocol routes are served by `mattrax serve`, while the auth UI and HMR
-      // stay on this origin.
+      // The Vite dev server is the browser origin in development. API, sign-in
+      // and device protocol routes are served by `mattrax serve`; the pages
+      // stay on this origin with HMR.
       "/api": { target: serverUrl, changeOrigin: true },
-      "/.well-known": { target: serverUrl, changeOrigin: true },
-      "/oauth": { target: serverUrl, changeOrigin: true },
       "/auth": { target: serverUrl, changeOrigin: true },
       "/mdm": { target: serverUrl, changeOrigin: true },
       "/ph_4DkU": { target: serverUrl, changeOrigin: true },
-      "^/enroll/[^/]+/context": { target: serverUrl, changeOrigin: true },
+      "^/enroll/[^/]+/apple/profile": { target: serverUrl, changeOrigin: true },
     },
   },
   plugins: [solid(), tailwindcss()],

@@ -2,13 +2,14 @@
 //! active deployment, enrollment links, SCEP messages and a simulated device
 //! that signs its check-ins with an identity certificate.
 
+use crate::util::test_rng;
 use std::sync::OnceLock;
 
 use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest, NewAppleEnrollment};
-use mttx_domain::{Actor, TenantId, Timestamp};
+use mttx_domain::{Actor, TenantId};
 use ruse::test::TestResponse;
 
 use crate::server::{PUBLIC_URL, TestServer, TestTenant};
@@ -78,9 +79,10 @@ pub struct ApnsIdentity {
 
 impl ApnsIdentity {
     pub fn generate(topic: &str) -> Self {
-        let now = Timestamp::now().unix_timestamp();
-        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("APNs key");
+        let now = crate::now().unix_timestamp();
+        let key = apple_certs::PrivateKey::generate_rsa_2048(&mut test_rng()).expect("APNs key");
         let cert = apple_certs::Certificate::self_signed_with_uid(
+            &mut test_rng(),
             &key,
             "Fake APNs",
             topic,
@@ -132,8 +134,8 @@ impl TestServer {
     /// against Apple's real roots, which a test certificate cannot satisfy.
     pub async fn install_apns(&self, tenant: &TestTenant, topic: &str) -> ApnsIdentity {
         let identity = ApnsIdentity::generate(topic);
-        let id = format!("aar_{}", ulid::Ulid::generate());
-        let now = Timestamp::now();
+        let id = format!("aar_{}", crate::new_ulid());
+        let now = crate::now();
         let actor = Actor::Account {
             email: tenant.owner.clone(),
         };
@@ -242,7 +244,7 @@ impl TestServer {
 
     /// The enrollment profile a new device gets from the link `token`.
     pub async fn apple_enrollment_profile(&self, token: &str) -> EnrollmentProfile {
-        let udid = format!("UDID-{}", ulid::Ulid::generate());
+        let udid = format!("UDID-{}", crate::new_ulid());
         self.apple_enrollment_profile_for(token, &AppleDeviceIdentity::new(&udid))
             .await
     }
@@ -292,11 +294,11 @@ impl TestServer {
     /// A device enrolled through a new enrollment link as far as its identity
     /// certificate. It has not checked in yet.
     pub async fn apple_device(&self, tenant: &TenantId, udid: &str) -> AppleDevice<'_> {
-        let token = format!("aple_test_{}", ulid::Ulid::generate());
-        let now = Timestamp::now();
+        let token = format!("aple_test_{}", crate::new_ulid());
+        let now = crate::now();
         self.depot()
             .apple_enrollment_create(NewAppleEnrollment {
-                id: format!("aen_{}", ulid::Ulid::generate()),
+                id: format!("aen_{}", crate::new_ulid()),
                 tenant_id: tenant.clone(),
                 token_sha256: mttx_api_backend::crypto::hash_secret(&token),
                 expires_at: now.add_days(1),
@@ -448,9 +450,11 @@ impl ProfileService {
 pub fn fake_apple_device_ca() -> &'static (apple_certs::Certificate, apple_certs::PrivateKey) {
     static CA: OnceLock<(apple_certs::Certificate, apple_certs::PrivateKey)> = OnceLock::new();
     CA.get_or_init(|| {
-        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("fake Apple CA key");
-        let now = Timestamp::now().unix_timestamp();
+        let key =
+            apple_certs::PrivateKey::generate_rsa_2048(&mut test_rng()).expect("fake Apple CA key");
+        let now = crate::now().unix_timestamp();
         let cert = apple_certs::Certificate::self_signed_ca(
+            &mut test_rng(),
             &key,
             "Fake Apple iPhone Device CA",
             now - 60,
@@ -463,7 +467,9 @@ pub fn fake_apple_device_ca() -> &'static (apple_certs::Certificate, apple_certs
 
 fn device_identity_key() -> &'static apple_certs::PrivateKey {
     static KEY: OnceLock<apple_certs::PrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| apple_certs::PrivateKey::generate_rsa_2048().expect("device identity key"))
+    KEY.get_or_init(|| {
+        apple_certs::PrivateKey::generate_rsa_2048(&mut test_rng()).expect("device identity key")
+    })
 }
 
 /// The identity a device's maker builds into it, which it signs Profile
@@ -490,8 +496,9 @@ impl AppleDeviceIdentity {
     ) -> Self {
         let key = device_identity_key();
         let csr = apple_certs::generate_csr(key, Some(udid), Some("iPhone")).expect("csr");
-        let now = Timestamp::now().unix_timestamp();
+        let now = crate::now().unix_timestamp();
         let certificate = apple_certs::Certificate::sign_csr(
+            &mut test_rng(),
             &csr,
             ca,
             ca_key,
@@ -565,11 +572,16 @@ impl Default for ScepClient {
 
 impl ScepClient {
     pub fn new() -> Self {
-        let now = Timestamp::now().unix_timestamp();
-        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("SCEP key");
-        let temporary_certificate =
-            apple_certs::Certificate::self_signed_ca(&key, "scep-device", now - 60, now + 3600)
-                .expect("SCEP temporary certificate");
+        let now = crate::now().unix_timestamp();
+        let key = apple_certs::PrivateKey::generate_rsa_2048(&mut test_rng()).expect("SCEP key");
+        let temporary_certificate = apple_certs::Certificate::self_signed_ca(
+            &mut test_rng(),
+            &key,
+            "scep-device",
+            now - 60,
+            now + 3600,
+        )
+        .expect("SCEP temporary certificate");
         Self {
             key,
             temporary_certificate,
@@ -609,7 +621,8 @@ impl ScepClient {
         message_type: &str,
         signer: &apple_certs::Certificate,
     ) -> Vec<u8> {
-        let encrypted = apple_certs::cms_enveloped_encrypt(csr, ca).expect("encrypt CSR");
+        let encrypted =
+            apple_certs::cms_enveloped_encrypt(&mut test_rng(), csr, ca).expect("encrypt CSR");
         let attributes = vec![
             (scep::OID_SCEP_TRANSACTION_ID.to_vec(), der(0x0c, b"tx-1")),
             (

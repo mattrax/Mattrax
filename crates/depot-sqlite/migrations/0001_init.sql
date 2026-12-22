@@ -506,3 +506,19 @@ CREATE TABLE service_outbox (
 );
 CREATE INDEX service_outbox_due ON service_outbox (state, next_attempt_at);
 CREATE INDEX service_outbox_tenant ON service_outbox (tenant_id, state);
+
+CREATE TABLE tenant_sso_domains (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  domain    TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, domain)
+);
+CREATE INDEX idx_tenant_sso_domains_domain ON tenant_sso_domains(domain);
+
+CREATE TABLE ephemeral_values (
+  kind       TEXT NOT NULL,
+  "key"      TEXT NOT NULL,
+  value      BLOB NULL,
+  expires_at TEXT NOT NULL,
+  PRIMARY KEY (kind, "key")
+);
+CREATE INDEX ephemeral_values_expires ON ephemeral_values (expires_at);

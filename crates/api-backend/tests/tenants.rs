@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Creating, listing, deleting, restoring and purging tenants.
 
 #![allow(clippy::unwrap_used)]
@@ -542,7 +548,7 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
         .assert_status(StatusCode::OK);
 
     // Still inside the 30 day restore window: nothing happens.
-    let now = mttx_domain::Timestamp::now();
+    let now = mttx_testkit::now();
     mttx_api_backend::purge::purge_due(&server.state, now.add_days(29)).await;
     assert!(!stored_keys(&server, &purged).await.is_empty());
 

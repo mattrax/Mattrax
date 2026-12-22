@@ -2,7 +2,6 @@
 
 use lexopt::prelude::*;
 use mttx_api::{DeviceMode, DevicePlatform};
-use mttx_client::config as config_file;
 use mttx_config::AndroidEnrollmentMode;
 
 use super::{
@@ -35,7 +34,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     if !no_args(parser, action)? {
         return Ok(());
     }
-    let metadata = config_file::load_metadata()?;
+    let metadata = crate::host::load_metadata()?;
     let resolved = resolve_config(&metadata.path)?;
     let server = server_url(&resolved);
     println!("Tenant: {}", resolved.config.tenant.name);

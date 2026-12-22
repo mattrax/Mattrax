@@ -1,11 +1,11 @@
 //! Finding and reading top-level metadata from a Mattrax configuration file.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use mttx_domain::TenantId;
 
 use crate::client::CLOUD_URL;
+use crate::files::Files;
 
 /// The entry file names searched for in a directory.
 pub const CONFIG_NAMES: &[&str] = &["mattrax.yaml", "mattrax.yml", "mattrax.json"];
@@ -35,14 +35,13 @@ impl Metadata {
     }
 }
 
-/// Find `mattrax.yaml`, `mattrax.yml` or `mattrax.json` in the current
-/// directory or its ancestors.
-pub fn find() -> Option<PathBuf> {
-    let mut directory = std::env::current_dir().ok()?;
+/// Find `mattrax.yaml`, `mattrax.yml` or `mattrax.json` in `start` or its ancestors.
+pub fn find(files: &dyn Files, start: &Path) -> Option<PathBuf> {
+    let mut directory = start.to_path_buf();
     loop {
         for name in CONFIG_NAMES {
             let candidate = directory.join(name);
-            if candidate.is_file() {
+            if files.is_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -52,30 +51,38 @@ pub fn find() -> Option<PathBuf> {
     }
 }
 
-/// Read the entry file in the current directory or an ancestor.
-pub fn load_metadata() -> Result<Metadata, String> {
-    let path = find().ok_or(
+/// Read the entry file in `start` or an ancestor.
+pub fn load_metadata(files: &dyn Files, start: &Path) -> Result<Metadata, String> {
+    let path = find(files, start).ok_or(
         "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)",
     )?;
-    read_metadata(&path)
+    read_metadata(files, &path)
 }
 
 /// Read metadata from one config file, following `extends` for missing
 /// `tenant` fields.
-pub fn read_metadata(path: &Path) -> Result<Metadata, String> {
+pub fn read_metadata(files: &dyn Files, path: &Path) -> Result<Metadata, String> {
     let mut metadata = Metadata {
         path: path.to_path_buf(),
         ..Metadata::default()
     };
-    read_into(path, &mut metadata, 0)?;
+    read_into(files, path, &mut metadata, 0)?;
     Ok(metadata)
 }
 
-fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), String> {
+fn read_into(
+    files: &dyn Files,
+    path: &Path,
+    metadata: &mut Metadata,
+    depth: usize,
+) -> Result<(), String> {
     if depth > 32 {
         return Err("configuration extends chain is too deep".to_owned());
     }
-    let text = fs::read_to_string(path)
+    let bytes = files
+        .read(path)
+        .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
+    let text = String::from_utf8(bytes)
         .map_err(|error| format!("could not read '{}': {error}", path.display()))?;
     let value: serde_json::Value = parse_config_value(path, &text)?;
 
@@ -110,7 +117,7 @@ fn read_into(path: &Path, metadata: &mut Metadata, depth: usize) -> Result<(), S
             _ => Vec::new(),
         };
         for relative in paths {
-            read_into(&base.join(relative), metadata, depth + 1)?;
+            read_into(files, &base.join(relative), metadata, depth + 1)?;
         }
     }
     Ok(())
@@ -153,8 +160,8 @@ fn yaml_to_json(value: serde_norway::Value) -> serde_json::Value {
 }
 
 /// Path used when the user didn't pass a config path to `mttx validate`.
-pub fn load_path() -> Result<PathBuf, String> {
-    find().ok_or_else(|| {
+pub fn load_path(files: &dyn Files, start: &Path) -> Result<PathBuf, String> {
+    find(files, start).ok_or_else(|| {
         "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent)"
             .to_owned()
     })

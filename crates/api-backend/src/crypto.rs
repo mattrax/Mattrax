@@ -1,7 +1,7 @@
 //! Secret encryption, key derivation and bearer token helpers.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -9,9 +9,10 @@ use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
-use mttx_domain::{Envelope, LoginId, SecretName, TenantId, TokenId};
-use rand::Rng as _;
+use mttx_domain::{Entropy, Envelope, LoginId, SecretName, TenantId, TokenId};
 use sha2::{Digest, Sha256};
+
+use crate::settings::Settings;
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -21,16 +22,9 @@ const NONCE_LEN: usize = 24;
 pub enum CryptoError {
     MissingKey,
     InvalidKey(String),
-    Io {
-        path: PathBuf,
-        source: std::io::Error,
-    },
     Encrypt,
     Decrypt,
-    WrongKey {
-        expected: String,
-        found: String,
-    },
+    WrongKey { expected: String, found: String },
     InvalidEnvelope(String),
 }
 
@@ -42,9 +36,6 @@ impl fmt::Display for CryptoError {
                 "MATTRAX_SECRET_KEY is not set; provide 32 random bytes encoded as base64"
             ),
             Self::InvalidKey(reason) => write!(f, "invalid MATTRAX_SECRET_KEY: {reason}"),
-            Self::Io { path, source } => {
-                write!(f, "could not access '{}': {source}", path.display())
-            }
             Self::Encrypt => write!(f, "could not encrypt secret"),
             Self::Decrypt => write!(f, "could not decrypt secret"),
             Self::WrongKey { expected, found } => write!(
@@ -63,73 +54,33 @@ impl std::error::Error for CryptoError {}
 pub struct SecretCrypto {
     key: [u8; KEY_LEN],
     kid: String,
+    entropy: Arc<dyn Entropy>,
 }
 
 impl SecretCrypto {
-    /// Wrap a 32-byte key.
-    pub fn new(key: [u8; KEY_LEN]) -> Self {
+    /// Wrap a 32-byte key. Nonces come from `entropy`.
+    pub fn new(key: [u8; KEY_LEN], entropy: Arc<dyn Entropy>) -> Self {
         let digest = Sha256::digest(key);
         let kid = hex::encode(&digest[..4]);
-        Self { key, kid }
+        Self { key, kid, entropy }
     }
 
-    /// Load the key from `MATTRAX_SECRET_KEY`, or in debug builds generate
-    /// `secret.key` in `data_dir`.
-    pub fn from_env(data_dir: &Path) -> Result<Self, CryptoError> {
-        if let Ok(value) = std::env::var("MATTRAX_SECRET_KEY") {
-            let value = value.trim();
-            if !value.is_empty() {
-                let bytes = STANDARD
-                    .decode(value)
-                    .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
-                let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                    CryptoError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
-                })?;
-                return Ok(Self::new(key));
-            }
-        }
-
-        if !cfg!(debug_assertions) {
-            return Err(CryptoError::MissingKey);
-        }
-
-        let path = data_dir.join("secret.key");
-        if path.exists() {
-            let text = std::fs::read_to_string(&path).map_err(|source| CryptoError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            let bytes = STANDARD
-                .decode(text.trim())
-                .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
-            let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                CryptoError::InvalidKey(format!(
-                    "expected 32 bytes in '{}', got {}",
-                    path.display(),
-                    bytes.len()
-                ))
-            })?;
-            return Ok(Self::new(key));
-        }
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| CryptoError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        }
-        let key = random_bytes::<KEY_LEN>();
-        let encoded = STANDARD.encode(key);
-        std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
-            path: path.clone(),
-            source,
+    /// Load the key from the settings: base64 of 32 bytes.
+    pub fn from_settings(
+        settings: &Settings,
+        entropy: Arc<dyn Entropy>,
+    ) -> Result<Self, CryptoError> {
+        let encoded = settings
+            .secret_key
+            .as_deref()
+            .ok_or(CryptoError::MissingKey)?;
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
+        let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
+            CryptoError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
         })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(Self::new(key))
+        Ok(Self::new(key, entropy))
     }
 
     pub fn kid(&self) -> &str {
@@ -161,7 +112,7 @@ impl SecretCrypto {
         name: &SecretName,
         plaintext: &str,
     ) -> Result<Envelope, CryptoError> {
-        let nonce = random_nonce();
+        let nonce = random_nonce(&*self.entropy);
         let aad = format!("{tenant}\0{name}");
         let ciphertext = self
             .cipher()
@@ -226,7 +177,7 @@ impl SecretCrypto {
 
     /// Encrypt arbitrary bytes under a purpose string (used for PKI private keys).
     pub fn encrypt_bytes(&self, purpose: &str, plaintext: &[u8]) -> Result<String, CryptoError> {
-        let nonce = random_nonce();
+        let nonce = random_nonce(&*self.entropy);
         let ciphertext = self
             .cipher()
             .encrypt(
@@ -378,16 +329,16 @@ impl TokenPrefix {
     }
 }
 
-/// Generate `N` cryptographically random bytes from the thread RNG.
-pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+/// Generate `N` random bytes from the injected entropy source.
+pub(crate) fn random_bytes<const N: usize>(entropy: &dyn Entropy) -> [u8; N] {
     let mut bytes = [0u8; N];
-    rand::rng().fill_bytes(&mut bytes);
+    entropy.fill_bytes(&mut bytes);
     bytes
 }
 
 /// Generate a random 32-byte secret encoded as lowercase base32.
-pub fn generate_secret() -> String {
-    base32_encode(&random_bytes::<32>())
+pub fn generate_secret(entropy: &dyn Entropy) -> String {
+    base32_encode(&random_bytes::<32>(entropy))
 }
 
 /// Build a bearer token string.
@@ -418,8 +369,8 @@ pub fn hash_secret(secret: &str) -> [u8; 32] {
 }
 
 /// Generate a six-digit login code.
-pub fn generate_login_code() -> String {
-    let value = rand::random::<u32>() % 1_000_000;
+pub fn generate_login_code(entropy: &dyn Entropy) -> String {
+    let value = u32::from_le_bytes(random_bytes::<4>(entropy)) % 1_000_000;
     format!("{value:06}")
 }
 
@@ -438,13 +389,8 @@ pub fn encode_standard(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-/// Generate a random 32-byte key (used in tests and tooling).
-pub fn random_key() -> [u8; KEY_LEN] {
-    random_bytes::<KEY_LEN>()
-}
-
-fn random_nonce() -> XNonce {
-    XNonce::from(random_bytes::<NONCE_LEN>())
+fn random_nonce(entropy: &dyn Entropy) -> XNonce {
+    XNonce::from(random_bytes::<NONCE_LEN>(entropy))
 }
 
 fn base32_encode(bytes: &[u8]) -> String {
@@ -471,9 +417,18 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
+    fn new_id<T: Identifier>() -> T {
+        T::generate(&SystemClock, &SystemEntropy)
+    }
+
+    fn test_crypto(key: [u8; KEY_LEN]) -> SecretCrypto {
+        SecretCrypto::new(key, Arc::new(SystemEntropy))
+    }
 
     fn tenant() -> TenantId {
-        TenantId::generate()
+        new_id::<TenantId>()
     }
 
     fn name(value: &str) -> SecretName {
@@ -482,8 +437,8 @@ mod tests {
 
     #[test]
     fn tokens_parse_back_into_kind_id_and_secret() {
-        let id = TokenId::generate();
-        let secret = generate_secret();
+        let id = new_id::<TokenId>();
+        let secret = generate_secret(&SystemEntropy);
         for kind in [TokenPrefix::Access, TokenPrefix::Refresh] {
             let parsed = parse_token(&format_token(kind, &id, &secret)).unwrap();
             assert_eq!(
@@ -499,7 +454,7 @@ mod tests {
 
     #[test]
     fn malformed_tokens_do_not_parse() {
-        let id = TokenId::generate();
+        let id = new_id::<TokenId>();
         for token in [
             String::new(),
             "mttx_".to_owned(),
@@ -517,7 +472,7 @@ mod tests {
 
     #[test]
     fn secrets_only_decrypt_for_the_same_tenant_name_and_key() {
-        let crypto = SecretCrypto::new([1; 32]);
+        let crypto = test_crypto([1; 32]);
         let acme = tenant();
         let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
         assert_eq!(
@@ -534,14 +489,14 @@ mod tests {
             Err(CryptoError::Decrypt)
         ));
         assert!(matches!(
-            SecretCrypto::new([2; 32]).decrypt(&acme, &name("wifi"), &envelope),
+            test_crypto([2; 32]).decrypt(&acme, &name("wifi"), &envelope),
             Err(CryptoError::WrongKey { .. })
         ));
     }
 
     #[test]
     fn tampered_envelopes_are_rejected() {
-        let crypto = SecretCrypto::new([1; 32]);
+        let crypto = test_crypto([1; 32]);
         let acme = tenant();
         let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
 
@@ -583,7 +538,7 @@ mod tests {
 
     #[test]
     fn encrypted_bytes_are_bound_to_their_purpose() {
-        let crypto = SecretCrypto::new([1; 32]);
+        let crypto = test_crypto([1; 32]);
         let sealed = crypto.encrypt_bytes("pki:root", b"private key").unwrap();
         assert_eq!(
             crypto.decrypt_bytes("pki:root", &sealed).unwrap(),
@@ -591,7 +546,7 @@ mod tests {
         );
         assert!(crypto.decrypt_bytes("pki:other", &sealed).is_err());
         assert!(
-            SecretCrypto::new([2; 32])
+            test_crypto([2; 32])
                 .decrypt_bytes("pki:root", &sealed)
                 .is_err()
         );
@@ -605,21 +560,18 @@ mod tests {
 
     #[test]
     fn login_code_mac_depends_on_login_code_and_key() {
-        let crypto = SecretCrypto::new([1; 32]);
-        let login = LoginId::generate();
+        let crypto = test_crypto([1; 32]);
+        let login = new_id::<LoginId>();
         let mac = crypto.login_code_hmac(&login, "123456");
         assert_eq!(mac, crypto.login_code_hmac(&login, "123456"));
-        assert_ne!(mac, crypto.login_code_hmac(&LoginId::generate(), "123456"));
+        assert_ne!(mac, crypto.login_code_hmac(&new_id::<LoginId>(), "123456"));
         assert_ne!(mac, crypto.login_code_hmac(&login, "123457"));
-        assert_ne!(
-            mac,
-            SecretCrypto::new([2; 32]).login_code_hmac(&login, "123456")
-        );
+        assert_ne!(mac, test_crypto([2; 32]).login_code_hmac(&login, "123456"));
     }
 
     #[test]
     fn hmac_verify_rejects_other_purposes_and_truncated_macs() {
-        let crypto = SecretCrypto::new([1; 32]);
+        let crypto = test_crypto([1; 32]);
         let mac = crypto.hmac(b"purpose", b"message");
         assert!(crypto.hmac_verify(b"purpose", b"message", &mac));
         assert!(!crypto.hmac_verify(b"other", b"message", &mac));

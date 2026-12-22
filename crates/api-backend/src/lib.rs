@@ -22,11 +22,11 @@ pub mod auth;
 pub mod auth_ui;
 pub mod blob_token;
 pub mod cloud;
+pub mod config_cache;
 pub mod crypto;
 pub mod deployment_secrets;
 pub mod device_actions;
 pub mod enrollment;
-mod expiring;
 pub mod handlers_account;
 pub mod handlers_deployments;
 pub mod handlers_files;
@@ -35,7 +35,6 @@ pub mod handlers_services;
 pub mod handlers_tenants;
 mod http_util;
 mod lease;
-pub mod login;
 pub mod mail;
 pub mod management;
 pub mod management_key;
@@ -43,6 +42,7 @@ pub mod oauth;
 pub mod oidc;
 pub mod purge;
 pub mod services;
+pub mod settings;
 pub mod sso;
 pub mod state;
 pub mod system;
@@ -96,7 +96,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::settings::Settings;
+    use crate::state::Seams;
     use mttx_api::access::{ALL_SCOPES, OfflineAccess, Scope};
+    use mttx_domain::{Entropy, SystemClock, SystemEntropy};
+    use mttx_egress::ReqwestEgress;
     use std::collections::BTreeSet;
 
     #[tokio::test]
@@ -104,10 +108,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "mattrax-access-test-{}-{}",
             std::process::id(),
-            ulid::Ulid::generate()
+            mttx_domain::new_ulid(&SystemClock, &SystemEntropy)
         ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let storage: Arc<dyn mttx_storage::Storage> = Arc::new(
             mttx_storage_fs::FsStorage::from_url(&format!(
                 "fs://{}",
@@ -115,19 +117,22 @@ mod tests {
             ))
             .unwrap(),
         );
-        let depot_impl = mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let depot_impl =
+            mttx_depot_sqlite::SqliteDepot::connect("sqlite::memory:", Arc::new(SystemClock))
+                .await
+                .unwrap();
         let depot: Arc<dyn mttx_depot::Depot> = Arc::new(depot_impl);
+        install_tls_provider();
+        let entropy: Arc<dyn Entropy> = Arc::new(SystemEntropy);
+        let settings = Settings::for_tests("http://mattrax.test");
         let state = ApiState::new(
+            &settings,
             storage,
             depot,
-            SecretCrypto::new([7u8; 32]),
-            None,
-            Some("http://mattrax.test".to_owned()),
-            None,
-            mttx_api::Registration::Disabled,
-        );
+            SecretCrypto::new([7u8; 32], Arc::clone(&entropy)),
+            Seams::production(Arc::new(ReqwestEgress::new().unwrap())),
+        )
+        .unwrap();
         let router = router(state);
         validate_access_control(&router).expect("valid access declarations");
         let declared: BTreeSet<&'static str> = router

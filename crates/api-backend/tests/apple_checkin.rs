@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Apple MDM check-ins: request signing, the enrollment lifecycle,
 //! declarative management, policy assets and APNs pushes.
 
@@ -127,10 +133,16 @@ async fn a_signature_over_a_different_body_is_rejected() {
 async fn a_certificate_the_server_did_not_issue_is_rejected() {
     let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
-    let now = mttx_domain::Timestamp::now().unix_timestamp();
-    let key = apple_certs::PrivateKey::generate_rsa_2048().unwrap();
-    let self_signed =
-        apple_certs::Certificate::self_signed_ca(&key, "Imposter", now - 60, now + 3600).unwrap();
+    let now = mttx_testkit::now().unix_timestamp();
+    let key = apple_certs::PrivateKey::generate_rsa_2048(&mut mttx_testkit::test_rng()).unwrap();
+    let self_signed = apple_certs::Certificate::self_signed_ca(
+        &mut mttx_testkit::test_rng(),
+        &key,
+        "Imposter",
+        now - 60,
+        now + 3600,
+    )
+    .unwrap();
     let imposter = AppleDevice::with_identity(&server, apple.id(), "UDID-1", self_signed, key);
 
     imposter

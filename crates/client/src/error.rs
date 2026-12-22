@@ -2,9 +2,9 @@
 
 use std::fmt;
 
+use http::StatusCode;
 use mttx_api::Problem;
 use mttx_config::Diagnostics;
-use reqwest::StatusCode;
 
 /// An API error response.
 #[derive(Debug, Clone)]
@@ -24,7 +24,7 @@ impl std::error::Error for ApiError {}
 /// Anything that can go wrong in a client call.
 #[derive(Debug)]
 pub enum Error {
-    Http(reqwest::Error),
+    Http(mttx_egress::Error),
     Json(serde_json::Error),
     Api(Box<ApiError>),
     Credentials(String),
@@ -60,8 +60,8 @@ impl std::error::Error for Error {
     }
 }
 
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Self {
+impl From<mttx_egress::Error> for Error {
+    fn from(error: mttx_egress::Error) -> Self {
         Self::Http(error)
     }
 }

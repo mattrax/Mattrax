@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -41,7 +47,7 @@ async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
     assert_eq!(json(&body)["code"], "enrollment-not-found");
 
     let expired_token = "aple_expired_test_token";
-    let tenant = TenantId::generate();
+    let tenant = mttx_testkit::new_id::<TenantId>();
     app.state
         .depot
         .tenant_create(

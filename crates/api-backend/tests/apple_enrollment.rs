@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Apple enrollment: the enrollment page, the signed enrollment profile and
 //! SCEP certificate issuance.
 
@@ -33,16 +39,16 @@ async fn enrollment_link(
     apple: &AppleTenant,
     expires_at: Timestamp,
 ) -> String {
-    let token = format!("aple_test_{}", ulid::Ulid::generate());
+    let token = format!("aple_test_{}", mttx_testkit::new_ulid());
     server
         .depot()
         .apple_enrollment_create(NewAppleEnrollment {
-            id: format!("aen_{}", ulid::Ulid::generate()),
+            id: format!("aen_{}", mttx_testkit::new_ulid()),
             tenant_id: apple.id().clone(),
             token_sha256: hash_secret(&token),
             expires_at,
             max_devices: None,
-            created_at: Timestamp::now(),
+            created_at: mttx_testkit::now(),
         })
         .await
         .unwrap();
@@ -139,7 +145,7 @@ async fn unknown_enrollment_links_are_not_found() {
 async fn expired_enrollment_links_are_gone() {
     let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
-    let token = enrollment_link(&server, &apple, Timestamp::now().add_seconds(-1)).await;
+    let token = enrollment_link(&server, &apple, mttx_testkit::now().add_seconds(-1)).await;
 
     for path in [
         format!("/enroll/apple/{token}"),
@@ -432,7 +438,7 @@ async fn scep_refuses_an_expired_challenge() {
         .unwrap()
         .unwrap();
     let challenge = "expired-challenge";
-    let now = Timestamp::now();
+    let now = mttx_testkit::now();
     server
         .depot()
         .apple_scep_challenge_create(NewAppleScepChallenge {
@@ -483,7 +489,7 @@ async fn a_scep_challenge_still_works_after_the_link_expires() {
     // downloaded it in time can finish SCEP within the challenge's lifetime.
     let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
-    let token = enrollment_link(&server, &apple, Timestamp::now().add_seconds(2)).await;
+    let token = enrollment_link(&server, &apple, mttx_testkit::now().add_seconds(2)).await;
     let profile = server.apple_enrollment_profile(&token).await;
     let ca = tenant_ca(&server, &apple).await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;

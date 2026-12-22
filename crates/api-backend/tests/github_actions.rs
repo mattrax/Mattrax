@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! What GitHub Actions can do with a tenant through OIDC.
 
 #![allow(clippy::unwrap_used)]

@@ -104,7 +104,6 @@ jobs:
       - name: Typecheck
         run: pnpm --filter @mattrax/landing typecheck
 
-      # Includes the check that crates/services-sdk/openapi.json is current.
       - name: Test
         run: pnpm --filter @mattrax/landing test
 
@@ -159,8 +158,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Keeps the Stripe product and price in sync and gives the build the
-      # self-hosted price ID.
+      # Keeps the Stripe products, prices and Cloud device meter in sync and gives
+      # the build both price IDs.
       - name: Sync Stripe price
         env:
           STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
@@ -177,8 +176,9 @@ jobs:
           STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
         run: node apps/landing/scripts/stripe-sync.mjs webhook
 
-      # The runtime key is a Cloudflare Worker secret set outside CI, so GitHub
-      # never holds it. Only the webhook secret Stripe returns once is passed on.
+      # The runtime key and BETTER_AUTH_SECRET are Cloudflare Worker secrets set
+      # outside CI, so GitHub never holds them. Only the webhook secret Stripe
+      # returns once is passed on.
       - name: Set Worker Stripe webhook secret
         if: steps.stripe.outputs.webhook_created == 'true'
         env:

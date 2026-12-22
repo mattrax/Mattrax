@@ -11,10 +11,12 @@ use mttx_api::Registration;
 use mttx_api_backend::auth_ui;
 use mttx_api_backend::crypto::{self, SecretCrypto, TokenPrefix};
 use mttx_api_backend::enrollment;
+use mttx_api_backend::install_tls_provider;
 use mttx_api_backend::mail::{MailError, Mailer};
 use mttx_api_backend::oauth;
+use mttx_api_backend::settings::Settings;
 use mttx_api_backend::sso;
-use mttx_api_backend::state::{ApiState, config_key};
+use mttx_api_backend::state::{ApiState, Seams, config_key};
 use mttx_config_schema::{ResolvedConfig, TenantConfig};
 use mttx_depot::{
     DeploymentApprove, DeploymentCreate, Depot, NewDeployment, NewSession, NewTenant,
@@ -24,11 +26,11 @@ use mttx_domain::{
     Actor, Clock, DeploymentVersion, Email, SecretRef, SessionId, SessionKind, SessionPrincipal,
     Sha256, TenantId, Timestamp, TokenId,
 };
+use mttx_egress::{Egress, ReqwestEgress};
 use mttx_storage::Storage;
 use mttx_storage_fs::FsStorage;
 use ruse::{Body, Router};
 use sha2::Digest as _;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -181,6 +183,7 @@ pub async fn setup_with_urls(
     services_url: String,
     apns_url: String,
 ) -> TestApp {
+    install_tls_provider();
     let dir = TempDir::new("test");
     let storage: Arc<dyn Storage> = Arc::new(
         FsStorage::from_url(&format!("fs://{}", dir.path.join("storage").display()))
@@ -188,25 +191,42 @@ pub async fn setup_with_urls(
     );
     let clock = Arc::new(TestClock::new(initial_time));
     let depot: Arc<dyn Depot> = Arc::new(
-        SqliteDepot::connect_with_clock("sqlite::memory:", clock.clone())
+        SqliteDepot::connect("sqlite::memory:", clock.clone())
             .await
             .expect("sqlite depot"),
     );
     let capture = CaptureMailer::new();
-    let mailer: Option<Arc<dyn Mailer>> =
-        mailer.then(|| Arc::new(capture.clone()) as Arc<dyn Mailer>);
-    let state = ApiState::new_with_clock(
+    let mut settings = Settings::for_tests("http://mattrax.test");
+    settings.admin_token = admin_token.map(str::to_owned);
+    if matches!(registration, Registration::Open) {
+        settings.smtp_url = Some("log:".to_owned());
+        settings.email_from = Some("Mattrax <noreply@mattrax.test>".to_owned());
+    }
+    settings.registration = Some(
+        match registration {
+            Registration::Disabled => "disabled",
+            Registration::Admin => "admin",
+            Registration::Open => "open",
+        }
+        .to_owned(),
+    );
+    settings.services_url = services_url;
+    settings.apns_url = apns_url;
+    let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
+    let seams = Seams {
+        clock: clock.clone(),
+        ..Seams::production(egress)
+    };
+    let mut state = ApiState::new(
+        &settings,
         storage,
         depot,
-        SecretCrypto::new([3u8; 32]),
-        mailer,
-        Some("http://mattrax.test".to_owned()),
-        admin_token.map(str::to_owned),
-        registration,
-        services_url,
-        apns_url,
-        clock.clone(),
-    );
+        SecretCrypto::new([3u8; 32], Arc::new(mttx_domain::SystemEntropy)),
+        seams,
+    )
+    .expect("api state");
+    Arc::get_mut(&mut state).expect("unshared state").mailer =
+        mailer.then(|| Arc::new(capture.clone()) as Arc<dyn Mailer>);
     let mut router = Router::new()
         .group(auth_ui::auth_ui(Arc::clone(&state)))
         .group(enrollment::enrollment(Arc::clone(&state)))
@@ -448,9 +468,9 @@ pub async fn sign_in_email(app: &TestApp, email: &str) -> (String, String) {
 pub async fn insert_access_token(app: &TestApp, email: &str, scopes: &str) -> String {
     let email = Email::parse(email).expect("test email");
     let now = app.state.now();
-    let session_id = SessionId::generate();
-    let access_id = TokenId::generate();
-    let secret = crypto::generate_secret();
+    let session_id = mttx_testkit::new_id::<SessionId>();
+    let access_id = mttx_testkit::new_id::<TokenId>();
+    let secret = crypto::generate_secret(&mttx_domain::SystemEntropy);
     let hash = crypto::hash_secret(&secret);
     app.state
         .depot
@@ -595,107 +615,4 @@ pub async fn create_tenant_with_token(app: &TestApp, token: &str, name: &str) ->
         .as_str()
         .expect("tenant id")
         .to_owned()
-}
-
-pub struct FakeHttpRequest {
-    pub method: String,
-    pub path: String,
-    pub target: String,
-    pub body: String,
-}
-
-impl FakeHttpRequest {
-    pub fn json_body(&self) -> serde_json::Value {
-        serde_json::from_str(&self.body).unwrap_or(serde_json::Value::Null)
-    }
-}
-
-pub struct FakeHttpServer {
-    pub url: String,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for FakeHttpServer {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
-
-pub async fn spawn_fake_json_server<F>(handler: F) -> FakeHttpServer
-where
-    F: Fn(FakeHttpRequest) -> (u16, serde_json::Value) + Send + Sync + 'static,
-{
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind fake http server");
-    let addr = listener.local_addr().expect("fake http server addr");
-    let handler = Arc::new(handler);
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let handler = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut content_length = 0usize;
-                let mut header_end = None;
-                loop {
-                    let Ok(n) = socket.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none()
-                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        let headers = String::from_utf8_lossy(&buf[..pos]);
-                        content_length = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                    }
-                    if let Some(end) = header_end
-                        && buf.len() >= end + content_length
-                    {
-                        break;
-                    }
-                }
-                let end = header_end.unwrap_or(buf.len());
-                let headers = String::from_utf8_lossy(&buf[..end]);
-                let mut lines = headers.lines();
-                let request_line = lines.next().unwrap_or_default();
-                let mut parts = request_line.split_whitespace();
-                let method = parts.next().unwrap_or_default().to_owned();
-                let target = parts.next().unwrap_or_default().to_owned();
-                let path = target.split('?').next().unwrap_or_default().to_owned();
-                let body = String::from_utf8_lossy(&buf[end..]).into_owned();
-                let request = FakeHttpRequest {
-                    method,
-                    path,
-                    target,
-                    body,
-                };
-                let (status, response) = handler.as_ref()(request);
-                let body = response.to_string();
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
-        }
-    });
-    FakeHttpServer {
-        url: format!("http://{addr}"),
-        handle,
-    }
 }

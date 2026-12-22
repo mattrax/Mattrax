@@ -1,6 +1,5 @@
 //! `mttx deployment ...`: create, inspect, approve and export deployments.
 
-use std::env;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -13,7 +12,6 @@ use super::{
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
-use mttx_client::config as config_file;
 use mttx_client::deployment;
 use mttx_client::{CLOUD_URL, Client};
 
@@ -67,15 +65,12 @@ const EXPORT: Action = Action {
     run: export,
 };
 
-fn default_jobs(value: Option<usize>) -> usize {
-    value
-        .or_else(|| {
-            env::var("MTTX_UPLOAD_JOBS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-        })
-        .unwrap_or(8)
-        .clamp(1, 64)
+fn default_jobs(value: Option<usize>) -> Result<usize, Error> {
+    let jobs = match value {
+        Some(jobs) => jobs,
+        None => crate::host::upload_jobs()?.unwrap_or(8),
+    };
+    Ok(jobs.clamp(1, 64))
 }
 
 fn print_warnings(warnings: &[mttx_domain::Issue]) {
@@ -105,9 +100,9 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let jobs = default_jobs(jobs);
+    let jobs = default_jobs(jobs)?;
 
-    let path = config_file::load_path().map_err(crate::error::msg)?;
+    let path = crate::host::load_path().map_err(crate::error::msg)?;
     let resolved = resolve_config(&path)?;
     print_config_warnings(&resolved);
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
@@ -119,7 +114,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let server = server_url(&resolved);
 
     block_on(async {
-        let mut client = Client::new(&server)?;
+        let mut client = Client::new(&server, crate::host::context()?)?;
         if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
@@ -363,9 +358,9 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let version =
         DeploymentVersion::from_str(&positionals[0]).map_err(|error| error.to_string())?;
     let directory = PathBuf::from(&positionals[1]);
-    let _ = default_jobs(jobs);
+    let _ = default_jobs(jobs)?;
 
-    let metadata = config_file::load_metadata().ok();
+    let metadata = crate::host::load_metadata().ok();
     let tenant = match tenant_arg {
         Some(tenant) => tenant,
         None => metadata
@@ -381,7 +376,7 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         .unwrap_or_else(|| CLOUD_URL.to_owned());
 
     block_on(async {
-        let mut client = Client::new(&server)?;
+        let mut client = Client::new(&server, crate::host::context()?)?;
         deployment::export(&mut client, &tenant, version, &directory).await?;
         println!("Exported deployment v{version} to {}", directory.display());
         Ok::<(), Error>(())

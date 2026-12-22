@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! The OAuth authorization server: authorize, token, refresh, revoke, device
 //! flow and dynamic client registration.
 
@@ -5,7 +11,7 @@
 
 use mttx_api_backend::crypto::{TokenPrefix, format_token, hash_secret};
 use mttx_depot::NewSession;
-use mttx_domain::{SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId};
+use mttx_domain::{SessionId, SessionKind, SessionPrincipal, TokenId};
 use mttx_testkit::{
     IssuedTokens, OAuthClient, Pkce, StatusCode, TestResponseExt as _, TestServer, authorize_path,
     query_param,
@@ -17,7 +23,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 fn email(tag: &str) -> mttx_domain::Email {
     mttx_domain::Email::parse(format!(
         "{tag}-{}@example.test",
-        ulid::Ulid::generate().to_string().to_lowercase()
+        mttx_testkit::new_ulid().to_string().to_lowercase()
     ))
     .unwrap()
 }
@@ -741,39 +747,6 @@ async fn a_used_device_code_looks_like_an_unknown_one() {
 }
 
 #[tokio::test]
-async fn device_code_lookups_are_rate_limited_per_address() {
-    let server = TestServer::new().await;
-    let browser = server.signed_in_browser(&email("alice")).await;
-    let lookup = |code: &str, ip: &'static str| {
-        browser
-            .get(format!("/auth/requests/{code}"))
-            .header("x-forwarded-for", ip)
-            .send()
-    };
-    for attempt in 0..15 {
-        lookup(&format!("GUES-{attempt:04}"), "198.51.100.1")
-            .await
-            .assert_error(StatusCode::NOT_FOUND, "request-not-found");
-        browser
-            .post(format!("/auth/requests/GUES-{attempt:04}"))
-            .header("x-forwarded-for", "198.51.100.1")
-            .json(json!({ "decision": "approve" }))
-            .send()
-            .await
-            .assert_error(StatusCode::NOT_FOUND, "request-not-found");
-    }
-    lookup("GUES-9999", "198.51.100.1")
-        .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
-    lookup("oar_01ARZ3NDEKTSV4RRFFQ69G5FAV", "198.51.100.1")
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
-    lookup("GUES-9999", "198.51.100.2")
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "request-not-found");
-}
-
-#[tokio::test]
 async fn device_code_only_works_for_the_client_that_requested_it() {
     let server = TestServer::new().await;
     let device = start_device_flow(&server, "mttx-cli", "account:read").await;
@@ -841,15 +814,7 @@ async fn client_registration_accepts_public_clients_only() {
     let server = TestServer::new().await;
     let register = |body: Value| {
         let server = &server;
-        async move {
-            // A fresh address each time keeps clear of the rate limit.
-            server
-                .post("/oauth/register")
-                .header("x-forwarded-for", ulid::Ulid::generate().to_string())
-                .json(&body)
-                .send()
-                .await
-        }
+        async move { server.post("/oauth/register").json(&body).send().await }
     };
 
     let created = register(json!({
@@ -931,44 +896,16 @@ async fn client_registration_accepts_public_clients_only() {
 }
 
 #[tokio::test]
-async fn client_registration_is_rate_limited_per_address() {
-    let server = TestServer::new().await;
-    let register = |ip: &'static str| {
-        let server = &server;
-        async move {
-            server
-                .post("/oauth/register")
-                .header("x-forwarded-for", ip)
-                .json(json!({ "redirect_uris": ["https://app.example/cb"] }))
-                .send()
-                .await
-        }
-    };
-    for _ in 0..10 {
-        register("203.0.113.1")
-            .await
-            .assert_status(StatusCode::CREATED);
-    }
-    let limited = register("203.0.113.1")
-        .await
-        .assert_status(StatusCode::TOO_MANY_REQUESTS);
-    assert!(limited.header("retry-after").is_some());
-    register("203.0.113.2")
-        .await
-        .assert_status(StatusCode::CREATED);
-}
-
-#[tokio::test]
 async fn unknown_scopes_on_a_stored_grant_are_ignored() {
     let server = TestServer::new().await;
     let alice = email("alice");
-    let token_id = TokenId::generate();
-    let now = Timestamp::now();
+    let token_id = mttx_testkit::new_id::<TokenId>();
+    let now = mttx_testkit::now();
     server
         .depot()
         .session_create(NewSession {
             email: alice.clone(),
-            session_id: SessionId::generate(),
+            session_id: mttx_testkit::new_id::<SessionId>(),
             kind: SessionKind::OAuth,
             principal: SessionPrincipal::Account,
             client_id: "mttx-cli".to_owned(),

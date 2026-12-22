@@ -16,7 +16,6 @@ async-trait = "0.1"
 base64 = "0.23"
 mttx-domain = { workspace = true }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
-rand = "0.10"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

@@ -7,9 +7,12 @@
 
 use std::time::Duration;
 
+use bytes::Bytes;
+use http::header::CONTENT_TYPE;
+use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mttx_depot::{AppleApnsRequestRecord, AppleDeviceFilter, AppleDeviceRecord};
 use mttx_domain::TenantId;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use mttx_egress::{ClientIdentity, Policy, Request};
 
 use crate::state::ApiState;
 
@@ -72,16 +75,8 @@ pub async fn active_credentials(
     }))
 }
 
-fn client_with_identity(credentials: &ApnsCredentials) -> Result<reqwest::Client, String> {
-    crate::install_tls_provider();
-    let pem = format!("{}\n{}", credentials.cert_pem, credentials.key_pem);
-    let identity = reqwest::Identity::from_pem(pem.as_bytes())
-        .map_err(|error| format!("could not build APNs identity: {error}"))?;
-    reqwest::Client::builder()
-        .identity(identity)
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|error| format!("could not build APNs client: {error}"))
+fn client_identity(credentials: &ApnsCredentials) -> ClientIdentity {
+    ClientIdentity::from_pem(format!("{}\n{}", credentials.cert_pem, credentials.key_pem))
 }
 
 /// Why a push was not delivered.
@@ -103,34 +98,45 @@ impl std::fmt::Display for PushError {
 }
 
 async fn send_once(
-    client: &reqwest::Client,
+    state: &ApiState,
+    identity: &ClientIdentity,
     apns_url: &str,
     topic: &str,
     token: &[u8],
     push_magic: &str,
-) -> Result<reqwest::StatusCode, PushError> {
-    let url = format!("{apns_url}/3/device/{}", hex::encode(token));
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert("apns-push-type", HeaderValue::from_static("mdm"));
-    headers.insert("apns-priority", HeaderValue::from_static("10"));
+) -> Result<StatusCode, PushError> {
+    let url = url::Url::parse(&format!("{apns_url}/3/device/{}", hex::encode(token)))
+        .map_err(|error| PushError::Failed(format!("invalid APNs URL: {error}")))?;
+    let mut request = Request::new(Method::POST, url);
+    request.client_identity = Some(identity.clone());
+    request
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    request.headers.insert(
+        HeaderName::from_static("apns-push-type"),
+        HeaderValue::from_static("mdm"),
+    );
+    request.headers.insert(
+        HeaderName::from_static("apns-priority"),
+        HeaderValue::from_static("10"),
+    );
     if let Ok(value) = HeaderValue::from_str(topic) {
-        headers.insert("apns-topic", value);
+        request
+            .headers
+            .insert(HeaderName::from_static("apns-topic"), value);
     }
-    let body = serde_json::json!({"mdm": push_magic}).to_string();
-    let response = client
-        .post(url)
-        .headers(headers)
-        .body(body)
-        .send()
+    request.body = Bytes::from(serde_json::json!({"mdm": push_magic}).to_string());
+    let response = state
+        .egress
+        .send(Policy::Trusted, request)
         .await
         .map_err(|error| PushError::Failed(format!("APNs request failed: {error}")))?;
-    let status = response.status();
+    let status = response.status;
     if status.is_success() {
         return Ok(status);
     }
-    let text = response.text().await.unwrap_or_default();
-    if status == reqwest::StatusCode::GONE
+    let text = String::from_utf8_lossy(&response.body).into_owned();
+    if status == StatusCode::GONE
         || text.contains("BadDeviceToken")
         || text.contains("Unregistered")
         || text.contains("DeviceTokenNotForTopic")
@@ -148,11 +154,12 @@ async fn send_with_retries(
     token: &[u8],
     push_magic: &str,
 ) -> Result<(), PushError> {
-    let client = client_with_identity(credentials).map_err(PushError::Failed)?;
+    let identity = client_identity(credentials);
     let mut last_error = PushError::Failed(String::new());
     for attempt in 0..3u32 {
         match send_once(
-            &client,
+            state,
+            &identity,
             &state.apns_url,
             &credentials.topic,
             token,

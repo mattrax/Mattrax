@@ -4,8 +4,8 @@ import { AWS_REGION, VENDOR_ROLE_NAME } from "./constants";
 import { sendWorkerEmail } from "./email";
 import { KeyAudit, ServicesConfig } from "./platform";
 import type { KeyAuditEvent } from "./platform";
-import { AuditStore } from "./store";
-import { randomToken } from "./vendor";
+import { LinkStore } from "./link-store";
+import { randomId } from "./common";
 
 const DAY = 24 * 60 * 60;
 const KEY_MANAGEMENT_EVENTS = new Set(["PutKeyPolicy", "ReplicateKey", "CreateGrant", "ScheduleKeyDeletion", "DisableKey"]);
@@ -34,11 +34,11 @@ export function suspiciousKeyEvents(events: readonly KeyAuditEvent[], keyArn: st
  * event, so a failed check is retried with the same window next day.
  */
 export const checkVendorKeyActivity = Effect.fn("alerts.checkVendorKey")(function* () {
-  const audit = yield* AuditStore;
+  const links = yield* LinkStore;
   const keyAudit = yield* KeyAudit;
   const config = yield* ServicesConfig;
   const now = yield* nowSeconds;
-  const last = yield* audit.latestEventAt("vendor_key_checked");
+  const last = yield* links.latestAuditAt("vendor_key_checked");
   const since = last ?? now - DAY;
 
   const events = yield* keyAudit.lookup(since);
@@ -65,18 +65,16 @@ export const checkVendorKeyActivity = Effect.fn("alerts.checkVendorKey")(functio
     if (!sent) return;
   }
 
-  yield* audit.record(
-    {
-      id: `ae_${randomToken(16)}`,
-      actor: "system",
-      event: "vendor_key_checked",
-      metadata: {
-        since,
-        events: events.length,
-        suspicious: suspicious.length,
-        suspicious_events: suspicious.map((event) => `${event.name} ${event.actorArn} ${event.id}`).join("; "),
-      },
+  yield* links.audit({
+    id: yield* randomId("ae"),
+    at: now,
+    actor: "system",
+    event: "vendor_key_checked",
+    metadata: {
+      since,
+      events: events.length,
+      suspicious: suspicious.length,
+      suspicious_events: suspicious.map((event) => `${event.name} ${event.actorArn} ${event.id}`).join("; "),
     },
-    now,
-  );
+  });
 });

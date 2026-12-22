@@ -118,7 +118,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                     "tenant not found",
                 ));
             }
-            let session_id = EnrollmentSessionId::generate();
+            let session_id = state.new_id::<EnrollmentSessionId>();
             let expires_at = now.add_minutes(state.mdm.enrollment_ttl_minutes.clamp(1, 60));
             state
                 .depot
@@ -167,7 +167,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                 ));
             };
             let now = state.now();
-            let session_id = EnrollmentSessionId::generate();
+            let session_id = state.new_id::<EnrollmentSessionId>();
             let expires_at = now.add_minutes(state.mdm.enrollment_ttl_minutes.clamp(1, 60));
             state
                 .depot
@@ -185,10 +185,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
                 })
                 .await
                 .map_err(internal_error)?;
-            let public = state
-                .public_url
-                .clone()
-                .unwrap_or_else(|| state.mdm.server_url.clone());
+            let public = state.base_url();
             let authorization_url = format!(
                 "{}/enroll/{}?login_hint={}",
                 public.trim_end_matches('/'),
@@ -237,7 +234,7 @@ pub(super) async fn enrollment_response(
         device_id: device.id.clone(),
         tenant_id: device.tenant_id.clone(),
         mode: device.mode,
-        server_url: state.mdm.server_url.clone(),
+        server_url: state.base_url().to_owned(),
         server_key_id,
         server_public_key_spki_b64,
         enrolled_at: device.enrolled_at,
@@ -311,7 +308,10 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
             "the enrollment session has expired",
         ));
     }
-    let device_id = session.device_id.clone().unwrap_or_else(DeviceId::generate);
+    let device_id = session
+        .device_id
+        .clone()
+        .unwrap_or_else(|| state.new_id::<DeviceId>());
     let token_sha256 = match &session.token_sha256 {
         Some(bytes) => Some(
             bytes

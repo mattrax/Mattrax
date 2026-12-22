@@ -1,16 +1,19 @@
 //! GitHub Actions OIDC token verification and CI rule matching.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use http::Method;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mttx_config_schema::{CI_DEFAULT_SCOPES, GithubRule, ResolvedConfig};
-use mttx_domain::{Actor, Clock, Email, SystemClock, Timestamp};
+use mttx_domain::{Actor, Clock, Email, Timestamp};
+use mttx_egress::{Egress, Policy, Request};
 use serde::Deserialize;
 use tokio::sync::RwLock;
+use url::Url;
 
 const JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
@@ -72,38 +75,32 @@ impl VerifiedIdentity {
 
 /// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.
 pub struct OidcVerifier {
-    client: reqwest::Client,
+    egress: Arc<dyn Egress>,
     jwks_url: String,
-    keys: RwLock<Option<(Timestamp, HashMap<String, DecodingKey>)>>,
+    keys: RwLock<Option<(Timestamp, BTreeMap<String, DecodingKey>)>>,
     clock: Arc<dyn Clock>,
 }
 
-impl Default for OidcVerifier {
-    fn default() -> Self {
-        Self::new(Arc::new(SystemClock))
-    }
-}
-
 impl OidcVerifier {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self::with_jwks_url(clock, JWKS_URL)
+    pub fn new(clock: Arc<dyn Clock>, egress: Arc<dyn Egress>) -> Self {
+        Self::with_jwks_url(clock, egress, JWKS_URL)
     }
 
     /// Fetch signing keys from `jwks_url` instead of GitHub, for tests.
-    pub fn with_jwks_url(clock: Arc<dyn Clock>, jwks_url: impl Into<String>) -> Self {
-        crate::install_tls_provider();
+    pub fn with_jwks_url(
+        clock: Arc<dyn Clock>,
+        egress: Arc<dyn Egress>,
+        jwks_url: impl Into<String>,
+    ) -> Self {
         Self {
+            egress,
             jwks_url: jwks_url.into(),
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
             keys: RwLock::new(None),
             clock,
         }
     }
 
-    async fn keys(&self) -> Result<HashMap<String, DecodingKey>, OidcError> {
+    async fn keys(&self) -> Result<BTreeMap<String, DecodingKey>, OidcError> {
         {
             let cache = self.keys.read().await;
             if let Some((expires_at, keys)) = cache.as_ref()
@@ -113,26 +110,23 @@ impl OidcVerifier {
             }
         }
 
+        let url = Url::parse(&self.jwks_url)
+            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
         let response = self
-            .client
-            .get(&self.jwks_url)
-            .send()
+            .egress
+            .send(Policy::Trusted, Request::new(Method::GET, url))
             .await
             .map_err(|error| OidcError::Unavailable(error.to_string()))?;
-        if !response.status().is_success() {
+        if !response.status.is_success() {
             return Err(OidcError::Unavailable(format!(
                 "GitHub JWKS returned {}",
-                response.status()
+                response.status
             )));
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|error| OidcError::Unavailable(error.to_string()))?;
-        let jwks: JwkSet = serde_json::from_str(&body)
+        let jwks: JwkSet = serde_json::from_slice(&response.body)
             .map_err(|error| OidcError::Unavailable(format!("invalid JWKS: {error}")))?;
 
-        let mut keys = HashMap::new();
+        let mut keys = BTreeMap::new();
         for jwk in jwks.keys {
             if let Some(kid) = jwk.common.key_id.clone()
                 && let Ok(key) = DecodingKey::from_jwk(&jwk)
@@ -250,10 +244,15 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
+    fn tenant_id() -> mttx_domain::TenantId {
+        mttx_domain::TenantId::generate(&SystemClock, &SystemEntropy)
+    }
 
     fn config(ci: serde_json::Value) -> ResolvedConfig {
         serde_json::from_value(serde_json::json!({
-            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme", "ci": ci },
+            "tenant": { "id": tenant_id().as_str(), "name": "Acme", "ci": ci },
             "accounts": [{ "email": "a@example.test" }],
         }))
         .unwrap()
@@ -311,7 +310,7 @@ mod tests {
     #[test]
     fn nothing_is_allowed_without_ci_rules_or_for_accounts() {
         let config_without_ci: ResolvedConfig = serde_json::from_value(serde_json::json!({
-            "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme" },
+            "tenant": { "id": tenant_id().as_str(), "name": "Acme" },
             "accounts": [],
         }))
         .unwrap();
@@ -391,7 +390,11 @@ mod tests {
 
     #[tokio::test]
     async fn tokens_that_are_not_rs256_jwts_are_rejected_before_fetching_keys() {
-        let verifier = OidcVerifier::default();
+        crate::install_tls_provider();
+        let verifier = OidcVerifier::new(
+            Arc::new(SystemClock),
+            Arc::new(mttx_egress::ReqwestEgress::new().unwrap()),
+        );
         assert!(matches!(
             verifier.verify("not-a-jwt", "http://mattrax.test").await,
             Err(OidcError::Malformed(_))

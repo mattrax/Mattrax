@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads Cargo's build environment (PROFILE and MATTRAX_SKIP_WEB_BUILD), which is not a server setting"
+)]
+
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -55,10 +60,7 @@ fn build_web_ui(manifest_dir: &Path) {
 }
 
 fn main() {
-    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
-        .map(std::path::PathBuf::from)
-        .expect("CARGO_MANIFEST_DIR is set by Cargo");
-    build_web_ui(&manifest_dir);
+    build_web_ui(Path::new(env!("CARGO_MANIFEST_DIR")));
     if let Err(error) = ruse_static_build::bundle!(web, "web/dist") {
         panic!(
             "could not bundle the web UI: {error} (run `pnpm --filter @mattrax/web build` to build it)"

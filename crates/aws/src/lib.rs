@@ -1,6 +1,11 @@
 //! AWS access for Mattrax: credentials from the environment or the EC2
 //! instance role, SigV4 request signing and the SES v2 client.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the AWS client runs outside the test world, on AWS's own environment variables and HTTP client"
+)]
+
 mod credentials;
 mod ses;
 mod sigv4;

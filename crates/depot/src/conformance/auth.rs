@@ -6,6 +6,7 @@ use mttx_domain::{
 };
 
 use super::{email, ok, some, unique_bytes};
+use super::{new_id, test_now};
 use crate::{Depot, LoginVerify, NewLogin, NewSession};
 
 pub(super) async fn run(depot: &dyn Depot) {
@@ -29,7 +30,7 @@ pub(super) async fn run(depot: &dyn Depot) {
 /// with a negative offset must be stored as UTC. Written as local time it
 /// sorts before "now" and the login looks expired an hour early.
 async fn expiry_with_a_utc_offset_compares_by_instant(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     // One hour from now, written as local time at UTC-10:00.
     let local = now.add_minutes(60 - 600).to_string();
     let utc_body = local
@@ -41,7 +42,7 @@ async fn expiry_with_a_utc_offset_compares_by_instant(depot: &dyn Depot) {
         Err(error) => panic!("invalid offset timestamp: {error}"),
     };
     assert_eq!(expires_at, now.add_minutes(60));
-    let id = LoginId::generate();
+    let id = new_id::<LoginId>();
     let code = unique_bytes();
     ok(depot
         .login_create(NewLogin {
@@ -62,7 +63,7 @@ async fn expiry_with_a_utc_offset_compares_by_instant(depot: &dyn Depot) {
 }
 
 fn request_id() -> String {
-    format!("oar-{}", TenantId::generate())
+    format!("oar-{}", new_id::<TenantId>())
 }
 
 fn authorization_request(id: &str, now: Timestamp) -> NewOAuthRequest {
@@ -97,14 +98,14 @@ fn device_request(id: &str, user_code: &str, now: Timestamp) -> NewOAuthRequest 
 
 fn user_code() -> String {
     // Eight characters like the real codes, unique per call.
-    let unique = TenantId::generate().as_str().to_uppercase();
+    let unique = new_id::<TenantId>().as_str().to_uppercase();
     unique[unique.len() - 8..].to_owned()
 }
 
 fn session(owner: &Email, now: Timestamp) -> NewSession {
     NewSession {
         email: owner.clone(),
-        session_id: SessionId::generate(),
+        session_id: new_id::<SessionId>(),
         kind: SessionKind::Browser,
         principal: SessionPrincipal::Account,
         client_id: "mttx-web".to_owned(),
@@ -129,7 +130,7 @@ async fn browser_session(depot: &dyn Depot, owner: &Email, now: Timestamp) -> Se
 }
 
 async fn oauth_request_is_found_by_id_user_code_and_hashes(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let id = request_id();
     let code = user_code();
     let request = device_request(&id, &code, now);
@@ -201,7 +202,7 @@ async fn oauth_request_is_found_by_id_user_code_and_hashes(depot: &dyn Depot) {
 }
 
 async fn oauth_approve_only_moves_pending_unexpired_requests(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let approver = email("oauth-approve");
     let session = browser_session(depot, &approver, now).await;
 
@@ -264,7 +265,7 @@ async fn oauth_approve_only_moves_pending_unexpired_requests(depot: &dyn Depot) 
 }
 
 async fn oauth_deny_is_final(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let approver = email("oauth-deny");
     let session = browser_session(depot, &approver, now).await;
     let id = request_id();
@@ -294,7 +295,7 @@ async fn oauth_deny_is_final(depot: &dyn Depot) {
 }
 
 async fn oauth_consume_requires_approval_and_succeeds_once(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let approver = email("oauth-consume");
     let session = browser_session(depot, &approver, now).await;
     let issued = browser_session(depot, &approver, now).await;
@@ -330,7 +331,7 @@ async fn oauth_consume_requires_approval_and_succeeds_once(depot: &dyn Depot) {
 }
 
 async fn oauth_device_approval_without_code_is_consumable(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let approver = email("oauth-device");
     let session = browser_session(depot, &approver, now).await;
     let id = request_id();
@@ -354,7 +355,7 @@ async fn oauth_device_approval_without_code_is_consumable(depot: &dyn Depot) {
 }
 
 async fn oauth_user_codes_are_unique(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let code = user_code();
     ok(depot
         .oauth_request_create(device_request(&request_id(), &code, now))
@@ -375,7 +376,7 @@ async fn oauth_user_codes_are_unique(depot: &dyn Depot) {
 }
 
 async fn oauth_poll_time_is_recorded(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let id = request_id();
     ok(depot
         .oauth_request_create(device_request(&id, &user_code(), now))
@@ -390,11 +391,11 @@ async fn oauth_poll_time_is_recorded(depot: &dyn Depot) {
 }
 
 async fn oauth_clients_are_unique_and_counted(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let before = ok(depot.oauth_client_count().await);
     let client_id = format!(
         "https://client-{}.example.test/oauth.json",
-        TenantId::generate()
+        new_id::<TenantId>()
     );
     let client = NewOAuthClient {
         client_id: client_id.clone(),
@@ -434,10 +435,10 @@ fn passkey(credential_id: &str, owner: &Email, created_at: Timestamp) -> NewPass
 }
 
 async fn passkeys_are_listed_per_email_in_creation_order(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let owner = email("passkey-owner");
     let other = email("passkey-other");
-    let unique = TenantId::generate();
+    let unique = new_id::<TenantId>();
     // Credential ids are base64url, so ids differing only in case are distinct.
     let newer = format!("cred-{unique}-a");
     let older = format!("cred-{unique}-A");
@@ -471,9 +472,9 @@ async fn passkeys_are_listed_per_email_in_creation_order(depot: &dyn Depot) {
 }
 
 async fn passkey_use_updates_the_sign_count(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let owner = email("passkey-use");
-    let id = format!("cred-{}", TenantId::generate());
+    let id = format!("cred-{}", new_id::<TenantId>());
     ok(depot.passkey_create(passkey(&id, &owner, now)).await);
     assert!(ok(depot
         .passkey_update_use(&id, u64::from(u32::MAX), now)
@@ -501,10 +502,10 @@ async fn session_with_tokens(
     access_expires_at: Timestamp,
 ) -> Tokens {
     let tokens = Tokens {
-        session: SessionId::generate(),
-        access_id: TokenId::generate(),
+        session: new_id::<SessionId>(),
+        access_id: new_id::<TokenId>(),
         access_secret: unique_bytes(),
-        refresh_id: TokenId::generate(),
+        refresh_id: new_id::<TokenId>(),
         refresh_secret: unique_bytes(),
     };
     ok(depot
@@ -525,7 +526,7 @@ async fn session_with_tokens(
 }
 
 async fn token_sessions_match_only_their_own_secret(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let owner = email("token-session");
     let tokens =
         session_with_tokens(depot, &owner, now, now.add_days(1), now.add_minutes(15)).await;
@@ -572,11 +573,11 @@ async fn token_sessions_match_only_their_own_secret(depot: &dyn Depot) {
         None,
         "an access token is not a refresh token"
     );
-    assert_eq!(ok(depot.session_get(&SessionId::generate()).await), None);
+    assert_eq!(ok(depot.session_get(&new_id::<SessionId>()).await), None);
 }
 
 async fn revoking_a_session_by_id_is_idempotent_and_blocks_tokens(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let tokens = session_with_tokens(
         depot,
         &email("revoke-by-id"),
@@ -612,12 +613,12 @@ async fn revoking_a_session_by_id_is_idempotent_and_blocks_tokens(depot: &dyn De
         .is_some()
     );
     assert!(!ok(depot
-        .session_revoke_by_id(&SessionId::generate(), now)
+        .session_revoke_by_id(&new_id::<SessionId>(), now)
         .await));
 }
 
 async fn expired_access_tokens_and_sessions_do_not_authenticate(depot: &dyn Depot) {
-    let now = Timestamp::now();
+    let now = test_now();
     let owner = email("expired-tokens");
     let expired_access = session_with_tokens(
         depot,

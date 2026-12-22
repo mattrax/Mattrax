@@ -19,14 +19,22 @@
 //! directory, so tests can run in parallel.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test fixtures read the wall clock and OS randomness, and spawn fake servers"
+)]
 
 mod admin;
 mod android;
 mod apple;
 mod auth;
+mod dpop;
 mod fake_http;
-mod github;
+mod oidc;
 mod response;
+mod saml;
 mod server;
 mod util;
 
@@ -43,11 +51,13 @@ pub use apple::{
 pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,
 };
+pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use github::{GithubActions, GithubJob};
+pub use oidc::{GithubActions, GithubJob, OidcIssuer};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
+pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{CapturedMail, MailBox, TestServer, TestServerBuilder, TestTenant, unique_email};
-pub use util::{TestDir, all_scopes, eventually, minimal_config};
+pub use util::{TestDir, all_scopes, eventually, minimal_config, new_id, new_ulid, now, test_rng};
 
 pub use http::{Method, StatusCode};

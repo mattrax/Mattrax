@@ -1,7 +1,8 @@
 //! Typed-ish HTTP client for the Mattrax API with credential handling.
 
-use std::time::Duration;
-
+use bytes::Bytes;
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use http::{HeaderValue, Method, StatusCode};
 use mttx_api::{
     AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest, CloudRedirectResponse,
     CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
@@ -19,49 +20,51 @@ use mttx_domain::{
     Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, SecretName,
     SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
 };
-use reqwest::{Method, StatusCode};
+use mttx_egress::{Policy, Request, Response};
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use url::Url;
 
+use crate::context::Context;
 use crate::credentials::{Credentials, LockGuard, StoredCredential};
 use crate::error::{ApiError, Error};
 
 /// Default server URL used when a config omits `tenant.server` (Mattrax Cloud).
-pub const CLOUD_URL: &str = "https://api.mattrax.app";
+pub const CLOUD_URL: &str = "https://manage.mattrax.app";
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
     /// Normalised server base URL, without a trailing slash.
     server: String,
-    http: reqwest::Client,
-    /// An explicit bearer token (from --token, MTTX_TOKEN, or admin auth) that
-    /// bypasses the stored credential.
+    /// An explicit bearer token (from --token, or admin auth) that bypasses the
+    /// stored credential.
     explicit_token: Option<String>,
     credentials: Credentials,
     oidc_token: Option<(String, Timestamp)>,
+    context: Context,
 }
 
 impl Client {
-    pub fn new(server: impl Into<String>) -> Result<Self, Error> {
+    pub fn new(server: impl Into<String>, context: Context) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
-        let credentials = Credentials::load().map_err(Error::Credentials)?;
-        install_tls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()?;
+        let credentials = Credentials::load(&context).map_err(Error::Credentials)?;
         Ok(Self {
             server,
-            http,
             explicit_token: None,
             credentials,
             oidc_token: None,
+            context,
         })
     }
 
     /// Create a client using an explicit token instead of stored credentials.
-    pub fn with_token(server: impl Into<String>, token: impl Into<String>) -> Result<Self, Error> {
-        let mut client = Self::new(server)?;
+    pub fn with_token(
+        server: impl Into<String>,
+        token: impl Into<String>,
+        context: Context,
+    ) -> Result<Self, Error> {
+        let mut client = Self::new(server, context)?;
         client.explicit_token = Some(token.into());
         Ok(client)
     }
@@ -70,8 +73,9 @@ impl Client {
         &self.server
     }
 
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
+    /// The host seams this client sends through and stores files with.
+    pub fn context(&self) -> &Context {
+        &self.context
     }
 
     pub fn api_url(&self, path: &str) -> String {
@@ -88,8 +92,16 @@ impl Client {
     }
 
     pub fn reload_credentials(&mut self) -> Result<(), Error> {
-        self.credentials = Credentials::load().map_err(Error::Credentials)?;
+        self.credentials = Credentials::load(&self.context).map_err(Error::Credentials)?;
         Ok(())
+    }
+
+    async fn send(&self, request: Request) -> Result<Response, Error> {
+        self.context
+            .egress
+            .send(Policy::Trusted, request)
+            .await
+            .map_err(Error::Http)
     }
 
     fn stored_token(&self) -> Option<String> {
@@ -104,10 +116,8 @@ impl Client {
         if let Some(token) = &self.explicit_token {
             return Ok(token.clone());
         }
-        if let Ok(token) = std::env::var("MTTX_TOKEN")
-            && !token.trim().is_empty()
-        {
-            return Ok(token.trim().to_owned());
+        if let Some(token) = &self.context.env_token {
+            return Ok(token.clone());
         }
 
         if let Some(stored) = self.credentials.get(&self.server).cloned() {
@@ -121,7 +131,7 @@ impl Client {
             }
         }
 
-        if std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").is_ok() {
+        if self.context.github_oidc.is_some() {
             return self.github_oidc_token().await;
         }
 
@@ -132,37 +142,44 @@ impl Client {
     }
 
     async fn github_oidc_token(&mut self) -> Result<String, Error> {
+        let now = self.context.clock.now();
         if let Some((token, expires_at)) = &self.oidc_token
-            && *expires_at > Timestamp::now().add_seconds(30)
+            && *expires_at > now.add_seconds(30)
         {
             return Ok(token.clone());
         }
-        let url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL")
-            .map_err(|_| Error::Other("ACTIONS_ID_TOKEN_REQUEST_URL is not set".to_owned()))?;
-        let request_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap_or_default();
-        let separator = if url.contains('?') { '&' } else { '?' };
-        let audience = format!("{}{}audience={}", url, separator, self.server);
-        let response = self
-            .http
-            .get(audience)
-            .bearer_auth(request_token)
-            .header("accept", "application/json")
-            .send()
-            .await?;
-        if !response.status().is_success() {
+        let Some(oidc) = self.context.github_oidc.clone() else {
+            return Err(Error::Other(
+                "GitHub Actions OIDC is not configured".to_owned(),
+            ));
+        };
+        let separator = if oidc.request_url.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        let mut request = json_request(
+            Method::GET,
+            &format!("{}{}audience={}", oidc.request_url, separator, self.server),
+        )?;
+        request.headers.insert(
+            AUTHORIZATION,
+            header_value(&format!("Bearer {}", oidc.request_token))?,
+        );
+        let response = self.send(request).await?;
+        if !response.status.is_success() {
             return Err(Error::Other(format!(
                 "GitHub Actions OIDC request failed with {}",
-                response.status()
+                response.status
             )));
         }
-        let value: serde_json::Value = response.json().await?;
+        let value: serde_json::Value = parse_json(&response)?;
         let token = value
             .get("value")
             .and_then(|value| value.as_str())
             .ok_or_else(|| Error::Other("GitHub OIDC response has no value".to_owned()))?
             .to_owned();
-        let expires_at = Timestamp::now().add_minutes(5);
-        self.oidc_token = Some((token.clone(), expires_at));
+        self.oidc_token = Some((token.clone(), now.add_minutes(5)));
         Ok(token)
     }
 
@@ -173,12 +190,14 @@ impl Client {
         else {
             return Ok(());
         };
-        if !force && access_expires_at > Timestamp::now().add_seconds(60) {
+        if !force && access_expires_at > self.context.clock.now().add_seconds(60) {
             return Ok(());
         }
 
-        let _guard = LockGuard::acquire(&self.server).map_err(Error::Credentials)?;
-        let mut disk = Credentials::load().map_err(Error::Credentials)?;
+        let _guard = LockGuard::acquire(&self.context, &self.server)
+            .await
+            .map_err(Error::Credentials)?;
+        let mut disk = Credentials::load(&self.context).map_err(Error::Credentials)?;
         let Some(StoredCredential::Session {
             refresh_token,
             access_expires_at,
@@ -188,7 +207,7 @@ impl Client {
             self.credentials = disk;
             return Ok(());
         };
-        if !force && access_expires_at > Timestamp::now().add_seconds(60) {
+        if !force && access_expires_at > self.context.clock.now().add_seconds(60) {
             self.credentials = disk;
             return Ok(());
         }
@@ -208,12 +227,11 @@ impl Client {
                 ],
             )
             .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let error = parse_oauth_error(response).await;
+        if !response.status.is_success() {
+            let error = parse_oauth_error(&response);
             if error.contains("invalid_grant") {
                 disk.remove(&self.server);
-                let _ = disk.save();
+                let _ = disk.save(&self.context);
                 self.credentials = disk;
                 return Err(Error::NotLoggedIn(format!(
                     "your session was revoked; sign in again with `mttx auth login --server {}`",
@@ -222,7 +240,7 @@ impl Client {
             }
             return Err(Error::Other(error));
         }
-        let tokens: OAuthTokenGrant = response.json().await?;
+        let tokens: OAuthTokenGrant = parse_json(&response)?;
         let refresh_token = tokens
             .refresh_token
             .ok_or_else(|| Error::Other("the server did not return a refresh token".to_owned()))?;
@@ -230,7 +248,7 @@ impl Client {
             Some(credential) => credential.email().clone(),
             None => Email::parse("unknown@invalid").map_err(|e| Error::Other(e.to_string()))?,
         };
-        let now = Timestamp::now();
+        let now = self.context.clock.now();
         disk.insert(
             self.server.clone(),
             StoredCredential::Session {
@@ -241,7 +259,7 @@ impl Client {
                 refresh_expires_at: now.add_days(30),
             },
         );
-        disk.save().map_err(Error::Credentials)?;
+        disk.save(&self.context).map_err(Error::Credentials)?;
         self.credentials = disk;
         Ok(())
     }
@@ -253,11 +271,10 @@ impl Client {
         body: Option<&B>,
     ) -> Result<T, Error> {
         let response = self.send_raw(method, path, body).await?;
-        let bytes = response.bytes().await?;
-        if bytes.is_empty() {
+        if response.body.is_empty() {
             return serde_json::from_slice(b"null").map_err(Error::Json);
         }
-        serde_json::from_slice(&bytes).map_err(Error::Json)
+        serde_json::from_slice(&response.body).map_err(Error::Json)
     }
 
     async fn send_raw<B: Serialize + ?Sized>(
@@ -265,23 +282,25 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&B>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Response, Error> {
         let mut retried = false;
         loop {
             let token = self.current_token().await?;
-            let mut builder = self
-                .http
-                .request(method.clone(), self.api_url(path))
-                .header("accept", "application/json")
-                .bearer_auth(token);
+            let mut request = json_request(method.clone(), &self.api_url(path))?;
+            request
+                .headers
+                .insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
             if let Some(body) = body {
-                builder = builder.json(body);
+                request
+                    .headers
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                request.body = Bytes::from(serde_json::to_vec(body)?);
             }
-            let response = builder.send().await?;
-            if response.status() == StatusCode::UNAUTHORIZED
+            let response = self.send(request).await?;
+            if response.status == StatusCode::UNAUTHORIZED
                 && !retried
                 && self.explicit_token.is_none()
-                && std::env::var("MTTX_TOKEN").is_err()
+                && self.context.env_token.is_none()
                 && matches!(
                     self.credentials.get(&self.server),
                     Some(StoredCredential::Session { .. })
@@ -291,11 +310,11 @@ impl Client {
                 self.ensure_session_fresh(true).await?;
                 continue;
             }
-            if response.status().is_success() {
+            if response.status.is_success() {
                 return Ok(response);
             }
-            let status = response.status();
-            let problem = parse_problem(response).await?;
+            let status = response.status;
+            let problem = parse_problem_bytes(status, &response.body)?;
             return Err(Error::Api(Box::new(ApiError { status, problem })));
         }
     }
@@ -306,8 +325,7 @@ impl Client {
         path: &str,
         body: Option<&B>,
     ) -> Result<(), Error> {
-        let response = self.send_raw(method, path, body).await?;
-        let _ = response.bytes().await?;
+        self.send_raw(method, path, body).await?;
         Ok(())
     }
 
@@ -317,47 +335,39 @@ impl Client {
     /// server is unhealthy.
     pub async fn health(&mut self) -> Result<Health, Error> {
         let response = self
-            .http
-            .get(self.api_url("/health"))
-            .header("accept", "application/json")
-            .send()
+            .send(json_request(Method::GET, &self.api_url("/health"))?)
             .await?;
-        let status = response.status();
-        let bytes = response.bytes().await?;
+        let status = response.status;
         if status.is_success() {
-            return serde_json::from_slice::<Health>(&bytes).map_err(Error::Json);
+            return serde_json::from_slice::<Health>(&response.body).map_err(Error::Json);
         }
         if status == StatusCode::SERVICE_UNAVAILABLE
-            && let Ok(health) = serde_json::from_slice::<Health>(&bytes)
+            && let Ok(health) = serde_json::from_slice::<Health>(&response.body)
         {
             return Ok(health);
         }
-        let problem = parse_problem_bytes(status, &bytes)?;
+        let problem = parse_problem_bytes(status, &response.body)?;
         Err(Error::Api(Box::new(ApiError { status, problem })))
     }
 
-    async fn oauth_post(
-        &self,
-        path: &str,
-        form: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        self.http
-            .post(format!("{}{path}", self.server))
-            .header("accept", "application/json")
-            .form(form)
-            .send()
-            .await
-            .map_err(Error::from)
+    async fn oauth_post(&self, path: &str, form: &[(&str, &str)]) -> Result<Response, Error> {
+        let mut request = json_request(Method::POST, &format!("{}{path}", self.server))?;
+        request.headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        request.body = Bytes::from(
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(form.iter().copied())
+                .finish(),
+        );
+        self.send(request).await
     }
 
-    async fn oauth_post_ok(
-        &self,
-        path: &str,
-        form: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
+    async fn oauth_post_ok(&self, path: &str, form: &[(&str, &str)]) -> Result<Response, Error> {
         let response = self.oauth_post(path, form).await?;
-        if !response.status().is_success() {
-            return Err(Error::Other(parse_oauth_error(response).await));
+        if !response.status.is_success() {
+            return Err(Error::Other(parse_oauth_error(&response)));
         }
         Ok(response)
     }
@@ -373,7 +383,7 @@ impl Client {
                 &[("client_id", client_id), ("scope", scope)],
             )
             .await?;
-        Ok(response.json().await?)
+        parse_json(&response)
     }
 
     pub async fn oauth_device_token(
@@ -391,10 +401,10 @@ impl Client {
                 ],
             )
             .await?;
-        if response.status().is_success() {
-            return Ok(DeviceTokenOutcome::Granted(response.json().await?));
+        if response.status.is_success() {
+            return Ok(DeviceTokenOutcome::Granted(parse_json(&response)?));
         }
-        let value: serde_json::Value = response.json().await.unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
         match value.get("error").and_then(|v| v.as_str()) {
             Some("authorization_pending") => Ok(DeviceTokenOutcome::Pending),
             Some("slow_down") => Ok(DeviceTokenOutcome::SlowDown),
@@ -431,7 +441,7 @@ impl Client {
                 ],
             )
             .await?;
-        Ok(response.json().await?)
+        parse_json(&response)
     }
 
     pub async fn oauth_revoke(&mut self, client_id: &str, token: &str) -> Result<(), Error> {
@@ -983,9 +993,29 @@ pub enum DeviceTokenOutcome {
     Expired,
 }
 
-async fn parse_oauth_error(response: reqwest::Response) -> String {
-    let status = response.status();
-    match response.json::<serde_json::Value>().await {
+fn json_request(method: Method, url: &str) -> Result<Request, Error> {
+    let mut request = Request::new(method, parse_url(url)?);
+    request
+        .headers
+        .insert(ACCEPT, HeaderValue::from_static("application/json"));
+    Ok(request)
+}
+
+pub(crate) fn parse_url(url: &str) -> Result<Url, Error> {
+    Url::parse(url).map_err(|error| Error::Other(format!("invalid URL '{url}': {error}")))
+}
+
+fn header_value(value: &str) -> Result<HeaderValue, Error> {
+    HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
+}
+
+fn parse_json<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
+    serde_json::from_slice(&response.body).map_err(Error::Json)
+}
+
+fn parse_oauth_error(response: &Response) -> String {
+    let status = response.status;
+    match serde_json::from_slice::<serde_json::Value>(&response.body) {
         Ok(value) => {
             let error = value
                 .get("error")
@@ -1008,12 +1038,6 @@ pub fn normalise_server(server: &str) -> String {
     base.to_owned()
 }
 
-async fn parse_problem(response: reqwest::Response) -> Result<Problem, Error> {
-    let status = response.status();
-    let bytes = response.bytes().await?;
-    parse_problem_bytes(status, &bytes)
-}
-
 fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Error> {
     if let Ok(problem) = serde_json::from_slice::<Problem>(bytes) {
         return Ok(problem);
@@ -1031,9 +1055,4 @@ fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Erro
             detail
         },
     ))
-}
-
-#[allow(deprecated)]
-fn install_tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }

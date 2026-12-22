@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -113,7 +119,7 @@ async fn exchange_code(
 }
 
 #[tokio::test]
-async fn oauth_registration_validates_metadata_and_rate_limits() {
+async fn oauth_registration_validates_metadata() {
     let app = setup(Registration::Disabled, None, false, fixed_time()).await;
     let redirect = "http://127.0.0.1:4321/callback";
 
@@ -178,16 +184,6 @@ async fn oauth_registration_validates_metadata_and_rate_limits() {
 
     let (status, response) = register(&app, json!({ "redirect_uris": [redirect] })).await;
     assert_eq!(status, StatusCode::CREATED, "{response}");
-
-    let (status, headers, body) = post_json(
-        &app,
-        "/oauth/register",
-        &[],
-        json!({ "redirect_uris": [redirect] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert!(header(&headers, "retry-after").is_some());
 }
 
 #[tokio::test]

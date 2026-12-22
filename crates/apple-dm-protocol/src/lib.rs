@@ -1,7 +1,7 @@
 //! Wire types for Apple MDM check-in, commands, declarative management and
 //! enrollment profiles.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -218,7 +218,7 @@ pub struct CommandResults {
     #[serde(default, rename = "ErrorChain")]
     pub error_chain: Vec<ErrorChain>,
     #[serde(default, rename = "QueryResponses")]
-    pub query_responses: Option<HashMap<String, plist::Value>>,
+    pub query_responses: Option<BTreeMap<String, plist::Value>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -252,7 +252,7 @@ pub struct CommandCommand {
     )]
     pub data: Option<plist::Data>,
     #[serde(flatten)]
-    pub extra: std::collections::BTreeMap<String, plist::Value>,
+    pub extra: BTreeMap<String, plist::Value>,
 }
 
 /// Serialize `Data` as a plain plist `<data>`. `#[serde(flatten)]` turns the
@@ -344,7 +344,7 @@ pub struct StatusReport {
     #[serde(default, rename = "FullReport")]
     pub full_report: Option<bool>,
     #[serde(rename = "StatusItems", default)]
-    pub status_items: HashMap<String, plist::Value>,
+    pub status_items: BTreeMap<String, plist::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn command_data_is_written_as_plist_data_next_to_extra_keys() {
-        let mut extra = std::collections::BTreeMap::new();
+        let mut extra = BTreeMap::new();
         extra.insert(
             "Identifier".to_owned(),
             plist::Value::String("x".to_owned()),

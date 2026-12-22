@@ -4,18 +4,18 @@ Mattrax HTTP server.
 
 ## Configuration
 
-`mattrax serve` takes the data directory, storage URL, database URL and listen
-address from arguments or the environment:
+`mattrax serve` takes no arguments. Every setting comes from environment variables (a `.env` file in the working directory or a parent is loaded first):
 
-| Setting | Argument | Environment variable | Default |
-| --- | --- | --- | --- |
-| Data directory | `--data-dir <path>` | `MATTRAX_DATA_DIR` | `<crate>/data` (dev), `/opt/mattrax` (release) |
-| Storage URL | `<storage-url>` | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
-| Database URL | — | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
-| Listen address | `--listen <addr>` | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
-| Restart handoff directory | — | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
-| Cloud platform key (with `cloud` feature) | — | `MATTRAX_CLOUD_PLATFORM_KEY` | Required with `cloud` |
-| Cloud platform key ID | — | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | `platform:1` |
+| Setting | Environment variable | Default |
+| --- | --- | --- |
+| Public origin | `MATTRAX_PUBLIC_URL` | `http://localhost:9005` (dev); required in release |
+| Listen address | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
+| Data directory | `MATTRAX_DATA_DIR` | `<crate>/data` (dev), `/opt/mattrax` (release) |
+| Storage URL | `MATTRAX_STORAGE_URL` | `fs://<data-dir>/storage` |
+| Database URL | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
+| Secret key | `MATTRAX_SECRET_KEY` (base64 of 32 bytes, or `@/path`) | Generated in dev; required in release |
+| Restart handoff directory | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
+| Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | unset (self-hosted) |
 
 The data directory holds the development secret key (`secret.key`) and the
 default local database and storage when their URLs are not overridden.

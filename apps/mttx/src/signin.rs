@@ -3,8 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_client::{Client, DeviceTokenOutcome, StoredCredential};
-use mttx_domain::Timestamp;
-use rand::Rng as _;
+use mttx_domain::{Clock as _, Entropy as _, SystemClock, SystemEntropy};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -15,7 +14,7 @@ const CLIENT_ID: &str = "mttx-cli";
 
 fn random_b64(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    rand::rng().fill_bytes(&mut buffer);
+    SystemEntropy.fill_bytes(&mut buffer);
     URL_SAFE_NO_PAD.encode(buffer)
 }
 
@@ -43,7 +42,7 @@ pub fn credential_from_grant(
     let refresh_token = grant
         .refresh_token
         .ok_or_else(|| "the server did not return a refresh token".to_owned())?;
-    let now = Timestamp::now();
+    let now = SystemClock.now();
     Ok(StoredCredential::Session {
         email,
         access_token: grant.access_token,
@@ -57,13 +56,14 @@ async fn finish_grant(
     server: &str,
     grant: mttx_api::OAuthTokenGrant,
 ) -> Result<StoredCredential, Error> {
-    let mut me_client = Client::with_token(server, grant.access_token.clone())?;
+    let mut me_client =
+        Client::with_token(server, grant.access_token.clone(), crate::host::context()?)?;
     let me = me_client.get_me().await?;
     credential_from_grant(me.account.email, grant)
 }
 
 pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
-    let mut client = Client::new(server)?;
+    let mut client = Client::new(server, crate::host::context()?)?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|error| format!("could not start the local callback listener: {error}"))?;
@@ -137,7 +137,7 @@ pub async fn sign_in_loopback(server: &str) -> Result<StoredCredential, Error> {
 }
 
 pub async fn sign_in_device(server: &str) -> Result<StoredCredential, Error> {
-    let mut client = Client::new(server)?;
+    let mut client = Client::new(server, crate::host::context()?)?;
     let scope = mttx_api::all_scope_names();
     let authorization = client.oauth_device_authorize(CLIENT_ID, &scope).await?;
     let target = authorization

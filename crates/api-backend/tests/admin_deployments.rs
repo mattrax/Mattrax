@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -51,7 +57,7 @@ async fn deployment_lifecycle_validates_configs_and_snapshots_ownership() {
     let tenant = TenantId::parse(&tenant_text).unwrap();
 
     let mut wrong_tenant = base_config(&tenant_text, "Acme");
-    wrong_tenant["tenant"]["id"] = json!(TenantId::generate().to_string());
+    wrong_tenant["tenant"]["id"] = json!(mttx_testkit::new_id::<TenantId>().to_string());
     let (status, body) =
         create_deployment(&app, &alice, &tenant_text, wrong_tenant, Some("bad tenant")).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

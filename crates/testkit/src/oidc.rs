@@ -1,0 +1,294 @@
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::StatusCode;
+use pkcs1::der::Decode as _;
+use serde_json::{Value, json};
+
+use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
+use crate::now;
+use crate::server::PUBLIC_URL;
+
+const KID: &str = "test-key";
+
+const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDKeIPCo0R1Vjqb
+Mf8Nd8Wmje6oWMYSeBzcx6RzLNWNd5oR9sIQKMG1GK1r9Tsiy9mDHePJBjZGH0o/
+ZPspaxW3Fxw9tNyOv98ilrpld0s0Yo/aJ3hfWjKRMsAUkskRudA5sZDpsmqyef1D
+g2W26yLCqGmmkPDVZ0q9usJAQACOl69o+n68RvJSK2426jJWJGfHnd1AwqxUZiB/
+z2QT07BRxG9NQ5rdKEWe9Wg7RC83LXOt02gXxzBAL1CtKuvFKGTL5bJjW5XD0UjS
+UU38Kd/bzFM+TgZ3uOII+dsT4fo9qDg+PMArU5jm6M31pIYieIUynY0sjkbMITbL
+cc/uG0P7AgMBAAECggEAINz0G0t/eRbIkcLJBdlC7jMWDE0cbohVvErLQ8aAgw2+
+ptvJHpuplUiuyARt13VZlhFBP7JlF3dMsy14zCg4G20CMHctYB4p4ZCwKyKfGkma
+f8DtpiHFw2YxYdAmwrHI578NKQwZ4A4yMBshD1JAZMgLyKAN9xVk6Za+oMnCords
+ugfsbge0P5Y4TFG01tILQYkc7k9bzZ5Ps0IaC8g0PocieC9OQ3DyqXbKm4lelUVu
+5KEuoUHdPvTibLsNc6lq9oYy7BFQvs+HFum2UMW3pHtz1A0boU7VEKL1WxiutH/9
+zyNkkDhI0189pMdtxK9Y2ZM6RibIoah0uX1w9T3ewQKBgQDyxwojXjJeMIa32qEq
+qeDSjzRqkNTa3kBYL+LM/C08yeLDFuIg7nYKFeBQRRWpTS2NkN/QQAyoagcG/w1H
+8q+Z5nWq2AasskTKQH046QN/dHHjhG7+Jk+fq/No0OOm6Anoknin+uc0+UlWjSJN
+Whkt8h51FfEQ6akHqO/4MKkoNwKBgQDVf34Yew2HUC0XE9iQnON18cbcl6GXAVwT
+fUDrNuoHS6q2sIey2uJ5iT1tQqYIauXOo5eMvuFktla35X8iuuHRggASJJyLPU+D
+WzHpLraByWeVy27cEwlaw2LYOIQGpa2HlvGih+haqbj79tvAOXTmNwdP8+7vuqdk
+jAaAM/GYXQKBgQCfOkn87l/shLkmxl6j460PjFrddcYVEmVzMVz4AoEM+IAgYdbH
+sH58mOJ44waU9ohk69rO8+MZZgjb3tXwFUx0jMEp3utpwrX5TJiUhccEhfPYO9is
+GaZpW9aWLULSCifNgJtf2OBhTwp5mLEhuHEBQGYXdt+XrxhsbLGOvyOCuwKBgFfc
+Aa5dZXHcAtJObn8EsW6mMuow1GTqQFQc5YxmquSZtQU9nHp0LWNKoSbHmMA6DZx+
+Ii3fl630g7dmEG3gbnHjh9fvjSSX9JLgAqgtexnqImC4uUSD6QObCKBmkZ6Sq9jy
+uznhqDM3SVMXgdOXUY4z8yRqBFhPffeY0EwOFExZAoGAakWGFjNBadYqLNwkwtzH
+rgeZkH3NeBAc8bkWRZJKP50OL/yKgqWFP5XLoLHpkV04YC4EfAhIv6My3c3+8r8w
+oYMSTTCkfFRWCAMjzgDO1uGva/n9Y4XYW099CgHMPbcrOw3f8zZFzAEZzhT8r6gc
+zJ1Pr16JsgLiO4jrV5q6DY8=
+-----END PRIVATE KEY-----
+";
+
+struct Responses {
+    /// Claims for the next ID token, merged over the defaults.
+    claims: Value,
+    refresh_token: Option<String>,
+    discovery_status: u16,
+    token_status: u16,
+    /// Bodies of the token requests the issuer received.
+    token_forms: Vec<String>,
+}
+
+/// A fake OpenID Connect issuer. It serves discovery and a JWKS, answers the
+/// token endpoint with an ID token built from [`OidcIssuer::set_claims`] (and a
+/// refresh token when one is set), and signs any claims with
+/// [`OidcIssuer::sign`], for CI tokens and other callers.
+///
+/// The issuer is the server's base URL. Point a provider at
+/// [`OidcIssuer::issuer`] and its JWKS at [`OidcIssuer::jwks_url`].
+pub struct OidcIssuer {
+    http: FakeHttp,
+    key: Arc<apple_certs::PrivateKey>,
+    responses: Arc<Mutex<Responses>>,
+}
+
+impl OidcIssuer {
+    pub async fn start() -> Self {
+        let key =
+            Arc::new(apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key"));
+        let jwks = jwks(&key);
+        let http = FakeHttp::start().await;
+        let base = http.url().to_owned();
+        let responses = Arc::new(Mutex::new(Responses {
+            claims: json!({
+                "aud": "client-123",
+                "sub": "subject-1",
+                "name": "OIDC User",
+            }),
+            refresh_token: None,
+            discovery_status: 200,
+            token_status: 200,
+            token_forms: Vec::new(),
+        }));
+        let shared = Arc::clone(&responses);
+        let signer = Arc::clone(&key);
+        http.route(move |request: &RecordedRequest| {
+            let mut responses = shared.lock().expect("issuer lock");
+            match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/.well-known/openid-configuration") => {
+                    if responses.discovery_status != 200 {
+                        return json_response(
+                            responses.discovery_status,
+                            &json!({ "error": "unavailable" }),
+                        );
+                    }
+                    json_response(
+                        200,
+                        &json!({
+                            "issuer": base,
+                            "authorization_endpoint": format!("{base}/authorize"),
+                            "token_endpoint": format!("{base}/token"),
+                            "jwks_uri": format!("{base}/.well-known/jwks"),
+                            "response_types_supported": ["code"],
+                            "subject_types_supported": ["public"],
+                            "id_token_signing_alg_values_supported": ["RS256"]
+                        }),
+                    )
+                }
+                ("GET", "/.well-known/jwks") => json_response(200, &jwks),
+                ("POST", "/token") => {
+                    responses
+                        .token_forms
+                        .push(String::from_utf8_lossy(&request.body).into_owned());
+                    if responses.token_status != 200 {
+                        return json_response(
+                            responses.token_status,
+                            &json!({ "error": "server_error" }),
+                        );
+                    }
+                    let mut claims = responses.claims.clone();
+                    let now = now().unix_timestamp();
+                    let object = claims.as_object_mut().expect("claims are an object");
+                    object.insert("iss".to_owned(), json!(base));
+                    object.insert("iat".to_owned(), json!(now));
+                    object.insert("exp".to_owned(), json!(now + 3600));
+                    let mut body = json!({
+                        "access_token": "access-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "id_token": sign(&signer, &claims),
+                    });
+                    if let Some(refresh_token) = &responses.refresh_token {
+                        body["refresh_token"] = json!(refresh_token);
+                    }
+                    json_response(200, &body)
+                }
+                _ => json_response(404, &json!({ "error": "not_found", "path": request.path })),
+            }
+        });
+        Self {
+            http,
+            key,
+            responses,
+        }
+    }
+
+    /// The issuer identifier, which is also the base URL.
+    pub fn issuer(&self) -> &str {
+        self.http.url()
+    }
+
+    pub fn jwks_url(&self) -> String {
+        format!("{}/.well-known/jwks", self.issuer())
+    }
+
+    /// Sign `claims` as an RS256 JWT, exactly as given.
+    pub fn sign(&self, claims: &Value) -> String {
+        sign(&self.key, claims)
+    }
+
+    /// The ID token claims issued from the token endpoint. `iss`, `iat` and
+    /// `exp` are filled in when a token is issued.
+    pub fn set_claims(&self, claims: Value) {
+        self.responses.lock().expect("issuer lock").claims = claims;
+    }
+
+    /// Set the identity the token endpoint signs in: the nonce to echo, the
+    /// email and whether it is verified.
+    pub fn set_identity(&self, nonce: Option<&str>, email: &str, email_verified: bool) {
+        let mut responses = self.responses.lock().expect("issuer lock");
+        let object = responses
+            .claims
+            .as_object_mut()
+            .expect("claims are an object");
+        object.insert("nonce".to_owned(), json!(nonce.unwrap_or_default()));
+        object.insert("email".to_owned(), json!(email));
+        object.insert("email_verified".to_owned(), json!(email_verified));
+    }
+
+    /// Return this refresh token from the token endpoint, or none.
+    pub fn set_refresh_token(&self, refresh_token: Option<&str>) {
+        self.responses.lock().expect("issuer lock").refresh_token =
+            refresh_token.map(str::to_owned);
+    }
+
+    pub fn set_token_status(&self, status: u16) {
+        self.responses.lock().expect("issuer lock").token_status = status;
+    }
+
+    pub fn set_discovery_status(&self, status: u16) {
+        self.responses.lock().expect("issuer lock").discovery_status = status;
+    }
+
+    /// The bodies of every token request received so far.
+    pub fn token_forms(&self) -> Vec<String> {
+        self.responses
+            .lock()
+            .expect("issuer lock")
+            .token_forms
+            .clone()
+    }
+}
+
+fn json_response(status: u16, body: &Value) -> FakeResponse {
+    FakeResponse::json(StatusCode::from_u16(status).expect("status"), body)
+}
+
+fn jwks(key: &apple_certs::PrivateKey) -> Value {
+    let spki_der = key.public_key_spki_der().expect("public key");
+    let spki = spki::SubjectPublicKeyInfoRef::from_der(&spki_der).expect("parse SPKI");
+    let rsa = pkcs1::RsaPublicKeyRef::from_der(spki.subject_public_key.raw_bytes())
+        .expect("parse RSA public key");
+    json!({ "keys": [{
+        "kty": "RSA",
+        "use": "sig",
+        "alg": "RS256",
+        "kid": KID,
+        "n": URL_SAFE_NO_PAD.encode(rsa.modulus.as_bytes()),
+        "e": URL_SAFE_NO_PAD.encode(rsa.public_exponent.as_bytes()),
+    }] })
+}
+
+fn sign(key: &apple_certs::PrivateKey, claims: &Value) -> String {
+    let header = json!({ "alg": "RS256", "typ": "JWT", "kid": KID });
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let signature = key
+        .sign_pkcs1v15_sha256(signing_input.as_bytes())
+        .expect("sign token");
+    format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// The claims of one GitHub Actions job.
+#[derive(Clone, Debug)]
+pub struct GithubJob {
+    pub repository: String,
+    pub git_ref: String,
+    pub environment: Option<String>,
+}
+
+impl GithubJob {
+    pub fn new(repository: &str, git_ref: &str) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            git_ref: git_ref.to_owned(),
+            environment: None,
+        }
+    }
+
+    pub fn environment(mut self, environment: &str) -> Self {
+        self.environment = Some(environment.to_owned());
+        self
+    }
+}
+
+/// Stands in for GitHub Actions: an [`OidcIssuer`] that issues CI tokens with
+/// GitHub's claims. Point a server at it with [`crate::TestServerBuilder::github`].
+pub struct GithubActions {
+    issuer: OidcIssuer,
+}
+
+impl GithubActions {
+    pub async fn start() -> Self {
+        Self {
+            issuer: OidcIssuer::start().await,
+        }
+    }
+
+    pub fn jwks_url(&self) -> String {
+        self.issuer.jwks_url()
+    }
+
+    /// A signed OIDC token for `job`, as `mttx` requests it inside a workflow.
+    pub fn token(&self, job: &GithubJob) -> String {
+        let now = now().unix_timestamp();
+        self.issuer.sign(&json!({
+            "iss": "https://token.actions.githubusercontent.com",
+            "aud": PUBLIC_URL,
+            "iat": now,
+            "exp": now + 300,
+            "repository": job.repository,
+            "ref": job.git_ref,
+            "environment": job.environment,
+            "workflow": "Mattrax",
+            "run_id": "1",
+            "sha": "0000000000000000000000000000000000000000",
+        }))
+    }
+}

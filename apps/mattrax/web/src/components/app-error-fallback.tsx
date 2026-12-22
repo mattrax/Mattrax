@@ -5,7 +5,7 @@ import ErrorScreen from "./error-screen";
 /** Last-resort screen when a route throws while rendering. */
 export default function AppErrorFallback(props: { error: unknown; reset: () => void }) {
   onSettled(() => {
-    console.error("Mattrax auth UI error", props.error);
+    console.error("Mattrax UI error", props.error);
   });
 
   return (

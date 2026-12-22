@@ -7,6 +7,7 @@
 mod cli;
 mod commands;
 mod error;
+mod host;
 mod prompt;
 mod signin;
 

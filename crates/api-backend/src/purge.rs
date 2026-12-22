@@ -1,4 +1,4 @@
-//! Background tenant purge worker.
+//! Background purge of expired ephemeral values and deleted tenants.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,16 +10,22 @@ use crate::state::ApiState;
 const CLAIM_LIMIT: u32 = 10;
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// Run one purge pass now, then hourly until the task is dropped.
+/// Runs one purge pass now, then hourly until the task is dropped.
 pub async fn run(state: Arc<ApiState>) {
     loop {
-        purge_once(&state).await;
+        run_once(&state).await;
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
-pub async fn purge_once(state: &ApiState) {
-    purge_due(state, state.now()).await;
+/// Deletes expired ephemeral values, then purges the tenants whose restore
+/// window has passed.
+pub async fn run_once(state: &ApiState) {
+    let now = state.now();
+    if let Err(error) = state.depot.ephemeral_purge(now).await {
+        tracing::error!(%error, "purge: could not delete expired ephemeral values");
+    }
+    purge_due(state, now).await;
 }
 
 /// Claim and purge the tenants whose restore window has passed at `now`.

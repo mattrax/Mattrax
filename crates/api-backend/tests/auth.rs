@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Bearer token authentication on the admin API: token lifetime, revocation
 //! and identity provider restrictions.
 
@@ -19,7 +25,7 @@ struct TokenSpec<'a> {
 
 impl<'a> TokenSpec<'a> {
     fn new(email: &'a Email) -> Self {
-        let now = Timestamp::now();
+        let now = mttx_testkit::now();
         Self {
             email,
             idp: None,
@@ -29,8 +35,8 @@ impl<'a> TokenSpec<'a> {
     }
 
     async fn create(self, server: &TestServer) -> (String, SessionId) {
-        let token_id = TokenId::generate();
-        let session_id = SessionId::generate();
+        let token_id = mttx_testkit::new_id::<TokenId>();
+        let session_id = mttx_testkit::new_id::<SessionId>();
         server
             .depot()
             .session_create(NewSession {
@@ -45,7 +51,7 @@ impl<'a> TokenSpec<'a> {
                 refresh_secret_sha256: None,
                 access_id: Some(token_id.clone()),
                 access_secret_sha256: Some(hash_secret("secret")),
-                created_at: Timestamp::now().add_minutes(-30),
+                created_at: mttx_testkit::now().add_minutes(-30),
                 session_expires_at: self.session_expires_at,
                 access_expires_at: Some(self.access_expires_at),
             })
@@ -127,7 +133,7 @@ async fn expired_access_token_is_unauthorized() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let (token, _) = TokenSpec {
-        access_expires_at: Timestamp::now().add_seconds(-1),
+        access_expires_at: mttx_testkit::now().add_seconds(-1),
         ..TokenSpec::new(&tenant.owner)
     }
     .create(&server)
@@ -144,7 +150,7 @@ async fn access_token_of_an_expired_session_is_unauthorized() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let (token, _) = TokenSpec {
-        session_expires_at: Timestamp::now().add_seconds(-1),
+        session_expires_at: mttx_testkit::now().add_seconds(-1),
         ..TokenSpec::new(&tenant.owner)
     }
     .create(&server)
@@ -168,7 +174,7 @@ async fn access_token_of_a_revoked_session_is_unauthorized() {
 
     server
         .depot()
-        .session_revoke_by_id(&session, Timestamp::now())
+        .session_revoke_by_id(&session, mttx_testkit::now())
         .await
         .unwrap();
     assert_eq!(
@@ -179,14 +185,14 @@ async fn access_token_of_a_revoked_session_is_unauthorized() {
 
 /// Adds a second tenant that `owner` administers, without SSO.
 async fn second_tenant(server: &TestServer, owner: &Email) -> TenantId {
-    let id = TenantId::generate();
+    let id = mttx_testkit::new_id::<TenantId>();
     server
         .depot()
         .tenant_create(
             NewTenant {
                 id: id.clone(),
                 name: "Globex".to_owned(),
-                created_at: Timestamp::now(),
+                created_at: mttx_testkit::now(),
             },
             owner,
         )
