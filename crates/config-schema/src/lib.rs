@@ -64,6 +64,14 @@ impl ResolvedConfig {
             );
         }
 
+        if self.accounts.is_empty() {
+            issue(
+                "missing-accounts",
+                "/accounts".to_owned(),
+                "list at least one account; without one nobody can approve deployments".to_owned(),
+            );
+        }
+
         let rules = self
             .tenant
             .ci

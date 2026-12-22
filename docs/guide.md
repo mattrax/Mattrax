@@ -233,7 +233,7 @@ To give someone access, add their email and deploy. Once the deployment is appro
 - a passkey, which they can add after signing in by email; or
 - your identity provider, if you set up [single sign-on](#single-sign-on).
 
-To remove someone, delete their entry and deploy. They lose access when that deployment becomes active.
+To remove someone, delete their entry and deploy. The deployment gets an `accounts-removed` warning, so approve it with `--force`. They lose access when that deployment becomes active. A configuration must list at least one account.
 
 Every administrator can approve deployments, including ones that remove other administrators. You can't approve or promote a deployment that removes your own account, so you can't lock yourself out by mistake. To leave a tenant, ask another administrator to approve the deployment that removes you.
 
@@ -268,6 +268,8 @@ tenant:
 ```
 
 `scopes` replaces the defaults, so keep `deployments:write` and `secrets:read` if the workflow creates deployments. A workflow can be given `tenants:read`, `deployments:read`, `deployments:write`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `enrollments:create`, `apns:read` and `apns:write`. `deployments:approve`, `deployments:promote` and `tenants:write` can never be given to a workflow.
+
+A workflow can't create a deployment that would stop it from creating deployments, such as one that removes or narrows its own rule. A deployment that changes `tenant.ci` gets a `ci-changed` warning.
 
 ### Add a workflow
 

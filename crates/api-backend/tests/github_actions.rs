@@ -123,6 +123,32 @@ async fn a_ci_rule_can_grant_more_scopes() {
 }
 
 #[tokio::test]
+async fn github_actions_cannot_create_a_deployment_that_removes_its_own_access() {
+    let rules = json!([{ "repository": REPOSITORY, "ref": MAIN }]);
+    let ci = Ci::start(rules).await;
+
+    for rules in [
+        json!([]),
+        json!([{ "repository": REPOSITORY, "ref": "refs/heads/release" }]),
+        json!([{ "repository": REPOSITORY, "environment": "production" }]),
+        json!([{ "repository": REPOSITORY, "scopes": ["secrets:read"] }]),
+    ] {
+        ci.create_deployment(&config_with_ci(&ci.tenant, rules.clone()))
+            .await
+            .assert_error(StatusCode::CONFLICT, "github-access-removed");
+    }
+
+    let widened = json!([{ "repository": REPOSITORY }]);
+    let created: Deployment = ci
+        .create_deployment(&config_with_ci(&ci.tenant, widened))
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    assert_eq!(created.warnings.len(), 1, "{:?}", created.warnings);
+    assert_eq!(created.warnings[0].code, "ci-changed");
+}
+
+#[tokio::test]
 async fn approve_promote_and_tenant_writes_cannot_be_granted_to_ci() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;

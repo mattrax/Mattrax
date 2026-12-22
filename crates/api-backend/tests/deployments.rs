@@ -382,12 +382,14 @@ async fn accounts_in_the_active_deployment_control_access() {
         .await
         .assert_status(StatusCode::OK);
 
-    server
-        .deploy(
+    let removal = server
+        .create_deployment(
             &tenant,
             &config_with_accounts(&tenant, &[tenant.owner.as_str()]),
         )
         .await;
+    assert_eq!(removal.warnings[0].code, "accounts-removed");
+    server.approve_deployment(&tenant, &removal, true).await;
     server
         .get(&tenant_path)
         .bearer(&admin_token)
@@ -610,4 +612,40 @@ async fn each_step_needs_its_own_scope() {
         .send()
         .await
         .assert_status(StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_configuration_without_accounts_is_rejected() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let mut config = config_json(&tenant);
+    config["accounts"] = json!([]);
+    try_create(&server, &tenant, &config)
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config");
+}
+
+#[tokio::test]
+async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let deployment = server
+        .create_deployment(&tenant, &config_json(&tenant))
+        .await;
+    let sha = server
+        .depot()
+        .deployment_config(&tenant.id, deployment.version)
+        .await
+        .unwrap()
+        .unwrap();
+    server
+        .state
+        .storage
+        .delete(&mttx_api_backend::state::config_key(&tenant.id, &sha))
+        .await
+        .unwrap();
+    try_approve(&server, &tenant, deployment.version.get(), false)
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(active_deployment(&server, &tenant).await, None);
 }
