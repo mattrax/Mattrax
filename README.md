@@ -2,8 +2,6 @@
   <img src="apps/mattrax/web/public/assets/brand/logo-rounded.png" alt="Mattrax" width="120" height="120" />
 </p>
 
-<h1 align="center">Mattrax</h1>
-
 <p align="center">
   <strong>MDM without surprises.</strong>
 </p>
@@ -20,10 +18,6 @@ Mattrax is open-source device management for Windows, macOS, iOS, iPadOS and
 Android. You can see what a change will do before it goes out, see which devices
 have it, and undo it in one step. Settings live in Git, so every change is
 reviewed first.
-
-<p align="center">
-  <img src="apps/landing/public/og/home.png" alt="A reviewed policy change rolling out to 133 of 240 devices, with one-step undo" />
-</p>
 
 ## Features
 
