@@ -4,7 +4,7 @@
 //! node remembers the file and byte range it came from so later stages can
 //! merge, resolve tags and report diagnostics without caring about the syntax.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use saphyr::{LoadableYamlNode, MarkedYamlOwned, ScalarOwned, YamlDataOwned};
 use serde_json::Value;
@@ -110,40 +110,51 @@ impl Node {
     }
 }
 
-pub(crate) struct LineIndex {
+/// Maps saphyr's character offsets and byte offsets in one source to spans.
+struct SourceMap<'a> {
+    file: &'a Path,
+    source: &'a str,
+    /// Byte offset of the start of each line.
     line_starts: Vec<usize>,
+    /// Byte offset of each character, plus the source length as a final entry.
+    char_offsets: Vec<usize>,
 }
 
-impl LineIndex {
-    pub(crate) fn new(source: &str) -> Self {
+impl<'a> SourceMap<'a> {
+    fn new(file: &'a Path, source: &'a str) -> Self {
         let mut line_starts = vec![0];
         for (index, byte) in source.bytes().enumerate() {
             if byte == b'\n' {
                 line_starts.push(index + 1);
             }
         }
-        Self { line_starts }
+        let mut char_offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
+        char_offsets.push(source.len());
+        Self {
+            file,
+            source,
+            line_starts,
+            char_offsets,
+        }
     }
 
-    pub(crate) fn position(&self, source: &str, offset: usize) -> Position {
-        let offset = offset.min(source.len());
+    fn position(&self, offset: usize) -> Position {
+        let offset = offset.min(self.source.len());
         let line_index = match self.line_starts.binary_search(&offset) {
             Ok(index) => index,
             Err(index) => index.saturating_sub(1),
         };
         let line_start = self.line_starts[line_index];
-        let column = source[line_start..offset].chars().count() + 1;
+        let column = self.source[line_start..offset].chars().count() + 1;
         Position::new(offset, line_index + 1, column)
     }
 
-    pub(crate) fn span(&self, source: &str, file: &Path, start: usize, end: usize) -> Span {
-        let start = start.min(source.len());
-        let end = end.max(start).min(source.len());
-        Span::new(
-            file,
-            self.position(source, start),
-            self.position(source, end),
-        )
+    /// A span between two character offsets, clamped to the source.
+    fn span(&self, start: usize, end: usize) -> Span {
+        let max_index = self.char_offsets.len().saturating_sub(1);
+        let start = self.char_offsets[start.min(max_index)];
+        let end = self.char_offsets[end.min(max_index)].max(start);
+        Span::new(self.file, self.position(start), self.position(end))
     }
 }
 
@@ -158,20 +169,15 @@ pub(crate) fn parse_document(
     source: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Node> {
+    let map = SourceMap::new(file, source);
     let documents = match MarkedYamlOwned::load_from_str(source) {
         Ok(documents) => documents,
         Err(error) => {
-            let line_index = LineIndex::new(source);
-            let char_to_byte = char_offsets(source);
-            let marker = error.marker();
-            let start_char = marker.index().min(char_to_byte.len().saturating_sub(1));
-            let start = char_to_byte[start_char];
-            let end_char = (start_char + 1).min(char_to_byte.len().saturating_sub(1));
-            let end = char_to_byte[end_char].max(start);
+            let index = error.marker().index();
             diagnostics.push(Diagnostic::new(
                 "parse",
                 error.info().to_owned(),
-                line_index.span(source, file, start, end),
+                map.span(index, index.saturating_add(1)),
             ));
             return None;
         }
@@ -187,51 +193,27 @@ pub(crate) fn parse_document(
     }
 
     if documents.len() > 1 {
-        let line_index = LineIndex::new(source);
-        let char_to_byte = char_offsets(source);
-        let marker = documents[1].span.start;
-        let index = marker.index().min(char_to_byte.len().saturating_sub(1));
-        let start = char_to_byte[index];
+        let index = documents[1].span.start.index();
         diagnostics.push(Diagnostic::new(
             "parse",
             "expected a single YAML document, found multiple documents",
-            line_index.span(source, file, start, start),
+            map.span(index, index),
         ));
         return None;
     }
 
-    let mut converter = Converter {
-        file: file.to_path_buf(),
-        source,
-        line_index: LineIndex::new(source),
-        char_to_byte: char_offsets(source),
-        diagnostics,
-    };
+    let mut converter = Converter { map, diagnostics };
     Some(converter.convert(&documents[0]))
 }
 
-fn char_offsets(source: &str) -> Vec<usize> {
-    let mut offsets: Vec<usize> = source.char_indices().map(|(index, _)| index).collect();
-    offsets.push(source.len());
-    offsets
-}
-
 struct Converter<'a> {
-    file: PathBuf,
-    source: &'a str,
-    line_index: LineIndex,
-    char_to_byte: Vec<usize>,
+    map: SourceMap<'a>,
     diagnostics: &'a mut Vec<Diagnostic>,
 }
 
 impl Converter<'_> {
     fn span(&self, start_marker: saphyr::Marker, end_marker: saphyr::Marker) -> Span {
-        let max_index = self.char_to_byte.len().saturating_sub(1);
-        let start_index = start_marker.index().min(max_index);
-        let end_index = end_marker.index().min(max_index);
-        let start = self.char_to_byte[start_index];
-        let end = self.char_to_byte[end_index].max(start);
-        self.line_index.span(self.source, &self.file, start, end)
+        self.map.span(start_marker.index(), end_marker.index())
     }
 
     fn convert(&mut self, node: &MarkedYamlOwned) -> Node {
