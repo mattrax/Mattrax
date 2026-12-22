@@ -413,5 +413,5 @@ Mattrax requests the `openid`, `email` and `profile` scopes unless you set `scop
 After you approve the deployment, the sign-in page offers the provider to anyone who enters an email address from an allowed domain.
 
 :::info
-Passkeys can only be added from a session signed in by email code, not by single sign-on.
+A sign-in through your tenant's provider is only trusted for your tenant. To add a passkey, or to list, create or restore tenants, sign in with an email code or a passkey instead.
 :::

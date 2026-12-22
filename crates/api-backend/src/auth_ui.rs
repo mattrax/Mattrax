@@ -245,13 +245,17 @@ async fn require_session<S: ruse::ResponseSet>(
 /// whose email the server verified itself (email code, passkey or a
 /// server-wide provider).
 fn require_global_identity(session: &SessionRecord) -> Result<(), Errors<()>> {
-    match session.idp.as_deref() {
-        Some(idp) if !idp.starts_with("env~") => Err(forbidden(
+    if session
+        .idp
+        .as_deref()
+        .is_some_and(crate::sso::is_tenant_provider)
+    {
+        return Err(forbidden(
             "passkey-not-allowed",
             "sign in with an email code to add a passkey",
-        )),
-        _ => Ok(()),
+        ));
     }
+    Ok(())
 }
 
 fn get_session(state: Arc<ApiState>) -> Handled<AuthUi> {

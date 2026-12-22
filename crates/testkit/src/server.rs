@@ -291,6 +291,16 @@ impl TestServer {
     /// Issue an OAuth access token for `email` with the space separated
     /// `scopes`. The account does not need access to any tenant.
     pub async fn token_for(&self, email: &Email, scopes: &str) -> String {
+        self.issue_token(email, scopes, None).await
+    }
+
+    /// Issue an access token like `token_for`, from a session that the SSO
+    /// provider `idp` signed in.
+    pub async fn sso_token_for(&self, email: &Email, scopes: &str, idp: &str) -> String {
+        self.issue_token(email, scopes, Some(idp)).await
+    }
+
+    async fn issue_token(&self, email: &Email, scopes: &str, idp: Option<&str>) -> String {
         let token_id = TokenId::generate();
         let secret = format!("test-secret-{}", ulid::Ulid::generate());
         let now = Timestamp::now();
@@ -302,7 +312,7 @@ impl TestServer {
                 principal: SessionPrincipal::Account,
                 client_id: "mttx-cli".to_owned(),
                 scopes: scopes.to_owned(),
-                idp: None,
+                idp: idp.map(str::to_owned),
                 refresh_id: None,
                 refresh_secret_sha256: None,
                 access_id: Some(token_id.clone()),

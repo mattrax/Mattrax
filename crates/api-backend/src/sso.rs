@@ -358,8 +358,13 @@ async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedP
         .find(|provider| provider.id == provider_id))
 }
 
+/// Whether a session's provider belongs to a tenant rather than the server.
+pub(crate) fn is_tenant_provider(idp: &str) -> bool {
+    !idp.starts_with("env~")
+}
+
 pub(crate) async fn idp_allowed_for_tenant(state: &ApiState, tenant: &TenantId, idp: &str) -> bool {
-    if idp.starts_with("env~") {
+    if !is_tenant_provider(idp) {
         return env_providers().iter().any(|provider| provider.key == idp);
     }
     match tenant_providers(state, tenant).await {

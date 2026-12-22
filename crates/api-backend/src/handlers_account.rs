@@ -17,7 +17,7 @@ pub fn me(state: Arc<ApiState>) -> Group<Me> {
 }
 
 fn get_me(state: Arc<ApiState>) -> Handled<Me> {
-    let layer = AccountScopeLayer::<AccountRead>::new(&state);
+    let layer = AccountScopeLayer::<AccountRead>::any_identity(&state);
     GET_ME.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
