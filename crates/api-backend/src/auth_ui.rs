@@ -275,15 +275,7 @@ fn delete_session(state: Arc<ApiState>) -> Handled<AuthUi> {
                     .session_revoke_by_id(&session.id, state.now())
                     .await;
             }
-            let response = http::Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header(
-                    http::header::SET_COOKIE,
-                    clear_session_cookie().to_header_value(),
-                )
-                .body(Body::empty())
-                .unwrap_or_else(|_| http::Response::new(Body::empty()));
-            Ok::<_, Errors<()>>(Responses::raw(response))
+            Ok::<_, Errors<()>>(Responses::new(()).set_cookie(clear_session_cookie()))
         }
     })
 }

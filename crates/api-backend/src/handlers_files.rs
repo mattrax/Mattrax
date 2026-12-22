@@ -18,7 +18,7 @@ use mttx_domain::{
     SingleUpload, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
-use ruse::{Body, Group, Handled, Responses, StatusCode};
+use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{PublicLayer, TenantScopeLayer, internal, problem, tenant_not_found};
@@ -49,13 +49,6 @@ pub fn files(state: Arc<ApiState>) -> Group<Files> {
 
 fn headers_to_map(headers: impl IntoIterator<Item = (String, String)>) -> BTreeMap<String, String> {
     headers.into_iter().collect()
-}
-
-fn no_content() -> http::Response<Body> {
-    http::Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
 fn upload_signature<L: ruse::ResponseSet>(token_error: blob_token::TokenError) -> ruse::Errors<L> {
@@ -380,7 +373,7 @@ fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
                 },
             };
             let _ = state.storage.multipart_abort(&upload).await;
-            Ok(Responses::raw(no_content()))
+            Ok(Responses::new(()))
         }
     })
 }
@@ -505,7 +498,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                 )
                 .await
                 .map_err(internal)?;
-            Ok(Responses::raw(no_content()))
+            Ok(Responses::new(()))
         }
     })
 }
@@ -540,12 +533,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
                     "file not found",
                 ));
             };
-            let response = http::Response::builder()
-                .status(StatusCode::OK)
-                .header(http::header::CONTENT_TYPE, "application/octet-stream")
-                .body(Body::from(bytes))
-                .unwrap_or_else(|_| http::Response::new(Body::empty()));
-            Ok(Responses::raw(response))
+            Ok(Responses::new(bytes))
         }
     })
 }

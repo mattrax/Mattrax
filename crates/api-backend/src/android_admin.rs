@@ -18,7 +18,7 @@ use mttx_depot::{
     NewAppleCommand, NewDeviceAction,
 };
 use mttx_domain::TenantId;
-use ruse::{Body, Group, Handled, Responses, StatusCode};
+use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_device::ensure_device_information_queued;
@@ -433,13 +433,6 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
             ))
         }
     })
-}
-
-fn no_content() -> http::Response<Body> {
-    http::Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
 }
 
 fn device_not_found<L: ruse::ResponseSet>() -> ruse::Errors<L> {
@@ -887,7 +880,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .map_err(internal)?
             {
-                DeviceDeleteOutcome::Deleted => Ok(Responses::raw(no_content())),
+                DeviceDeleteOutcome::Deleted => Ok(Responses::new(())),
                 DeviceDeleteOutcome::NotFound => Err(device_not_found()),
                 DeviceDeleteOutcome::StillManaged => Err(problem(
                     StatusCode::CONFLICT,
