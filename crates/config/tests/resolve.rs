@@ -247,6 +247,8 @@ fn extends_diamond_loads_shared_file_once() {
         "shared.yaml",
         r#"tenant:
   name: Acme
+accounts:
+  - email: admin@example.com
 "#,
     );
     dir.write(
@@ -557,6 +559,8 @@ policies:
     kind: declaration
   - path: policies/apple/root.pem
     kind: certificate
+accounts:
+  - email: admin@example.com
 "#,
     );
 
@@ -655,6 +659,8 @@ fn android_enrollment_config_defaults_and_overrides() {
   name: Acme
   android:
     enrollment: {}
+accounts:
+  - email: admin@example.com
 "#,
     );
     let resolved = resolve(&defaults_path).expect("defaults should resolve");
@@ -679,6 +685,8 @@ fn android_enrollment_config_defaults_and_overrides() {
     enrollment:
       mode: work_profile
       token_ttl_minutes: 30
+accounts:
+  - email: admin@example.com
 "#,
     );
     let resolved = resolve(&explicit_path).expect("explicit config should resolve");
@@ -717,7 +725,7 @@ fn policies_in_an_extended_file_resolve_from_that_file() {
     );
     let root = dir.write(
         "mattrax.yaml",
-        "extends: shared/base.yaml\ntenant:\n  name: Acme\n",
+        "extends: shared/base.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
     );
 
     let resolved = resolve(&root).expect("config should resolve");
@@ -741,7 +749,7 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
     dir.write("policies/android.yaml", ANDROID_POLICY);
     let root = dir.write(
         "mattrax.yaml",
-        "tenant:\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml\n",
+        "tenant:\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml\naccounts:\n  - email: admin@example.com\n",
     );
     let resolved = resolve(&root).expect("config should resolve");
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
@@ -757,7 +765,7 @@ fn files_in_an_extended_file_resolve_from_that_file() {
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
     let root = dir.write(
         "mattrax.yaml",
-        "extends: brand/brand.yaml\ntenant:\n  name: Acme\n",
+        "extends: brand/brand.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
     );
 
     let resolved = resolve(&root).expect("config should resolve");
@@ -815,7 +823,7 @@ fn extends_problems_point_at_the_extends_entry() {
     let dir = TempDir::new();
     let missing = dir.write(
         "missing.yaml",
-        "extends:\n  - ./nope.yaml\ntenant:\n  name: Acme\n",
+        "extends:\n  - ./nope.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
     );
     let diagnostics = resolve(&missing).expect_err("missing extends");
     assert_eq!(codes(&diagnostics), ["io"]);
@@ -823,13 +831,19 @@ fn extends_problems_point_at_the_extends_entry() {
     assert_eq!(span.file, missing);
     assert_eq!(span.start.line, 2);
 
-    let not_path = dir.write("bad.yaml", "extends:\n  - 3\ntenant:\n  name: Acme\n");
+    let not_path = dir.write(
+        "bad.yaml",
+        "extends:\n  - 3\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+    );
     assert_eq!(
         codes(&resolve(&not_path).expect_err("bad extends")),
         ["schema"]
     );
 
-    let self_extend = dir.write("self.yaml", "extends: ./self.yaml\ntenant:\n  name: Acme\n");
+    let self_extend = dir.write(
+        "self.yaml",
+        "extends: ./self.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+    );
     assert_eq!(
         codes(&resolve(&self_extend).expect_err("self cycle")),
         ["extends-cycle"]
@@ -892,6 +906,8 @@ tenant:
           issuer: https://example.okta.com
           client_id: abc
           client_secret: {"$secret": "okta-secret", "version": 1}
+accounts:
+  - email: admin@example.com
 "#,
     );
     let resolved = resolve(&root).expect("config should resolve");
@@ -916,6 +932,8 @@ fn file_objects_cannot_be_written_by_hand() {
         r#"tenant:
   name: Acme
   icon: {"$file": {"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "size": 0, "name": "x"}}
+accounts:
+  - email: admin@example.com
 "#,
     );
     assert_eq!(
@@ -946,7 +964,7 @@ fn apns_is_not_configuration() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5\n",
+        "tenant:\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5\naccounts:\n  - email: admin@example.com\n",
     );
     resolve(&path).expect("apple enrollment needs no apns block");
 
@@ -1032,7 +1050,9 @@ accounts:
 }
 
 fn sso_config(providers: &str) -> String {
-    format!("tenant:\n  name: Acme\n  sso:\n    providers:\n{providers}")
+    format!(
+        "tenant:\n  name: Acme\n  sso:\n    providers:\n{providers}accounts:\n  - email: admin@example.com\n"
+    )
 }
 
 const OIDC: &str = "        protocol: oidc\n        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
@@ -1117,9 +1137,48 @@ fn identity_providers_need_settings_for_their_protocol() {
 #[test]
 fn tenant_name_must_not_be_blank() {
     let dir = TempDir::new();
-    let path = dir.write("mattrax.yaml", "tenant:\n  name: \"  \"\n");
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: \"  \"\naccounts:\n  - email: admin@example.com\n",
+    );
     assert_eq!(
         codes(&resolve(&path).expect_err("blank name")),
         ["missing-name"]
     );
+}
+
+#[test]
+fn a_configuration_must_list_an_account() {
+    let dir = TempDir::new();
+    let path = dir.write("mattrax.yaml", "tenant:\n  name: Acme\naccounts: []\n");
+    assert_eq!(
+        codes(&resolve(&path).expect_err("no accounts")),
+        ["missing-accounts"]
+    );
+}
+
+#[test]
+fn github_actions_can_never_be_granted_approve_promote_or_tenant_writes() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "mattrax.yaml",
+        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [devices:read, deployments:approve, deployments:promote, tenants:write, account:read]\naccounts:\n  - email: admin@example.com\n",
+    );
+    let diagnostics = resolve(&path).expect_err("forbidden scopes");
+    assert_eq!(
+        codes(&diagnostics),
+        [
+            "ci-forbidden-scope",
+            "ci-forbidden-scope",
+            "ci-forbidden-scope",
+            "ci-unknown-scope"
+        ]
+    );
+    assert_eq!(diagnostics.diagnostics()[0].primary.start.line, 6);
+
+    let allowed = dir.write(
+        "allowed.yaml",
+        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [deployments:write, secrets:read, devices:read]\naccounts:\n  - email: admin@example.com\n",
+    );
+    assert!(resolve(&allowed).is_ok());
 }

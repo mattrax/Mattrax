@@ -26,6 +26,7 @@ mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
+pkcs1 = "0.8"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "ecdh"] }
 plist = "1.11"
 ruse.workspace = true
@@ -33,6 +34,7 @@ scep = { path = "../scep" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+spki = "0.8"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 ulid = "3"
 url = "2"

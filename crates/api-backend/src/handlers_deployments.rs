@@ -202,6 +202,49 @@ fn walk_value(value: &Value, pointer: String, collected: &mut Collected) {
     }
 }
 
+/// Warnings for changes an approver should look at closely: losing
+/// administrators, or changing what GitHub Actions may do.
+fn change_warnings(
+    active: &ResolvedConfig,
+    config: &ResolvedConfig,
+    accounts: &[Email],
+) -> Vec<Issue> {
+    let mut warnings = Vec::new();
+    let removed: Vec<String> = config_accounts(active)
+        .filter(|email| !accounts.contains(email))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|email| email.to_string())
+        .collect();
+    if !removed.is_empty() {
+        warnings.push(Issue {
+            code: "accounts-removed".to_owned(),
+            pointer: "/accounts".to_owned(),
+            message: format!(
+                "this deployment removes {} from accounts, so they lose access to the tenant",
+                removed.join(", ")
+            ),
+        });
+    }
+    if active.tenant.ci != config.tenant.ci {
+        warnings.push(Issue {
+            code: "ci-changed".to_owned(),
+            pointer: "/tenant/ci".to_owned(),
+            message: "this deployment changes which GitHub Actions workflows can use the tenant, or what they can do".to_owned(),
+        });
+    }
+    warnings
+}
+
+fn config_accounts(config: &ResolvedConfig) -> impl Iterator<Item = Email> {
+    config.accounts.iter().filter_map(|account| {
+        account
+            .email
+            .as_plain()
+            .and_then(|value| Email::parse(value).ok())
+    })
+}
+
 fn validate_tenant_id(config: &ResolvedConfig, tenant: &TenantId) -> Option<Issue> {
     config.tenant.id.as_ref().and_then(|id| {
         (id != tenant).then(|| Issue {
@@ -264,6 +307,26 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if !issues.is_empty() {
                 return Err(invalid_config(issues));
             }
+
+            if matches!(actor, Actor::Github { .. })
+                && !crate::oidc::github_can_create_deployments(&actor, &config)
+            {
+                return Err(problem(
+                    StatusCode::CONFLICT,
+                    "github-access-removed",
+                    format!(
+                        "this deployment changes `tenant.ci` so that {actor} could no longer create deployments; an administrator must create it instead"
+                    ),
+                ));
+            }
+
+            let active = state
+                .active_config_and_version(&tenant)
+                .await
+                .map_err(|error| internal(format!("load active configuration: {error}")))?;
+            let warnings = active
+                .map(|(active, _)| change_warnings(&active, &config, &collected.accounts))
+                .unwrap_or_default();
 
             // Check secrets: every reference must point at the latest live version.
             let existing_secrets = state
@@ -405,7 +468,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                         secrets,
                         files,
                         accounts: collected.accounts,
-                        warnings: Vec::new(),
+                        warnings,
                     },
                     &actor,
                 )
@@ -619,7 +682,9 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
-/// Refuse to activate a deployment that would remove the account activating it.
+/// Refuse to activate a deployment that would remove the account activating
+/// it. Anything unexpected, such as a configuration that can't be loaded, is
+/// refused too.
 async fn ensure_actor_kept(
     state: &ApiState,
     tenant: &TenantId,
@@ -628,28 +693,44 @@ async fn ensure_actor_kept(
     actor: &Actor,
 ) -> Result<(), ruse::Errors<()>> {
     let Actor::Account { email } = actor else {
-        return Ok(());
+        return Err(problem(
+            StatusCode::FORBIDDEN,
+            "account-required",
+            "only an account can approve or promote deployments",
+        ));
     };
-    let status = state
+    let detail = state
         .depot
         .deployment_get(tenant, version)
         .await
         .or_internal()?
-        .map(|detail| detail.deployment.status);
-    if status != Some(activates_from) {
-        return Ok(());
+        .ok_or_else(|| {
+            problem(
+                StatusCode::NOT_FOUND,
+                "deployment-not-found",
+                "deployment not found",
+            )
+        })?;
+    if detail.deployment.status != activates_from {
+        return Err(match activates_from {
+            DeploymentStatus::Pending => problem(
+                StatusCode::CONFLICT,
+                "not-pending",
+                "the deployment has already been approved",
+            ),
+            DeploymentStatus::Approved => problem(
+                StatusCode::CONFLICT,
+                "not-approved",
+                "only approved deployments can be promoted",
+            ),
+        });
     }
-    let Some(config) = state.active_config(tenant, version).await.or_internal()? else {
-        return Ok(());
-    };
-    let kept = config.accounts.iter().any(|account| {
-        account
-            .email
-            .as_plain()
-            .and_then(|value| Email::parse(value).ok())
-            .is_some_and(|value| &value == email)
-    });
-    if kept {
+    let config = state
+        .active_config(tenant, version)
+        .await
+        .or_internal()?
+        .ok_or_else(|| internal("the deployment's configuration could not be loaded"))?;
+    if config_accounts(&config).any(|account| &account == email) {
         Ok(())
     } else {
         Err(problem(

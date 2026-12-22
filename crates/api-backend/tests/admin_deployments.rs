@@ -20,7 +20,7 @@ fn base_config(tenant: &str, name: &str) -> Value {
             "name": name,
             "server": "http://mattrax.test"
         },
-        "accounts": [],
+        "accounts": [{ "email": "alice@example.com" }],
         "policies": []
     })
 }
@@ -466,11 +466,30 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
     second["accounts"] = json!([{ "email": "alice@example.com" }]);
     let (status, created) = create_deployment(&app, &alice, &tenant_text, second, None).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["warnings"][0]["code"], "accounts-removed",
+        "{created}"
+    );
+    assert!(
+        created["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bob@example.com")
+    );
     let (status, _, body) = post_auth_json(
         &app,
         &tenant_path(&tenant_text, "/deployments/2/approve"),
         &alice,
         json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json(&body)["code"], "unacknowledged-warnings");
+    let (status, _, body) = post_auth_json(
+        &app,
+        &tenant_path(&tenant_text, "/deployments/2/approve"),
+        &alice,
+        json!({ "force": true }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

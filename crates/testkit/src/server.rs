@@ -5,6 +5,7 @@ use http::Method;
 use mttx_api::Registration;
 use mttx_api_backend::crypto::{SecretCrypto, TokenPrefix, format_token, hash_secret};
 use mttx_api_backend::mail::{MailError, Mailer};
+use mttx_api_backend::oidc::OidcVerifier;
 use mttx_api_backend::state::ApiState;
 use mttx_api_backend::{apple_device, auth_ui, enrollment, oauth, sso};
 use mttx_depot::{Depot, NewSession, NewTenant};
@@ -74,6 +75,7 @@ pub struct TestServerBuilder {
     clock: Option<Arc<dyn Clock>>,
     cloud_platform_key: Option<(String, String)>,
     ses_url: Option<String>,
+    github_jwks_url: Option<String>,
 }
 
 impl TestServerBuilder {
@@ -129,6 +131,12 @@ impl TestServerBuilder {
         self
     }
 
+    /// Accept GitHub Actions OIDC tokens issued by `github`.
+    pub fn github(mut self, github: &crate::GithubActions) -> Self {
+        self.github_jwks_url = Some(github.jwks_url());
+        self
+    }
+
     pub async fn build(self) -> TestServer {
         let dir = TestDir::new("server");
         let storage: Arc<dyn Storage> = Arc::new(
@@ -154,8 +162,12 @@ impl TestServerBuilder {
             self.registration,
             self.services_url,
             self.apns_url,
-            clock,
+            Arc::clone(&clock),
         );
+        if let Some(url) = self.github_jwks_url {
+            Arc::get_mut(&mut state).expect("unshared state").oidc =
+                OidcVerifier::with_jwks_url(clock, url);
+        }
         if let Some((key, key_id)) = self.cloud_platform_key {
             ApiState::configure_cloud(&mut state, &key, &key_id)
                 .expect("configure cloud platform key");
@@ -233,6 +245,7 @@ impl TestServer {
             clock: None,
             cloud_platform_key: None,
             ses_url: None,
+            github_jwks_url: None,
         }
     }
 

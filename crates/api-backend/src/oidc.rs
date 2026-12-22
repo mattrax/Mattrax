@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use mttx_config_schema::ResolvedConfig;
+use mttx_config_schema::{CI_DEFAULT_SCOPES, GithubRule, ResolvedConfig};
 use mttx_domain::{Actor, Clock, Email, SystemClock, Timestamp};
 use serde::Deserialize;
 use tokio::sync::RwLock;
@@ -73,6 +73,7 @@ impl VerifiedIdentity {
 /// Verifies GitHub Actions OIDC tokens against GitHub's cached JWKS.
 pub struct OidcVerifier {
     client: reqwest::Client,
+    jwks_url: String,
     keys: RwLock<Option<(Timestamp, HashMap<String, DecodingKey>)>>,
     clock: Arc<dyn Clock>,
 }
@@ -85,8 +86,14 @@ impl Default for OidcVerifier {
 
 impl OidcVerifier {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self::with_jwks_url(clock, JWKS_URL)
+    }
+
+    /// Fetch signing keys from `jwks_url` instead of GitHub, for tests.
+    pub fn with_jwks_url(clock: Arc<dyn Clock>, jwks_url: impl Into<String>) -> Self {
         crate::install_tls_provider();
         Self {
+            jwks_url: jwks_url.into(),
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
@@ -108,7 +115,7 @@ impl OidcVerifier {
 
         let response = self
             .client
-            .get(JWKS_URL)
+            .get(&self.jwks_url)
             .send()
             .await
             .map_err(|error| OidcError::Unavailable(error.to_string()))?;
@@ -187,28 +194,55 @@ impl OidcVerifier {
     }
 }
 
+/// The tenant's CI rules that match a GitHub actor.
+fn matching_rules<'a>(
+    actor: &'a Actor,
+    config: &'a ResolvedConfig,
+) -> impl Iterator<Item = &'a GithubRule> {
+    let (rules, claims) = match actor {
+        Actor::Github {
+            repository,
+            git_ref,
+            environment,
+            ..
+        } => (
+            config
+                .tenant
+                .ci
+                .as_ref()
+                .map(|ci| ci.github.as_slice())
+                .unwrap_or_default(),
+            Some((repository, git_ref, environment.as_deref())),
+        ),
+        Actor::Account { .. } => (&[][..], None),
+    };
+    rules.iter().filter(move |rule| {
+        claims.is_some_and(|(repository, git_ref, environment)| {
+            rule.repository.eq_ignore_ascii_case(repository)
+                && rule.git_ref.as_deref().is_none_or(|r| r == git_ref)
+                && rule
+                    .environment
+                    .as_deref()
+                    .is_none_or(|e| environment == Some(e))
+        })
+    })
+}
+
 /// Whether a GitHub actor matches one of the tenant's CI rules.
 pub fn github_allowed(actor: &Actor, config: &ResolvedConfig) -> bool {
-    let Actor::Github {
-        repository,
-        git_ref,
-        environment,
-        ..
-    } = actor
-    else {
-        return false;
-    };
-    let Some(ci) = &config.tenant.ci else {
-        return false;
-    };
-    ci.github.iter().any(|rule| {
-        rule.repository.eq_ignore_ascii_case(repository)
-            && rule.git_ref.as_deref().is_none_or(|r| r == git_ref)
-            && rule
-                .environment
-                .as_deref()
-                .is_none_or(|e| environment.as_deref().is_some_and(|actual| actual == e))
-    })
+    matching_rules(actor, config).next().is_some()
+}
+
+/// Whether a rule matching a GitHub actor grants `scope`.
+pub fn github_grants(actor: &Actor, config: &ResolvedConfig, scope: &str) -> bool {
+    matching_rules(actor, config).any(|rule| rule.grants(scope))
+}
+
+/// Whether a GitHub actor could still create deployments under `config`.
+pub fn github_can_create_deployments(actor: &Actor, config: &ResolvedConfig) -> bool {
+    CI_DEFAULT_SCOPES
+        .iter()
+        .all(|scope| github_grants(actor, config, scope))
 }
 
 #[cfg(test)]
@@ -220,7 +254,7 @@ mod tests {
     fn config(ci: serde_json::Value) -> ResolvedConfig {
         serde_json::from_value(serde_json::json!({
             "tenant": { "id": mttx_domain::TenantId::generate().as_str(), "name": "Acme", "ci": ci },
-            "accounts": [],
+            "accounts": [{ "email": "a@example.test" }],
         }))
         .unwrap()
     }
@@ -293,18 +327,66 @@ mod tests {
     }
 
     #[test]
-    fn github_role_cannot_approve_promote_or_change_tenants() {
-        use crate::auth::github_role_allows;
-        use mttx_api::access::Scope;
-        use mttx_api::{
-            DeploymentsApprove, DeploymentsPromote, DeploymentsRead, TenantsRead, TenantsWrite,
-        };
+    fn rules_grant_only_the_create_deployment_scopes_unless_they_list_more() {
+        let config = config(serde_json::json!({ "github": [
+            { "repository": "acme/fleet", "ref": "refs/heads/main" },
+            { "repository": "acme/fleet", "ref": "refs/heads/ops", "scopes": ["devices:read"] },
+        ] }));
+        let main = actor("acme/fleet", "refs/heads/main", None);
+        assert!(github_grants(&main, &config, "deployments:write"));
+        assert!(github_grants(&main, &config, "secrets:read"));
+        for scope in [
+            "deployments:read",
+            "secrets:write",
+            "devices:manage",
+            "apns:write",
+        ] {
+            assert!(!github_grants(&main, &config, scope), "{scope}");
+        }
+        let ops = actor("acme/fleet", "refs/heads/ops", None);
+        assert!(github_grants(&ops, &config, "devices:read"));
+        assert!(!github_grants(&ops, &config, "deployments:write"));
+    }
 
-        assert!(!github_role_allows(DeploymentsApprove::NAME));
-        assert!(!github_role_allows(DeploymentsPromote::NAME));
-        assert!(!github_role_allows(TenantsWrite::NAME));
-        assert!(github_role_allows(DeploymentsRead::NAME));
-        assert!(github_role_allows(TenantsRead::NAME));
+    #[test]
+    fn approve_promote_and_tenant_writes_are_never_granted_even_if_listed() {
+        let config = config(serde_json::json!({ "github": [{
+            "repository": "acme/fleet",
+            "scopes": ["deployments:approve", "deployments:promote", "tenants:write", "account:read"],
+        }] }));
+        let actor = actor("acme/fleet", "refs/heads/main", None);
+        for scope in [
+            "deployments:approve",
+            "deployments:promote",
+            "tenants:write",
+            "account:read",
+        ] {
+            assert!(!github_grants(&actor, &config, scope), "{scope}");
+        }
+    }
+
+    #[test]
+    fn every_api_scope_is_either_grantable_to_ci_or_explicitly_withheld() {
+        use mttx_api::access::{ALL_SCOPES, AccountRead, OfflineAccess, Scope};
+        use mttx_config_schema::{CI_FORBIDDEN_SCOPES, CI_GRANTABLE_SCOPES};
+
+        let account_only = [AccountRead::NAME, OfflineAccess::NAME];
+        for scope in ALL_SCOPES {
+            let grantable = CI_GRANTABLE_SCOPES.contains(&scope.name);
+            let withheld =
+                CI_FORBIDDEN_SCOPES.contains(&scope.name) || account_only.contains(&scope.name);
+            assert!(
+                grantable != withheld,
+                "decide whether CI may hold {}",
+                scope.name
+            );
+        }
+        for scope in CI_GRANTABLE_SCOPES.iter().chain(CI_FORBIDDEN_SCOPES) {
+            assert!(
+                ALL_SCOPES.iter().any(|defined| defined.name == *scope),
+                "{scope} is not an API scope"
+            );
+        }
     }
 
     #[tokio::test]

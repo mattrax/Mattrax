@@ -64,6 +64,44 @@ impl ResolvedConfig {
             );
         }
 
+        if self.accounts.is_empty() {
+            issue(
+                "missing-accounts",
+                "/accounts".to_owned(),
+                "list at least one account; without one nobody can approve deployments".to_owned(),
+            );
+        }
+
+        let rules = self
+            .tenant
+            .ci
+            .as_ref()
+            .map(|ci| ci.github.as_slice())
+            .unwrap_or_default();
+        for (index, rule) in rules.iter().enumerate() {
+            for (scope_index, scope) in rule.scopes.iter().flatten().enumerate() {
+                let pointer = format!("/tenant/ci/github/{index}/scopes/{scope_index}");
+                if CI_FORBIDDEN_SCOPES.contains(&scope.as_str()) {
+                    issue(
+                        "ci-forbidden-scope",
+                        pointer,
+                        format!(
+                            "GitHub Actions can't be granted `{scope}`; an account must approve, promote and change the tenant"
+                        ),
+                    );
+                } else if !CI_GRANTABLE_SCOPES.contains(&scope.as_str()) {
+                    issue(
+                        "ci-unknown-scope",
+                        pointer,
+                        format!(
+                            "`{scope}` is not a scope GitHub Actions can have; use one of {}",
+                            CI_GRANTABLE_SCOPES.join(", ")
+                        ),
+                    );
+                }
+            }
+        }
+
         let providers = self
             .tenant
             .sso
@@ -445,6 +483,52 @@ pub struct GithubRule {
     /// Only match tokens whose `environment` claim equals this value.
     #[serde(default)]
     pub environment: Option<String>,
+    /// API scopes a matching workflow gets. Defaults to `deployments:write` and `secrets:read`, which is what `mttx deployment create` needs. `deployments:approve`, `deployments:promote` and `tenants:write` can never be granted.
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+}
+
+/// Scopes a GitHub Actions rule grants when it does not list `scopes`:
+/// exactly what `mttx deployment create` needs.
+pub const CI_DEFAULT_SCOPES: &[&str] = &["deployments:write", "secrets:read"];
+
+/// Scopes a GitHub Actions rule may list. Any other scope, including ones
+/// added later, is denied to CI until it is added here.
+pub const CI_GRANTABLE_SCOPES: &[&str] = &[
+    "tenants:read",
+    "deployments:read",
+    "deployments:write",
+    "secrets:read",
+    "secrets:write",
+    "devices:read",
+    "devices:manage",
+    "enrollments:create",
+    "apns:read",
+    "apns:write",
+];
+
+/// Scopes only an account may hold, because they control what reaches devices
+/// or who administers the tenant.
+pub const CI_FORBIDDEN_SCOPES: &[&str] = &[
+    "deployments:approve",
+    "deployments:promote",
+    "tenants:write",
+];
+
+impl GithubRule {
+    /// The scopes this rule grants, limited to [`CI_GRANTABLE_SCOPES`].
+    pub fn granted_scopes(&self) -> impl Iterator<Item = &str> {
+        let scopes: Box<dyn Iterator<Item = &str>> = match &self.scopes {
+            Some(scopes) => Box::new(scopes.iter().map(String::as_str)),
+            None => Box::new(CI_DEFAULT_SCOPES.iter().copied()),
+        };
+        scopes.filter(|scope| CI_GRANTABLE_SCOPES.contains(scope))
+    }
+
+    /// Whether this rule grants `scope`.
+    pub fn grants(&self, scope: &str) -> bool {
+        self.granted_scopes().any(|granted| granted == scope)
+    }
 }
 
 /// One administrator in `accounts:`.
