@@ -84,7 +84,7 @@ tenant:
 | Setting | What it does |
 | --- | --- |
 | `code` | A code people must enter before they can download the enrollment profile. Store it as a [secret](../guide.md#secrets). |
-| `max_devices` | The most Apple devices the tenant can have enrolled. Leave it out for no limit. |
+| `max_devices` | The most Apple devices the tenant can have enrolled. Leave it out for no limit. Mattrax checks it when a device asks for the enrollment profile and again when the device first checks in, so devices that download profiles at the same time can't go over it. Devices that are already enrolled can always enroll again. |
 
 ### Create an enrollment link
 
@@ -94,20 +94,24 @@ mttx enrollment create --platform apple
 
 The CLI prints a link like `https://mdm.example.com/enroll/apple/<token>`. The link expires after an hour by default. Use `--expires <seconds>` for up to 24 hours. Share it with the person setting up the device. Anyone with the link, and the code if you set one, can enroll a device until it expires.
 
+A link keeps the `max_devices` limit that was configured when it was created, and counts only the devices enrolled through it.
+
 ### Enroll an iPhone or iPad
 
 1. Open the link in **Safari** on the device. Other browsers can't install profiles.
 2. Enter the enrollment code if asked, then tap **Download enrollment profile** and allow the download.
 3. Open **Settings**. Tap **Profile Downloaded** near the top, or go to **General** > **VPN & Device Management**.
-4. Tap the Mattrax profile, then **Install**, and enter the device passcode.
+4. Tap the Mattrax profile, then **Install**. The device sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.
+5. Tap **Install** again and enter the device passcode.
 
 ### Enroll a Mac
 
 1. Open the link in any browser, enter the code if asked and download the profile.
 2. Open **System Settings** > **General** > **Device Management** (on older macOS, **Privacy & Security** > **Profiles**).
-3. Double-click the downloaded profile, choose **Install** and enter an administrator password.
+3. Double-click the downloaded profile and choose **Install**. The Mac sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.
+4. Choose **Install** again and enter an administrator password.
 
-After install, the device gets an identity certificate from your tenant and checks in. It shows up in `mttx devices list` and applies the active policies.
+After install, the device gets an identity certificate from your tenant for its UDID and serial number, and checks in. Mattrax only accepts check-ins for a device from the certificate issued to it, so one device can't act as another. It shows up in `mttx devices list` and applies the active policies.
 
 ### Remove a device
 

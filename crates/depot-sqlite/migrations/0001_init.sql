@@ -343,9 +343,11 @@ CREATE TABLE apple_devices (
   unenrolled_at    TEXT NULL,
   created_at       TEXT NOT NULL,
   supervised       INTEGER NULL,
+  enrollment_link_id TEXT NULL,
   UNIQUE (tenant_id, udid)
 );
 CREATE INDEX idx_apple_devices_tenant_id ON apple_devices(tenant_id, id);
+CREATE INDEX idx_apple_devices_enrollment_link ON apple_devices(tenant_id, enrollment_link_id);
 CREATE INDEX idx_apple_devices_certificate_id ON apple_devices(certificate_id);
 
 CREATE TABLE apple_user_channels (
@@ -377,6 +379,8 @@ CREATE TABLE apple_scep_challenges (
   challenge_sha256 BLOB PRIMARY KEY,
   tenant_id        TEXT NOT NULL,
   enrollment_id    TEXT NOT NULL,
+  udid             TEXT NOT NULL,
+  serial_number    TEXT NOT NULL,
   expires_at       TEXT NOT NULL,
   consumed_at      TEXT NULL,
   created_at       TEXT NOT NULL
@@ -404,7 +408,10 @@ CREATE TABLE apple_issued_certificates (
   certificate_chain_pem TEXT NOT NULL,
   issued_at             TEXT NOT NULL,
   expires_at            TEXT NOT NULL,
-  revoked_at            TEXT NULL
+  revoked_at            TEXT NULL,
+  enrollment_id         TEXT NOT NULL,
+  udid                  TEXT NOT NULL,
+  serial_number         TEXT NOT NULL
 );
 
 CREATE TABLE apple_commands (

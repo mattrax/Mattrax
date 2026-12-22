@@ -46,6 +46,23 @@ impl CheckinRequest {
     }
 }
 
+impl CheckinRequest {
+    /// The UDID the device claims, if the message type carries one.
+    pub fn udid(&self) -> Option<&str> {
+        match self {
+            Self::Authenticate(message) => message.udid.as_deref(),
+            Self::UserAuthenticate(message) => Some(&message.udid),
+            Self::CheckOut(message) => Some(&message.udid),
+            Self::GetToken(message) => Some(&message.udid),
+            Self::TokenUpdate(message) => Some(&message.udid),
+            Self::DeclarativeManagement(message) => Some(&message.udid),
+            Self::GetBootstrapToken(message) => Some(&message.udid),
+            Self::SetBootstrapToken(message) => Some(&message.udid),
+            Self::Unknown(message) => message.get("UDID").and_then(serde_json::Value::as_str),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestAuthenticate {
     #[serde(rename = "DeviceName", default)]
@@ -164,12 +181,16 @@ pub struct CheckinRequestDeclarativeManagement {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestGetBootstrapToken {
+    #[serde(rename = "UDID", default)]
+    pub udid: String,
     #[serde(rename = "AwaitingConfiguration", default)]
     pub awaiting_configuration: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CheckinRequestSetBootstrapToken {
+    #[serde(rename = "UDID", default)]
+    pub udid: String,
     #[serde(rename = "BootstrapToken", default)]
     pub bootstrap_token: Option<plist::Data>,
     #[serde(rename = "AwaitingConfiguration", default)]
@@ -489,6 +510,60 @@ pub const ENROLLMENT_SCEP_PAYLOAD_IDENTIFIER: &str = "app.mattrax.scep";
 pub const ENROLLMENT_SCEP_PAYLOAD_UUID: &str = "37F7D025-54D5-450C-8B57-B983C775B8BD";
 pub const ENROLLMENT_MDM_PAYLOAD_IDENTIFIER: &str = "app.mattrax.mdm";
 pub const ENROLLMENT_MDM_PAYLOAD_UUID: &str = "277F369E-0E62-49C7-8337-D124773E035A";
+
+pub const PROFILE_SERVICE_IDENTIFIER: &str = "app.mattrax.profile-service";
+pub const PROFILE_SERVICE_UUID: &str = "5E0B3C2A-9F41-4D6B-8E0A-7C1D2B3F4A51";
+
+/// Attributes a device reports to the Profile Service, signed with its Apple
+/// device identity.
+pub const PROFILE_SERVICE_ATTRIBUTES: &[&str] = &["UDID", "SERIAL", "PRODUCT", "VERSION"];
+
+/// Parameters for the Profile Service profile served by an enrollment link.
+#[derive(Debug, Clone)]
+pub struct ProfileServiceParams {
+    pub organization: String,
+    /// Where the device posts its signed attributes.
+    pub url: String,
+    /// Returned by the device as `CHALLENGE` in its signed attributes.
+    pub challenge: String,
+}
+
+/// Build the unsigned Profile Service profile. Installing it makes the device
+/// post its signed attributes to `url` and install the profile it gets back.
+pub fn profile_service_plist(params: &ProfileServiceParams) -> Result<Vec<u8>, String> {
+    let profile = serde_json::json!({
+        "PayloadDisplayName": params.organization,
+        "PayloadDescription": "Enrolls this device in device management.",
+        "PayloadIdentifier": PROFILE_SERVICE_IDENTIFIER,
+        "PayloadType": "Profile Service",
+        "PayloadUUID": PROFILE_SERVICE_UUID,
+        "PayloadVersion": 1,
+        "PayloadContent": {
+            "URL": params.url,
+            "DeviceAttributes": PROFILE_SERVICE_ATTRIBUTES,
+            "Challenge": params.challenge,
+        },
+    });
+    let mut plist = Vec::new();
+    plist::to_writer_xml(&mut plist, &profile)
+        .map_err(|error| format!("could not encode profile service plist: {error}"))?;
+    Ok(plist)
+}
+
+/// The attributes a device posts to the Profile Service.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProfileServiceAttributes {
+    #[serde(rename = "UDID", default)]
+    pub udid: Option<String>,
+    #[serde(rename = "SERIAL", default)]
+    pub serial: Option<String>,
+    #[serde(rename = "PRODUCT", default)]
+    pub product: Option<String>,
+    #[serde(rename = "VERSION", default)]
+    pub version: Option<String>,
+    #[serde(rename = "CHALLENGE", default)]
+    pub challenge: Option<String>,
+}
 
 /// Parameters for the signed Apple enrollment profile.
 #[derive(Debug, Clone)]

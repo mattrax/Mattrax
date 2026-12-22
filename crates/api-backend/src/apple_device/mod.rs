@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use apple_dm_protocol::{
     BootstrapToken, CheckinRequest, Command, CommandCommand, CommandResults,
-    DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams, StatusReport,
-    SynchronizationTokens, TokensResponse, enrollment_profile_plist,
+    DeclarationItemsResponse, EMPTY_DIGEST_CHALLENGE, EnrollmentProfileParams,
+    ProfileServiceAttributes, ProfileServiceParams, StatusReport, SynchronizationTokens,
+    TokensResponse, enrollment_profile_plist, profile_service_plist,
 };
 use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleCommandRecord, AppleDeviceRecord, AppleDeviceState,
-    AppleTokenUpdateInput, NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleCommandRecord,
+    AppleDeviceRecord, AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_domain::{SecretRef, TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
@@ -131,7 +133,8 @@ pub(super) fn html_escape(input: &str) -> String {
 
 pub(super) struct VerifiedMdm {
     tenant: TenantId,
-    issuance_id: String,
+    certificate: AppleIssuedCertificateRecord,
+    /// The device this certificate authenticated, once it has.
     device: Option<AppleDeviceRecord>,
 }
 
@@ -213,7 +216,7 @@ pub(super) async fn verify_mdm(
         })?;
     Ok(VerifiedMdm {
         tenant: issuance.tenant_id.clone(),
-        issuance_id: issuance.id,
+        certificate: issuance,
         device,
     })
 }
@@ -256,6 +259,30 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
                 }
             }
         });
+    let enroll_device = Endpoint::<
+        Input<EnrollTokenPath, (), (), Body>,
+        ruse::Response<status::Code<200>, Body>,
+    >::post("appleEnrollDevice", "/enroll/apple/:token/profile")
+    .handle({
+        let state = Arc::clone(&state);
+        move |req| {
+            let state = Arc::clone(&state);
+            async move {
+                let query = req.raw().uri.query().map(str::to_owned);
+                let headers = req.raw().headers.clone();
+                let body = req.payload.collect().await.unwrap_or_default();
+                let response = enroll_device_response(
+                    &state,
+                    &req.path.token,
+                    query.as_deref(),
+                    &headers,
+                    &body,
+                )
+                .await;
+                Ok::<_, ruse::Errors<()>>(Responses::raw(response))
+            }
+        }
+    });
     let scep_get =
         Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleScepGet",
@@ -355,6 +382,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
     vec![
         enroll_page,
         enroll_profile,
+        enroll_device,
         scep_get,
         scep_post,
         mdm_get,

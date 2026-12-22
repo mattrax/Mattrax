@@ -19,7 +19,10 @@ use super::{
     action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret, some,
     unique_bytes,
 };
-use crate::apple::NewAppleScepChallenge;
+use crate::apple::{
+    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
+    NewAppleIssuedCertificate, NewAppleScepChallenge,
+};
 use crate::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceFilter, DevicePlatform,
     EnrollmentCompleteOutcome, EnrollmentCompletion, Error, LoginVerify, NewDeployment,
@@ -91,6 +94,7 @@ pub(super) async fn run(depot: &dyn Depot) {
     concurrent_refreshes_rotate_once(depot).await;
     concurrent_oauth_consumes_issue_one_session(depot).await;
     concurrent_scep_challenge_consumes_succeed_once(depot).await;
+    concurrent_apple_enrollments_respect_the_device_limit(depot).await;
     concurrent_lease_acquires_have_one_winner(depot).await;
     concurrent_purge_claims_are_disjoint(depot).await;
     concurrent_deployments_get_distinct_versions(depot).await;
@@ -274,6 +278,8 @@ async fn concurrent_scep_challenge_consumes_succeed_once(depot: &dyn Depot) {
             challenge_sha256: challenge,
             tenant_id: tenant,
             enrollment_id: "enrollment".to_owned(),
+            udid: "UDID-RACE".to_owned(),
+            serial_number: "SER-RACE".to_owned(),
             expires_at: now.add_minutes(10),
             created_at: now,
         })
@@ -281,6 +287,58 @@ async fn concurrent_scep_challenge_consumes_succeed_once(depot: &dyn Depot) {
     let results = race(|_| depot.apple_scep_challenge_consume(&challenge, now)).await;
     let consumed = count(&results, |r| matches!(r, Ok(Some(_))));
     assert_eq!(consumed, 1, "SCEP challenge consumed {consumed} times");
+}
+
+async fn concurrent_apple_enrollments_respect_the_device_limit(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Race Apple limit").await;
+    let now = Timestamp::now();
+    let mut inputs = Vec::new();
+    for i in 0..RACERS {
+        let certificate = format!("race-apple-cert-{}", TenantId::generate());
+        ok(depot
+            .apple_certificate_create(NewAppleIssuedCertificate {
+                id: certificate.clone(),
+                tenant_id: tenant.clone(),
+                device_id: None,
+                serial: format!("race-apple-serial-{}", TenantId::generate()),
+                issuer_id: "race-issuer".to_owned(),
+                certificate_chain_pem: "chain".to_owned(),
+                issued_at: now,
+                expires_at: now.add_days(1),
+                binding: AppleCertificateBinding {
+                    enrollment_id: "race-link".to_owned(),
+                    udid: format!("RACE-UDID-{i}"),
+                    serial_number: format!("RACE-SER-{i}"),
+                },
+            })
+            .await);
+        inputs.push(AppleAuthenticateInput {
+            tenant_id: tenant.clone(),
+            new_device_id: format!("race-apple-{}", TenantId::generate()),
+            udid: format!("RACE-UDID-{i}"),
+            certificate_id: certificate,
+            enrollment_link_id: "race-link".to_owned(),
+            tenant_max_devices: Some(2),
+            enrollment_id: None,
+            device_name: None,
+            model: None,
+            model_identifier: None,
+            product_name: None,
+            os_version: None,
+            build_version: None,
+            serial_number: Some(format!("RACE-SER-{i}")),
+            now,
+        });
+    }
+    let results = successes(
+        race(|i| depot.apple_device_authenticate(inputs[i].clone())).await,
+        "authenticate Apple device",
+    );
+    let enrolled = count(&results, |outcome| {
+        matches!(outcome, AppleAuthenticateOutcome::Authenticated(_))
+    });
+    assert_eq!(enrolled, 2, "{enrolled} devices enrolled past a limit of 2");
+    assert_eq!(ok(depot.apple_device_count(&tenant).await), 2);
 }
 
 async fn concurrent_lease_acquires_have_one_winner(depot: &dyn Depot) {

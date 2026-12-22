@@ -2,10 +2,12 @@
 //! active deployment, enrollment links, SCEP messages and a simulated device
 //! that signs its check-ins with an identity certificate.
 
+use std::sync::OnceLock;
+
 use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest};
+use mttx_depot::{AppleApnsImport, AppleDeviceRecord, NewAppleApnsRequest, NewAppleEnrollment};
 use mttx_domain::{Actor, TenantId, Timestamp};
 use ruse::test::TestResponse;
 
@@ -200,36 +202,111 @@ impl TestServer {
             .1
     }
 
-    /// Download and verify the enrollment profile for `token`.
-    pub async fn apple_enrollment_profile(&self, token: &str) -> EnrollmentProfile {
+    /// Download the Profile Service profile for `token`.
+    pub async fn apple_profile_service(&self, token: &str) -> ProfileService {
         let response = self
             .get(format!("/enroll/apple/{token}/profile"))
             .send()
             .await
             .assert_status(StatusCode::OK);
+        ProfileService::parse(&response.body)
+    }
+
+    /// Post signed device attributes to a Profile Service URL.
+    pub async fn apple_post_attributes(&self, path: &str, signed: Vec<u8>) -> TestResponse {
+        self.post(path)
+            .header("content-type", "application/pkcs7-signature")
+            .body(signed)
+            .send()
+            .await
+    }
+
+    /// Enroll `identity` through the link `token` up to the enrollment
+    /// profile: download the Profile Service profile and answer it with
+    /// attributes signed by the device's Apple identity.
+    pub async fn apple_enrollment_profile_for(
+        &self,
+        token: &str,
+        identity: &AppleDeviceIdentity,
+    ) -> EnrollmentProfile {
+        let service = self.apple_profile_service(token).await;
+        let response = self
+            .apple_post_attributes(
+                &service.path(),
+                identity.sign_attributes(Some(&service.challenge)),
+            )
+            .await
+            .assert_status(StatusCode::OK);
         EnrollmentProfile::parse(&response.body)
     }
 
-    /// A device identity certificate issued by the tenant's Apple CA, without
-    /// going through SCEP. The device has not checked in yet.
-    pub async fn apple_device(&self, tenant: &TenantId, udid: &str) -> AppleDevice<'_> {
-        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("device key");
-        let csr = apple_certs::generate_csr(&key, Some("Acme"), Some("Device")).expect("csr");
-        let issued = self
-            .state
-            .apple_pki
-            .issue_certificate(tenant, &csr)
+    /// The enrollment profile a new device gets from the link `token`.
+    pub async fn apple_enrollment_profile(&self, token: &str) -> EnrollmentProfile {
+        let udid = format!("UDID-{}", ulid::Ulid::generate());
+        self.apple_enrollment_profile_for(token, &AppleDeviceIdentity::new(&udid))
             .await
-            .expect("issue certificate");
-        let chain = apple_certs::Certificate::parse_pem_chain(&issued.certificate_chain_pem)
-            .expect("certificate chain");
+    }
+
+    /// Ask the SCEP server in `profile` for a certificate with `challenge`.
+    pub async fn apple_scep_request(
+        &self,
+        tenant: &TenantId,
+        profile: &EnrollmentProfile,
+        client: &ScepClient,
+        challenge: &str,
+    ) -> ScepReply {
+        let ca = self.apple_ca(tenant).await;
+        let response = self
+            .post(format!("{}?operation=PKIOperation", profile.scep_path()))
+            .header("content-type", "application/x-pki-message")
+            .body(client.pkcs_req(&ca, Some(challenge)))
+            .send()
+            .await
+            .assert_status(StatusCode::OK);
+        client.read_reply(&response.body)
+    }
+
+    /// A device enrolled through the link `token` as far as its identity
+    /// certificate. It has not checked in yet.
+    pub async fn apple_device_through(
+        &self,
+        tenant: &TenantId,
+        token: &str,
+        identity: &AppleDeviceIdentity,
+    ) -> AppleDevice<'_> {
+        let profile = self.apple_enrollment_profile_for(token, identity).await;
+        let client = ScepClient::new();
+        let reply = self
+            .apple_scep_request(tenant, &profile, &client, &profile.scep_challenge)
+            .await;
         AppleDevice {
             server: self,
             tenant: tenant.clone(),
-            udid: udid.to_owned(),
-            certificate: chain[0].clone(),
-            key,
+            udid: identity.udid.clone(),
+            serial: identity.serial.clone(),
+            certificate: reply.certificate.expect("issued certificate"),
+            key: client.key,
         }
+    }
+
+    /// A device enrolled through a new enrollment link as far as its identity
+    /// certificate. It has not checked in yet.
+    pub async fn apple_device(&self, tenant: &TenantId, udid: &str) -> AppleDevice<'_> {
+        let token = format!("aple_test_{}", ulid::Ulid::generate());
+        let now = Timestamp::now();
+        self.depot()
+            .apple_enrollment_create(NewAppleEnrollment {
+                id: format!("aen_{}", ulid::Ulid::generate()),
+                tenant_id: tenant.clone(),
+                token_sha256: mttx_api_backend::crypto::hash_secret(&token),
+                expires_at: now.add_days(1),
+                max_devices: None,
+                created_at: now,
+            })
+            .await
+            .expect("create enrollment link");
+        self.apple_device_through(tenant, &token, &AppleDeviceIdentity::new(udid))
+            .await
     }
 
     /// An enrolled device: Authenticate and TokenUpdate are done, and the
@@ -309,6 +386,158 @@ impl EnrollmentProfile {
             .strip_prefix(PUBLIC_URL)
             .unwrap_or(&self.scep_url)
             .to_owned()
+    }
+}
+
+/// The Profile Service profile an enrollment link serves.
+#[derive(Clone, Debug)]
+pub struct ProfileService {
+    pub signer: apple_certs::Certificate,
+    pub url: String,
+    pub challenge: String,
+    pub attributes: Vec<String>,
+}
+
+impl ProfileService {
+    pub fn parse(signed: &[u8]) -> Self {
+        let parsed = apple_certs::cms_parse_signed_data(signed).expect("signed profile");
+        let value: plist::Value =
+            plist::from_bytes(&parsed.content.expect("profile content")).expect("profile plist");
+        let plist = value.into_dictionary().expect("profile dictionary");
+        assert_eq!(
+            plist.get("PayloadType").and_then(plist::Value::as_string),
+            Some("Profile Service")
+        );
+        let content = plist
+            .get("PayloadContent")
+            .and_then(plist::Value::as_dictionary)
+            .expect("PayloadContent");
+        let string = |key: &str| {
+            content
+                .get(key)
+                .and_then(plist::Value::as_string)
+                .unwrap_or_else(|| panic!("profile service has no {key}"))
+                .to_owned()
+        };
+        Self {
+            signer: parsed.signer_certificate.expect("profile signer"),
+            url: string("URL"),
+            challenge: string("Challenge"),
+            attributes: content
+                .get("DeviceAttributes")
+                .and_then(plist::Value::as_array)
+                .expect("DeviceAttributes")
+                .iter()
+                .filter_map(plist::Value::as_string)
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    /// The URL without the server origin.
+    pub fn path(&self) -> String {
+        self.url
+            .strip_prefix(PUBLIC_URL)
+            .unwrap_or(&self.url)
+            .to_owned()
+    }
+}
+
+/// A CA standing in for Apple's iPhone Device CA. Every [`TestServer`] trusts
+/// it.
+pub fn fake_apple_device_ca() -> &'static (apple_certs::Certificate, apple_certs::PrivateKey) {
+    static CA: OnceLock<(apple_certs::Certificate, apple_certs::PrivateKey)> = OnceLock::new();
+    CA.get_or_init(|| {
+        let key = apple_certs::PrivateKey::generate_rsa_2048().expect("fake Apple CA key");
+        let now = Timestamp::now().unix_timestamp();
+        let cert = apple_certs::Certificate::self_signed_ca(
+            &key,
+            "Fake Apple iPhone Device CA",
+            now - 60,
+            now + 86_400,
+        )
+        .expect("fake Apple CA certificate");
+        (cert, key)
+    })
+}
+
+fn device_identity_key() -> &'static apple_certs::PrivateKey {
+    static KEY: OnceLock<apple_certs::PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| apple_certs::PrivateKey::generate_rsa_2048().expect("device identity key"))
+}
+
+/// The identity a device's maker builds into it, which it signs Profile
+/// Service attributes with. Issued by [`fake_apple_device_ca`] unless made
+/// with [`AppleDeviceIdentity::issued_by`].
+pub struct AppleDeviceIdentity {
+    pub udid: String,
+    /// `SER-{udid}` by default.
+    pub serial: String,
+    pub certificate: apple_certs::Certificate,
+    pub key: &'static apple_certs::PrivateKey,
+}
+
+impl AppleDeviceIdentity {
+    pub fn new(udid: &str) -> Self {
+        let (ca, ca_key) = fake_apple_device_ca();
+        Self::issued_by(udid, ca, ca_key)
+    }
+
+    pub fn issued_by(
+        udid: &str,
+        ca: &apple_certs::Certificate,
+        ca_key: &apple_certs::PrivateKey,
+    ) -> Self {
+        let key = device_identity_key();
+        let csr = apple_certs::generate_csr(key, Some(udid), Some("iPhone")).expect("csr");
+        let now = Timestamp::now().unix_timestamp();
+        let certificate = apple_certs::Certificate::sign_csr(
+            &csr,
+            ca,
+            ca_key,
+            None,
+            None,
+            now - 60,
+            now + 86_400,
+        )
+        .expect("device identity certificate");
+        Self {
+            udid: udid.to_owned(),
+            serial: format!("SER-{udid}"),
+            certificate,
+            key,
+        }
+    }
+
+    /// Report a different serial number.
+    pub fn with_serial(mut self, serial: &str) -> Self {
+        self.serial = serial.to_owned();
+        self
+    }
+
+    /// Profile Service attributes for this device, answering `challenge`.
+    pub fn attributes(&self, challenge: Option<&str>) -> Vec<u8> {
+        let mut entries = vec![
+            ("UDID", pstr(&self.udid)),
+            ("SERIAL", pstr(&self.serial)),
+            ("PRODUCT", pstr("iPhone17,1")),
+            ("VERSION", pstr("22A3354")),
+        ];
+        if let Some(challenge) = challenge {
+            entries.push(("CHALLENGE", pstr(challenge)));
+        }
+        plist_xml(entries)
+    }
+
+    /// [`AppleDeviceIdentity::attributes`] signed with this identity.
+    pub fn sign_attributes(&self, challenge: Option<&str>) -> Vec<u8> {
+        self.sign(&self.attributes(challenge))
+    }
+
+    /// `content` in attached CMS SignedData signed with this identity.
+    pub fn sign(&self, content: &[u8]) -> Vec<u8> {
+        apple_certs::cms_sign_with_attributes(content, &self.certificate, self.key, &[], true)
+            .expect("sign device attributes")
     }
 }
 
@@ -511,12 +740,15 @@ pub struct AppleDevice<'s> {
     server: &'s TestServer,
     pub tenant: TenantId,
     pub udid: String,
+    /// The serial number reported in Authenticate.
+    pub serial: String,
     pub certificate: apple_certs::Certificate,
     pub key: apple_certs::PrivateKey,
 }
 
 impl<'s> AppleDevice<'s> {
-    /// A device using an existing identity, such as one issued over SCEP.
+    /// A device reporting `udid` and serial number `SER-{udid}`, signing
+    /// with an existing identity.
     pub fn with_identity(
         server: &'s TestServer,
         tenant: &TenantId,
@@ -528,8 +760,21 @@ impl<'s> AppleDevice<'s> {
             server,
             tenant: tenant.clone(),
             udid: udid.to_owned(),
+            serial: format!("SER-{udid}"),
             certificate,
             key,
+        }
+    }
+
+    /// This device's identity, claiming to be `udid` and `serial`.
+    pub fn impersonating(&self, udid: &str, serial: &str) -> AppleDevice<'s> {
+        AppleDevice {
+            server: self.server,
+            tenant: self.tenant.clone(),
+            udid: udid.to_owned(),
+            serial: serial.to_owned(),
+            certificate: self.certificate.clone(),
+            key: self.key.clone(),
         }
     }
 
@@ -583,7 +828,7 @@ impl<'s> AppleDevice<'s> {
                 ("OSVersion", pstr("18.0")),
                 ("BuildVersion", pstr("22A")),
                 ("ProductName", pstr(product_name)),
-                ("SerialNumber", pstr(&format!("SER-{}", self.udid))),
+                ("SerialNumber", pstr(&self.serial)),
                 ("Topic", pstr(APPLE_TOPIC)),
             ],
         )

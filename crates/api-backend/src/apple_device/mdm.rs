@@ -2,6 +2,11 @@
 
 use super::*;
 
+enum MdmMessage {
+    Checkin(CheckinRequest),
+    Results(CommandResults),
+}
+
 pub(super) async fn mdm_response(
     state: Arc<ApiState>,
     headers: &HeaderMap,
@@ -11,7 +16,45 @@ pub(super) async fn mdm_response(
         Ok(verified) => verified,
         Err(response) => return response,
     };
+    let is_checkin = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/x-apple-aspen-mdm-checkin"));
+    let message = if is_checkin {
+        match plist::from_bytes::<CheckinRequest>(body) {
+            Ok(request) => MdmMessage::Checkin(request),
+            Err(error) => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid-checkin",
+                    format!("could not decode check-in request: {error}"),
+                );
+            }
+        }
+    } else {
+        match plist::from_bytes::<CommandResults>(body) {
+            Ok(report) => MdmMessage::Results(report),
+            Err(error) => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "invalid-command-result",
+                    format!("could not decode command result: {error}"),
+                );
+            }
+        }
+    };
     if let Some(device) = &verified.device {
+        let claimed = match &message {
+            MdmMessage::Checkin(request) => request.udid(),
+            MdmMessage::Results(report) => report.udid.as_deref(),
+        };
+        if claimed != Some(device.udid.as_str()) {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "certificate-mismatch",
+                "the certificate belongs to a different device",
+            );
+        }
         let now = state.now();
         let _ = state
             .depot
@@ -28,34 +71,10 @@ pub(super) async fn mdm_response(
                 ensure_device_information_queued(&state, &verified.tenant, &device.id, now).await;
         }
     }
-    let is_checkin = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/x-apple-aspen-mdm-checkin"));
-    if is_checkin {
-        let request = match plist::from_bytes::<CheckinRequest>(body) {
-            Ok(request) => request,
-            Err(error) => {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "invalid-checkin",
-                    format!("could not decode check-in request: {error}"),
-                );
-            }
-        };
-        return handle_checkin(state, verified, request).await;
+    match message {
+        MdmMessage::Checkin(request) => handle_checkin(state, verified, request).await,
+        MdmMessage::Results(report) => handle_command_results(state, verified, report).await,
     }
-    let report = match plist::from_bytes::<CommandResults>(body) {
-        Ok(report) => report,
-        Err(error) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid-command-result",
-                format!("could not decode command result: {error}"),
-            );
-        }
-    };
-    handle_command_results(state, verified, report).await
 }
 
 pub(super) async fn handle_checkin(
@@ -74,6 +93,20 @@ pub(super) async fn handle_checkin(
                     "Authenticate is missing UDID",
                 );
             };
+            let binding = &verified.certificate.binding;
+            if udid != binding.udid
+                || message.serial_number.as_deref() != Some(binding.serial_number.as_str())
+            {
+                return problem(
+                    StatusCode::FORBIDDEN,
+                    "certificate-mismatch",
+                    "the certificate was issued to a different device",
+                );
+            }
+            let (config, _) = match enrollment_config(&state, &tenant).await {
+                Ok(config) => config,
+                Err(response) => return response,
+            };
             let new_device_id = format!("apd_{}", ulid::Ulid::generate());
             let device = match state
                 .depot
@@ -81,7 +114,9 @@ pub(super) async fn handle_checkin(
                     tenant_id: tenant.clone(),
                     new_device_id,
                     udid: udid.clone(),
-                    certificate_id: verified.issuance_id.clone(),
+                    certificate_id: verified.certificate.id.clone(),
+                    enrollment_link_id: binding.enrollment_id.clone(),
+                    tenant_max_devices: tenant_max_devices(&config),
                     enrollment_id: message.enrollment_id.clone(),
                     device_name: message.device_name.clone(),
                     model: message.model.clone().or(message.model_name.clone()),
@@ -94,14 +129,29 @@ pub(super) async fn handle_checkin(
                 })
                 .await
             {
-                Ok(device) => device,
-                Err(error) => {
+                Ok(AppleAuthenticateOutcome::Authenticated(device)) => *device,
+                Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
                     return problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal-error",
-                        error.to_string(),
+                        StatusCode::FORBIDDEN,
+                        "certificate-mismatch",
+                        "the certificate belongs to a different device",
                     );
                 }
+                Ok(AppleAuthenticateOutcome::SerialNumberMismatch) => {
+                    return problem(
+                        StatusCode::FORBIDDEN,
+                        "serial-number-mismatch",
+                        "the device is enrolled with a different serial number",
+                    );
+                }
+                Ok(AppleAuthenticateOutcome::DeviceLimitReached) => {
+                    return problem(
+                        StatusCode::FORBIDDEN,
+                        "device-limit-reached",
+                        "the enrollment link or tenant has reached its Apple device limit",
+                    );
+                }
+                Err(error) => return internal_error(error),
             };
 
             let facts = device_facts_from_auth(

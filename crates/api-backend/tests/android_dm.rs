@@ -112,13 +112,35 @@ async fn available_actions(
 }
 
 async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str) -> String {
-    server
+    let now = Timestamp::now();
+    let certificate = server
+        .depot()
+        .apple_certificate_create(mttx_depot::NewAppleIssuedCertificate {
+            id: format!("cert-{id}"),
+            tenant_id: tenant.id.clone(),
+            device_id: None,
+            serial: format!("serial-{id}"),
+            issuer_id: "issuer".to_owned(),
+            certificate_chain_pem: "chain".to_owned(),
+            issued_at: now,
+            expires_at: now.add_days(1),
+            binding: mttx_depot::AppleCertificateBinding {
+                enrollment_id: "link".to_owned(),
+                udid: format!("UDID-{id}"),
+                serial_number: format!("SER-{id}"),
+            },
+        })
+        .await
+        .unwrap();
+    let outcome = server
         .depot()
         .apple_device_authenticate(mttx_depot::AppleAuthenticateInput {
             tenant_id: tenant.id.clone(),
             new_device_id: id.to_owned(),
             udid: format!("UDID-{id}"),
-            certificate_id: format!("cert-{id}"),
+            certificate_id: certificate.id,
+            enrollment_link_id: "link".to_owned(),
+            tenant_max_devices: None,
             enrollment_id: None,
             device_name: Some(id.to_owned()),
             model: Some("iPhone15,2".to_owned()),
@@ -127,11 +149,14 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
             os_version: Some("18.1".to_owned()),
             build_version: None,
             serial_number: Some(format!("SER-{id}")),
-            now: Timestamp::now(),
+            now,
         })
         .await
-        .unwrap()
-        .id
+        .unwrap();
+    let mttx_depot::AppleAuthenticateOutcome::Authenticated(device) = outcome else {
+        panic!("Apple device was not authenticated: {outcome:?}");
+    };
+    device.id
 }
 
 async fn list_ids(

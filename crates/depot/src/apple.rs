@@ -127,6 +127,12 @@ pub struct AppleAuthenticateInput {
     pub new_device_id: String,
     pub udid: String,
     pub certificate_id: String,
+    /// The enrollment link the certificate was issued through.
+    pub enrollment_link_id: String,
+    /// The tenant's device limit. A new device is refused once the tenant has
+    /// this many enrolling or enrolled devices, or once its enrollment link has
+    /// as many as the link's own limit.
+    pub tenant_max_devices: Option<u32>,
     pub enrollment_id: Option<String>,
     pub device_name: Option<String>,
     pub model: Option<String>,
@@ -136,6 +142,18 @@ pub struct AppleAuthenticateInput {
     pub build_version: Option<String>,
     pub serial_number: Option<String>,
     pub now: Timestamp,
+}
+
+/// The outcome of an MDM Authenticate message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppleAuthenticateOutcome {
+    Authenticated(Box<AppleDeviceRecord>),
+    /// The certificate has already authenticated a different device.
+    CertificateBoundToAnotherDevice,
+    /// The device is known with a different serial number.
+    SerialNumberMismatch,
+    /// The device is new and the tenant or enrollment link is full.
+    DeviceLimitReached,
 }
 
 /// Input to an MDM TokenUpdate message.
@@ -204,12 +222,15 @@ pub struct NewAppleEnrollment {
     pub created_at: Timestamp,
 }
 
-/// A single-use SCEP challenge record.
+/// A single-use SCEP challenge record, issued to one device after it proved
+/// its UDID and serial number with its Apple device identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppleScepChallengeRecord {
     pub challenge_sha256: Vec<u8>,
     pub tenant_id: TenantId,
     pub enrollment_id: String,
+    pub udid: String,
+    pub serial_number: String,
     pub expires_at: Timestamp,
     pub consumed_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -221,6 +242,8 @@ pub struct NewAppleScepChallenge {
     pub challenge_sha256: [u8; 32],
     pub tenant_id: TenantId,
     pub enrollment_id: String,
+    pub udid: String,
+    pub serial_number: String,
     pub expires_at: Timestamp,
     pub created_at: Timestamp,
 }
@@ -256,6 +279,7 @@ pub struct NewAppleCa {
 pub struct AppleIssuedCertificateRecord {
     pub id: String,
     pub tenant_id: TenantId,
+    /// The device the certificate authenticated, set by Authenticate.
     pub device_id: Option<String>,
     pub serial: String,
     pub issuer_id: String,
@@ -263,6 +287,16 @@ pub struct AppleIssuedCertificateRecord {
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
+    pub binding: AppleCertificateBinding,
+}
+
+/// The enrollment link and device a certificate was issued for. Only a device
+/// reporting this UDID and serial number may authenticate with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppleCertificateBinding {
+    pub enrollment_id: String,
+    pub udid: String,
+    pub serial_number: String,
 }
 
 /// Details for creating an issued Apple certificate.
@@ -276,6 +310,7 @@ pub struct NewAppleIssuedCertificate {
     pub certificate_chain_pem: String,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
+    pub binding: AppleCertificateBinding,
 }
 
 /// A queued Apple MDM command.

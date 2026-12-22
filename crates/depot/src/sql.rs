@@ -243,12 +243,11 @@ pub const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, enr
 pub const APPLE_ENROLLMENT_COLUMNS: &str =
     "id, tenant_id, token_sha256, expires_at, max_devices, created_at";
 
-pub const APPLE_SCEP_COLUMNS: &str =
-    "challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at, created_at";
+pub const APPLE_SCEP_COLUMNS: &str = "challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at, created_at, udid, serial_number";
 
 pub const APPLE_CA_COLUMNS: &str = "tenant_id, issuer_id, generation, cert_pem, key_storage_key, created_at, not_after, retired_at, is_current";
 
-pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at";
+pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at, enrollment_id, udid, serial_number";
 
 pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
 

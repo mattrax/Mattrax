@@ -701,10 +701,14 @@ fn apple_scep_from_row(
     let expires_at = row_text(row, 3, operation)?;
     let consumed_at = row_opt_text(row, 4, operation)?;
     let created_at = row_text(row, 5, operation)?;
+    let udid = row_text(row, 6, operation)?;
+    let serial_number = row_text(row, 7, operation)?;
     Ok(AppleScepChallengeRecord {
         challenge_sha256,
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         enrollment_id: enrollment_id.to_owned(),
+        udid: udid.to_owned(),
+        serial_number: serial_number.to_owned(),
         expires_at: decode_ts(expires_at, operation)?,
         consumed_at: opt_ts(consumed_at, operation)?,
         created_at: decode_ts(created_at, operation)?,
@@ -750,6 +754,11 @@ fn apple_certificate_from_row(
     let issued_at = row_text(row, 6, operation)?;
     let expires_at = row_text(row, 7, operation)?;
     let revoked_at = row_opt_text(row, 8, operation)?;
+    let binding = AppleCertificateBinding {
+        enrollment_id: row_text(row, 9, operation)?.to_owned(),
+        udid: row_text(row, 10, operation)?.to_owned(),
+        serial_number: row_text(row, 11, operation)?.to_owned(),
+    };
     Ok(AppleIssuedCertificateRecord {
         id: id.to_owned(),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
@@ -760,6 +769,7 @@ fn apple_certificate_from_row(
         issued_at: decode_ts(issued_at, operation)?,
         expires_at: decode_ts(expires_at, operation)?,
         revoked_at: opt_ts(revoked_at, operation)?,
+        binding,
     })
 }
 
@@ -4411,23 +4421,109 @@ impl Depot for $depot {
         decode_u32(count, OP)
     }
 
+        async fn apple_enrollment_device_count(
+        &self,
+        tenant: &TenantId,
+        enrollment_id: &str,
+    ) -> Result<u32, Error> {
+        const OP: &str = "count Apple devices for enrollment";
+        let count: i64 = mttx_sql::query_scalar(
+            "SELECT COUNT(*) FROM apple_devices
+             WHERE tenant_id = ? AND enrollment_link_id = ?
+               AND state IN ('enrolling', 'enrolled')",
+        )
+        .bind(tenant.as_str())
+        .bind(enrollment_id)
+        .fetch_one(&self.pool)
+        .await
+        .db(OP)?;
+        decode_u32(count, OP)
+    }
+
         async fn apple_device_authenticate(
         &self,
         input: AppleAuthenticateInput,
-    ) -> Result<AppleDeviceRecord, Error> {
+    ) -> Result<AppleAuthenticateOutcome, Error> {
         const OP: &str = "authenticate Apple device";
         let now_text = encode_ts(input.now);
+        let lock = row_lock_clause();
         let mut tx = begin_tx(&self.pool, OP).await?;
+        // Lock the tenant so concurrent enrollments of new devices count each
+        // other before checking the device limits.
+        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
+        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            .bind(input.tenant_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+        let certificate =
+            load_apple_certificate(&mut *tx, &input.tenant_id, &input.certificate_id, OP)
+                .await?
+                .ok_or_else(|| data_error(OP, "certificate does not exist".to_owned()))?;
         let existing =
             load_apple_device_by_udid(&mut *tx, &input.tenant_id, &input.udid, OP).await?;
+        if let Some(bound) = &certificate.device_id
+            && existing.as_ref().is_none_or(|device| &device.id != bound)
+        {
+            tx.rollback().await.db(OP)?;
+            return Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice);
+        }
+        if let Some(existing) = &existing
+            && existing.serial_number.is_some()
+            && existing.serial_number != input.serial_number
+        {
+            tx.rollback().await.db(OP)?;
+            return Ok(AppleAuthenticateOutcome::SerialNumberMismatch);
+        }
+        if existing.is_none() {
+            let active: i64 = mttx_sql::query_scalar(
+                "SELECT COUNT(*) FROM apple_devices
+                 WHERE tenant_id = ? AND state IN ('enrolling', 'enrolled')",
+            )
+            .bind(input.tenant_id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .db(OP)?;
+            let tenant_full = input
+                .tenant_max_devices
+                .is_some_and(|max| active >= i64::from(max));
+            let link_max: Option<Option<i64>> = mttx_sql::query_scalar(
+                "SELECT max_devices FROM apple_enrollments WHERE tenant_id = ? AND id = ?",
+            )
+            .bind(input.tenant_id.as_str())
+            .bind(input.enrollment_link_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
+            let link_full = match link_max.flatten() {
+                Some(max) => {
+                    let enrolled: i64 = mttx_sql::query_scalar(
+                        "SELECT COUNT(*) FROM apple_devices
+                         WHERE tenant_id = ? AND enrollment_link_id = ?
+                           AND state IN ('enrolling', 'enrolled')",
+                    )
+                    .bind(input.tenant_id.as_str())
+                    .bind(input.enrollment_link_id.as_str())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .db(OP)?;
+                    enrolled >= max
+                }
+                None => false,
+            };
+            if tenant_full || link_full {
+                tx.rollback().await.db(OP)?;
+                return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
+            }
+        }
         let device_id = if let Some(existing) = existing {
             mttx_sql::query(
                 "UPDATE apple_devices SET
                     enrollment_id = ?, serial_number = ?, device_name = ?, model = ?,
                     model_identifier = ?, product_name = ?, os_version = ?, build_version = ?,
-                    state = 'enrolling', certificate_id = ?, topic = NULL, push_token = NULL,
-                    push_magic = NULL, unlock_token = NULL, bootstrap_token = NULL,
-                    facts = '{}', manifest_token = NULL, supervised = NULL,
+                    state = 'enrolling', certificate_id = ?, enrollment_link_id = ?, topic = NULL,
+                    push_token = NULL, push_magic = NULL, unlock_token = NULL,
+                    bootstrap_token = NULL, facts = '{}', manifest_token = NULL, supervised = NULL,
                     last_check_in_at = ?, enrolled_at = NULL, unenrolled_at = NULL
                  WHERE tenant_id = ? AND id = ?",
             )
@@ -4440,6 +4536,7 @@ impl Depot for $depot {
             .bind(input.os_version.as_deref())
             .bind(input.build_version.as_deref())
             .bind(input.certificate_id.as_str())
+            .bind(input.enrollment_link_id.as_str())
             .bind(&now_text)
             .bind(input.tenant_id.as_str())
             .bind(&existing.id)
@@ -4452,10 +4549,10 @@ impl Depot for $depot {
                 "INSERT INTO apple_devices
                     (id, tenant_id, udid, enrollment_id, serial_number, device_name, model,
                      model_identifier, product_name, os_version, build_version, state,
-                     certificate_id, topic, push_token, push_magic, unlock_token,
-                     bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at,
-                     unenrolled_at, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolling', ?, NULL, NULL, NULL,
+                     certificate_id, enrollment_link_id, topic, push_token, push_magic,
+                     unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at,
+                     enrolled_at, unenrolled_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'enrolling', ?, ?, NULL, NULL, NULL,
                          NULL, NULL, '{}', NULL, ?, NULL, NULL, ?)",
             )
             .bind(input.new_device_id.as_str())
@@ -4470,6 +4567,7 @@ impl Depot for $depot {
             .bind(input.os_version.as_deref())
             .bind(input.build_version.as_deref())
             .bind(input.certificate_id.as_str())
+            .bind(input.enrollment_link_id.as_str())
             .bind(&now_text)
             .bind(&now_text)
             .execute(&mut *tx)
@@ -4491,7 +4589,7 @@ impl Depot for $depot {
             .await?
             .ok_or_else(|| data_error(OP, "authenticated device disappeared".to_owned()))?;
         tx.commit().await.db(OP)?;
-        Ok(record)
+        Ok(AppleAuthenticateOutcome::Authenticated(Box::new(record)))
     }
 
         async fn apple_device_token_update(
@@ -4849,13 +4947,15 @@ impl Depot for $depot {
         const OP: &str = "create Apple SCEP challenge";
         mttx_sql::query(
             "INSERT INTO apple_scep_challenges
-                (challenge_sha256, tenant_id, enrollment_id, expires_at, consumed_at,
-                 created_at)
-             VALUES (?, ?, ?, ?, NULL, ?)",
+                (challenge_sha256, tenant_id, enrollment_id, udid, serial_number, expires_at,
+                 consumed_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
         )
         .bind(challenge.challenge_sha256.as_slice())
         .bind(challenge.tenant_id.as_str())
         .bind(challenge.enrollment_id.as_str())
+        .bind(challenge.udid.as_str())
+        .bind(challenge.serial_number.as_str())
         .bind(encode_ts(challenge.expires_at))
         .bind(encode_ts(challenge.created_at))
         .execute(&self.pool)
@@ -4989,12 +5089,13 @@ impl Depot for $depot {
             issued_at: cert.issued_at,
             expires_at: cert.expires_at,
             revoked_at: None,
+            binding: cert.binding,
         };
         mttx_sql::query(
             "INSERT INTO apple_issued_certificates
                 (id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem,
-                 issued_at, expires_at, revoked_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                 issued_at, expires_at, revoked_at, enrollment_id, udid, serial_number)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
         )
         .bind(record.id.as_str())
         .bind(record.tenant_id.as_str())
@@ -5004,6 +5105,9 @@ impl Depot for $depot {
         .bind(record.certificate_chain_pem.as_str())
         .bind(encode_ts(record.issued_at))
         .bind(encode_ts(record.expires_at))
+        .bind(record.binding.enrollment_id.as_str())
+        .bind(record.binding.udid.as_str())
+        .bind(record.binding.serial_number.as_str())
         .execute(&self.pool)
         .await
         .db(OP)?;

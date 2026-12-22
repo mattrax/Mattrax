@@ -36,9 +36,9 @@ pub use android::{
     android_domain, android_policy, camera_policy, pkce_challenge,
 };
 pub use apple::{
-    APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleTenant, CHECKIN_CONTENT_TYPE,
-    EnrollmentProfile, MDM_PATH, RESULT_CONTENT_TYPE, ScepClient, ScepReply, mdm_signature,
-    plist_xml, pstr,
+    APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleDeviceIdentity, AppleTenant,
+    CHECKIN_CONTENT_TYPE, EnrollmentProfile, MDM_PATH, ProfileService, RESULT_CONTENT_TYPE,
+    ScepClient, ScepReply, fake_apple_device_ca, mdm_signature, plist_xml, pstr,
 };
 pub use auth::{
     AuthorizedCode, Browser, IssuedTokens, OAuthClient, Pkce, authorize_path, query_param,
