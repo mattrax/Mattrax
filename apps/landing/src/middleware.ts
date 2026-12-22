@@ -10,7 +10,7 @@ const isServicesApiPath = (pathname: string) =>
   pathname === VENDOR_CSR_PATH ||
   pathname === VENDOR_CERTIFICATE_PATH;
 
-const isServicesPage = (pathname: string) => pathname.startsWith("/services/");
+const isServicesPage = (pathname: string) => pathname === "/services" || pathname.startsWith("/services/");
 
 const middleware: StartMiddleware = async (event, next) => {
   const request = event.request;

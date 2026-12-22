@@ -82,11 +82,12 @@ export default defineConfig({
       // /docs/* is the Rspress site, copied in after the build. Rendering the
       // nav's /docs link here would write the 404 page to docs.html, which
       // Cloudflare would then serve at /docs.
-      // /services/* pages are rendered on demand by the Worker.
+      // /services and /services/* pages are rendered on demand by the Worker.
       // /cal and /discord are redirects in public/_redirects.
       filter: (path) =>
         path !== "/docs" &&
         !path.startsWith("/docs/") &&
+        path !== "/services" &&
         !path.startsWith("/services/") &&
         path !== "/cal" &&
         path !== "/discord",

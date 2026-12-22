@@ -23,7 +23,7 @@ export default defineConfig((ctx) => ({
       // In development there are no prerendered HTML assets, so unmatched
       // requests must reach the Solid Start dev handler instead of 404.html.
       notFoundHandling: ctx.mode === "development" ? "none" : "404-page",
-      runWorkerFirst: ["/ph_4DkU/*", "/services/*", "/.well-known/openid-configuration"],
+      runWorkerFirst: ["/ph_4DkU/*", "/services", "/services/*", "/.well-known/openid-configuration"],
     },
     // Vendor certificate renewal (see src/services/vendor.ts), heartbeat metering and link notices.
     triggers: [triggers.scheduled({ schedule: "17 8 * * *" })],
