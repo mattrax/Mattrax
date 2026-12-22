@@ -52,6 +52,7 @@ Most real requests step more than one machine, so the rules are:
   - Cloud Services on purge (part 06).
 
   No intermediate state is stored for these.
+
 - **The response is built after the last commit.** It comes from the committed state and the effect results.
 
 ### Effects
@@ -74,13 +75,13 @@ Effects are values: `SendPush`, `Respond`, `ScheduleWake`, `PlatformCall`, `Http
   - Methods take `self` by value, so a consumed state can't be reused.
 - **Proof values.** A check that establishes a fact returns a value that only it can build. Code that relies on the fact takes the value. The private constructors (`__from_*`) are enforced across crates by the existing clippy `disallowed-methods` rule.
 
-  | Proof | Built only by | Taken by |
-  |---|---|---|
-  | `Authorized<P>` | The access check for permission `P` (part 03) | Handlers that need `P`. `P` is a zero-sized type generated from the catalogue in `crates/domain`, so a handler's signature states what it needs. |
-  | `VerifiedToken` | The bearer token check (part 03). It carries the token provider as a value, because issuers come from configuration. | `Caller::__from_bearer` |
-  | `VerifiedAssertion` | The SAML response check, after the replay record is inserted (part 02) | Session creation from SAML |
-  | `DeviceAuthenticated` | The device signature or certificate check (part 05) | Every machine event a device sends |
-  | `System` | The `run_once` jobs (purge, heartbeat, sweep) | Writes that no caller makes |
+  | Proof                 | Built only by                                                                                                        | Taken by                                                                                                                                         |
+  | --------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `Authorized<P>`       | The access check for permission `P` (part 03)                                                                        | Handlers that need `P`. `P` is a zero-sized type generated from the catalogue in `crates/domain`, so a handler's signature states what it needs. |
+  | `VerifiedToken`       | The bearer token check (part 03). It carries the token provider as a value, because issuers come from configuration. | `Caller::__from_bearer`                                                                                                                          |
+  | `VerifiedAssertion`   | The SAML response check, after the replay record is inserted (part 02)                                               | Session creation from SAML                                                                                                                       |
+  | `DeviceAuthenticated` | The device signature or certificate check (part 05)                                                                  | Every machine event a device sends                                                                                                               |
+  | `System`              | The `run_once` jobs (purge, heartbeat, sweep)                                                                        | Writes that no caller makes                                                                                                                      |
 
   A proof shows that the check ran, not that its logic is right. That's what the properties in part 13 test.
 
@@ -97,19 +98,20 @@ It provides:
   - a property test that every transition `step` returns is a row, and that every row is reached.
 
   The table is the reviewed specification.
+
 - **`#[derive(StoredState)]`** for the `state`/`state_data` encoding. `as_str`, `parse` and the `CHECK` list are generated from the enum, and a migration test checks both migrations match.
 
 ## The machines
 
 ### Server
 
-| Machine | States | Replaces | Owner |
-|---|---|---|---|
-| **Approval** | `_ → Pending → SignedIn → Approved`. A deny (including a wrong code) and the CLI's take are `→ _`. Expiry is the row's `expires_at`, enforced by `ephemeral_get`. | The CLI and enrollment approval logic, stored in `ephemeral_values` (part 02) | 02 |
-| **Tenant** | `_ → Active ⇄ Deleted → _`. The purge event carries the link outcome from part 06: `NoLink`, `LinkRevoked` (the call is skipped), `Unlinked` (`DELETE tenant-links/me` succeeded, or Cloud Services says the link is already revoked) or `Failed`. Purge proceeds on the first three. On `Failed` it's refused, and the next purge run tries again. | The delete, restore and purge handlers | 04 |
-| **Device** | `_ → Enrolling` (Apple only, until `TokenUpdate`) `→ Enrolled → Unenrolling → Unenrolled`, `Unenrolling → UnenrollUnconfirmed` (Android only), any → `Revoked`. Apple device-channel facts (push token, magic, unlock and bootstrap tokens, `last_woken_at`) are data of the variant, stored in `platform_state` (part 10). Per-platform legality is a row condition in `transitions!`. | `DeviceState` and `AppleDeviceState` (`depot/src/android.rs:71`, `depot/src/apple.rs:9`), over the merged `devices.state` (part 10) | 05, 10 |
-| **DeviceAction** | `_ → Queued → Delivered → Acknowledged → Completed`, or `Failed { code }`, or `Cancelled` (only from `Queued`). Events: `Delivered`, `Acknowledged(outcome)`, `Failed`, `Cancel`, and `CheckedIn`, which completes a sync. | `device_actions`' five nullable timestamps (`sql_impl.rs:3312-3579`). It finishes the unused `CommandState` in `lifecycle.rs`. | 05, 10 |
-| **AppleCommand** | `_ → Queued → Delivered → Done(outcome)`. `NotNow` is `Delivered → Queued`. | `apple_commands`' free text (`sql_impl.rs:5233-5266`) | 05, 10 |
+| Machine          | States                                                                                                                                                                                                                                                                                                                                                                                  | Replaces                                                                                                                            | Owner  |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| **Approval**     | `_ → Pending → SignedIn → Approved`. A deny (including a wrong code) and the CLI's take are `→ _`. Expiry is the row's `expires_at`, enforced by `ephemeral_get`.                                                                                                                                                                                                                       | The CLI and enrollment approval logic, stored in `ephemeral_values` (part 02)                                                       | 02     |
+| **Tenant**       | `_ → Active ⇄ Deleted → _`. The purge event carries the link outcome from part 06: `NoLink`, `LinkRevoked` (the call is skipped), `Unlinked` (`DELETE tenant-links/me` succeeded, or Cloud Services says the link is already revoked) or `Failed`. Purge proceeds on the first three. On `Failed` it's refused, and the next purge run tries again.                                     | The delete, restore and purge handlers                                                                                              | 04     |
+| **Device**       | `_ → Enrolling` (Apple only, until `TokenUpdate`) `→ Enrolled → Unenrolling → Unenrolled`, `Unenrolling → UnenrollUnconfirmed` (Android only), any → `Revoked`. Apple device-channel facts (push token, magic, unlock and bootstrap tokens, `last_woken_at`) are data of the variant, stored in `platform_state` (part 10). Per-platform legality is a row condition in `transitions!`. | `DeviceState` and `AppleDeviceState` (`depot/src/android.rs:71`, `depot/src/apple.rs:9`), over the merged `devices.state` (part 10) | 05, 10 |
+| **DeviceAction** | `_ → Queued → Delivered → Acknowledged → Completed`, or `Failed { code }`, or `Cancelled` (only from `Queued`). Events: `Delivered`, `Acknowledged(outcome)`, `Failed`, `Cancel`, and `CheckedIn`, which completes a sync.                                                                                                                                                              | `device_actions`' five nullable timestamps (`sql_impl.rs:3312-3579`). It finishes the unused `CommandState` in `lifecycle.rs`.      | 05, 10 |
+| **AppleCommand** | `_ → Queued → Delivered → Done(outcome)`. `NotNow` is `Delivered → Queued`.                                                                                                                                                                                                                                                                                                             | `apple_commands`' free text (`sql_impl.rs:5233-5266`)                                                                               | 05, 10 |
 
 About the two command machines:
 
@@ -148,6 +150,7 @@ About the two command machines:
   - the JNI surface (`EngineHost.kt`), unchanged for Kotlin.
 
   It persists the whole agent state as one JSON value after each transition, before running effects.
+
 - **One DPM ledger, written before the change.** Today there are two ledgers: `PersistedState.ledger` and the Kotlin `EffectLedger` (`DpmAdapter.kt:87-301`, `Support.kt:36`). The Kotlin one goes, and the agent's ledger is the only record. Before each `dpm_apply` effect, the agent records a pending entry holding the previous value, and that entry is committed first. Apply and release are idempotent, and at startup the agent reconciles pending entries against what the platform reports. A crash can't lose the record needed to release a restriction at unenroll.
 - **Pure code already in the engine stays pure:** `evaluate_manifest` and `finalize_statuses` (`engine.rs:2282,2450`).
 - **Kotlin keeps only UI state.** `Snapshot` becomes a sum type mirroring the agent state. `MdmApp.kt` renders it with an exhaustive `when`, so a new state doesn't compile in Kotlin until it has a screen.
@@ -170,17 +173,18 @@ The CLI's multi-step commands are conversations with the server: sign-in, init, 
   - `TenantView.link` is `None | Active { … } | Revoked`.
 
   A new branch on the server is a compile error in every CLI match until it's handled.
+
 - **Version skew.** Every response and error enum has a `#[serde(other)] Unrecognised` variant for a newer server. The CLI maps it to "upgrade mttx", never to a guess.
 
 #### 2. CLI flows are machines whose events are typed responses
 
 Each command that waits on the server or persists progress is a machine in `mttx-client`. Its events are the typed `Response`/`Error` of the endpoint it just called. So the `match` in `step` covers exactly the outcomes the server can return, and the compiler checks it.
 
-| CLI machine | States | Server side |
-|---|---|---|
-| **`SignIn`** | `Starting → AwaitingApproval { user_code, approve_url, interval, expires_at } → Granted { token, jkt } → Saved`, or `Gone`. A deny, a wrong code and expiry all delete the approval (part 02), so `/oauth/token` reports one outcome. | **Approval** |
-| **`Init`** | `CheckingPath → ReadingHealth → SigningIn(SignIn) → CheckingCreator → AskingName → Reserving` (writes the pending file) `→ Creating → AwaitingLink { tenant_id, approve_url, expires_at }` (Cloud Services on only) `→ Exporting → Writing → Done`, or `WrongIdentity` (the stored sign-in isn't the requester: it prompts a sign-in as the requester) | `TenantCreator`, the link callback that creates the tenant (part 06), **Tenant**, the configuration export |
-| **`Link`** | `Starting → AwaitingApproval { approve_url, expires_at } → Linked`, or `TimedOut` at the `state` expiry. The server keeps nothing while the CLI waits, so there's no separate "refused". | The link endpoints and callback (part 06) |
+| CLI machine  | States                                                                                                                                                                                                                                                                                                                                                 | Server side                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| **`SignIn`** | `Starting → AwaitingApproval { user_code, approve_url, interval, expires_at } → Granted { token, jkt } → Saved`, or `Gone`. A deny, a wrong code and expiry all delete the approval (part 02), so `/oauth/token` reports one outcome.                                                                                                                  | **Approval**                                                                                               |
+| **`Init`**   | `CheckingPath → ReadingHealth → SigningIn(SignIn) → CheckingCreator → AskingName → Reserving` (writes the pending file) `→ Creating → AwaitingLink { tenant_id, approve_url, expires_at }` (Cloud Services on only) `→ Exporting → Writing → Done`, or `WrongIdentity` (the stored sign-in isn't the requester: it prompts a sign-in as the requester) | `TenantCreator`, the link callback that creates the tenant (part 06), **Tenant**, the configuration export |
+| **`Link`**   | `Starting → AwaitingApproval { approve_url, expires_at } → Linked`, or `TimedOut` at the `state` expiry. The server keeps nothing while the CLI waits, so there's no separate "refused".                                                                                                                                                               | The link endpoints and callback (part 06)                                                                  |
 
 - **Composition.** A machine can embed another as a state, as `Init` embeds `SignIn` here. `crates/machine` provides `Embed`, which maps the child's events in and its effects out. Every waiting state uses `Wait` for its polling, interval and deadline, so polling is written once.
 - **Commands that neither wait nor persist aren't machines**, following the rule in "What doesn't become a machine":
@@ -194,6 +198,7 @@ Each command that waits on the server or persists progress is a machine in `mttx
   - `SaveCredential`.
 
   Prompt answers come back as events. In the sim, the CLI actor's answers are generated choices.
+
 - **Typestate and proofs on the CLI side.** `Init` can only write a configuration file from `Init<Exported>`. The file's contents are an `ExportedConfig`, which only the decoder of the export response can build. So `mttx init` can't write a file the server didn't produce. `SaveCredential` takes a `Granted`, which only the token response's decoder builds.
 
 #### 3. Resuming after an interruption
@@ -226,6 +231,7 @@ These are checked by `machine::sim` (safety after every step, liveness after `He
 - **Links agree in both directions (liveness).** After `Heal`, a link is `active` on the server exactly when it's `active` in Cloud Services. The server learns about a dashboard or cron revoke from its next heartbeat. Part 13 checks the per-step part: same key, and Cloud Services never `active` where the server revoked or deleted.
 - **No silent force.** A deployment with warnings is active only if some approval of it carried `force`.
 - **Typed errors only.** Every non-2xx response in the world decodes into its endpoint's `Error` or a shared error. Nothing decodes as `Unrecognised` between components built from the same commit.
+
 #### `Wait`
 
 `Wait` is the generic poll machine: `Polling { interval, deadline } → Done(outcome) | Failed`. It replaces the loop in `apps/mttx/src/signin.rs:152-161`. On `session-expired` from any command, the CLI runs `SignIn` again. There's no credential machine, because part 08 removes refresh.
@@ -258,21 +264,22 @@ Every state change goes through `run` and `apply`. These boundaries are where re
   - `Heal` (below).
 
   `apply(offer, payload)` performs the chosen one.
+
 - **Concurrent steps.** A concurrent step is a `tear` round of up to three offers, for example two deliveries to different replicas. They're interleaved at `.await` points by `StepScheduler` (part 13).
 
 ### Faults, all generic
 
-| Fault | Where | What it finds |
-|---|---|---|
-| Drop a request | Network | Retries and timeouts |
-| Drop a response after the server committed | Network | Idempotency: the client retries a request that already took effect |
-| Duplicate a message | Network | Single use, idempotent completion |
-| Reorder messages | Network | Stale writes, out-of-order acknowledgements and webhooks |
-| Delay past an expiry | Network and clock | Approvals expiring mid-flow, sessions too old, token lifetimes |
-| Partition a node | Network | IdP, Cloud Services or database outages |
-| **Crash after commit, before effects** | `run`/`apply` boundary | Effects that are lost unless state implies them, which the sweep must recover (see "Effects") |
-| **Crash after persist, before effects**, on a device | Agent shell | The DPM pending-entry and reconciliation path |
-| Restart a node | Any | Recovery from persisted state only. In-memory state is gone, so the node rebuilds from what it saved. |
+| Fault                                                | Where                  | What it finds                                                                                         |
+| ---------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| Drop a request                                       | Network                | Retries and timeouts                                                                                  |
+| Drop a response after the server committed           | Network                | Idempotency: the client retries a request that already took effect                                    |
+| Duplicate a message                                  | Network                | Single use, idempotent completion                                                                     |
+| Reorder messages                                     | Network                | Stale writes, out-of-order acknowledgements and webhooks                                              |
+| Delay past an expiry                                 | Network and clock      | Approvals expiring mid-flow, sessions too old, token lifetimes                                        |
+| Partition a node                                     | Network                | IdP, Cloud Services or database outages                                                               |
+| **Crash after commit, before effects**               | `run`/`apply` boundary | Effects that are lost unless state implies them, which the sweep must recover (see "Effects")         |
+| **Crash after persist, before effects**, on a device | Agent shell            | The DPM pending-entry and reconciliation path                                                         |
+| Restart a node                                       | Any                    | Recovery from persisted state only. In-memory state is gone, so the node rebuilds from what it saved. |
 
 **Crash points use one hook per kind of shell**, not one per flow, because the boundaries are explicit:
 
@@ -316,12 +323,13 @@ The types already guarantee what's local to one machine: illegal states and ille
 
 - **Drivers.** A driver picks from `offers` and supplies the payload. There are two:
 
-  | Driver | Use |
-  |---|---|
+  | Driver                                       | Use                                                                                                                                                                                                                       |
+  | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | **The `tear` adapter** (`crates/sim`'s host) | Search. It maps each offer to a `Choice`, with generator specs mapped to `g::*`, so `tear` generates, shrinks and replays. A failure shrinks to the fewest messages, faults and events. `tear view` shows the shrunk run. |
-  | **A recorded trace** | Regressions under `cargo test`, without `tear` or `tear-host`. |
+  | **A recorded trace**                         | Regressions under `cargo test`, without `tear` or `tear-host`.                                                                                                                                                            |
 
   Because `tear` stays behind one adapter, as part 13 requires, replacing it means writing one new driver.
+
 - **What a trace records:**
   - the seed, for `Entropy`;
   - each chosen offer's label and its drawn payload;
@@ -335,12 +343,12 @@ Each machine's `Event` implements `tear-pbt`'s `Arbitrary`. A property test in `
 
 ### What each layer checks
 
-| Layer | Finds |
-|---|---|
-| Types | Illegal states and moves inside one machine |
-| Single-machine runs | Wrong rules in one machine's `step`: refusals, edge events, expiry |
-| `machine::sim` world | Wrong interactions: lost or duplicated messages, crashes between commit and effect, races, liveness |
-| Part 13 request-path properties | Wrong decisions: access evaluation, CSRF, secrets in responses |
+| Layer                           | Finds                                                                                               |
+| ------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Types                           | Illegal states and moves inside one machine                                                         |
+| Single-machine runs             | Wrong rules in one machine's `step`: refusals, edge events, expiry                                  |
+| `machine::sim` world            | Wrong interactions: lost or duplicated messages, crashes between commit and effect, races, liveness |
+| Part 13 request-path properties | Wrong decisions: access evaluation, CSRF, secrets in responses                                      |
 
 Changes to part 13:
 
@@ -348,6 +356,7 @@ Changes to part 13:
 - The healing phase and `no-convergence` are added.
 - Regressions are choice traces.
 - The two machine properties stay: the apply log, and stored state parsing.
+
 ## How the world uses the machines
 
 - **The whole-system world records every `apply`.** The sim's depot wrapper logs each applied `Transition` (machine, `from`, `to`, event kind). Two properties check it:
@@ -359,6 +368,7 @@ Changes to part 13:
   - wakes: the sim reads each replica's wake source in `ApiState` directly, and turns each wake into a network message to the device. The real SSE handler (`management/device.rs:443-504`) is outside the world and covered by the Android journey (part 13).
 
   This replaces `crates/testkit/src/android.rs`. The engine's real shell stays outside the world.
+
 - **The system properties in part 13 all stay.** The types narrow what the code inside `step` can do. They don't replace tests of what requests the system accepts, or what the access evaluation decides.
 
 ## Rules
@@ -378,3 +388,8 @@ Added to the target `AGENTS.md` (part 00):
 - The `CHECK` lists in both migrations match the `StoredState` enums.
 - The Android app builds with the sum-type `Snapshot`, and every agent state has a screen.
 - A crash test in the engine kills the shell between a pending DPM entry and its apply, and between apply and the result. After restart, reconciliation releases everything at unenroll.
+
+## Usage
+
+You should aim to refactor as much of the Rust logic for all components to be state machines defined on this paragigm. You will find bugs this way which you should fix. I want this for Android/Apple MDM, tenant flows, CLI flows, etc. I want to aim for bug-free software and this is one way we can get towards it without heaps of unit tests which miss edge-cases. I want to avoid edge-cases by encoding the behaviour in the type-system of the implementation as much as possible!!!!!
+You can use DeepSeek V4.1 Flash subagent to identify more places to refactor to state machines.
