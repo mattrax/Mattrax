@@ -6,52 +6,68 @@ use android_dm_protocol::DiscoveryDocument;
 use mttx_domain::Timestamp;
 use serde::{Deserialize, Serialize};
 
-/// The complete state the Compose UI renders. The UI keeps no other model.
+/// The state the Compose UI renders. One variant per agent state, so the UI's
+/// `when` is exhaustive and a new state has to be given a screen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub enrolled: bool,
-    pub server_url: Option<String>,
-    pub tenant_name: Option<String>,
-    pub tenant_id: Option<String>,
-    pub device_id: Option<String>,
-    pub mode: Option<ManagementMode>,
-    pub last_sync_at: Option<Timestamp>,
+#[serde(tag = "state", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one variant per agent state; the snapshot is built once per UI refresh"
+)]
+pub enum Snapshot {
+    Unenrolled {
+        common: CommonSnapshot,
+    },
+    Enrolling {
+        common: CommonSnapshot,
+        progress: EnrollmentProgress,
+    },
+    Enrolled {
+        common: CommonSnapshot,
+        managed: Box<ManagedSnapshot>,
+    },
+    Unenrolling {
+        common: CommonSnapshot,
+        managed: Box<ManagedSnapshot>,
+    },
+    Wiped {
+        common: CommonSnapshot,
+    },
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self::Unenrolled {
+            common: CommonSnapshot::default(),
+        }
+    }
+}
+
+/// Fields every state shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommonSnapshot {
     /// Stable machine-readable error code for the most recent failure.
     pub last_error: Option<String>,
     /// Technical context for the most recent failure, shown to IT administrators.
     pub last_error_detail: Option<String>,
+}
+
+/// What an enrolled or unenrolling device shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedSnapshot {
+    pub server_url: String,
+    pub tenant_name: Option<String>,
+    pub tenant_id: String,
+    pub device_id: String,
+    pub mode: ManagementMode,
+    pub last_sync_at: Option<Timestamp>,
     pub sync_in_progress: bool,
     pub user_unenroll_allowed: bool,
     /// Declarations the current manifest asks for, with their evaluated state.
     pub desired: Vec<DeclarationSnapshot>,
     /// Declarations with the state last reconciled onto the device.
     pub declarations: Vec<DeclarationStatusSnapshot>,
-    pub device_key: Option<DeviceKeySnapshot>,
-    pub discovery: Option<DiscoverySnapshot>,
-    pub enrollment_in_progress: Option<EnrollmentProgress>,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        Self {
-            enrolled: false,
-            server_url: None,
-            tenant_name: None,
-            tenant_id: None,
-            device_id: None,
-            mode: None,
-            last_sync_at: None,
-            last_error: None,
-            last_error_detail: None,
-            sync_in_progress: false,
-            user_unenroll_allowed: true,
-            desired: Vec::new(),
-            declarations: Vec::new(),
-            device_key: None,
-            discovery: None,
-            enrollment_in_progress: None,
-        }
-    }
+    pub device_key: DeviceKeySnapshot,
 }
 
 /// A declaration entry in `desired`.
@@ -141,14 +157,20 @@ impl From<&DiscoveryDocument> for DiscoverySnapshot {
     }
 }
 
-/// Progress of an in-flight email/WebView enrollment.
+/// Progress of an in-flight enrollment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentProgress {
+    /// `token` for the tenant URL, `email` for work-email discovery.
     pub flow: String,
-    pub mode: ManagementMode,
-    pub session_id: String,
+    /// `discovering`, `starting`, `awaiting_approval` or `completing`.
+    pub step: String,
+    pub mode: Option<ManagementMode>,
+    /// The code the approver types in the browser. Shown on the device.
+    pub user_code: Option<String>,
+    /// Where the approval page is.
     pub authorization_url: Option<String>,
-    pub status: String,
+    pub expires_at: Option<Timestamp>,
+    pub discovery: Option<DiscoverySnapshot>,
 }
 
 /// User and OS intents from Kotlin to Rust.
@@ -205,59 +227,77 @@ pub enum OsEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CommonSnapshot;
 
     #[test]
     fn snapshot_json_matches_bridge_contract_keys() {
-        let snapshot = Snapshot {
-            enrolled: true,
-            server_url: Some("https://mdm.example".into()),
-            tenant_name: Some("Acme".into()),
-            tenant_id: Some("tnt_example".into()),
-            device_id: Some("dev_example".into()),
-            mode: Some(ManagementMode::DeviceOwner),
-            last_sync_at: Some(Timestamp::UNIX_EPOCH),
-            sync_in_progress: false,
-            user_unenroll_allowed: true,
-            desired: vec![DeclarationSnapshot {
-                id: "pol_1:configuration".into(),
-                token: "abc".into(),
-                state: "active".into(),
-            }],
-            declarations: vec![DeclarationStatusSnapshot {
-                id: "pol_1:activation".into(),
-                token: "def".into(),
-                state: "applied".into(),
-                error: None,
-            }],
-            device_key: Some(DeviceKeySnapshot {
-                alias: "dev-key-1".into(),
-                backing: "strongbox".into(),
+        let snapshot = Snapshot::Enrolled {
+            common: CommonSnapshot::default(),
+            managed: Box::new(ManagedSnapshot {
+                server_url: "https://mdm.example".into(),
+                tenant_name: Some("Acme".into()),
+                tenant_id: "tnt_example".into(),
+                device_id: "dev_example".into(),
+                mode: ManagementMode::DeviceOwner,
+                last_sync_at: Some(Timestamp::UNIX_EPOCH),
+                sync_in_progress: false,
+                user_unenroll_allowed: true,
+                desired: vec![DeclarationSnapshot {
+                    id: "pol_1:configuration".into(),
+                    token: "abc".into(),
+                    state: "active".into(),
+                }],
+                declarations: vec![DeclarationStatusSnapshot {
+                    id: "pol_1:activation".into(),
+                    token: "def".into(),
+                    state: "applied".into(),
+                    error: None,
+                }],
+                device_key: DeviceKeySnapshot {
+                    alias: "dev-key-1".into(),
+                    backing: "strongbox".into(),
+                },
             }),
-            ..Snapshot::default()
         };
         let value = serde_json::to_value(&snapshot).expect("serializes");
+        assert_eq!(value["state"], "enrolled");
+        assert_eq!(value["common"]["last_error"], serde_json::Value::Null);
         for key in [
-            "enrolled",
             "server_url",
             "tenant_name",
             "tenant_id",
             "device_id",
             "mode",
             "last_sync_at",
-            "last_error",
-            "last_error_detail",
             "sync_in_progress",
             "user_unenroll_allowed",
             "desired",
             "declarations",
             "device_key",
-            "discovery",
-            "enrollment_in_progress",
         ] {
-            assert!(value.get(key).is_some(), "missing {key}");
+            assert!(value["managed"].get(key).is_some(), "missing {key}");
         }
-        assert_eq!(value["mode"], "device_owner");
-        assert!(value["declarations"][0].get("error").is_some());
+        assert_eq!(value["managed"]["mode"], "device_owner");
+        assert!(value["managed"]["declarations"][0].get("error").is_some());
+    }
+
+    #[test]
+    fn enrolling_snapshot_carries_the_user_code() {
+        let snapshot = Snapshot::Enrolling {
+            common: CommonSnapshot::default(),
+            progress: EnrollmentProgress {
+                flow: "token".into(),
+                step: "awaiting_approval".into(),
+                mode: Some(ManagementMode::DeviceOwner),
+                user_code: Some("ABCD-1234".into()),
+                authorization_url: Some("https://mdm.example/approvals/ens_1".into()),
+                expires_at: None,
+                discovery: None,
+            },
+        };
+        let value = serde_json::to_value(&snapshot).expect("serializes");
+        assert_eq!(value["state"], "enrolling");
+        assert_eq!(value["progress"]["user_code"], "ABCD-1234");
     }
 
     #[test]

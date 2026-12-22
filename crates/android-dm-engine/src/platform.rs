@@ -180,6 +180,9 @@ pub struct DpmCommand {
     pub setting: String,
     pub value: Value,
     pub disruptive: bool,
+    /// What the value this apply replaces changed, so the platform can undo it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Value>,
 }
 
 /// A typed DPM release command, serialised exactly as `dpmRelease` expects.
@@ -188,7 +191,10 @@ pub struct DpmReleaseCommand {
     pub command_id: String,
     pub scope: DpmScope,
     pub setting: String,
-    pub restore: Option<Value>,
+    /// What the apply changed, as the platform reported it in
+    /// [`DpmResult::effect`]. The platform undoes exactly that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Value>,
 }
 
 /// The result reported by the DPM adapter.
@@ -197,6 +203,9 @@ pub struct DpmResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<Value>,
+    /// What this apply changed, kept in the agent's ledger for release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +217,7 @@ impl DpmResult {
         Self {
             ok: true,
             observed,
+            effect: None,
             code: None,
             message: None,
         }
@@ -217,6 +227,7 @@ impl DpmResult {
         Self {
             ok: false,
             observed: None,
+            effect: None,
             code: Some(code.into()),
             message: Some(message.into()),
         }

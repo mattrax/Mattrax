@@ -71,21 +71,21 @@ object DpmAdapter {
         if (role == ManagementRole.NONE) return err("unsupported_scope", "device has no device owner or profile owner role")
         if (role == ManagementRole.WORK_PROFILE && scope == "device") return err("unsupported_scope", "device scope requires device owner")
         if (!release && (!command.has("value") || command.isNull("value"))) return err("invalid_request", "missing value")
-        val restore = release && command.has("restore") && !command.isNull("restore")
-        val value = if (release && !restore) JSONObject.NULL else command.opt(if (release) "restore" else "value")
-        return try { execute(context, setting, scope, value, release && !restore, role) }
+        val value = if (release) JSONObject.NULL else command.opt("value")
+        val previous = if (command.has("effect") && !command.isNull("effect")) command.get("effect").toString() else null
+        val slot = EffectSlot(previous)
+        return try { execute(context, setting, scope, value, release, role, slot).withEffect(slot) }
         catch (e: SecurityException) { err("unsupported_scope", e.message ?: "permission denied by DevicePolicyManager") }
         catch (_: PackageManager.NameNotFoundException) { err("invalid_value", "package not found") }
         catch (e: IllegalArgumentException) { err("invalid_value", e.message ?: "invalid value") }
         catch (e: JSONException) { err("invalid_value", e.message ?: "invalid JSON value") }
         catch (e: Throwable) { err("operation_failed", e.message ?: "DPM operation failed") }
     }
-    private fun execute(context: Context, setting: String, scope: String, value: Any?, release: Boolean, role: String): String {
+    private fun execute(context: Context, setting: String, scope: String, value: Any?, release: Boolean, role: String, ledger: EffectSlot): String {
         val dpm = context.getSystemService(DevicePolicyManager::class.java)
             ?: return err("unsupported_api", "DevicePolicyManager unavailable")
         val admin = ComponentName(context, MdmDeviceAdminReceiver::class.java)
-        val ledger = EffectLedger(context)
-        val key = EffectLedger.key(scope, setting)
+        val key = "$scope:$setting"
         if ((setting in DEVICE_OWNER_SETTINGS && role != ManagementRole.DEVICE_OWNER) ||
             (setting in PROFILE_OWNER_SETTINGS && role != ManagementRole.WORK_PROFILE)) {
             val message = if (setting in DEVICE_OWNER_SETTINGS) "setting requires device owner" else "setting requires profile owner"
@@ -584,4 +584,26 @@ object DpmAdapter {
             key to (0 until array.length()).mapNotNull { array.optString(it, "").ifEmpty { null } }
         }.toMap(LinkedHashMap())
     }
+}
+
+/**
+ * The record of what an earlier apply of one setting changed, as the engine
+ * stores it. [get] is that record, and [set] is what this call changed. The
+ * engine keeps it in its ledger and passes it back on the next apply or release.
+ */
+private class EffectSlot(private val previous: String?) {
+    var current: String? = previous
+        private set
+
+    fun get(key: String): String? = previous
+
+    fun set(key: String, value: String?) {
+        current = value
+    }
+}
+
+private fun String.withEffect(slot: EffectSlot): String {
+    val json = JSONObject(this)
+    json.put("effect", slot.current?.let { JSONTokener(it).nextValue() } ?: JSONObject.NULL)
+    return json.toString()
 }

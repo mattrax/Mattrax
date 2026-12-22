@@ -15,6 +15,7 @@ use p256::ecdh::EphemeralSecret;
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::elliptic_curve::Generate as _;
+use p256::elliptic_curve::sec1::ToSec1Point as _;
 use p256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
@@ -25,7 +26,7 @@ use sha2::{Digest as _, Sha256};
 use android_dm_policy::ManagementMode;
 use mttx_domain::{TenantId, Timestamp};
 
-use crate::{DeviceId, EncryptedRequest, EncryptedResponse, EnrollmentSessionId, b64url, pem_b64};
+use crate::{DeviceDescriptor, DeviceId, EncryptedRequest, EncryptedResponse, b64url, pem_b64};
 
 pub const ENVELOPE_VERSION: u8 = 1;
 
@@ -34,7 +35,6 @@ const RESPONSE_AAD_LABEL: &[u8] = b"mattrax-android-dm-v1 response";
 const REQUEST_KEY_INFO: &[u8] = b"mattrax-android-dm-v1 request key";
 const RESPONSE_KEY_INFO: &[u8] = b"mattrax-android-dm-v1 response key";
 const ENROLL_START_LABEL: &[u8] = b"mattrax-android-dm-v1 enroll start";
-const ENROLL_COMPLETE_LABEL: &[u8] = b"mattrax-android-dm-v1 enroll complete";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvelopeError(pub String);
@@ -369,32 +369,127 @@ pub fn open_response(
 pub fn enrollment_start_transcript(
     mode: ManagementMode,
     device_public_key_spki_b64: &str,
-    pkce_challenge: &str,
-    state: &str,
+    device: &DeviceDescriptor,
     token: Option<&str>,
     email: Option<&str>,
 ) -> Vec<u8> {
     let mut out = labeled(ENROLL_START_LABEL);
     field(&mut out, mode.as_str().as_bytes());
     field(&mut out, device_public_key_spki_b64.as_bytes());
-    field(&mut out, pkce_challenge.as_bytes());
-    field(&mut out, state.as_bytes());
+    field(&mut out, device.model.as_bytes());
+    field(&mut out, device.os.as_bytes());
     field(&mut out, token.unwrap_or("").as_bytes());
     field(&mut out, email.unwrap_or("").as_bytes());
     out
 }
 
-/// Canonical transcript signed by the device when completing enrollment.
-pub fn enrollment_complete_transcript(
-    session_id: &EnrollmentSessionId,
-    code: &str,
-    pkce_verifier: &str,
-) -> Vec<u8> {
-    let mut out = labeled(ENROLL_COMPLETE_LABEL);
-    field(&mut out, session_id.as_str().as_bytes());
-    field(&mut out, code.as_bytes());
-    field(&mut out, pkce_verifier.as_bytes());
-    out
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ProofHeader {
+    alg: String,
+    jwk: ProofKey,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ProofKey {
+    kty: String,
+    crv: String,
+    x: String,
+    y: String,
+}
+
+/// The JWS signing input of an enrollment proof: the base64url protected header,
+/// which embeds the device public key as `jwk`, and the base64url payload, which
+/// is the enrollment session ID. The device signs this with its key (ES256).
+///
+/// # Errors
+///
+/// Returns an error if the key is not a valid P-256 point.
+pub fn enrollment_proof_signing_input(
+    session_id: &str,
+    device_key: &PublicKey,
+) -> Result<String, EnvelopeError> {
+    let point = device_key.to_sec1_point(false);
+    let (Some(x), Some(y)) = (point.x(), point.y()) else {
+        return Err(EnvelopeError::new("device key is the identity point"));
+    };
+    let header = ProofHeader {
+        alg: "ES256".to_owned(),
+        jwk: ProofKey {
+            kty: "EC".to_owned(),
+            crv: "P-256".to_owned(),
+            x: b64url::encode(x.as_slice()),
+            y: b64url::encode(y.as_slice()),
+        },
+    };
+    let header = serde_json::to_vec(&header)
+        .map_err(|error| EnvelopeError::new(format!("could not encode proof header: {error}")))?;
+    Ok(format!(
+        "{}.{}",
+        b64url::encode(&header),
+        b64url::encode(session_id.as_bytes())
+    ))
+}
+
+/// Completes a signing input with the device's DER ECDSA signature over it,
+/// giving the compact JWS that [`verify_enrollment_proof`] checks.
+///
+/// # Errors
+///
+/// Returns an error if the signature is not DER-encoded P-256 ECDSA.
+pub fn assemble_enrollment_proof(
+    signing_input: &str,
+    signature_der: &[u8],
+) -> Result<String, EnvelopeError> {
+    let signature = Signature::from_der(signature_der)
+        .map_err(|error| EnvelopeError::new(format!("invalid proof signature: {error}")))?;
+    Ok(format!(
+        "{signing_input}.{}",
+        b64url::encode(signature.to_bytes().as_slice())
+    ))
+}
+
+/// Verifies a compact enrollment proof for `session_id`. The key is taken from
+/// the proof's own header and checked against the signature before anything
+/// else is trusted. Returns that key as base64 SubjectPublicKeyInfo.
+///
+/// # Errors
+///
+/// Returns an error if the proof is malformed, is for another session, or its
+/// signature does not verify with the key it carries.
+pub fn verify_enrollment_proof(proof: &str, session_id: &str) -> Result<String, EnvelopeError> {
+    let (signing_input, signature) = proof
+        .rsplit_once('.')
+        .ok_or_else(|| EnvelopeError::new("proof is not a compact JWS"))?;
+    let (header, payload) = signing_input
+        .split_once('.')
+        .ok_or_else(|| EnvelopeError::new("proof is not a compact JWS"))?;
+    let header: ProofHeader =
+        serde_json::from_slice(&b64url::decode(header).map_err(EnvelopeError::new)?)
+            .map_err(|error| EnvelopeError::new(format!("invalid proof header: {error}")))?;
+    if header.alg != "ES256" || header.jwk.kty != "EC" || header.jwk.crv != "P-256" {
+        return Err(EnvelopeError::new("proof must be ES256 with a P-256 key"));
+    }
+    let x = b64url::decode(&header.jwk.x).map_err(EnvelopeError::new)?;
+    let y = b64url::decode(&header.jwk.y).map_err(EnvelopeError::new)?;
+    if x.len() != 32 || y.len() != 32 {
+        return Err(EnvelopeError::new("proof key is not a P-256 point"));
+    }
+    let mut sec1 = Vec::with_capacity(65);
+    sec1.push(0x04);
+    sec1.extend_from_slice(&x);
+    sec1.extend_from_slice(&y);
+    let key = PublicKey::from_sec1_bytes(&sec1)
+        .map_err(|_| EnvelopeError::new("proof key is not on the P-256 curve"))?;
+    let payload = b64url::decode(payload).map_err(EnvelopeError::new)?;
+    if payload != session_id.as_bytes() {
+        return Err(EnvelopeError::new("proof is for another enrollment"));
+    }
+    let signature = Signature::from_slice(&b64url::decode(signature).map_err(EnvelopeError::new)?)
+        .map_err(|error| EnvelopeError::new(format!("invalid proof signature: {error}")))?;
+    VerifyingKey::from(&key)
+        .verify(signing_input.as_bytes(), &signature)
+        .map_err(|error| EnvelopeError::new(format!("proof signature: {error}")))?;
+    encode_public_key_spki_b64(&key)
 }
 
 /// Base64 encode a DER signature helper for callers.
@@ -522,5 +617,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod enrollment_proof_tests {
+    use mttx_domain::{EntropyRng, SystemEntropy};
+    use p256::ecdsa::SigningKey;
+    use p256::ecdsa::signature::Signer as _;
+
+    use super::*;
+
+    fn new_key() -> SigningKey {
+        SigningKey::generate_from_rng(&mut EntropyRng::new(&SystemEntropy))
+    }
+
+    fn proof_for(key: &SigningKey, session_id: &str) -> String {
+        let input =
+            enrollment_proof_signing_input(session_id, &PublicKey::from(key.verifying_key()))
+                .expect("signing input");
+        let signature: Signature = key.sign(input.as_bytes());
+        assemble_enrollment_proof(&input, signature.to_der().as_bytes()).expect("proof")
+    }
+
+    #[test]
+    fn proof_verifies_only_for_its_session_and_key() {
+        let key = new_key();
+        let spki = encode_public_key_spki_b64(&PublicKey::from(key.verifying_key())).expect("spki");
+        let proof = proof_for(&key, "ens_1");
+        assert_eq!(
+            verify_enrollment_proof(&proof, "ens_1").expect("verifies"),
+            spki
+        );
+        assert!(verify_enrollment_proof(&proof, "ens_2").is_err());
+    }
+
+    #[test]
+    fn signature_over_other_input_is_refused() {
+        let key = new_key();
+        let signed_input =
+            enrollment_proof_signing_input("ens_1", &PublicKey::from(key.verifying_key()))
+                .expect("signing input");
+        let other_input =
+            enrollment_proof_signing_input("ens_2", &PublicKey::from(key.verifying_key()))
+                .expect("signing input");
+        let signature: Signature = key.sign(signed_input.as_bytes());
+        let forged =
+            assemble_enrollment_proof(&other_input, signature.to_der().as_bytes()).expect("proof");
+        assert!(verify_enrollment_proof(&forged, "ens_2").is_err());
     }
 }

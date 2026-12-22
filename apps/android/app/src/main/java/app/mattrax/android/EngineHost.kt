@@ -69,5 +69,8 @@ object EngineHost {
         catch (_: Throwable) { emptySnapshot("engine_unavailable") }
 
     fun emptySnapshot(error: String?): String =
-        JSONObject().put("enrolled", false).put("last_error", error ?: JSONObject.NULL).toString()
+        JSONObject()
+            .put("state", "unenrolled")
+            .put("common", JSONObject().put("last_error", error ?: JSONObject.NULL))
+            .toString()
 }

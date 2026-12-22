@@ -1,0 +1,1220 @@
+//! The Android agent's lifecycle and enrollment as a sans-IO machine.
+//!
+//! [`step`] is pure. It reads the stored state, one event and [`Cx`], and
+//! returns the next state and the effects the shell must run. The shell runs
+//! each effect, persists the new state before running the next effect, and
+//! feeds the result back as an event. Facts the shell reads (the management
+//! role, network, discovery document) enter as events, so every decision about
+//! enrolling is made here and is testable without a device.
+
+use android_dm_policy::ManagementMode;
+use android_dm_protocol::envelope;
+use android_dm_protocol::{
+    DeviceDescriptor, DeviceId, DiscoveryDocument, EnrollCallback, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
+    EnrollmentStartResponse, MDM_PREFIX,
+};
+use mttx_domain::{Email, TenantId, Timestamp};
+use mttx_machine::{Cx, Kind, Machine, Next, transitions};
+use serde::{Deserialize, Serialize};
+
+use crate::error::EngineError;
+use crate::platform::{KeyBacking, Notification, ScheduledWork};
+
+const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 60;
+
+/// The persisted enrolled device identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EnrollmentState {
+    pub device_id: DeviceId,
+    pub tenant_id: TenantId,
+    pub tenant_name: Option<String>,
+    pub mode: ManagementMode,
+    pub key_alias: String,
+    pub backing: KeyBacking,
+    pub server_url: String,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
+    pub enrolled_at: Timestamp,
+}
+
+/// The stored state of the agent. Exactly one variant at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Kind)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one variant per state keeps each state's data in its own type; the enum is stored once"
+)]
+pub(crate) enum AgentState {
+    /// Never enrolled, or enrollment was abandoned.
+    #[default]
+    Unenrolled,
+    /// An enrollment is in progress.
+    Enrolling(EnrollFlow),
+    /// Enrolled and managed.
+    Enrolled(EnrollmentState),
+    /// Unenroll is in progress: settings are being released and the server told.
+    Unenrolling(EnrollmentState),
+    /// The device was wiped. Enrolling again starts fresh.
+    Wiped,
+}
+
+impl EnrollFlow {
+    /// The device key this step holds, if the enrollment has created one.
+    pub(crate) fn key(&self) -> Option<&KeyFacts> {
+        match self {
+            Self::Discovering { .. } | Self::GeneratingKey(_) => None,
+            Self::Signing { key, .. } | Self::Starting { key, .. } => Some(key),
+            Self::AwaitingApproval(pending)
+            | Self::Approved(pending)
+            | Self::Completing(pending) => Some(&pending.key),
+        }
+    }
+}
+
+impl AgentState {
+    /// The enrolled identity, when the agent is enrolled or still releasing.
+    pub(crate) fn enrollment(&self) -> Option<&EnrollmentState> {
+        match self {
+            Self::Enrolled(enrollment) | Self::Unenrolling(enrollment) => Some(enrollment),
+            _ => None,
+        }
+    }
+}
+
+/// The steps of an enrollment. Each variant carries what that step needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Kind)]
+pub(crate) enum EnrollFlow {
+    /// Email discovery is running in the shell.
+    Discovering {
+        email: Email,
+        requested: Option<ManagementMode>,
+        device: DeviceDescriptor,
+        role: Option<ManagementMode>,
+    },
+    /// The device key is being created.
+    GeneratingKey(Plan),
+    /// The start request is being signed.
+    Signing { plan: Plan, key: KeyFacts },
+    /// The start request is in flight.
+    Starting { plan: Plan, key: KeyFacts },
+    /// Waiting for the person to approve in the browser.
+    AwaitingApproval(Pending),
+    /// Approved. The completion proof is being signed.
+    Approved(Pending),
+    /// The completion request is in flight.
+    Completing(Pending),
+}
+
+/// What an enrollment will do, decided before the first request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Plan {
+    pub mode: ManagementMode,
+    pub device: DeviceDescriptor,
+    pub server_url: String,
+    pub start_url: String,
+    pub key_pin: Option<String>,
+    pub discovery: Option<DiscoveryDocument>,
+    pub token: Option<String>,
+    pub email: Option<Email>,
+}
+
+/// The device key created for an enrollment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeyFacts {
+    pub alias: String,
+    pub public_key_spki_b64: String,
+    pub backing: KeyBacking,
+}
+
+/// An enrollment the server has accepted, waiting for its approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Pending {
+    pub plan: Plan,
+    pub key: KeyFacts,
+    pub session_id: EnrollmentSessionId,
+    pub tenant_id: TenantId,
+    pub user_code: String,
+    pub authorization_url: String,
+    pub expires_at: Timestamp,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
+    pub complete_url: String,
+}
+
+/// The enroll request, as the shell received it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EnrollRequest {
+    Token {
+        server_url: String,
+        key_pin: String,
+        token: String,
+        mode: ManagementMode,
+    },
+    Email {
+        email: Email,
+        mode: Option<ManagementMode>,
+    },
+}
+
+/// Everything that can happen to the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+pub(crate) enum Event {
+    /// The person or provisioning asked to enroll. The shell reads the role and
+    /// network before stepping, and passes them as facts.
+    Enroll {
+        request: EnrollRequest,
+        device: DeviceDescriptor,
+        role: Option<ManagementMode>,
+        online: bool,
+    },
+    /// Email discovery finished, or failed.
+    Discovered(Result<DiscoveryDocument, EngineError>),
+    /// The device key was created, or failed.
+    KeyReady(Result<KeyFacts, EngineError>),
+    /// A signature finished, or failed.
+    Signed(Result<Vec<u8>, EngineError>),
+    /// The shell started again with an enrollment in progress. An approval
+    /// still waiting for its callback is kept; any other step's answer was
+    /// lost with the process, so the enrollment stops.
+    Restarted,
+    /// The server answered the start request.
+    Started(Result<EnrollmentStartResponse, EngineError>),
+    /// The browser called back with the approval.
+    Callback(EnrollCallback),
+    /// The server answered the completion request.
+    Completed(Result<EnrollmentCompleteResponse, EngineError>),
+    /// The person or the server asked to unenroll.
+    Unenroll,
+    /// Unenroll finished on the shell: settings released, server told.
+    Released,
+    /// The device was wiped.
+    Wipe,
+}
+
+/// Work the shell does for the machine. Results come back as [`Event`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Create a device key. Answers [`Event::KeyReady`].
+    GenerateKey,
+    /// Find the tenant for an email domain. Answers [`Event::Discovered`].
+    Discover {
+        domain: String,
+    },
+    /// Sign with a device key. Answers [`Event::Signed`].
+    Sign {
+        alias: String,
+        message: Vec<u8>,
+    },
+    /// POST the start request. Answers [`Event::Started`].
+    Start {
+        url: String,
+        request: EnrollmentStartRequest,
+    },
+    /// POST the completion request. Answers [`Event::Completed`].
+    Complete {
+        url: String,
+        request: EnrollmentCompleteRequest,
+    },
+    /// Delete a device key that no enrollment will use.
+    DeleteKey {
+        alias: String,
+    },
+    /// Record the reason an enrollment or unenroll stopped.
+    RecordError(EngineError),
+    /// Clear the previous enrollment's managed data before the first sync.
+    ResetManaged,
+    Schedule(ScheduledWork),
+    Notify(Notification),
+    /// Run the first sync now that the device is enrolled.
+    FirstSync,
+}
+
+/// The agent machine.
+pub(crate) struct Agent;
+
+transitions! {
+    Agent {
+        Unenrolled : Enroll => Enrolling,
+        Wiped : Enroll => Enrolling,
+        Enrolling : Discovered => Enrolling,
+        Enrolling : Restarted => Enrolling,
+        Enrolling : Restarted => Unenrolled,
+        Enrolling : KeyReady => Enrolling,
+        Enrolling : Signed => Enrolling,
+        Enrolling : Started => Enrolling,
+        Enrolling : Callback => Enrolling,
+        Enrolling : Completed => Enrolled,
+        Enrolling : Discovered => Unenrolled,
+        Enrolling : KeyReady => Unenrolled,
+        Enrolling : Signed => Unenrolled,
+        Enrolling : Started => Unenrolled,
+        Enrolling : Callback => Unenrolled,
+        Enrolling : Completed => Unenrolled,
+        Enrolled : Unenroll => Unenrolling,
+        Unenrolling : Released => Unenrolled,
+        Enrolled : Wipe => Wiped,
+        Unenrolling : Wipe => Wiped,
+    }
+}
+
+impl Machine for Agent {
+    type State = AgentState;
+    type Event = Event;
+    type Effect = Effect;
+    type Error = EngineError;
+
+    fn step(
+        state: Option<&AgentState>,
+        event: Event,
+        cx: &Cx<'_>,
+    ) -> Result<Next<Self>, EngineError> {
+        let state = state.cloned().unwrap_or(AgentState::Unenrolled);
+        match (state, event) {
+            (
+                AgentState::Unenrolled | AgentState::Wiped,
+                Event::Enroll {
+                    request,
+                    device,
+                    role,
+                    online,
+                },
+            ) => start_enrollment(request, device, role, online),
+            (AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending)), Event::Restarted) => {
+                Ok(next(
+                    AgentState::Enrolling(EnrollFlow::AwaitingApproval(pending)),
+                    Vec::new(),
+                ))
+            }
+            (AgentState::Enrolling(flow), Event::Restarted) => {
+                let key = flow.key().cloned();
+                Ok(abort(
+                    key.as_ref(),
+                    EngineError::new("enrollment_interrupted", "the enrollment was interrupted"),
+                ))
+            }
+            (state, Event::Callback(_)) if !matches!(state, AgentState::Enrolling(_)) => {
+                Err(EngineError::new(
+                    "no_enrollment_in_progress",
+                    "no browser enrollment is in progress",
+                ))
+            }
+            (AgentState::Enrolling(flow), event) => step_enrollment(flow, event, cx),
+            (AgentState::Enrolled(enrollment), Event::Unenroll) => {
+                Ok(next(AgentState::Unenrolling(enrollment), Vec::new()))
+            }
+            (AgentState::Unenrolling(enrollment), Event::Released) => Ok(next(
+                AgentState::Unenrolled,
+                vec![
+                    Effect::ResetManaged,
+                    Effect::DeleteKey {
+                        alias: enrollment.key_alias,
+                    },
+                ],
+            )),
+            (
+                AgentState::Enrolled(enrollment) | AgentState::Unenrolling(enrollment),
+                Event::Wipe,
+            ) => Ok(next(
+                AgentState::Wiped,
+                vec![
+                    Effect::ResetManaged,
+                    Effect::DeleteKey {
+                        alias: enrollment.key_alias,
+                    },
+                ],
+            )),
+            (AgentState::Enrolled(_), Event::Enroll { .. }) => Err(EngineError::new(
+                "already_enrolled",
+                "the device is already enrolled",
+            )),
+            (AgentState::Unenrolled | AgentState::Wiped, Event::Unenroll) => {
+                Err(EngineError::new("not_enrolled", "device is not enrolled"))
+            }
+            (_, _) => Err(EngineError::new(
+                "invalid_state",
+                "the event does not apply in the current state",
+            )),
+        }
+    }
+}
+
+fn next(state: AgentState, effects: Vec<Effect>) -> Next<Agent> {
+    Next::new(Some(state), effects)
+}
+
+/// Stops an enrollment: the state returns to unenrolled, the key it created is
+/// deleted, and the reason is recorded.
+fn abort(key: Option<&KeyFacts>, error: EngineError) -> Next<Agent> {
+    let mut effects = Vec::new();
+    if let Some(key) = key {
+        effects.push(Effect::DeleteKey {
+            alias: key.alias.clone(),
+        });
+    }
+    effects.push(Effect::RecordError(error));
+    next(AgentState::Unenrolled, effects)
+}
+
+fn start_enrollment(
+    request: EnrollRequest,
+    device: DeviceDescriptor,
+    role: Option<ManagementMode>,
+    online: bool,
+) -> Result<Next<Agent>, EngineError> {
+    if !online {
+        return Err(EngineError::new(
+            "offline",
+            "The device has no network connection.",
+        ));
+    }
+    match request {
+        EnrollRequest::Token {
+            server_url,
+            key_pin,
+            token,
+            mode,
+        } => {
+            check_role(role, mode)?;
+            let start_url = join_mdm(&server_url, "/enroll/sessions");
+            let plan = Plan {
+                mode,
+                device,
+                server_url,
+                start_url,
+                key_pin: Some(key_pin),
+                discovery: None,
+                token: Some(token),
+                email: None,
+            };
+            Ok(next(
+                AgentState::Enrolling(EnrollFlow::GeneratingKey(plan)),
+                vec![Effect::GenerateKey],
+            ))
+        }
+        EnrollRequest::Email { email, mode } => {
+            let domain = email
+                .as_str()
+                .split_once('@')
+                .map(|(_, domain)| domain.to_ascii_lowercase())
+                .ok_or_else(|| {
+                    EngineError::new("invalid_email", "The email address has no domain part.")
+                })?;
+            Ok(next(
+                AgentState::Enrolling(EnrollFlow::Discovering {
+                    email,
+                    requested: mode,
+                    device,
+                    role,
+                }),
+                vec![Effect::Discover { domain }],
+            ))
+        }
+    }
+}
+
+fn step_enrollment(
+    flow: EnrollFlow,
+    event: Event,
+    cx: &Cx<'_>,
+) -> Result<Next<Agent>, EngineError> {
+    let enrolling =
+        |flow: EnrollFlow, effects: Vec<Effect>| Ok(next(AgentState::Enrolling(flow), effects));
+    match (flow, event) {
+        (
+            EnrollFlow::Discovering {
+                email,
+                requested,
+                device,
+                role,
+            },
+            Event::Discovered(result),
+        ) => {
+            let discovery = match result {
+                Ok(discovery) => discovery,
+                Err(error) => return Ok(abort(None, error)),
+            };
+            let mode = match select_mode(requested, role, &discovery) {
+                Ok(mode) => mode,
+                Err(error) => return Ok(abort(None, error)),
+            };
+            let plan = Plan {
+                mode,
+                device,
+                server_url: discovery.server_url.clone(),
+                start_url: discovery.enrollment_session_url.clone(),
+                key_pin: None,
+                discovery: Some(discovery),
+                token: None,
+                email: Some(email),
+            };
+            enrolling(EnrollFlow::GeneratingKey(plan), vec![Effect::GenerateKey])
+        }
+        (EnrollFlow::GeneratingKey(plan), Event::KeyReady(result)) => match result {
+            Ok(key) => {
+                let message = envelope::enrollment_start_transcript(
+                    plan.mode,
+                    &key.public_key_spki_b64,
+                    &plan.device,
+                    plan.token.as_deref(),
+                    plan.email.as_ref().map(Email::as_str),
+                );
+                let alias = key.alias.clone();
+                enrolling(
+                    EnrollFlow::Signing { plan, key },
+                    vec![Effect::Sign { alias, message }],
+                )
+            }
+            Err(error) => Ok(abort(None, error)),
+        },
+        (EnrollFlow::Signing { plan, key }, Event::Signed(result)) => match result {
+            Ok(signature) => {
+                let request = EnrollmentStartRequest {
+                    mode: plan.mode,
+                    device_public_key_spki_b64: key.public_key_spki_b64.clone(),
+                    device: plan.device.clone(),
+                    proof: envelope::encode_signature(&signature),
+                    token: plan.token.clone(),
+                    email: plan.email.clone(),
+                };
+                let url = plan.start_url.clone();
+                enrolling(
+                    EnrollFlow::Starting { plan, key },
+                    vec![Effect::Start { url, request }],
+                )
+            }
+            Err(error) => Ok(abort(Some(&key), error)),
+        },
+        (EnrollFlow::Starting { plan, key }, Event::Started(result)) => match result {
+            Ok(response) => match verify_started(&plan, &response) {
+                Ok(()) => {
+                    let complete_url = join_mdm(
+                        &plan.server_url,
+                        &format!("/enroll/sessions/{}/complete", response.session_id),
+                    );
+                    let pending = Pending {
+                        plan,
+                        key,
+                        session_id: response.session_id,
+                        tenant_id: response.tenant_id,
+                        user_code: response.user_code,
+                        authorization_url: response.authorization_url,
+                        expires_at: response.expires_at,
+                        server_key_id: response.server_key_id,
+                        server_public_key_spki_b64: response.server_public_key_spki_b64,
+                        complete_url,
+                    };
+                    enrolling(EnrollFlow::AwaitingApproval(pending), Vec::new())
+                }
+                Err(error) => Ok(abort(Some(&key), error)),
+            },
+            Err(error) => Ok(abort(Some(&key), error)),
+        },
+        (EnrollFlow::AwaitingApproval(pending), Event::Callback(callback)) => {
+            if callback.id != pending.session_id {
+                return Err(EngineError::new(
+                    "enrollment_session_mismatch",
+                    "callback does not match the enrollment session",
+                ));
+            }
+            let now_millis =
+                i64::try_from(cx.now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+            if pending.expires_at.unix_millis() <= now_millis {
+                return Ok(abort(
+                    Some(&pending.key),
+                    EngineError::new("enrollment_expired", "enrollment session has expired"),
+                ));
+            }
+            let (public_key, _) =
+                envelope::decode_public_key_spki_b64(&pending.key.public_key_spki_b64)
+                    .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+            let message =
+                envelope::enrollment_proof_signing_input(pending.session_id.as_str(), &public_key)
+                    .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))?;
+            let alias = pending.key.alias.clone();
+            enrolling(
+                EnrollFlow::Approved(pending),
+                vec![Effect::Sign {
+                    alias,
+                    message: message.into_bytes(),
+                }],
+            )
+        }
+        (EnrollFlow::Approved(pending), Event::Signed(result)) => match result {
+            Ok(signature) => {
+                let (public_key, _) =
+                    envelope::decode_public_key_spki_b64(&pending.key.public_key_spki_b64)
+                        .map_err(|error| {
+                            EngineError::new("invalid_device_key", error.to_string())
+                        })?;
+                let input = envelope::enrollment_proof_signing_input(
+                    pending.session_id.as_str(),
+                    &public_key,
+                )
+                .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))?;
+                let proof = envelope::assemble_enrollment_proof(&input, &signature)
+                    .map_err(|error| EngineError::new("invalid_proof", error.to_string()))?;
+                let request = EnrollmentCompleteRequest {
+                    tenant_id: pending.tenant_id.clone(),
+                    proof,
+                };
+                let url = pending.complete_url.clone();
+                enrolling(
+                    EnrollFlow::Completing(pending),
+                    vec![Effect::Complete { url, request }],
+                )
+            }
+            Err(error) => Ok(abort(Some(&pending.key), error)),
+        },
+        (EnrollFlow::Completing(pending), Event::Completed(result)) => match result {
+            Ok(response) => match finish(&pending, response) {
+                Ok(enrollment) => {
+                    let text = format!(
+                        "Managed by {}",
+                        enrollment
+                            .tenant_name
+                            .clone()
+                            .unwrap_or_else(|| "Mattrax".to_owned())
+                    );
+                    Ok(next(
+                        AgentState::Enrolled(enrollment),
+                        vec![
+                            Effect::ResetManaged,
+                            Effect::Schedule(ScheduledWork::PeriodicSync {
+                                interval_minutes: DEFAULT_SYNC_INTERVAL_MINUTES,
+                            }),
+                            Effect::Notify(Notification {
+                                id: "mattrax".to_owned(),
+                                title: "Mattrax".to_owned(),
+                                text,
+                                ongoing: true,
+                            }),
+                            Effect::FirstSync,
+                        ],
+                    ))
+                }
+                Err(error) => Ok(abort(Some(&pending.key), error)),
+            },
+            Err(error) => Ok(abort(Some(&pending.key), error)),
+        },
+        (_, Event::Enroll { .. }) => Err(EngineError::new(
+            "enrollment_in_progress",
+            "an enrollment is already in progress",
+        )),
+        (_, Event::Callback(_)) => Err(EngineError::new(
+            "no_enrollment_in_progress",
+            "no browser enrollment is in progress",
+        )),
+        (_, _) => Err(EngineError::new(
+            "invalid_state",
+            "the event does not apply in the current enrollment step",
+        )),
+    }
+}
+
+fn check_role(role: Option<ManagementMode>, mode: ManagementMode) -> Result<(), EngineError> {
+    match role {
+        Some(actual) if actual == mode => Ok(()),
+        Some(actual) => Err(EngineError::new(
+            "management_role_mismatch",
+            format!(
+                "Android granted the {} management role, but {} was requested.",
+                actual.as_str(),
+                mode.as_str()
+            ),
+        )),
+        None => Err(EngineError::new(
+            "management_role_required",
+            format!(
+                "The app is not a device owner or profile owner (requested mode: {}).",
+                mode.as_str()
+            ),
+        )),
+    }
+}
+
+fn select_mode(
+    requested: Option<ManagementMode>,
+    role: Option<ManagementMode>,
+    discovery: &DiscoveryDocument,
+) -> Result<ManagementMode, EngineError> {
+    let supported = discovery
+        .supported_modes
+        .iter()
+        .map(|mode| mode.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mode = match requested {
+        Some(mode) => {
+            if !discovery.supported_modes.contains(&mode) {
+                return Err(EngineError::new(
+                    "mode_not_supported",
+                    format!(
+                        "The organisation does not support the {} management mode (supported: {supported}).",
+                        mode.as_str(),
+                    ),
+                ));
+            }
+            mode
+        }
+        None => match role {
+            Some(role_mode) if discovery.supported_modes.contains(&role_mode) => role_mode,
+            _ if discovery.supported_modes.len() == 1 => discovery.supported_modes[0],
+            _ => {
+                return Err(EngineError::new(
+                    "mode_required",
+                    format!("A management mode must be selected (supported: {supported})."),
+                ));
+            }
+        },
+    };
+    check_role(role, mode)?;
+    Ok(mode)
+}
+
+/// Checks the start response against the key pin and the discovery document.
+fn verify_started(plan: &Plan, response: &EnrollmentStartResponse) -> Result<(), EngineError> {
+    if let Some(pin) = &plan.key_pin {
+        let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
+            .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+        if &actual != pin {
+            return Err(EngineError::new(
+                "key_pin_mismatch",
+                "server management key does not match the enrollment pin",
+            ));
+        }
+    }
+    if let Some(discovery) = &plan.discovery
+        && (discovery.server_key_id != response.server_key_id
+            || discovery.server_public_key_spki_b64 != response.server_public_key_spki_b64)
+    {
+        return Err(EngineError::new(
+            "server_key_mismatch",
+            "enrollment server key does not match discovery",
+        ));
+    }
+    envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
+        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+    Ok(())
+}
+
+/// Checks the completion response and builds the enrolled identity.
+fn finish(
+    pending: &Pending,
+    response: EnrollmentCompleteResponse,
+) -> Result<EnrollmentState, EngineError> {
+    let plan = &pending.plan;
+    if let Some(pin) = &plan.key_pin {
+        let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
+            .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+        if &actual != pin {
+            return Err(EngineError::new(
+                "key_pin_mismatch",
+                "server management key does not match the enrollment pin",
+            ));
+        }
+    }
+    if pending.server_key_id != response.server_key_id
+        || pending.server_public_key_spki_b64 != response.server_public_key_spki_b64
+    {
+        return Err(EngineError::new(
+            "server_key_mismatch",
+            "server returned a different management key",
+        ));
+    }
+    if let Some(discovery) = &plan.discovery {
+        if discovery.tenant_id != response.tenant_id {
+            return Err(EngineError::new(
+                "tenant_mismatch",
+                "server returned a different tenant than discovery",
+            ));
+        }
+        if discovery.server_key_id != response.server_key_id
+            || discovery.server_public_key_spki_b64 != response.server_public_key_spki_b64
+        {
+            return Err(EngineError::new(
+                "server_key_mismatch",
+                "server returned a different management key than discovery",
+            ));
+        }
+    }
+    if response.mode != plan.mode {
+        return Err(EngineError::new(
+            "mode_mismatch",
+            "server returned a different management mode",
+        ));
+    }
+    envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
+        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+    Ok(EnrollmentState {
+        device_id: response.device_id,
+        tenant_id: response.tenant_id,
+        tenant_name: plan
+            .discovery
+            .as_ref()
+            .map(|discovery| discovery.tenant_name.clone()),
+        mode: response.mode,
+        key_alias: pending.key.alias.clone(),
+        backing: pending.key.backing,
+        server_url: response.server_url,
+        server_key_id: response.server_key_id,
+        server_public_key_spki_b64: response.server_public_key_spki_b64,
+        enrolled_at: response.enrolled_at,
+    })
+}
+
+/// Joins an origin and a path under the device API prefix.
+pub(crate) fn join_mdm(origin: &str, path: &str) -> String {
+    let base = origin.trim_end_matches('/');
+    let path = path.trim_start_matches('/');
+    if base.ends_with(MDM_PREFIX) {
+        format!("{base}/{path}")
+    } else {
+        format!("{base}{MDM_PREFIX}/{path}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use android_dm_policy::ManagementMode;
+    use android_dm_protocol::{DeviceId, EnrollmentSessionId, envelope};
+    use mttx_domain::{EntropyRng, SystemEntropy};
+    use mttx_machine::{Coverage, Cx};
+    use p256::PublicKey;
+    use p256::ecdsa::signature::Signer as _;
+    use p256::ecdsa::{Signature, SigningKey};
+    use p256::elliptic_curve::Generate as _;
+    use time::OffsetDateTime;
+
+    use super::*;
+
+    struct NoEntropy;
+
+    impl mttx_machine::Entropy for NoEntropy {
+        fn fill_bytes(&self, _dst: &mut [u8]) {}
+    }
+
+    /// One agent, stepped by hand, with every step checked against the table.
+    struct World {
+        coverage: Coverage,
+        state: Option<AgentState>,
+        now: OffsetDateTime,
+    }
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                coverage: Coverage::new::<Agent>(),
+                state: Some(AgentState::Unenrolled),
+                now: OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+
+        fn step(&mut self, event: Event) -> Result<Vec<Effect>, EngineError> {
+            let cx = Cx {
+                now: self.now,
+                entropy: &NoEntropy,
+            };
+            let transition = mttx_machine::run::<Agent>(self.state.as_ref(), event, &cx)?;
+            self.coverage
+                .record(&transition)
+                .expect("every applied step is a row of the table");
+            let (_, next) = transition.into_parts();
+            self.state = next.state;
+            Ok(next.effects)
+        }
+
+        fn state(&self) -> &AgentState {
+            self.state.as_ref().expect("the agent always has a state")
+        }
+    }
+
+    struct Fixture {
+        device: SigningKey,
+        device_spki: String,
+        server_key_id: String,
+        server_spki: String,
+        pin: String,
+    }
+
+    fn fixture() -> Fixture {
+        let device = SigningKey::generate_from_rng(&mut EntropyRng::new(&SystemEntropy));
+        let device_spki =
+            envelope::encode_public_key_spki_b64(&PublicKey::from(device.verifying_key()))
+                .expect("device spki");
+        let (server_key_id, server_spki, _) =
+            envelope::generate_server_key(&mut EntropyRng::new(&SystemEntropy), "key_1")
+                .expect("server key");
+        let pin = envelope::spki_pin_b64(&server_spki).expect("pin");
+        Fixture {
+            device,
+            device_spki,
+            server_key_id,
+            server_spki,
+            pin,
+        }
+    }
+
+    fn device_descriptor() -> DeviceDescriptor {
+        DeviceDescriptor {
+            model: "Google Pixel 8".into(),
+            os: "Android 15 (SDK 35)".into(),
+        }
+    }
+
+    fn key(fixture: &Fixture) -> KeyFacts {
+        KeyFacts {
+            alias: "dev-key-1".into(),
+            public_key_spki_b64: fixture.device_spki.clone(),
+            backing: KeyBacking::Software,
+        }
+    }
+
+    fn tenant() -> TenantId {
+        TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id")
+    }
+
+    fn token_request(fixture: &Fixture) -> EnrollRequest {
+        EnrollRequest::Token {
+            server_url: "https://mdm.example".into(),
+            key_pin: fixture.pin.clone(),
+            token: "token-1".into(),
+            mode: ManagementMode::DeviceOwner,
+        }
+    }
+
+    fn enroll(request: EnrollRequest) -> Event {
+        Event::Enroll {
+            request,
+            device: device_descriptor(),
+            role: Some(ManagementMode::DeviceOwner),
+            online: true,
+        }
+    }
+
+    fn started(fixture: &Fixture) -> EnrollmentStartResponse {
+        EnrollmentStartResponse {
+            session_id: EnrollmentSessionId::new("ens_1"),
+            tenant_id: tenant(),
+            user_code: "CODE-1".into(),
+            authorization_url: "https://mdm.example/approvals/ens_1".into(),
+            expires_at: "1970-01-01T01:00:00Z".parse().expect("timestamp"),
+            server_key_id: fixture.server_key_id.clone(),
+            server_public_key_spki_b64: fixture.server_spki.clone(),
+        }
+    }
+
+    fn completed(fixture: &Fixture) -> EnrollmentCompleteResponse {
+        EnrollmentCompleteResponse {
+            device_id: DeviceId::new("dev_1"),
+            tenant_id: tenant(),
+            mode: ManagementMode::DeviceOwner,
+            server_url: "https://mdm.example".into(),
+            server_key_id: fixture.server_key_id.clone(),
+            server_public_key_spki_b64: fixture.server_spki.clone(),
+            enrolled_at: "1970-01-01T00:01:00Z".parse().expect("timestamp"),
+        }
+    }
+
+    /// Signs what the machine asked the device to sign, as the keystore would.
+    fn sign(fixture: &Fixture, effects: &[Effect]) -> Event {
+        let message = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Sign { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a sign effect");
+        let signature: Signature = fixture.device.sign(&message);
+        Event::Signed(Ok(signature.to_der().as_bytes().to_vec()))
+    }
+
+    /// Runs a token enrollment up to the approval, and returns the session.
+    fn await_approval(world: &mut World, fixture: &Fixture) {
+        let effects = world.step(enroll(token_request(fixture))).expect("enroll");
+        assert_eq!(effects, vec![Effect::GenerateKey]);
+        let effects = world.step(Event::KeyReady(Ok(key(fixture)))).expect("key");
+        assert!(matches!(effects.as_slice(), [Effect::Sign { .. }]));
+        let effects = world.step(sign(fixture, &effects)).expect("signed");
+        let [Effect::Start { request, .. }] = effects.as_slice() else {
+            panic!("expected the start request, got {effects:?}");
+        };
+        assert_eq!(request.token.as_deref(), Some("token-1"));
+        assert!(request.email.is_none());
+        let effects = world
+            .step(Event::Started(Ok(started(fixture))))
+            .expect("started");
+        assert!(effects.is_empty());
+        assert!(matches!(
+            world.state(),
+            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+        ));
+    }
+
+    /// Delivers the callback, signs the completion, and returns the effects of
+    /// the completion request.
+    fn approve(world: &mut World, fixture: &Fixture) -> Vec<Effect> {
+        let effects = world
+            .step(Event::Callback(EnrollCallback {
+                id: EnrollmentSessionId::new("ens_1"),
+            }))
+            .expect("callback");
+        let effects = world
+            .step(sign(fixture, &effects))
+            .expect("completion signed");
+        assert!(matches!(effects.as_slice(), [Effect::Complete { .. }]));
+        effects
+    }
+
+    fn enrol_by_token(world: &mut World, fixture: &Fixture) {
+        await_approval(world, fixture);
+        approve(world, fixture);
+        let effects = world
+            .step(Event::Completed(Ok(completed(fixture))))
+            .expect("completed");
+        assert!(effects.contains(&Effect::ResetManaged));
+        assert!(effects.contains(&Effect::FirstSync));
+        assert!(matches!(world.state(), AgentState::Enrolled(_)));
+    }
+
+    fn abort_error(effects: &[Effect]) -> Option<&str> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::RecordError(error) => Some(error.code.as_str()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn scripted_runs_reach_every_row_of_the_table() {
+        let fixture = fixture();
+        let mut world = World::new();
+
+        enrol_by_token(&mut world, &fixture);
+        let effects = world.step(Event::Unenroll).expect("unenroll");
+        assert!(effects.is_empty());
+        let effects = world.step(Event::Wipe).expect("wipe while unenrolling");
+        assert!(effects.contains(&Effect::DeleteKey {
+            alias: "dev-key-1".into()
+        }));
+        assert_eq!(world.state(), &AgentState::Wiped);
+
+        enrol_by_token(&mut world, &fixture);
+        world.step(Event::Wipe).expect("wipe");
+        assert_eq!(world.state(), &AgentState::Wiped);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        enrol_by_token(&mut world, &fixture);
+        let effects = world.step(Event::Unenroll).expect("unenroll");
+        assert!(effects.is_empty());
+        let effects = world.step(Event::Released).expect("released");
+        assert!(effects.contains(&Effect::ResetManaged));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        let discovery = DiscoveryDocument {
+            tenant_id: tenant(),
+            tenant_name: "Acme".into(),
+            domain: "example.com".into(),
+            server_url: "https://mdm.example".into(),
+            server_key_id: fixture.server_key_id.clone(),
+            server_public_key_spki_b64: fixture.server_spki.clone(),
+            supported_modes: vec![ManagementMode::DeviceOwner],
+            enrollment_session_url: "https://mdm.example/mdm/v1/enroll/sessions".into(),
+        };
+        let effects = world
+            .step(enroll(EnrollRequest::Email {
+                email: Email::parse("alice@example.com").expect("email"),
+                mode: None,
+            }))
+            .expect("email enroll");
+        assert_eq!(
+            effects,
+            vec![Effect::Discover {
+                domain: "example.com".into()
+            }]
+        );
+        let effects = world
+            .step(Event::Discovered(Ok(discovery)))
+            .expect("discovered");
+        assert_eq!(effects, vec![Effect::GenerateKey]);
+        let effects = world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
+        let effects = world.step(sign(&fixture, &effects)).expect("signed");
+        let [Effect::Start { request, .. }] = effects.as_slice() else {
+            panic!("expected the start request");
+        };
+        assert_eq!(
+            request.email.as_ref().map(Email::as_str),
+            Some("alice@example.com")
+        );
+        world
+            .step(Event::Started(Ok(started(&fixture))))
+            .expect("started");
+        approve(&mut world, &fixture);
+        world
+            .step(Event::Completed(Ok(completed(&fixture))))
+            .expect("completed");
+        world.step(Event::Unenroll).expect("unenroll");
+        world.step(Event::Released).expect("released");
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        world
+            .step(enroll(EnrollRequest::Email {
+                email: Email::parse("bob@example.com").expect("email"),
+                mode: None,
+            }))
+            .expect("email enroll");
+        let effects = world
+            .step(Event::Discovered(Err(EngineError::new(
+                "discovery_not_found",
+                "missing",
+            ))))
+            .expect("discovery failure is a step, not a refusal");
+        assert_eq!(abort_error(&effects), Some("discovery_not_found"));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        world.step(enroll(token_request(&fixture))).expect("enroll");
+        let effects = world
+            .step(Event::KeyReady(Err(EngineError::new("keystore", "no key"))))
+            .expect("key failure");
+        assert_eq!(abort_error(&effects), Some("keystore"));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        world.step(enroll(token_request(&fixture))).expect("enroll");
+        world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
+        let effects = world
+            .step(Event::Signed(Err(EngineError::new(
+                "keystore_sign",
+                "locked",
+            ))))
+            .expect("sign failure");
+        assert!(effects.contains(&Effect::DeleteKey {
+            alias: "dev-key-1".into()
+        }));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        world.step(enroll(token_request(&fixture))).expect("enroll");
+        world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
+        world
+            .step(Event::Signed(Ok(vec![0x30, 0x00])))
+            .expect("signed");
+        let mut mismatched = started(&fixture);
+        mismatched.server_public_key_spki_b64 = fixture.device_spki.clone();
+        let effects = world
+            .step(Event::Started(Ok(mismatched)))
+            .expect("pin failure");
+        assert!(abort_error(&effects).is_some());
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        await_approval(&mut world, &fixture);
+        world.now = OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2);
+        let effects = world
+            .step(Event::Callback(EnrollCallback {
+                id: EnrollmentSessionId::new("ens_1"),
+            }))
+            .expect("expired callback");
+        assert_eq!(abort_error(&effects), Some("enrollment_expired"));
+        world.now = OffsetDateTime::UNIX_EPOCH;
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        await_approval(&mut world, &fixture);
+        approve(&mut world, &fixture);
+        let effects = world
+            .step(Event::Completed(Err(EngineError::new(
+                "tenant_mismatch",
+                "bad",
+            ))))
+            .expect("completion failure");
+        assert_eq!(abort_error(&effects), Some("tenant_mismatch"));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        await_approval(&mut world, &fixture);
+        let effects = world
+            .step(Event::Restarted)
+            .expect("restart keeps approval");
+        assert!(effects.is_empty());
+        assert!(matches!(
+            world.state(),
+            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+        ));
+        let effects = world
+            .step(Event::Callback(EnrollCallback {
+                id: EnrollmentSessionId::new("ens_1"),
+            }))
+            .expect("callback after restart");
+        assert!(matches!(effects.as_slice(), [Effect::Sign { .. }]));
+
+        world = World {
+            coverage: world.coverage,
+            ..World::new()
+        };
+        world.step(enroll(token_request(&fixture))).expect("enroll");
+        let effects = world
+            .step(Event::Restarted)
+            .expect("restart stops the enrollment");
+        assert_eq!(abort_error(&effects), Some("enrollment_interrupted"));
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+
+        assert_eq!(world.coverage.missing(), Vec::new(), "rows never reached");
+    }
+
+    #[test]
+    fn refusals_leave_the_state_unchanged() {
+        let fixture = fixture();
+        let mut world = World::new();
+        assert!(
+            world
+                .step(Event::Callback(EnrollCallback {
+                    id: EnrollmentSessionId::new("ens_1"),
+                }))
+                .is_err()
+        );
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+        assert!(world.step(Event::Unenroll).is_err());
+        let wrong_role = world.step(Event::Enroll {
+            request: token_request(&fixture),
+            device: device_descriptor(),
+            role: Some(ManagementMode::WorkProfile),
+            online: true,
+        });
+        assert_eq!(
+            wrong_role.expect_err("refused").code,
+            "management_role_mismatch"
+        );
+        assert_eq!(world.state(), &AgentState::Unenrolled);
+        world.step(enroll(token_request(&fixture))).expect("enroll");
+        let refused = world.step(enroll(token_request(&fixture)));
+        assert_eq!(refused.expect_err("refused").code, "enrollment_in_progress");
+        assert!(matches!(
+            world.state(),
+            AgentState::Enrolling(EnrollFlow::GeneratingKey(_))
+        ));
+    }
+}

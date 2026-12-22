@@ -39,10 +39,10 @@ class EnrollUriInspectorTest {
     @Test
     fun callbackIsRoutedAsCallback() {
         val summary = EnrollUriInspector.inspect(
-            "mattrax://enroll/callback?v=2&session=ens_1&state=abc&code=one-time-code",
+            "mattrax://enroll/callback?id=ens_1",
         )
         assertEquals(EnrollUriSummary.Kind.CALLBACK, summary.kind)
-        assertTrue(EnrollUriInspector.isCallbackUri("mattrax://enroll/callback?v=2&code=x"))
+        assertTrue(EnrollUriInspector.isCallbackUri("mattrax://enroll/callback?id=ens_1"))
         assertFalse(summary.toString().contains("one-time-code"))
     }
 

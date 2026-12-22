@@ -4,6 +4,7 @@
 //! declaration caching, policy evaluation, setting reconciliation, SSE wake ups
 //! and SQLite persistence. Kotlin implements [`Platform`] and renders [`Snapshot`].
 
+mod agent;
 mod crypto;
 mod engine;
 mod error;
