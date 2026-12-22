@@ -13,9 +13,14 @@ Mattrax is an open-source device management system for Windows, Apple and Androi
 - **Proactive.** Administrators can define automations that find and fix problems, rather than waiting for them to be reported.
 - **Composable.** Policies, software and baselines can be shared and imported instead of rewritten.
 
-## Concepts
+## Parts
 
-Items marked **Open** still need a decision.
+- **Mattrax Cloud Services** - the services we provide for users to Mattrax, including for self-hosting. This is part of `apps/landing` and is only offered by us (it's distributed with a non-open source licence).
+  - TODO: Auth, billing, APNS roots.
+- **Mattrax Cloud** - Mattrax server running in our environment. This is for people who don't want to have to host Mattrax on their own infrastructure. We use the same binary/Docker Image as self-hosting, however as it's a trusted environment we have some better connection with Mattrax Cloud Services.
+- **Mattrax Server** - The Rust Mattrax MDM server `apps/mattrax`. This is what run in Mattrax Cloud and self-hosted.
+
+## Concepts
 
 - **Tenant**: one organisation managed by Mattrax. A tenant has its own configuration, devices and deployments. Each tenant is configured by one repository. Mattrax Cloud hosts many tenants, and people can create them without help. A self-hosted server usually has one tenant. A tenant is created with `mttx init`, and its repository is linked by the `tenant.id` and `tenant.server` written into `mattrax.yaml`.
 - **Configuration**: the files in a tenant's repository. They describe the desired state of the tenant, including organisation settings, accounts, policies, software and groups.
@@ -36,7 +41,7 @@ Items marked **Open** still need a decision.
 - **Tenant link**: the persistent connection between one tenant and Mattrax Services, which vendor-signs APNs requests and sends email. Its ID (`tl_...`) identifies the tenant in Services, and every call is signed with the link's ML-DSA-65 key, which only the server holds. Billing is attached to the link.
 - **Service outbox**: the server's queue of Services writes that can wait, such as email and APNs signing. Each row is one call, retried until it succeeds or expires; its ID makes the call idempotent.
 
-Do not introduce new concepts without approval. Document every approved concept here.
+Only introduce new concepts here if they have been approved.
 
 ## Style
 
