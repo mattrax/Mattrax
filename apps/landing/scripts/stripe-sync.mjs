@@ -131,11 +131,7 @@ async function ensureSelfHostedPrice(product) {
   );
 
   if (!price && prices.data.length > 0) {
-    // Prices are immutable: retire any price holding our lookup key, then create the right one.
-    for (const old of prices.data) {
-      await stripe("POST", `/v1/prices/${old.id}`, { active: false, lookup_key: "" });
-      console.log(`Retired stale Stripe price ${old.id}`);
-    }
+    await retirePrices(product, prices.data);
   }
 
   if (!price) {
@@ -151,6 +147,18 @@ async function ensureSelfHostedPrice(product) {
     console.log(`Created Stripe price ${price.id}`);
   }
   return price;
+}
+
+async function retirePrices(product, prices) {
+  const defaultPrice = typeof product.default_price === "string" ? product.default_price : product.default_price?.id;
+  if (prices.some((price) => price.id === defaultPrice)) {
+    // Stripe refuses to archive a product's default price until it is cleared.
+    await stripe("POST", `/v1/products/${product.id}`, { default_price: "" });
+  }
+  for (const old of prices) {
+    await stripe("POST", `/v1/prices/${old.id}`, { active: false, lookup_key: "" });
+    console.log(`Retired stale Stripe price ${old.id}`);
+  }
 }
 
 async function ensureMeter() {
@@ -203,13 +211,18 @@ function matchesCloudPrice(price, productId, meterId) {
 
 async function ensureCloudPrice(product, meter) {
   const prices = await stripe("GET", "/v1/prices", { lookup_keys: [CLOUD_DEVICES.lookupKey], active: true, limit: 10 });
-  let price = prices.data.find((item) => matchesCloudPrice(item, product.id, meter.id));
+  let price;
+  for (const item of prices.data) {
+    // List responses omit the tier table; retrieve it explicitly to compare.
+    const detailed = await stripe("GET", `/v1/prices/${item.id}`, { expand: ["tiers"] });
+    if (matchesCloudPrice(detailed, product.id, meter.id)) {
+      price = detailed;
+      break;
+    }
+  }
 
   if (!price && prices.data.length > 0) {
-    for (const old of prices.data) {
-      await stripe("POST", `/v1/prices/${old.id}`, { active: false, lookup_key: "" });
-      console.log(`Retired stale Stripe price ${old.id}`);
-    }
+    await retirePrices(product, prices.data);
   }
 
   if (!price) {
