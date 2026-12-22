@@ -232,6 +232,7 @@ struct Started {
     nonce: String,
     challenge: String,
     cookie: String,
+    login_hint: Option<String>,
 }
 
 async fn start_oidc(app: &TestApp, key: &str, query: &str) -> Started {
@@ -273,6 +274,7 @@ async fn start_oidc(app: &TestApp, key: &str, query: &str) -> Started {
         state: params.get("state").cloned().expect("state"),
         nonce: params.get("nonce").cloned().expect("nonce"),
         challenge: params.get("code_challenge").cloned().expect("challenge"),
+        login_hint: params.get("login_hint").cloned(),
     }
 }
 
@@ -374,6 +376,7 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     // auth_ui treats as signed out for account administration; enrollment
     // redirects pass through.
     let started = start_oidc(&app, &key, "enrollment=ens_abc123").await;
+    assert_eq!(started.login_hint, None);
     fake.set_identity(Some(&started.nonce), "user@acme.example", true);
     let query = encode_pairs(&[("code", "oidc-code-2"), ("state", &started.state)]);
     let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
@@ -403,6 +406,14 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
     assert_eq!(status, StatusCode::FOUND, "{body}");
     assert_eq!(header(&headers, "location"), Some("/"));
+}
+
+#[tokio::test]
+async fn oidc_start_passes_the_login_hint_to_the_identity_provider() {
+    let fake = spawn_fake_oidc().await;
+    let (app, _tenant, key) = oidc_setup(&fake).await;
+    let started = start_oidc(&app, &key, "login_hint=alice%40acme.example").await;
+    assert_eq!(started.login_hint.as_deref(), Some("alice@acme.example"));
 }
 
 #[tokio::test]

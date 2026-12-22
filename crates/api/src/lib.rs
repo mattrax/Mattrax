@@ -1494,10 +1494,12 @@ pub struct EnrollmentContext {
     pub key_fingerprint: String,
     /// When the enrollment session expires.
     pub expires_at: Timestamp,
-    /// The account approving the enrollment.
+    /// The person signed in to approve the enrollment.
     pub signed_in: Account,
-    /// The user already assigned to the device, if any.
+    /// The user the device will be assigned to: the signed-in user. Empty when an account approves on a user's behalf.
     pub assigned_user_email: Option<Email>,
+    /// The email address entered on the device. It is only a sign-in hint and is never used to assign the device.
+    pub requested_email: Option<Email>,
 }
 
 /// The user to assign a device to.
@@ -1583,6 +1585,8 @@ pub struct SsoStartQuery {
     pub next: Option<String>,
     /// Enrollment session to continue after signing in.
     pub enrollment: Option<String>,
+    /// Email address to suggest to the identity provider.
+    pub login_hint: Option<String>,
 }
 
 /// The OpenID Connect authorization response.

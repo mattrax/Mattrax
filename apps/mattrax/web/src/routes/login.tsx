@@ -20,6 +20,7 @@ export default function LoginPage() {
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
+    if (email()) void refreshProviders(email());
     void loadSession()
       .then((info) => {
         setSession(info);
@@ -156,7 +157,7 @@ export default function LoginPage() {
               <div class="space-y-2">
                 {providers().map((provider) => (
                   <a
-                    href={`/auth/sso/${encodeURIComponent(provider.key)}/start?next=${encodeURIComponent(next() || "/")}`}
+                    href={`/auth/sso/${encodeURIComponent(provider.key)}/start?${new URLSearchParams({ next: next() || "/", login_hint: email().trim() }).toString()}`}
                     class="flex h-10 w-full items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent"
                   >
                     Continue with {provider.name}
