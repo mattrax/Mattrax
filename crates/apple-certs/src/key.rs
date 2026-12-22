@@ -39,22 +39,23 @@ impl PrivateKey {
     }
 
     pub fn from_pem(pem: &str) -> Result<Self> {
-        let blocks = pem::parse_blocks(pem)?;
         let mut key = None;
-        for block in blocks {
-            if block.label == "PRIVATE KEY" {
-                if key.is_some() {
-                    return Err(Error::Pem("multiple private keys in PEM input".into()));
-                }
-                key = Some(Self::from_pkcs8_der(&block.der)?);
-            } else if block.label == "RSA PRIVATE KEY" {
-                if key.is_some() {
-                    return Err(Error::Pem("multiple private keys in PEM input".into()));
-                }
+        for block in pem::parse_blocks(pem)? {
+            let is_pkcs8 = match block.label.as_str() {
+                "PRIVATE KEY" => true,
+                "RSA PRIVATE KEY" => false,
+                _ => continue,
+            };
+            if key.is_some() {
+                return Err(Error::Pem("multiple private keys in PEM input".into()));
+            }
+            key = Some(if is_pkcs8 {
+                Self::from_pkcs8_der(&block.der)?
+            } else {
                 let inner = rsa::PrivateKey::from_pkcs1_der(&block.der)
                     .map_err(|err| Error::Key(format!("invalid PKCS#1 private key: {err}")))?;
-                key = Some(Self::from_rsa(inner));
-            }
+                Self::from_rsa(inner)
+            });
         }
         key.ok_or_else(|| Error::Pem("no private key block found".into()))
     }

@@ -567,6 +567,21 @@ fn content_token(ty: &str, payload: &serde_json::Value, extra: &[u8]) -> String 
 }
 
 #[cfg(feature = "validation")]
+fn make_declaration(
+    identifier: String,
+    ty: &str,
+    payload: serde_json::Value,
+    extra: &[u8],
+) -> CompiledDeclaration {
+    CompiledDeclaration {
+        identifier,
+        server_token: content_token(ty, &payload, extra),
+        ty: ty.to_owned(),
+        payload,
+    }
+}
+
+#[cfg(feature = "validation")]
 /// Compile one Apple policy into a content-addressed declaration (and asset).
 /// For profiles, `bytes` must already be the final bytes to serve (signed if
 /// the deployment wanted signing).
@@ -579,7 +594,13 @@ pub fn compile_policy(
     let identifier = declaration_identifier(source);
     let asset_id = asset_identifier(source);
     let origin = origin.trim_end_matches('/');
-    match kind {
+    let make_asset = |identifier: String, content_type: &str, declaration| CompiledAsset {
+        identifier,
+        data: bytes.to_vec(),
+        content_type: content_type.to_owned(),
+        declaration,
+    };
+    let (declaration, asset) = match kind {
         ApplePolicyKind::Profile => {
             validate_profile(bytes).map_err(|issues| {
                 issues
@@ -592,42 +613,22 @@ pub fn compile_policy(
                 "ProfileURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
                 "Authentication": { "Type": "MDM" },
             });
-            let server_token = content_token("com.apple.configuration.legacy", &payload, bytes);
-            let declaration = CompiledDeclaration {
-                identifier,
-                server_token,
-                ty: "com.apple.configuration.legacy".to_owned(),
-                payload,
-            };
-            let asset = CompiledAsset {
-                identifier: asset_id,
-                data: bytes.to_vec(),
-                content_type: "application/x-apple-aspen-config".to_owned(),
-                declaration: None,
-            };
-            Ok(CompiledPolicy {
-                source: source.to_owned(),
-                kind,
-                declaration,
-                asset: Some(asset),
-            })
+            let declaration =
+                make_declaration(identifier, "com.apple.configuration.legacy", payload, bytes);
+            let asset = make_asset(asset_id, "application/x-apple-aspen-config", None);
+            (declaration, Some(asset))
         }
         ApplePolicyKind::Certificate => {
             validate_certificate(bytes)?;
             let payload = serde_json::json!({
                 "CredentialAssetReference": asset_id,
             });
-            let server_token = content_token(
+            let declaration = make_declaration(
+                identifier,
                 "com.apple.configuration.security.certificate",
-                &payload,
+                payload,
                 bytes,
             );
-            let declaration = CompiledDeclaration {
-                identifier,
-                server_token,
-                ty: "com.apple.configuration.security.certificate".to_owned(),
-                payload,
-            };
             let asset_payload = serde_json::json!({
                 "Reference": {
                     "DataURL": format!("{origin}/mdm/apple/assets/{asset_id}"),
@@ -636,46 +637,27 @@ pub fn compile_policy(
                     "Size": bytes.len(),
                 }
             });
-            let asset_token = content_token(
+            let asset_declaration = make_declaration(
+                asset_id.clone(),
                 "com.apple.asset.credential.certificate",
-                &asset_payload,
+                asset_payload,
                 bytes,
             );
-            let asset = CompiledAsset {
-                identifier: asset_id.clone(),
-                data: bytes.to_vec(),
-                content_type: "application/pem".to_owned(),
-                declaration: Some(CompiledDeclaration {
-                    identifier: asset_id,
-                    server_token: asset_token,
-                    ty: "com.apple.asset.credential.certificate".to_owned(),
-                    payload: asset_payload,
-                }),
-            };
-            Ok(CompiledPolicy {
-                source: source.to_owned(),
-                kind,
-                declaration,
-                asset: Some(asset),
-            })
+            let asset = make_asset(asset_id, "application/pem", Some(asset_declaration));
+            (declaration, Some(asset))
         }
         ApplePolicyKind::Declaration => {
             let source_doc = validate_declaration(bytes)?;
-            let server_token = content_token(&source_doc.ty, &source_doc.payload, &[]);
-            let declaration = CompiledDeclaration {
-                identifier,
-                server_token,
-                ty: source_doc.ty,
-                payload: source_doc.payload,
-            };
-            Ok(CompiledPolicy {
-                source: source.to_owned(),
-                kind,
-                declaration,
-                asset: None,
-            })
+            let declaration = make_declaration(identifier, &source_doc.ty, source_doc.payload, &[]);
+            (declaration, None)
         }
-    }
+    };
+    Ok(CompiledPolicy {
+        source: source.to_owned(),
+        kind,
+        declaration,
+        asset,
+    })
 }
 
 #[cfg(feature = "validation")]
