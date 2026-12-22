@@ -1,197 +1,60 @@
 <p align="center">
-  <img width="150" height="150" src="apps/mattrax/web/public/assets/brand/logo-rounded.png" alt="Mattrax Logo">
-  <br />
-  <strong>Mattrax</strong>
-  <br />
-  Open device management infrastructure for Apple, Windows, Android, and Linux fleets.
-  <br />
-  <br />
-  <a href="https://mattrax.app"><strong>mattrax.app</strong></a>
-  ·
-  <a href="https://discord.gg/WPBHmDSfAn">Discord</a>
-  ·
-  <a href="https://twitter.com/mattraxapp">Twitter</a>
+  <img src="apps/mattrax/web/public/assets/brand/logo-rounded.png" alt="Mattrax" width="120" height="120" />
 </p>
 
-## Overview
+<h1 align="center">Mattrax</h1>
 
-Mattrax is a TypeScript monorepo for building and operating our device management products. It includes all product surfaces including Enterprise, Platform and Whitelabel.
+<p align="center">
+  <strong>MDM without surprises.</strong>
+</p>
 
-## Development
+<p align="center">
+  <a href="https://mattrax.app"><strong>Website</strong></a> &bull;
+  <a href="https://mattrax.app/docs/">Docs</a> &bull;
+  <a href="https://discord.gg/WPBHmDSfAn">Discord</a>
+</p>
 
-Requirements:
+---
 
-- Node.js `>=22.12.0`
-- pnpm `>=12.21.0`
-- MySQL 8 (local development uses `mysql://mattrax:mattrax@localhost:3306/mattraxe`)
+Mattrax is open-source device management for Windows, macOS, iOS, iPadOS and
+Android. You can see what a change will do before it goes out, see which devices
+have it, and undo it in one step. Settings live in Git, so every change is
+reviewed first.
 
-Install dependencies, apply migrations and start the dashboard + API Worker:
+<p align="center">
+  <img src="apps/landing/public/og/home.png" alt="A reviewed policy change rolling out to 133 of 240 devices, with one-step undo" />
+</p>
 
-```bash
+## Features
+
+- **Configuration as code.** Policies, software and groups live in Git and are reviewed like any other change.
+- **Catch mistakes before they ship.** Every change is checked for errors and risky settings, then approved before it reaches a device.
+- **Undo in one step.** Watch a change reach your devices, and roll back to an earlier deployment if something goes wrong.
+- **Clear device state.** See what each device should have, what it has and why the two differ.
+- **Remote actions.** Lock, restart or wipe a device, and know it worked.
+- **Agent-first.** Agents and people use the same `mttx` CLI, and a person still approves every change.
+- **Cloud or self-hosted.** Use Mattrax Cloud, or run the same open-source server from a single container. See [Self-hosting](https://mattrax.app/docs/self-hosting).
+
+Find out more at [mattrax.app](https://mattrax.app).
+
+## Codebase
+
+| Path                           | What it is                                      |
+| ------------------------------ | ----------------------------------------------- |
+| [`apps/mattrax`](apps/mattrax) | The server: API, dashboard and device protocols |
+| [`apps/mttx`](apps/mttx)       | The `mttx` CLI                                  |
+| [`apps/android`](apps/android) | Android device management app                   |
+| [`apps/landing`](apps/landing) | mattrax.app and the docs site                   |
+| [`crates`](crates)             | Shared Rust libraries                           |
+| [`docs`](docs)                 | Documentation                                   |
+
+## Contributing
+
+You need a recent stable Rust toolchain, Node.js 22.12+ and pnpm.
+
+```sh
 pnpm install
-cp .dev.vars.example apps/cloud/.dev.vars
-cp .dev.vars.example apps/web/.dev.vars
-pnpm cloud db:migrate
-pnpm web dev
+cargo run -p mattrax -- serve   # server on http://localhost:9005
+pnpm dev                        # dashboard on http://localhost:9050
+cargo run -p mttx -- --help     # CLI
 ```
-
-`ORIGIN` in `.dev.vars` must match the URL you open in the browser
-(`http://localhost:9050` by default), because it is the WebAuthn relying party.
-To run the dev server over HTTPS instead, run `pnpm dev:cert` and
-`DEV_HTTPS=1 pnpm web dev`, then set `ORIGIN=https://localhost:9050`.
-
-| Command              | Description                                      |
-| -------------------- | ------------------------------------------------ |
-| `pnpm test`          | Run the Vitest suites.                           |
-| `pnpm test:e2e`      | Run the Playwright browser tests over CDP.       |
-| `pnpm typecheck`     | Typecheck the workspace.                         |
-| `pnpm lint`          | Lint the workspace with the Cloudflare preset.   |
-| `pnpm lint:fix`      | Apply safe lint fixes across the workspace.      |
-| `pnpm doc`           | Start the documentation site locally.            |
-| `pnpm doc:build`     | Build the documentation site.                    |
-| `pnpm web dev`       | Run only the web app (and its API Worker).       |
-| `pnpm cloud dev`     | Run only the API app.                            |
-| `pnpm catalog:split` | Regenerate the split Windows policy catalogue.     |
-
-The Windows policy catalogue is served incrementally from
-`apps/web/public/catalog/windows/`, which is generated (and gitignored) from
-`data/catalog/windows.json` by `pnpm web dev`, `pnpm web build` and the catalogue test.
-See [docs/reference/policy-catalogue.md](docs/reference/policy-catalogue.md)
-for the file layout and regeneration steps.
-
-The browser suite drives a real Chrome via CDP by default. Set
-`E2E_BASE_URL` to test an already-running deployment, or `E2E_CHANNEL=bundled`
-to use Playwright's bundled Chromium (as CI does). For the default local URL,
-Playwright applies pending database migrations before tests, including when it
-reuses an already-running dev server; an `E2E_BASE_URL` target must already be
-migrated. Migrations use only `MATTRAX_DEV_DATABASE_URL` or the local default;
-inherited `DATABASE_URL`/`DATABASE_*` values are ignored. A non-local dev database
-requires `E2E_ALLOW_REMOTE_DATABASE=1`. The suite creates its own users and
-tenants, so it is safe to point at a disposable database.
-
-Tests run in parallel. Each test owns a browser context and a uniquely named
-tenant, while identity and passkey journeys create their own account so they
-cannot change another test's security settings. CI runs the full suite in one
-job with four workers. Set `E2E_WORKERS` to override the worker count locally.
-
-## Architecture
-
-The repository is split into protocol, management and product layers so each
-piece can be tested in isolation:
-
-| Layer               | Packages / apps                                                                                                           |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Protocol            | `dm-apple`, `dm-windows`, `dm-android`, `scep`, `soap`, `plist`                                                           |
-| Management contract | `management-backend`, `management-backend-http`                                                                           |
-| Management services | `mdm-core`, `mdm-apple`, `mdm-windows`                                                                                    |
-| Product contracts   | `enterprise-domain` (entity modules + HTTP)                                                                               |
-| Product services    | `enterprise-api`, `enterprise-backend`, `enterprise-billing`, `enterprise-identity`, `entra-id`, `apple-business-manager` |
-| Data                | `enterprise-core` (Drizzle/MySQL, R2, secrets)                                                                            |
-| Hosted services     | `cloud-services`                                                                                                          |
-| Surfaces            | `apps/web` (dashboard, landing, docs)                                                                                     |
-
-## Cloud
-
-Mattrax's Cloud deployment consists of two Cloudflare Workers: a web Worker that serves the
-dashboard and documentation at `e.mattrax.app`, and an API Worker that is only reachable
-through the web Worker's service binding.
-
-### Self-hosting
-
-The same dashboard and API run as one Node container, published as
-`ghcr.io/mattrax/mattrax`. It needs MySQL and an HTTPS reverse proxy, and
-nothing else:
-
-```bash
-export ORIGIN=https://mdm.example.com
-export AUTH_SECRET="$(openssl rand -base64 32)"
-
-docker compose -f apps/docker/docker-compose.yml pull
-docker compose -f apps/docker/docker-compose.yml up -d
-```
-
-Build from a checkout instead with
-`docker compose -f apps/docker/docker-compose.yml -f apps/docker/docker-compose.build.yml up -d --build`.
-See [docs/self-hosting.md](docs/self-hosting.md) for version
-pinning, TLS, storage, backups and upgrade notes.
-
-Configuration lives in each app's `cloudflare.config.ts` and deployments use the
-[`cf` CLI](https://github.com/cloudflare/cf). Authenticate once with:
-
-```bash
-cf auth login
-```
-
-Then deploy:
-
-```bash
-# Deploy the web Worker (builds and copies the docs into the assets bundle)
-pnpm web deploy:prod
-
-# Deploy the API Worker
-pnpm cloud deploy:prod
-```
-
-To deploy both hosted surfaces:
-
-```bash
-ORIGIN=https://e.mattrax.app pnpm deploy:prod:all
-```
-
-`ORIGIN` is baked into the API Worker as its canonical origin (passkey RP id,
-cookies, links); leave it unset during local development and CI previews set
-their own. GitHub Actions does this automatically.
-
-GitHub Actions deploys production from `main` and creates a Worker Preview for
-each pull request (posted as a sticky comment, deleted when the PR closes).
-The required secrets, Cloudflare resources and preview limitations are in
-[docs/operations/deployment.md](docs/operations/deployment.md).
-
-Database migrations are managed with Drizzle Kit:
-
-```bash
-# Generate a migration after changing the schema
-pnpm cloud db:generate
-
-# Apply pending migrations (MySQL connection fields)
-DATABASE_HOST=localhost DATABASE_PORT=3306 DATABASE_USER=mattrax \
-  DATABASE_PASSWORD=mattrax DATABASE_NAME=mattraxe pnpm cloud db:migrate
-```
-
-## Bundle size
-
-Both Worker bundles are checked before every production deploy:
-
-```bash
-pnpm bundle:check
-```
-
-It prints the gzipped size of `mattrax-api` and `mattrax` and exits non-zero above
-2.5 MiB, leaving headroom under Cloudflare's script limit. `deploy:prod` runs the
-same check automatically.
-
-Client routes are split into per-route chunks (`fileRoutes` `codeSplitting`) and
-heavy optional code loads after hydration (PostHog). For a module-level analysis,
-run a report build and inspect it with `@rolldown/perf-kit`:
-
-```bash
-MATTRAX_PERF_REPORT=1 pnpm web build
-cd apps/web && npx perf-kit graph \
-  --report node_modules/.rolldown/report/.cloudflare/output/v0/workers/default/assets
-```
-
-The Worker uses the same workflow through `apps/cloud/perf-kit.vite.config.ts`
-(generated by `npx perf-kit worker-config --app apps/cloud`).
-
-## Technologies
-
-Mattrax is built on:
-
-- [Cloudflare Workers](https://cloudflare.com) + R2, Email Sending, Hyperdrive
-- [Effect](https://effect.website)
-- [Drizzle ORM](https://orm.drizzle.team)
-- [Stripe](https://stripe.com)
-- [Vite Plus](https://viteplus.dev)
-- [cf CLI](https://github.com/cloudflare/cf)
-- [SolidJS](https://solidjs.com)
-- [TailwindCSS](https://tailwindcss.com)
