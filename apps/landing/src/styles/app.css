@@ -46,10 +46,6 @@
          its translucent bars. Keep the edge strips only for touch WebKit;
          elsewhere they would paint a visible band over scrolling content. */
       --edge-top-height: max(12px, env(safe-area-inset-top, 0px));
-      /* Safari only needs a strip more than 10px deep to tint the address bar
-         from its background colour. Growing it to the home-indicator inset
-         painted a tall opaque box over content while the bar was collapsed. */
-      --edge-bottom-height: 12px;
     }
   }
 }
@@ -62,17 +58,11 @@
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
     --edge-top-height: 0px;
-    --edge-bottom-height: 0px;
     --edge-top-color: var(--color-canvas);
-    --edge-bottom-color: var(--color-canvas);
   }
 
   :root[data-edge-top="dark"] {
     --edge-top-color: var(--color-ink);
-  }
-
-  :root[data-edge-bottom="dark"] {
-    --edge-bottom-color: var(--color-ink);
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
@@ -140,10 +130,15 @@
     padding-bottom: max(12px, var(--safe-bottom));
   }
 
-  /* Fixed edge strips give iOS Safari 26 an opaque full-width surface to
-     sample for the status bar and address bar. They stay mounted from first
-     paint and only change colour as dark sections reach each edge. Outside
-     touch WebKit the height is 0, so they never overlay scrolling content. */
+  /* A fixed top strip gives iOS Safari 26 an opaque full-width surface to
+     sample for the status bar. It stays mounted from first paint and only
+     changes colour as dark sections reach the top. Outside touch WebKit the
+     height is 0, so it never overlays scrolling content.
+
+     There is deliberately no bottom strip: once Safari samples one, it fills
+     the whole collapsed address bar area with that colour and hides the
+     content behind it. Without one, content shows under the address bar and
+     <body>'s colour covers overscroll at the end of the page. */
   .surface-edge {
     position: fixed;
     right: 0;
@@ -156,12 +151,6 @@
   .surface-edge-top {
     top: 0;
     height: var(--edge-top-height);
-  }
-
-  .surface-edge-bottom {
-    bottom: 0;
-    height: var(--edge-bottom-height);
-    background-color: var(--edge-bottom-color);
   }
 
   :where(h1, h2, h3, h4, h5, h6) {

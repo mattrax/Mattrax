@@ -3,12 +3,14 @@ import { onCleanup, onSettled } from "solid-js";
 const DARK_SURFACE_SELECTOR = "[data-surface='dark']";
 
 /**
- * Fixed strips at the top and bottom viewport edges.
+ * A fixed strip at the top viewport edge, plus the bottom edge colour for the
+ * overscroll canvas.
  *
  * Safari 26 samples fixed/sticky elements touching an edge to colour the
  * status bar and address bar, and otherwise lets page content scroll visibly
- * beneath them. Keeping opaque strips in place from first paint, coloured to
- * match the section currently at each edge, gives both bars a stable surface.
+ * beneath them. The top strip, coloured to match the section at the top, gives
+ * the status bar a stable surface. The bottom edge has no strip so content
+ * stays visible under the address bar; data-edge-bottom only colours <body>.
  */
 export default function SurfaceEdges() {
   let cleanup: (() => void) | undefined;
@@ -79,7 +81,6 @@ export default function SurfaceEdges() {
   return (
     <>
       <div class="surface-edge surface-edge-top" aria-hidden="true" />
-      <div class="surface-edge surface-edge-bottom" aria-hidden="true" />
     </>
   );
 }
