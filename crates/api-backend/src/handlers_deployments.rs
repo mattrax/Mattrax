@@ -620,17 +620,15 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
 async fn sync_discovery(
     state: &ApiState,
     tenant: &TenantId,
-    version: mttx_domain::DeploymentVersion,
-) {
-    let Ok(Some(config)) = state.active_config(tenant, version).await else {
-        return;
-    };
-    if let Err(error) = sync_tenant_domain(state, tenant, &config).await {
-        tracing::error!(%tenant, %error, "could not update tenant domain");
-    }
-    if let Err(error) = crate::sso::sync_sso_domains(state, tenant, &config).await {
-        tracing::error!(%tenant, %error, "could not update tenant SSO domains");
-    }
+    config: &ResolvedConfig,
+) -> Result<(), ruse::Errors<()>> {
+    sync_tenant_domain(state, tenant, config)
+        .await
+        .map_err(|error| internal(format!("could not update the tenant domain: {error}")))?;
+    crate::sso::sync_sso_domains(state, tenant, config)
+        .await
+        .map_err(|error| internal(format!("could not update the tenant SSO domains: {error}")))?;
+    Ok(())
 }
 
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
@@ -642,7 +640,9 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
-            ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Pending, &actor).await?;
+            let config =
+                ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Pending, &actor)
+                    .await?;
             match state
                 .depot
                 .deployment_approve(tenant, *version, force.unwrap_or(false), &actor)
@@ -650,7 +650,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?
             {
                 DeploymentApprove::Approved(deployment) => {
-                    sync_discovery(&state, tenant, deployment.version).await;
+                    sync_discovery(&state, tenant, &config).await?;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     tokio::spawn(async move {
@@ -683,15 +683,15 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
 }
 
 /// Refuse to activate a deployment that would remove the account activating
-/// it. Anything unexpected, such as a configuration that can't be loaded, is
-/// refused too.
+/// it, and return the configuration it activates. Anything unexpected, such as
+/// a configuration that can't be loaded, is refused too.
 async fn ensure_actor_kept(
     state: &ApiState,
     tenant: &TenantId,
     version: mttx_domain::DeploymentVersion,
     activates_from: DeploymentStatus,
     actor: &Actor,
-) -> Result<(), ruse::Errors<()>> {
+) -> Result<ResolvedConfig, ruse::Errors<()>> {
     let Actor::Account { email } = actor else {
         return Err(problem(
             StatusCode::FORBIDDEN,
@@ -731,7 +731,7 @@ async fn ensure_actor_kept(
         .or_internal()?
         .ok_or_else(|| internal("the deployment's configuration could not be loaded"))?;
     if config_accounts(&config).any(|account| &account == email) {
-        Ok(())
+        Ok(config)
     } else {
         Err(problem(
             StatusCode::CONFLICT,
@@ -751,7 +751,9 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let caller: &TenantCaller<DeploymentsPromote> = req.provided.get();
             let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
-            ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Approved, &actor).await?;
+            let config =
+                ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Approved, &actor)
+                    .await?;
             match state
                 .depot
                 .deployment_promote(tenant, *version)
@@ -759,7 +761,7 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?
             {
                 DeploymentPromote::Promoted(deployment) => {
-                    sync_discovery(&state, tenant, deployment.version).await;
+                    sync_discovery(&state, tenant, &config).await?;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     tokio::spawn(async move {
