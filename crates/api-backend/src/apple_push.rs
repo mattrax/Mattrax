@@ -84,13 +84,31 @@ fn client_with_identity(credentials: &ApnsCredentials) -> Result<reqwest::Client
         .map_err(|error| format!("could not build APNs client: {error}"))
 }
 
+/// Why a push was not delivered.
+#[derive(Debug)]
+enum PushError {
+    /// Apple rejected the device token, so it should be cleared and not retried.
+    Rejected(String),
+    /// Any other failure, which is worth retrying.
+    Failed(String),
+}
+
+impl std::fmt::Display for PushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(detail) => write!(f, "APNS_TOKEN_REJECTED:{detail}"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
 async fn send_once(
     client: &reqwest::Client,
     apns_url: &str,
     topic: &str,
     token: &[u8],
     push_magic: &str,
-) -> Result<reqwest::StatusCode, String> {
+) -> Result<reqwest::StatusCode, PushError> {
     let url = format!("{apns_url}/3/device/{}", hex::encode(token));
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -106,7 +124,7 @@ async fn send_once(
         .body(body)
         .send()
         .await
-        .map_err(|error| format!("APNs request failed: {error}"))?;
+        .map_err(|error| PushError::Failed(format!("APNs request failed: {error}")))?;
     let status = response.status();
     if status.is_success() {
         return Ok(status);
@@ -117,9 +135,11 @@ async fn send_once(
         || text.contains("Unregistered")
         || text.contains("DeviceTokenNotForTopic")
     {
-        return Err(format!("APNS_TOKEN_REJECTED:{status}:{text}"));
+        return Err(PushError::Rejected(format!("{status}:{text}")));
     }
-    Err(format!("APNs rejected push ({status}): {text}"))
+    Err(PushError::Failed(format!(
+        "APNs rejected push ({status}): {text}"
+    )))
 }
 
 async fn send_with_retries(
@@ -127,9 +147,9 @@ async fn send_with_retries(
     credentials: &ApnsCredentials,
     token: &[u8],
     push_magic: &str,
-) -> Result<(), String> {
-    let client = client_with_identity(credentials)?;
-    let mut last_error = String::new();
+) -> Result<(), PushError> {
+    let client = client_with_identity(credentials).map_err(PushError::Failed)?;
+    let mut last_error = PushError::Failed(String::new());
     for attempt in 0..3u32 {
         match send_once(
             &client,
@@ -141,10 +161,8 @@ async fn send_with_retries(
         .await
         {
             Ok(_) => return Ok(()),
+            Err(error @ PushError::Rejected(_)) => return Err(error),
             Err(error) => {
-                if error.starts_with("APNS_TOKEN_REJECTED:") {
-                    return Err(error);
-                }
                 last_error = error;
                 if attempt < 2 {
                     tokio::time::sleep(Duration::from_millis(250 * (1 << attempt))).await;
@@ -182,7 +200,7 @@ pub async fn push_device(
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => Ok(()),
-        Err(error) if error.starts_with("APNS_TOKEN_REJECTED:") => {
+        Err(error @ PushError::Rejected(_)) => {
             eprintln!(
                 "apple push: clearing rejected token for device {}: {error}",
                 device.id
@@ -201,7 +219,7 @@ pub async fn push_device(
                 "apple push: could not push to device {}: {error}",
                 device.id
             );
-            Err(error)
+            Err(error.to_string())
         }
     }
 }
@@ -242,22 +260,24 @@ pub async fn push_sync(
     if result.is_err() {
         return;
     }
-    if let Ok(channels) = state
-        .depot
-        .apple_user_channel_list(tenant, &device.id)
-        .await
-    {
-        for channel in channels {
-            push_user_channel(
-                state,
-                tenant,
-                &device.id,
-                &channel.user_id,
-                channel.push_token.as_deref(),
-                channel.push_magic.as_deref(),
-            )
-            .await;
-        }
+    push_user_channels(state, tenant, &device.id).await;
+}
+
+/// Push every user channel on a device.
+async fn push_user_channels(state: &ApiState, tenant: &TenantId, device_id: &str) {
+    let Ok(channels) = state.depot.apple_user_channel_list(tenant, device_id).await else {
+        return;
+    };
+    for channel in channels {
+        push_user_channel(
+            state,
+            tenant,
+            device_id,
+            &channel.user_id,
+            channel.push_token.as_deref(),
+            channel.push_magic.as_deref(),
+        )
+        .await;
     }
 }
 
@@ -278,7 +298,7 @@ pub async fn push_user_channel(
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {}
-        Err(error) if error.starts_with("APNS_TOKEN_REJECTED:") => {
+        Err(error @ PushError::Rejected(_)) => {
             eprintln!(
                 "apple push: clearing rejected user token for device {device_id} user {user_id}: {error}"
             );
@@ -315,23 +335,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
                 continue;
             }
             let _ = push_device(&state, &tenant, device).await;
-            if let Ok(channels) = state
-                .depot
-                .apple_user_channel_list(&tenant, &device.id)
-                .await
-            {
-                for channel in channels {
-                    push_user_channel(
-                        &state,
-                        &tenant,
-                        &device.id,
-                        &channel.user_id,
-                        channel.push_token.as_deref(),
-                        channel.push_magic.as_deref(),
-                    )
-                    .await;
-                }
-            }
+            push_user_channels(&state, &tenant, &device.id).await;
         }
         cursor = page.next_cursor;
         if cursor.is_none() {

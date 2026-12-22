@@ -281,61 +281,57 @@ pub fn device_facts_from_auth(
 }
 
 /// Extract Apple device facts from a DDM status report's status items.
+/// The value at `path` in a status report's nested dictionaries.
+fn nested_value<'a>(
+    items: &'a std::collections::HashMap<String, plist::Value>,
+    path: &[&str],
+) -> Option<&'a plist::Value> {
+    let (first, rest) = path.split_first()?;
+    let mut value = items.get(*first)?;
+    for key in rest {
+        value = value.as_dictionary()?.get(key)?;
+    }
+    Some(value)
+}
+
 pub fn facts_from_status_items(
     existing: &DeviceFacts,
     items: &std::collections::HashMap<String, plist::Value>,
 ) -> DeviceFacts {
     let mut facts = existing.clone();
-    let device = items.get("device").and_then(|value| value.as_dictionary());
-    if let Some(device) = device {
-        if let Some(model) = device.get("model").and_then(|value| value.as_dictionary()) {
-            if let Some(name) = model
-                .get("marketing-name")
-                .and_then(|value| value.as_string())
-            {
-                facts.model = Some(name.to_owned());
-            }
-            if let Some(identifier) = model.get("identifier").and_then(|value| value.as_string())
-                && facts.model.is_none()
-            {
-                facts.model = Some(identifier.to_owned());
-            }
+    let text = |path: &[&str]| {
+        nested_value(items, path)
+            .and_then(|value| value.as_string())
+            .map(str::to_owned)
+    };
+    if let Some(name) = text(&["device", "model", "marketing-name"]) {
+        facts.model = Some(name);
+    }
+    if facts.model.is_none()
+        && let Some(identifier) = text(&["device", "model", "identifier"])
+    {
+        facts.model = Some(identifier);
+    }
+    if let Some(version) = text(&["device", "operating-system", "version"]) {
+        facts.os_version = Some(version);
+    }
+    if let Some(name) = text(&["device", "operating-system", "marketing-name"]) {
+        if facts.os.is_none() {
+            facts.os =
+                apple_dm_policy::Os::from_product_name(&name).map(|os| os.as_str().to_owned());
         }
-        if let Some(os) = device
-            .get("operating-system")
-            .and_then(|value| value.as_dictionary())
-        {
-            if let Some(version) = os.get("version").and_then(|value| value.as_string()) {
-                facts.os_version = Some(version.to_owned());
-            }
-            if let Some(name) = os.get("marketing-name").and_then(|value| value.as_string()) {
-                facts.product_name = Some(name.to_owned());
-                if facts.os.is_none() {
-                    facts.os = apple_dm_policy::Os::from_product_name(name)
-                        .map(|os| os.as_str().to_owned());
-                }
-            }
-            if let Some(family) = os.get("family").and_then(|value| value.as_string())
-                && facts.os.is_none()
-            {
-                facts.os =
-                    apple_dm_policy::Os::from_product_name(family).map(|os| os.as_str().to_owned());
-            }
-        }
-        if let Some(identifier) = device
-            .get("identifier")
-            .and_then(|value| value.as_dictionary())
-        {
-            if let Some(serial) = identifier
-                .get("serial-number")
-                .and_then(|value| value.as_string())
-            {
-                facts.serial_number = Some(serial.to_owned());
-            }
-            if let Some(udid) = identifier.get("udid").and_then(|value| value.as_string()) {
-                facts.udid = Some(udid.to_owned());
-            }
-        }
+        facts.product_name = Some(name);
+    }
+    if facts.os.is_none()
+        && let Some(family) = text(&["device", "operating-system", "family"])
+    {
+        facts.os = apple_dm_policy::Os::from_product_name(&family).map(|os| os.as_str().to_owned());
+    }
+    if let Some(serial) = text(&["device", "identifier", "serial-number"]) {
+        facts.serial_number = Some(serial);
+    }
+    if let Some(udid) = text(&["device", "identifier", "udid"]) {
+        facts.udid = Some(udid);
     }
     // Also accept flat status item keys.
     for (key, value) in items {
@@ -364,12 +360,7 @@ pub fn facts_from_status_items(
 pub fn supervised_from_status_items(
     items: &std::collections::HashMap<String, plist::Value>,
 ) -> Option<bool> {
-    let nested = items
-        .get("device")
-        .and_then(|value| value.as_dictionary())
-        .and_then(|device| device.get("operating-system"))
-        .and_then(|value| value.as_dictionary())
-        .and_then(|os| os.get("supervised"))
+    let nested = nested_value(items, &["device", "operating-system", "supervised"])
         .and_then(|value| value.as_boolean());
     nested.or_else(|| {
         items
@@ -386,6 +377,15 @@ pub struct BuiltManifest {
     pub management: Vec<ManifestDeclaration>,
     pub matched: Vec<StoredApplePolicy>,
     pub management_payload: serde_json::Value,
+}
+
+fn declaration_response(declaration: &CompiledDeclaration) -> DeclarationResponse {
+    DeclarationResponse {
+        identifier: declaration.identifier.clone(),
+        server_token: declaration.server_token.clone(),
+        ty: declaration.ty.clone(),
+        payload: declaration.payload.clone(),
+    }
 }
 
 fn management_payload(tenant_name: &str, origin: &str) -> serde_json::Value {
@@ -568,22 +568,13 @@ impl BuiltManifest {
                 })
             }
             "configuration" => self.matched.iter().find_map(|policy| {
-                (policy.declaration.identifier == identifier).then(|| DeclarationResponse {
-                    identifier: policy.declaration.identifier.clone(),
-                    server_token: policy.declaration.server_token.clone(),
-                    ty: policy.declaration.ty.clone(),
-                    payload: policy.declaration.payload.clone(),
-                })
+                (policy.declaration.identifier == identifier)
+                    .then(|| declaration_response(&policy.declaration))
             }),
             "asset" => self.matched.iter().find_map(|policy| {
                 let asset = policy.asset.as_ref()?;
                 let declaration = asset.declaration.as_ref()?;
-                (declaration.identifier == identifier).then(|| DeclarationResponse {
-                    identifier: declaration.identifier.clone(),
-                    server_token: declaration.server_token.clone(),
-                    ty: declaration.ty.clone(),
-                    payload: declaration.payload.clone(),
-                })
+                (declaration.identifier == identifier).then(|| declaration_response(declaration))
             }),
             "management" if identifier == MANAGEMENT_DECLARATION_ID => {
                 let token = content_token(
