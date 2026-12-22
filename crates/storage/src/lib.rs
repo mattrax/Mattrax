@@ -150,6 +150,51 @@ pub enum Presign {
     },
 }
 
+impl Presign {
+    /// Check the request's key, upload id, part number, sha256 and lifetime.
+    ///
+    /// An UploadPart sha256 is optional (S3 accepts parts without a checksum)
+    /// and is only checked when present.
+    pub fn validate(&self) -> Result<(), Error> {
+        match self {
+            Self::Put {
+                key,
+                sha256,
+                expires_in,
+                ..
+            } => {
+                validate_key(key)?;
+                validate_sha256(sha256)?;
+                validate_expires_in(*expires_in)
+            }
+            Self::Get { key, expires_in } => {
+                validate_key(key)?;
+                validate_expires_in(*expires_in)
+            }
+            Self::UploadPart {
+                upload,
+                part_number,
+                sha256,
+                expires_in,
+                ..
+            } => {
+                validate_key(&upload.key)?;
+                if upload.upload_id.is_empty() {
+                    return Err(Error::InvalidArgument {
+                        field: "upload_id",
+                        reason: "must not be empty",
+                    });
+                }
+                validate_part_number(*part_number)?;
+                if !sha256.is_empty() {
+                    validate_sha256(sha256)?;
+                }
+                validate_expires_in(*expires_in)
+            }
+        }
+    }
+}
+
 /// A signed HTTP request the client must send exactly as described.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresignedRequest {
@@ -203,30 +248,7 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
         });
     }
 
-    if key.contains('\\') || key.contains('\0') {
-        return Err(Error::InvalidKey {
-            field: "key",
-            reason: "must not contain backslashes or NUL bytes",
-        });
-    }
-
-    for segment in key.split('/') {
-        if segment.is_empty() {
-            return Err(Error::InvalidKey {
-                field: "key",
-                reason: "must not contain empty path segments",
-            });
-        }
-
-        if segment == "." || segment == ".." {
-            return Err(Error::InvalidKey {
-                field: "key",
-                reason: "must not contain '.' or '..' path segments",
-            });
-        }
-    }
-
-    Ok(())
+    validate_segments("key", key)
 }
 
 /// Check that a prefix is within bounds and is a safe relative path.
@@ -248,25 +270,30 @@ pub fn validate_prefix(prefix: &str) -> Result<(), Error> {
         });
     }
 
-    if prefix.contains('\\') || prefix.contains('\0') {
+    validate_segments("prefix", prefix.strip_suffix('/').unwrap_or(prefix))
+}
+
+/// Reject backslashes, NUL bytes, empty segments and `.` or `..` segments in a
+/// slash-separated path.
+fn validate_segments(field: &'static str, value: &str) -> Result<(), Error> {
+    if value.contains('\\') || value.contains('\0') {
         return Err(Error::InvalidKey {
-            field: "prefix",
+            field,
             reason: "must not contain backslashes or NUL bytes",
         });
     }
 
-    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
-    for segment in trimmed.split('/') {
+    for segment in value.split('/') {
         if segment.is_empty() {
             return Err(Error::InvalidKey {
-                field: "prefix",
+                field,
                 reason: "must not contain empty path segments",
             });
         }
 
         if segment == "." || segment == ".." {
             return Err(Error::InvalidKey {
-                field: "prefix",
+                field,
                 reason: "must not contain '.' or '..' path segments",
             });
         }

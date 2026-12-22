@@ -11,8 +11,8 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use mttx_storage::{
     Error, Expected, FileInfo, MultipartUpload, PartSpec, Presign, PresignedRequest, Storage,
-    UploadedPart, validate_expected, validate_expires_in, validate_key, validate_part_number,
-    validate_prefix, validate_sha256,
+    UploadedPart, validate_expected, validate_key, validate_part_number, validate_prefix,
+    validate_sha256,
 };
 use sha2::{Digest, Sha256};
 use tokio::fs;
@@ -292,35 +292,7 @@ impl Storage for FsStorage {
     }
 
     async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, Error> {
-        match request {
-            Presign::Put {
-                key,
-                size: _,
-                sha256,
-                expires_in,
-            } => {
-                validate_key(&key)?;
-                validate_sha256(&sha256)?;
-                validate_expires_in(expires_in)?;
-            }
-            Presign::Get { key, expires_in } => {
-                validate_key(&key)?;
-                validate_expires_in(expires_in)?;
-            }
-            Presign::UploadPart {
-                upload,
-                part_number,
-                size: _,
-                sha256,
-                expires_in,
-            } => {
-                validate_key(&upload.key)?;
-                validate_part_number(part_number)?;
-                validate_sha256(&sha256)?;
-                validate_expires_in(expires_in)?;
-            }
-        }
-
+        request.validate()?;
         Ok(None)
     }
 

@@ -23,8 +23,8 @@ use jiff::Timestamp;
 use mttx_aws::CredentialsProvider;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
-    PresignedRequest, Storage, UploadedPart, validate_expected, validate_expires_in, validate_key,
-    validate_part_number, validate_prefix, validate_sha256,
+    PresignedRequest, Storage, UploadedPart, validate_expected, validate_key, validate_prefix,
+    validate_sha256,
 };
 use percent_encoding::percent_decode_str;
 use quick_xml::Reader;
@@ -306,22 +306,7 @@ impl S3Storage {
             hasher.update(&chunk);
         }
 
-        if total != expect.size {
-            return Err(StorageError::SizeMismatch {
-                expected: expect.size,
-                actual: total,
-            });
-        }
-
-        let actual = hex::encode(hasher.finalize());
-        if actual != expect.sha256 {
-            return Err(StorageError::HashMismatch {
-                expected: expect.sha256.clone(),
-                actual,
-            });
-        }
-
-        Ok(())
+        verify_digest(expect, total, hex::encode(hasher.finalize()))
     }
 
     async fn abort_multipart_raw(&self, key: &str, upload_id: &str) -> Result<(), StorageError> {
@@ -828,27 +813,18 @@ impl Storage for S3Storage {
             (state.total, hex::encode(hasher.finalize()))
         };
 
-        if actual_size != expect.size {
+        if let Err(error) = verify_digest(&expect, actual_size, actual_hash) {
             self.delete_object_best_effort(key).await;
-            return Err(StorageError::SizeMismatch {
-                expected: expect.size,
-                actual: actual_size,
-            });
-        }
-
-        if actual_hash != expect.sha256 {
-            self.delete_object_best_effort(key).await;
-            return Err(StorageError::HashMismatch {
-                expected: expect.sha256,
-                actual: actual_hash,
-            });
+            return Err(error);
         }
 
         Ok(())
     }
 
     async fn presign(&self, request: Presign) -> Result<Option<PresignedRequest>, StorageError> {
+        request.validate()?;
         let credentials = self.load_credentials().await?;
+
         let request = match request {
             Presign::Put {
                 key,
@@ -856,21 +832,13 @@ impl Storage for S3Storage {
                 sha256,
                 expires_in,
             } => {
-                validate_key(&key)?;
-                validate_sha256(&sha256)?;
-                validate_expires_in(expires_in)?;
-
                 let checksum = checksum_base64(&sha256)?;
-                let length = size.to_string();
-                let mut headers = BTreeMap::new();
-                headers.insert("content-length".to_owned(), length.clone());
-                headers.insert("x-amz-checksum-sha256".to_owned(), checksum.clone());
+                let headers = put_headers(size, Some(checksum));
 
                 let mut action = self.bucket.put_object(Some(&credentials), &key);
-                action.headers_mut().insert("content-length", length);
-                action
-                    .headers_mut()
-                    .insert("x-amz-checksum-sha256", checksum);
+                for (name, value) in &headers {
+                    action.headers_mut().insert(name.clone(), value.clone());
+                }
                 let url = action.sign(expires_in).to_string();
 
                 PresignedRequest {
@@ -880,9 +848,6 @@ impl Storage for S3Storage {
                 }
             }
             Presign::Get { key, expires_in } => {
-                validate_key(&key)?;
-                validate_expires_in(expires_in)?;
-
                 let action = self.bucket.get_object(Some(&credentials), &key);
                 let url = action.sign(expires_in).to_string();
 
@@ -899,19 +864,6 @@ impl Storage for S3Storage {
                 sha256,
                 expires_in,
             } => {
-                validate_key(&upload.key)?;
-                if upload.upload_id.is_empty() {
-                    return Err(StorageError::InvalidArgument {
-                        field: "upload_id",
-                        reason: "must not be empty",
-                    });
-                }
-                validate_part_number(part_number)?;
-                if !sha256.is_empty() {
-                    validate_sha256(&sha256)?;
-                }
-                validate_expires_in(expires_in)?;
-
                 let part_number =
                     u16::try_from(part_number).map_err(|_| StorageError::InvalidArgument {
                         field: "part_number",
@@ -922,12 +874,7 @@ impl Storage for S3Storage {
                 } else {
                     Some(checksum_base64(&sha256)?)
                 };
-                let length = size.to_string();
-                let mut headers = BTreeMap::new();
-                headers.insert("content-length".to_owned(), length.clone());
-                if let Some(checksum) = &checksum {
-                    headers.insert("x-amz-checksum-sha256".to_owned(), checksum.clone());
-                }
+                let headers = put_headers(size, checksum);
 
                 let mut action = self.bucket.upload_part(
                     Some(&credentials),
@@ -935,11 +882,8 @@ impl Storage for S3Storage {
                     part_number,
                     &upload.upload_id,
                 );
-                action.headers_mut().insert("content-length", length);
-                if let Some(checksum) = checksum {
-                    action
-                        .headers_mut()
-                        .insert("x-amz-checksum-sha256", checksum);
+                for (name, value) in &headers {
+                    action.headers_mut().insert(name.clone(), value.clone());
                 }
                 let url = action.sign(expires_in).to_string();
 
@@ -1227,6 +1171,32 @@ fn sign_request(
     )
 }
 
+/// The headers a presigned PUT signs and the client must send unchanged.
+fn put_headers(size: u64, checksum: Option<String>) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::from([("content-length".to_owned(), size.to_string())]);
+    if let Some(checksum) = checksum {
+        headers.insert("x-amz-checksum-sha256".to_owned(), checksum);
+    }
+    headers
+}
+
+/// Compare an object's actual size and sha256 with what was expected.
+fn verify_digest(expect: &Expected, size: u64, sha256: String) -> Result<(), StorageError> {
+    if size != expect.size {
+        return Err(StorageError::SizeMismatch {
+            expected: expect.size,
+            actual: size,
+        });
+    }
+    if sha256 != expect.sha256 {
+        return Err(StorageError::HashMismatch {
+            expected: expect.sha256.clone(),
+            actual: sha256,
+        });
+    }
+    Ok(())
+}
+
 fn checksum_base64(sha256_hex: &str) -> Result<String, StorageError> {
     validate_sha256(sha256_hex)?;
     let bytes = hex::decode(sha256_hex)
@@ -1268,6 +1238,13 @@ impl XmlNode {
 
     fn child_text(&self, name: &str) -> Option<&str> {
         self.child(name).map(|child| child.text.as_str())
+    }
+
+    /// The text of a required child element, or `missing` as the error.
+    fn required_child_text(&self, name: &str, missing: &str) -> Result<String, String> {
+        self.child_text(name)
+            .map(str::to_owned)
+            .ok_or_else(|| missing.to_owned())
     }
 }
 
@@ -1351,17 +1328,25 @@ fn parse_bool_xml(value: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_list_objects_v2_response(xml: &str) -> Result<ListObjectsV2Page, String> {
+/// Parse an optional boolean child element such as IsTruncated.
+fn parse_optional_bool(node: &XmlNode, name: &str) -> Result<Option<bool>, String> {
+    node.child_text(name).map(parse_bool_xml).transpose()
+}
+
+/// Parse a document and check its root element's name.
+fn parse_root(xml: &str, expected: &str) -> Result<XmlNode, String> {
     let root = parse_xml_document(xml)?;
-    if root.name != "ListBucketResult" {
+    if root.name != expected {
         return Err(format!("unexpected root element '{}'", root.name));
     }
+    Ok(root)
+}
+
+fn parse_list_objects_v2_response(xml: &str) -> Result<ListObjectsV2Page, String> {
+    let root = parse_root(xml, "ListBucketResult")?;
     let encoding_type = root.child_text("EncodingType").map(str::trim);
     let url_encoded = encoding_type == Some("url");
-    let is_truncated = match root.child_text("IsTruncated") {
-        Some(value) => Some(parse_bool_xml(value)?),
-        None => None,
-    };
+    let is_truncated = parse_optional_bool(&root, "IsTruncated")?;
     let next_continuation_token = match (is_truncated, root.child_text("NextContinuationToken")) {
         (Some(false), _) => None,
         (_, Some(token)) if !token.is_empty() => Some(token.to_owned()),
@@ -1376,10 +1361,7 @@ fn parse_list_objects_v2_response(xml: &str) -> Result<ListObjectsV2Page, String
         .iter()
         .filter(|child| child.name == "Contents")
     {
-        let mut key = content
-            .child_text("Key")
-            .ok_or_else(|| "listed object is missing Key".to_owned())?
-            .to_owned();
+        let mut key = content.required_child_text("Key", "listed object is missing Key")?;
         if url_encoded {
             url_decode_in_place(&mut key);
         }
@@ -1401,25 +1383,14 @@ fn parse_list_objects_v2_response(xml: &str) -> Result<ListObjectsV2Page, String
 fn parse_list_multipart_uploads_response(
     xml: &str,
 ) -> Result<ListMultipartUploadsResponse, String> {
-    let root = parse_xml_document(xml)?;
-    if root.name != "ListMultipartUploadsResult" {
-        return Err(format!("unexpected root element '{}'", root.name));
-    }
-    let is_truncated = match root.child_text("IsTruncated") {
-        Some(value) => Some(parse_bool_xml(value)?),
-        None => None,
-    };
+    let root = parse_root(xml, "ListMultipartUploadsResult")?;
+    let is_truncated = parse_optional_bool(&root, "IsTruncated")?;
     let mut uploads = Vec::new();
     for upload in root.children.iter().filter(|child| child.name == "Upload") {
         uploads.push(ListedMultipartUpload {
-            key: upload
-                .child_text("Key")
-                .ok_or_else(|| "multipart upload is missing Key".to_owned())?
-                .to_owned(),
+            key: upload.required_child_text("Key", "multipart upload is missing Key")?,
             upload_id: upload
-                .child_text("UploadId")
-                .ok_or_else(|| "multipart upload is missing UploadId".to_owned())?
-                .to_owned(),
+                .required_child_text("UploadId", "multipart upload is missing UploadId")?,
         });
     }
     Ok(ListMultipartUploadsResponse {
@@ -1431,14 +1402,8 @@ fn parse_list_multipart_uploads_response(
 }
 
 fn parse_create_multipart_response(xml: &str) -> Result<String, String> {
-    let root = parse_xml_document(xml)?;
-    if root.name != "InitiateMultipartUploadResult" {
-        return Err(format!("unexpected root element '{}'", root.name));
-    }
-    Ok(root
-        .child_text("UploadId")
-        .ok_or_else(|| "multipart upload response is missing UploadId".to_owned())?
-        .to_owned())
+    let root = parse_root(xml, "InitiateMultipartUploadResult")?;
+    root.required_child_text("UploadId", "multipart upload response is missing UploadId")
 }
 
 fn parse_complete_multipart_response(xml: &str) -> Result<(), String> {
