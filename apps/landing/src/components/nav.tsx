@@ -23,7 +23,7 @@ export default function Nav() {
       panel.style.left = `${left}px`;
       panel.style.top = `${bottom + 8}px`;
     }
-    (panel.showPopover as (options?: { source?: HTMLElement }) => void)({ source: logo });
+    panel.showPopover({ source: logo });
     firstItem.focus();
   };
 
@@ -111,7 +111,7 @@ function CopyTile(props: { label: string; href: string; ref?: (el: HTMLButtonEle
     <button
       ref={props.ref}
       type="button"
-      onClick={async () => flash((await copyImage(props.href)) ? "Copied" : "Couldn't copy")}
+      onClick={() => void copyImage(props.href).then((copied) => flash(copied ? "Copied" : "Couldn't copy"))}
       class="group flex touch-manipulation flex-col gap-2 rounded-md p-1 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ink"
     >
       <span class="flex h-16 items-center justify-center rounded-md border border-hairline bg-tile transition-colors duration-150 ease-out group-hover:border-subtle">
@@ -130,13 +130,8 @@ function DownloadItem(props: { onDone: () => void }) {
     <button
       type="button"
       class={itemClass}
-      onClick={async () => {
-        try {
-          await downloadBrandAssets();
-          props.onDone();
-        } catch {
-          flash("Download failed");
-        }
+      onClick={() => {
+        downloadBrandAssets().then(props.onDone, () => flash("Download failed"));
       }}
     >
       <DownloadIcon class="size-4 shrink-0 text-ink-muted" />

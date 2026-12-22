@@ -22,7 +22,7 @@ describe("tenant email templates", () => {
 const HOSTED_CASES: ReadonlyArray<{ readonly template: TemplateId; readonly params: unknown; readonly tenantName: string; readonly serverOrigin: string }> = [
   { template: "login_code", params: { code: "AB12-CD34" }, tenantName: `Acme <Corp> & "Sons" 'Ltd'`, serverOrigin: "https://manage.mattrax.app" },
   { template: "cloud_device_limit", params: { active_devices: 7 }, tenantName: "Acme", serverOrigin: "http://localhost:9005" },
-  { template: "apns_certificate_expiring", params: { expires_at: 1798761600 }, tenantName: "Acme", serverOrigin: "https://manage.mattrax.app/" },
+  { template: "apns_certificate_expiring", params: { expires_at: 1_798_761_600 }, tenantName: "Acme", serverOrigin: "https://manage.mattrax.app/" },
 ];
 
 describe("Mattrax Cloud email fixtures", () => {
