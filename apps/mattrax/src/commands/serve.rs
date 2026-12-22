@@ -348,7 +348,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
 
     let spec = ruse_openapi::generate(
         &router,
-        ruse_openapi::Info::new("Mattrax", mattrax_version::version!()),
+        ruse_openapi::Info::new("Mattrax", mttx_version::version!()),
     )
     .map_err(|error| format!("could not generate the OpenAPI document: {error}"))?;
 
@@ -392,7 +392,7 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
 
     println!(
         "Started Mattrax({}) using {} {}, listening at http://{listen}",
-        mattrax_version::version!(),
+        mttx_version::version!(),
         state.storage.kind(),
         state.depot.kind(),
     );

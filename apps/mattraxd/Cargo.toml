@@ -10,4 +10,4 @@ workspace = true
 
 [dependencies]
 lexopt.workspace = true
-mattrax-version.workspace = true
+mttx-version.workspace = true

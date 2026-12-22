@@ -526,7 +526,7 @@ async fn start_new(
         local_tenant_id: tenant.id.to_string(),
         tenant_name: tenant.name.clone(),
         server_origin,
-        server_version: mattrax_version::version!().to_owned(),
+        server_version: mttx_version::version!().to_owned(),
     };
     let client = services::signer_for_new_key(state, key.clone());
     let response = client

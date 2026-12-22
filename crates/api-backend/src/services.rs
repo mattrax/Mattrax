@@ -62,7 +62,7 @@ pub(crate) fn decrypt_link_key(
 }
 
 pub(crate) fn server_version() -> Option<String> {
-    Some(mattrax_version::version!().to_owned())
+    Some(mttx_version::version!().to_owned())
 }
 
 pub(crate) fn signer_for_link(

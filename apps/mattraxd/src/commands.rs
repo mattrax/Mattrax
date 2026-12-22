@@ -66,7 +66,7 @@ pub fn print_command_help(command: &'static Command) {
 }
 
 pub fn print_version() {
-    println!("{} {}", env!("CARGO_PKG_NAME"), mattrax_version::version!());
+    println!("{} {}", env!("CARGO_PKG_NAME"), mttx_version::version!());
 }
 
 fn print_rows<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) {

@@ -230,7 +230,7 @@ async fn create_hosted_link(
         local_tenant_id: tenant.id.to_string(),
         tenant_name: tenant.name.clone(),
         server_origin: server_origin.trim_end_matches('/').to_owned(),
-        server_version: mattrax_version::version!().to_owned(),
+        server_version: mttx_version::version!().to_owned(),
     };
     match client.create_hosted_link(None, &body).await {
         Ok(response) => {

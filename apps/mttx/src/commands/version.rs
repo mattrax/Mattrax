@@ -27,5 +27,5 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 }
 
 pub fn print_version() {
-    println!("{} {}", env!("CARGO_PKG_NAME"), mattrax_version::version!());
+    println!("{} {}", env!("CARGO_PKG_NAME"), mttx_version::version!());
 }

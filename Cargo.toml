@@ -50,7 +50,7 @@ mttx-storage = { path = "crates/storage" }
 mttx-storage-fs = { path = "crates/storage-fs" }
 mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
-mattrax-version = { path = "crates/version" }
+mttx-version = { path = "crates/version" }
 
 ruse = { version = "0.2.8", default-features = false }
 ruse-hyper = { version = "0.2.8", default-features = false }

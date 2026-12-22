@@ -1,5 +1,5 @@
 [package]
-name = "mattrax-version"
+name = "mttx-version"
 description = "Compile-time Mattrax version resolution shared by the binaries and API server"
 version.workspace = true
 edition.workspace = true

@@ -135,13 +135,13 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
     assert_eq!(request.header("x-mattrax-key-id"), Some("platform:1"));
     assert_eq!(
         request.header("x-mattrax-server-version"),
-        Some(mattrax_version::version!())
+        Some(mttx_version::version!())
     );
     let body = request.json();
     assert_eq!(body["local_tenant_id"], tenant_id.to_string());
     assert_eq!(body["tenant_name"], "Acme");
     assert_eq!(body["server_origin"], "http://mattrax.test");
-    assert_eq!(body["server_version"], mattrax_version::version!());
+    assert_eq!(body["server_version"], mttx_version::version!());
     let public_key = base64::engine::general_purpose::STANDARD
         .decode(body["public_key"].as_str().unwrap())
         .unwrap();

@@ -12,7 +12,7 @@ workspace = true
 android-dm-policy = { path = "../../crates/android-dm-policy", features = ["parse"] }
 base64 = "0.23"
 lexopt.workspace = true
-mattrax-version.workspace = true
+mttx-version.workspace = true
 mttx-api.workspace = true
 mttx-client.workspace = true
 mttx-config.workspace = true
