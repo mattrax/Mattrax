@@ -66,7 +66,7 @@ The image includes a health check against `GET /api/v1/health`. Everything —
 the web UI, API, Apple routes and Android device management — is served on port
 `9005`. Android devices use standard HTTPS plus application-layer encrypted
 envelopes, so no extra ports or client certificates are needed. See
-[Android device management](./android-dm.md).
+[Android](./management/android.md).
 
 The container is the same with or without Mattrax Services. The choice is made
 per tenant once the server is running.
@@ -110,6 +110,28 @@ Database URLs use `sqlite://<path>` or
 
 Back up the data directory, or the configured database and storage backend. The
 server creates missing database tables on startup.
+
+## Network access
+
+Devices and browsers reach the server on its public URL over HTTPS. The server
+itself makes outbound connections only for the features you use:
+
+| Destination                                             | Port | When                                                            |
+| ------------------------------------------------------- | ---- | --------------------------------------------------------------- |
+| `api.push.apple.com`                                    | 443  | Managing Apple devices, to send push notifications              |
+| `mattrax.app`                                           | 443  | The tenant is linked to Mattrax Services                        |
+| `token.actions.githubusercontent.com`                   | 443  | GitHub Actions deploys, to verify GitHub's OIDC tokens          |
+| Your identity provider                                  | 443  | Single sign-on, to fetch metadata or exchange OIDC codes        |
+| Your SMTP relay, database and S3 endpoint               | —    | When configured                                                 |
+
+Managed Apple devices also need to reach Apple's own services, including push
+notifications on TCP 5223. Apple lists the hosts and ports in
+[Use Apple products on enterprise networks](https://support.apple.com/en-us/101555).
+If your firewall allows Apple's `17.0.0.0/8` range, the server and devices can
+reach everything they need from Apple.
+
+Android devices need nothing beyond the server's public URL, so Android
+management works on a network with no internet access.
 
 ## Observability
 
@@ -199,7 +221,7 @@ mttx apple apns setup
 The server generates the APNs key and certificate request, and Services
 vendor-signs the request. Upload the signed request at
 <https://identity.apple.com/pushcert>, then import the certificate Apple gives
-you. See [Apple MDM](./apple-mdm.md#apns-certificate) for the full flow and
+you. See [Apple](./management/apple.md#push-certificate) for the full flow and
 yearly renewal.
 
 ### Day to day
@@ -301,28 +323,29 @@ nothing from Services.
 This section is only for running Mattrax Cloud, the hosted service. A
 self-hosted server doesn't need it.
 
-Hosted Mattrax Cloud is built with the optional Cargo feature `cloud`
-(`cargo build -p mattrax --features cloud`). It is off by default and core
-handlers work unchanged without it. When enabled, the server provisions a hosted
-tenant link when a tenant is created and exposes the Cloud billing endpoints
-(`POST /api/v1/tenants/{tenant}/services/cloud/checkout` and `/portal`).
-Usage is reported hourly to Services, and hosted tenants over 5 active devices
-on the free tier get a `cloud_device_limit` warning and admin email. The server
-also proxies the web UI's PostHog analytics at `/ph_4DkU/*`; build the web UI
-with `MATTRAX_CLOUD=1` to include them. Without the feature, neither exists.
+Hosted Mattrax Cloud runs the standard binary or image in Cloud mode, which is
+on when `MATTRAX_CLOUD_PLATFORM_KEY` is set. Without it the server is a normal
+self-hosted server and core handlers work unchanged. In Cloud mode, the server
+provisions a hosted tenant link when a tenant is created and enables the Cloud
+billing endpoints (`POST /api/v1/tenants/{tenant}/services/cloud/checkout` and
+`/portal`). Usage is reported hourly to Services, and hosted tenants over 5
+active devices on the free tier get a `cloud_device_limit` warning and admin
+email. The server also proxies the web UI's PostHog analytics at `/ph_4DkU/*`
+and reports `analytics: true` from `/config.json`, which turns them on in the
+browser.
 
 Configure the platform key with these environment variables:
 
 | Setting              | Environment variable            | Required                 |
 | -------------------- | ------------------------------- | ------------------------ |
-| Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY`    | Yes with `cloud`         |
+| Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY`    | Enables Cloud mode       |
 | Platform key ID      | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
-| Server origin        | `MATTRAX_PUBLIC_URL`            | Yes with `cloud`         |
+| Server origin        | `MATTRAX_PUBLIC_URL`            | Yes in Cloud mode        |
 
 `MATTRAX_CLOUD_PLATFORM_KEY` is the base64 PKCS#8 DER private key of a pure
 ML-DSA-65 key pair. `MATTRAX_PUBLIC_URL` is sent as `server_origin` when a
-hosted link is created. If either the key or public URL is missing or invalid,
-the server fails at startup with a clear configuration error.
+hosted link is created. If the key is invalid, or set without a public URL, the
+server fails at startup with a clear configuration error.
 
 The Worker's `PLATFORM_KEYS` JSON object must contain the matching platform
 public key, keyed by the same ID (for example
@@ -335,5 +358,3 @@ If Services cannot be reached while creating a Cloud tenant, tenant creation
 still succeeds and the generated link key is kept encrypted in a pending local
 link row. The server retries provisioning in the background with backoff and
 shows a `services_link_error` warning until the hosted link is created.
-
-TODO: Discuss requirement on access to Apple HTTP services for APNS push. Can we link to Apple's docs on IPs/domains
