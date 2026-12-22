@@ -381,11 +381,13 @@ CREATE TABLE apple_devices (
   unenrolled_at    VARCHAR(40) NULL,
   created_at       VARCHAR(40) NOT NULL,
   supervised       TINYINT NULL,
+  enrollment_link_id VARCHAR(128) NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_apple_devices_tenant_udid UNIQUE (tenant_id, udid),
   CONSTRAINT fk_apple_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   INDEX idx_apple_devices_tenant_id (tenant_id, id),
-  INDEX idx_apple_devices_certificate_id (certificate_id)
+  INDEX idx_apple_devices_certificate_id (certificate_id),
+  INDEX idx_apple_devices_enrollment_link (tenant_id, enrollment_link_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE apple_user_channels (
@@ -420,6 +422,8 @@ CREATE TABLE apple_scep_challenges (
   challenge_sha256 VARBINARY(64) NOT NULL,
   tenant_id        VARCHAR(64) NOT NULL,
   enrollment_id    VARCHAR(128) NOT NULL,
+  udid             VARCHAR(128) NOT NULL,
+  serial_number    VARCHAR(255) NOT NULL,
   expires_at       VARCHAR(40) NOT NULL,
   consumed_at      VARCHAR(40) NULL,
   created_at       VARCHAR(40) NOT NULL,
@@ -449,6 +453,9 @@ CREATE TABLE apple_issued_certificates (
   issued_at             VARCHAR(40) NOT NULL,
   expires_at            VARCHAR(40) NOT NULL,
   revoked_at            VARCHAR(40) NULL,
+  enrollment_id         VARCHAR(128) NOT NULL,
+  udid                  VARCHAR(128) NOT NULL,
+  serial_number         VARCHAR(255) NOT NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_apple_issued_certificates_serial UNIQUE (serial),
   CONSTRAINT fk_apple_issued_certificates_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)

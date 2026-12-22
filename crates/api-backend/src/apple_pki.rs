@@ -9,7 +9,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use mttx_depot::{
-    AppleCaRecord, AppleIssuedCertificateRecord, Depot, NewAppleCa, NewAppleIssuedCertificate,
+    AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord, Depot, NewAppleCa,
+    NewAppleIssuedCertificate,
 };
 use mttx_domain::Clock;
 use mttx_domain::{TenantId, Timestamp};
@@ -47,6 +48,7 @@ pub struct ApplePki {
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
     clock: Arc<dyn Clock>,
+    device_identity_cas: Vec<apple_certs::Certificate>,
 }
 
 impl ApplePki {
@@ -56,12 +58,36 @@ impl ApplePki {
         crypto: SecretCrypto,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let apple_device_ca =
+            apple_certs::Certificate::from_pem(apple_certs::APPLE_IPHONE_DEVICE_CA)
+                .expect("the embedded Apple iPhone Device CA is a valid certificate");
         Self {
             storage,
             depot,
             crypto,
             clock,
+            device_identity_cas: vec![apple_device_ca],
         }
+    }
+
+    /// Also accept device identities issued by `ca`, so tests can stand in
+    /// for Apple's device CA.
+    pub fn trust_device_identity_ca(&mut self, ca: apple_certs::Certificate) {
+        self.device_identity_cas.push(ca);
+    }
+
+    /// Verify attributes a device signed with its Apple device identity and
+    /// return the signed content.
+    pub fn verify_device_attributes(&self, signed: &[u8]) -> Result<Vec<u8>> {
+        let verified = apple_certs::cms_verify_attached(signed)
+            .map_err(|error| ApplePkiError::new(format!("invalid device signature: {error}")))?;
+        verified
+            .signer
+            .verify_chain_signatures(&verified.certificates, &self.device_identity_cas)
+            .map_err(|error| {
+                ApplePkiError::new(format!("not signed by an Apple device identity: {error}"))
+            })?;
+        Ok(verified.content)
     }
 
     async fn try_lease(&self, name: &str, seconds: i64) -> Result<Option<LeaseGuard>> {
@@ -221,11 +247,13 @@ impl ApplePki {
         Ok((record, cert, key))
     }
 
-    /// Issue a device identity certificate from a SCEP CSR.
+    /// Issue a device identity certificate from a SCEP CSR for the device in
+    /// `binding`.
     pub async fn issue_certificate(
         &self,
         tenant: &TenantId,
         csr_der: &[u8],
+        binding: AppleCertificateBinding,
     ) -> Result<AppleIssuedCertificateRecord> {
         apple_certs::validate_rsa_csr(csr_der, 2048)
             .map_err(|error| ApplePkiError::new(format!("invalid CSR: {error}")))?;
@@ -258,6 +286,7 @@ impl ApplePki {
             certificate_chain_pem: chain_pem,
             issued_at: now,
             expires_at: not_after,
+            binding,
         };
         self.depot
             .apple_certificate_create(record)

@@ -18,12 +18,12 @@ use mttx_depot::android::{
     NewIssuedCertificate, PkiStateRecord, WakeRow,
 };
 use mttx_depot::apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
-    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
-    AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
-    AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
-    NewAppleCa, NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate,
-    NewAppleScepChallenge, NewAppleUserChannel,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
+    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
+    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
+    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{
     EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,

@@ -525,6 +525,43 @@ pub fn cms_verify_detached(signature_der: &[u8], content: &[u8]) -> Result<Certi
     Err(last_error.unwrap_or_else(|| Error::Cms("no valid CMS signer".into())))
 }
 
+/// Attached CMS SignedData whose single signature has been verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CmsVerifiedContent {
+    pub content: Vec<u8>,
+    pub signer: Certificate,
+    /// Every certificate the SignedData carries, including the signer.
+    pub certificates: Vec<Certificate>,
+}
+
+/// Verify attached SignedData with exactly one signer whose certificate is
+/// included. The signer certificate itself is not checked against any trust
+/// anchor.
+pub fn cms_verify_attached(der: &[u8]) -> Result<CmsVerifiedContent> {
+    let signed = parse_signed_data_der(der)?;
+    let [signer] = signed.signers.as_slice() else {
+        return Err(Error::Cms(format!(
+            "expected exactly one CMS signer, found {}",
+            signed.signers.len()
+        )));
+    };
+    let content = signed
+        .content
+        .clone()
+        .ok_or_else(|| Error::Cms("CMS SignedData has no content".into()))?;
+    let certificate = signed
+        .certificates
+        .iter()
+        .find(|cert| cert_matches_sid(cert, &signer.sid))
+        .ok_or_else(|| Error::Cms("signer certificate not found in CMS data".into()))?;
+    verify_signer(signer, certificate, &signed.encap_content_type, &content)?;
+    Ok(CmsVerifiedContent {
+        content,
+        signer: certificate.clone(),
+        certificates: signed.certificates,
+    })
+}
+
 pub fn cms_signed_data_content(der: &[u8]) -> Result<Option<Vec<u8>>> {
     let signed = parse_signed_data_der(der)?;
     Ok(signed.content)

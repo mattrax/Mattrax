@@ -26,10 +26,10 @@ use mttx_domain::{
 };
 
 use crate::apple::{
-    AppleApnsImport, AppleAuthenticateInput, AppleDeviceFilter, AppleDeviceState,
-    AppleDeviceStateUpdate, AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge,
-    NewAppleUserChannel,
+    AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
+    AppleDeviceFilter, AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate,
+    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
+    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 use crate::services::{
     NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxState, TenantServiceLink,
@@ -2673,12 +2673,15 @@ async fn test_device_actions(depot: &dyn Depot) {
     assert_eq!(unconfirmed.state, DeviceState::UnenrollUnconfirmed);
 
     let apple_now = Timestamp::now();
-    let apple = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let apple = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-action-device".to_owned(),
             udid: "UDID-ACTION".to_owned(),
             certificate_id: "cert-action".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: None,
             device_name: None,
             model: None,
@@ -2688,8 +2691,9 @@ async fn test_device_actions(depot: &dyn Depot) {
             build_version: None,
             serial_number: None,
             now: apple_now,
-        })
-        .await);
+        },
+    )
+    .await;
     assert!(matches!(
         ok(depot
             .device_action_create(action_request(
@@ -2888,12 +2892,15 @@ async fn test_device_delete(depot: &dyn Depot) {
         DeviceDeleteOutcome::NotFound
     );
 
-    let enrolling = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let enrolling = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-enrolling-delete".to_owned(),
             udid: "UDID-DELETE-1".to_owned(),
             certificate_id: "cert-delete-1".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: None,
             device_name: None,
             model: None,
@@ -2903,8 +2910,9 @@ async fn test_device_delete(depot: &dyn Depot) {
             build_version: None,
             serial_number: None,
             now,
-        })
-        .await);
+        },
+    )
+    .await;
     assert_eq!(
         ok(depot
             .device_delete(&tenant, DevicePlatform::Apple, &enrolling.id)
@@ -2916,12 +2924,15 @@ async fn test_device_delete(depot: &dyn Depot) {
         None
     );
 
-    let apple = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let apple = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-enrolled-delete".to_owned(),
             udid: "UDID-DELETE-2".to_owned(),
             certificate_id: "cert-delete-2".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: None,
             device_name: None,
             model: None,
@@ -2931,8 +2942,9 @@ async fn test_device_delete(depot: &dyn Depot) {
             build_version: None,
             serial_number: None,
             now,
-        })
-        .await);
+        },
+    )
+    .await;
     ok(depot
         .apple_device_token_update(
             &tenant,
@@ -3535,14 +3547,178 @@ fn apple_timestamp(value: &str) -> Timestamp {
     }
 }
 
+const APPLE_LINK: &str = "apple-link";
+
+fn apple_binding() -> AppleCertificateBinding {
+    AppleCertificateBinding {
+        enrollment_id: APPLE_LINK.to_owned(),
+        udid: "UDID-BOUND".to_owned(),
+        serial_number: "SER-BOUND".to_owned(),
+    }
+}
+
+/// Authenticate `udid` as a new or known device through `APPLE_LINK`, with
+/// serial number `SER-{udid}` and no device limit.
+fn apple_input(
+    tenant: &TenantId,
+    udid: &str,
+    certificate_id: &str,
+    now: Timestamp,
+) -> AppleAuthenticateInput {
+    AppleAuthenticateInput {
+        tenant_id: tenant.clone(),
+        new_device_id: format!("apd-{}", TenantId::generate()),
+        udid: udid.to_owned(),
+        certificate_id: certificate_id.to_owned(),
+        enrollment_link_id: APPLE_LINK.to_owned(),
+        tenant_max_devices: None,
+        enrollment_id: None,
+        device_name: None,
+        model: None,
+        model_identifier: None,
+        product_name: None,
+        os_version: None,
+        build_version: None,
+        serial_number: Some(format!("SER-{udid}")),
+        now,
+    }
+}
+
+/// Send `input`, first issuing its certificate if it does not exist.
+async fn apple_authenticate(
+    depot: &dyn Depot,
+    input: AppleAuthenticateInput,
+) -> AppleAuthenticateOutcome {
+    if ok(depot
+        .apple_certificate_get(&input.tenant_id, &input.certificate_id)
+        .await)
+    .is_none()
+    {
+        ok(depot
+            .apple_certificate_create(NewAppleIssuedCertificate {
+                id: input.certificate_id.clone(),
+                tenant_id: input.tenant_id.clone(),
+                device_id: None,
+                serial: format!("apple-serial-{}", TenantId::generate()),
+                issuer_id: "apple-issuer".to_owned(),
+                certificate_chain_pem: "chain".to_owned(),
+                issued_at: input.now,
+                expires_at: input.now.add_days(365),
+                binding: apple_binding(),
+            })
+            .await);
+    }
+    ok(depot.apple_device_authenticate(input).await)
+}
+
+async fn apple_authenticated(
+    depot: &dyn Depot,
+    input: AppleAuthenticateInput,
+) -> AppleDeviceRecord {
+    match apple_authenticate(depot, input).await {
+        AppleAuthenticateOutcome::Authenticated(device) => *device,
+        other => panic!("Apple device was not authenticated: {other:?}"),
+    }
+}
+
+fn unique_certificate() -> String {
+    format!("apple-cert-{}", TenantId::generate())
+}
+
 async fn test_apple(depot: &dyn Depot) {
     test_apple_devices(depot).await;
+    test_apple_certificate_stays_with_its_device(depot).await;
+    test_apple_device_limits(depot).await;
     test_apple_enrollment_scep(depot).await;
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
     test_apple_apns_requests(depot).await;
     test_apple_purge(depot).await;
+}
+
+async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Apple Certificate Binding").await;
+    let now = Timestamp::now();
+    let certificate = unique_certificate();
+    let first = apple_authenticated(depot, apple_input(&tenant, "UDID-A", &certificate, now)).await;
+
+    assert_eq!(
+        apple_authenticate(depot, apple_input(&tenant, "UDID-B", &certificate, now)).await,
+        AppleAuthenticateOutcome::CertificateBoundToAnotherDevice
+    );
+    let resent =
+        apple_authenticated(depot, apple_input(&tenant, "UDID-A", &certificate, now)).await;
+    assert_eq!(resent.id, first.id);
+
+    let mut other_serial = apple_input(&tenant, "UDID-A", &unique_certificate(), now);
+    other_serial.serial_number = Some("SER-OTHER".to_owned());
+    assert_eq!(
+        apple_authenticate(depot, other_serial).await,
+        AppleAuthenticateOutcome::SerialNumberMismatch
+    );
+    let renewed_certificate = unique_certificate();
+    let reenrolled = apple_authenticated(
+        depot,
+        apple_input(&tenant, "UDID-A", &renewed_certificate, now),
+    )
+    .await;
+    assert_eq!(reenrolled.id, first.id);
+    assert_eq!(reenrolled.certificate_id, Some(renewed_certificate));
+}
+
+async fn test_apple_device_limits(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Apple Device Limits").await;
+    let now = Timestamp::now();
+    let small_link = format!("apple-link-small-{}", TenantId::generate());
+    let open_link = format!("apple-link-open-{}", TenantId::generate());
+    for (id, max_devices) in [(&small_link, Some(1)), (&open_link, None)] {
+        ok(depot
+            .apple_enrollment_create(NewAppleEnrollment {
+                id: id.clone(),
+                tenant_id: tenant.clone(),
+                token_sha256: unique_bytes(),
+                expires_at: now.add_days(1),
+                max_devices,
+                created_at: now,
+            })
+            .await);
+    }
+    let through = |link: &str, udid: &str| {
+        let mut input = apple_input(&tenant, udid, &unique_certificate(), now);
+        input.enrollment_link_id = link.to_owned();
+        input.tenant_max_devices = Some(3);
+        input
+    };
+
+    apple_authenticated(depot, through(&small_link, "LIMIT-1")).await;
+    assert_eq!(
+        apple_authenticate(depot, through(&small_link, "LIMIT-2")).await,
+        AppleAuthenticateOutcome::DeviceLimitReached
+    );
+    apple_authenticated(depot, through(&open_link, "LIMIT-2")).await;
+    let third = apple_authenticated(depot, through(&open_link, "LIMIT-3")).await;
+    assert_eq!(
+        apple_authenticate(depot, through(&open_link, "LIMIT-4")).await,
+        AppleAuthenticateOutcome::DeviceLimitReached
+    );
+
+    assert_eq!(
+        ok(depot
+            .apple_enrollment_device_count(&tenant, &small_link)
+            .await),
+        1
+    );
+    assert_eq!(
+        ok(depot
+            .apple_enrollment_device_count(&tenant, &open_link)
+            .await),
+        2
+    );
+
+    apple_authenticated(depot, through(&small_link, "LIMIT-1")).await;
+    ok(depot.apple_device_checkout(&tenant, &third.id, now).await);
+    apple_authenticated(depot, through(&open_link, "LIMIT-4")).await;
 }
 
 async fn test_apple_devices(depot: &dyn Depot) {
@@ -3560,17 +3736,21 @@ async fn test_apple_devices(depot: &dyn Depot) {
                 .to_owned(),
             issued_at: now,
             expires_at: now.add_days(365),
+            binding: apple_binding(),
         })
         .await);
     assert_eq!(cert.device_id, None);
     assert_eq!(cert.revoked_at, None);
 
-    let first = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let first = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-dev-1".to_owned(),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: cert.id.clone(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: Some("enroll-1".to_owned()),
             device_name: Some("Bob iPad".to_owned()),
             model: Some("iPad14,3".to_owned()),
@@ -3580,8 +3760,9 @@ async fn test_apple_devices(depot: &dyn Depot) {
             build_version: Some("22B83".to_owned()),
             serial_number: Some("SER-ONE".to_owned()),
             now,
-        })
-        .await);
+        },
+    )
+    .await;
     assert_eq!(first.id, "apple-dev-1");
     assert_eq!(first.tenant_id, tenant);
     assert_eq!(first.udid, "UDID-APPLE-1");
@@ -3705,12 +3886,15 @@ async fn test_apple_devices(depot: &dyn Depot) {
         None
     );
 
-    let second = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let second = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-dev-2".to_owned(),
             udid: "UDID-APPLE-2".to_owned(),
             certificate_id: "cert-other".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: Some("enroll-2".to_owned()),
             device_name: Some("Alice iPhone".to_owned()),
             model: Some("iPhone15,2".to_owned()),
@@ -3720,8 +3904,9 @@ async fn test_apple_devices(depot: &dyn Depot) {
             build_version: None,
             serial_number: Some("SER-ABC".to_owned()),
             now: now2,
-        })
-        .await);
+        },
+    )
+    .await;
     assert_eq!(second.id, "apple-dev-2");
     assert_eq!(second.state, AppleDeviceState::Enrolling);
     assert_eq!(ok(depot.apple_device_count(&tenant).await), 2);
@@ -3952,12 +4137,15 @@ async fn test_apple_devices(depot: &dyn Depot) {
     );
 
     let now9 = now.add_minutes(9);
-    let reauthenticated = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let reauthenticated = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "should-not-be-used".to_owned(),
             udid: "UDID-APPLE-1".to_owned(),
             certificate_id: "cert-reenroll".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: Some("enroll-1b".to_owned()),
             device_name: Some("Bob iPad 2".to_owned()),
             model: Some("iPad14,3".to_owned()),
@@ -3967,8 +4155,9 @@ async fn test_apple_devices(depot: &dyn Depot) {
             build_version: None,
             serial_number: Some("SER-ONE".to_owned()),
             now: now9,
-        })
-        .await);
+        },
+    )
+    .await;
     assert_eq!(reauthenticated.id, "apple-dev-1");
     assert_eq!(reauthenticated.created_at, now);
     assert_eq!(reauthenticated.state, AppleDeviceState::Enrolling);
@@ -4155,6 +4344,8 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
             challenge_sha256: challenge,
             tenant_id: tenant.clone(),
             enrollment_id: "apple-enrollment-1".to_owned(),
+            udid: "UDID-SCEP".to_owned(),
+            serial_number: "SER-SCEP".to_owned(),
             expires_at,
             created_at: now,
         })
@@ -4182,6 +4373,8 @@ async fn test_apple_enrollment_scep(depot: &dyn Depot) {
             challenge_sha256: expired,
             tenant_id: tenant.clone(),
             enrollment_id: "apple-enrollment-1".to_owned(),
+            udid: "UDID-SCEP".to_owned(),
+            serial_number: "SER-SCEP".to_owned(),
             expires_at: now.add_minutes(-1),
             created_at: now.add_minutes(-2),
         })
@@ -4261,6 +4454,7 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
                 .to_owned(),
             issued_at: now2,
             expires_at: now2.add_days(90),
+            binding: apple_binding(),
         })
         .await);
     assert_eq!(certificate.device_id, None);
@@ -4426,12 +4620,15 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
         email: email("notnow-actor"),
     };
     let now = Timestamp::now();
-    let device = ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    let device = apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-notnow-device".to_owned(),
             udid: "UDID-NOTNOW".to_owned(),
             certificate_id: "cert-notnow".to_owned(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: None,
             device_name: None,
             model: None,
@@ -4441,8 +4638,9 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             build_version: None,
             serial_number: None,
             now,
-        })
-        .await);
+        },
+    )
+    .await;
     assert!(matches!(
         ok(depot
             .device_action_create(action_request(
@@ -4839,14 +5037,18 @@ async fn test_tenant_active_device_count(depot: &dyn Depot) {
                     "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----".to_owned(),
                 issued_at: start,
                 expires_at: start.add_days(365),
+                binding: apple_binding(),
             })
             .await);
-        let apple = ok(depot
-            .apple_device_authenticate(AppleAuthenticateInput {
+        let apple = apple_authenticated(
+            depot,
+            AppleAuthenticateInput {
                 tenant_id: tenant.clone(),
                 new_device_id: format!("active-apple-{}", TenantId::generate()),
                 udid: format!("ACTIVE-UDID-{}", TenantId::generate()),
                 certificate_id: cert.id,
+                enrollment_link_id: APPLE_LINK.to_owned(),
+                tenant_max_devices: None,
                 enrollment_id: None,
                 device_name: None,
                 model: None,
@@ -4856,8 +5058,9 @@ async fn test_tenant_active_device_count(depot: &dyn Depot) {
                 build_version: None,
                 serial_number: None,
                 now: t,
-            })
-            .await);
+            },
+        )
+        .await;
         apple_ids.push(apple.id);
     }
 
@@ -4912,14 +5115,18 @@ async fn test_apple_purge(depot: &dyn Depot) {
             certificate_chain_pem: "chain".to_owned(),
             issued_at: now,
             expires_at: now.add_days(30),
+            binding: apple_binding(),
         })
         .await);
-    ok(depot
-        .apple_device_authenticate(AppleAuthenticateInput {
+    apple_authenticated(
+        depot,
+        AppleAuthenticateInput {
             tenant_id: tenant.clone(),
             new_device_id: "apple-purge-device".to_owned(),
             udid: "apple-purge-udid".to_owned(),
             certificate_id: certificate.id.clone(),
+            enrollment_link_id: APPLE_LINK.to_owned(),
+            tenant_max_devices: None,
             enrollment_id: Some("apple-purge-enrollment".to_owned()),
             device_name: Some("Purge Device".to_owned()),
             model: None,
@@ -4929,8 +5136,9 @@ async fn test_apple_purge(depot: &dyn Depot) {
             build_version: None,
             serial_number: None,
             now,
-        })
-        .await);
+        },
+    )
+    .await;
     ok(depot
         .apple_user_channel_upsert(NewAppleUserChannel {
             tenant_id: tenant.clone(),
@@ -4961,6 +5169,8 @@ async fn test_apple_purge(depot: &dyn Depot) {
             challenge_sha256: challenge,
             tenant_id: tenant.clone(),
             enrollment_id: "apple-purge-enrollment".to_owned(),
+            udid: "UDID-SCEP".to_owned(),
+            serial_number: "SER-SCEP".to_owned(),
             expires_at: now.add_minutes(10),
             created_at: now,
         })

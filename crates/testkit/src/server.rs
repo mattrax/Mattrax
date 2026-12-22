@@ -168,6 +168,11 @@ impl TestServerBuilder {
             Arc::get_mut(&mut state).expect("unshared state").oidc =
                 OidcVerifier::with_jwks_url(clock, url);
         }
+        ApiState::trust_apple_device_identity_ca(
+            &mut state,
+            crate::apple::fake_apple_device_ca().0.clone(),
+        )
+        .expect("trust the fake Apple device CA");
         if let Some((key, key_id)) = self.cloud_platform_key {
             ApiState::configure_cloud(&mut state, &key, &key_id)
                 .expect("configure cloud platform key");

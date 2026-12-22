@@ -40,12 +40,12 @@ use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 pub use apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleCaRecord,
-    AppleCommandRecord, AppleDeviceFilter, AppleDevicePage, AppleDeviceRecord, AppleDeviceState,
-    AppleDeviceStateUpdate, AppleEnrollmentRecord, AppleIssuedCertificateRecord,
-    AppleScepChallengeRecord, AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest,
-    NewAppleCa, NewAppleCommand, NewAppleDevice, NewAppleEnrollment, NewAppleIssuedCertificate,
-    NewAppleScepChallenge, NewAppleUserChannel,
+    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
+    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
+    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleDevice,
+    NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
 };
 pub use services::{
     NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxRow, ServiceOutboxState,
@@ -700,10 +700,21 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple device count"))
     }
 
+    /// Enrolling and enrolled devices that last authenticated with a
+    /// certificate issued through `enrollment_id`.
+    async fn apple_enrollment_device_count(
+        &self,
+        tenant: &TenantId,
+        enrollment_id: &str,
+    ) -> Result<u32, Error> {
+        let _ = (tenant, enrollment_id);
+        Err(unsupported("apple enrollment device count"))
+    }
+
     async fn apple_device_authenticate(
         &self,
         input: AppleAuthenticateInput,
-    ) -> Result<AppleDeviceRecord, Error> {
+    ) -> Result<AppleAuthenticateOutcome, Error> {
         let _ = input;
         Err(unsupported("apple device authenticate"))
     }

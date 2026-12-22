@@ -404,3 +404,41 @@ fn apns_validation_error_cases() {
         .expect("aia");
     assert!(validate_apns_certificate(aia.to_der(), key, NOW).is_err());
 }
+
+#[test]
+fn apple_device_signed_attributes_chain_to_the_iphone_device_ca() {
+    let signed = include_bytes!("../testdata/apple-device-signed-attributes.der");
+    let device_ca = Certificate::from_pem(APPLE_IPHONE_DEVICE_CA).expect("device CA");
+
+    let verified = cms_verify_attached(signed).expect("verify attributes");
+
+    let attributes: plist::Dictionary = plist::from_bytes(&verified.content).expect("plist");
+    assert_eq!(
+        attributes.get("UDID").and_then(plist::Value::as_string),
+        Some("00008101-001938611EE9001E")
+    );
+    verified
+        .signer
+        .verify_chain_signatures(&verified.certificates, std::slice::from_ref(&device_ca))
+        .expect("chains to the Apple iPhone Device CA");
+    let other = Certificate::self_signed_ca(test_key(), "Not Apple", NB, NA).expect("cert");
+    assert!(
+        verified
+            .signer
+            .verify_chain_signatures(&verified.certificates, &[other])
+            .is_err()
+    );
+}
+
+#[test]
+fn tampered_apple_device_attributes_are_rejected() {
+    let mut signed = include_bytes!("../testdata/apple-device-signed-attributes.der").to_vec();
+    let udid = b"00008101-001938611EE9001E";
+    let at = signed
+        .windows(udid.len())
+        .position(|window| window == udid)
+        .expect("UDID in content");
+    signed[at] = b'1';
+
+    assert!(cms_verify_attached(&signed).is_err());
+}

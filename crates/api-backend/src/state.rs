@@ -176,6 +176,18 @@ impl ApiState {
         Ok(())
     }
 
+    /// Accept Apple device identities issued by `ca` as well as Apple's, so
+    /// tests can enroll simulated devices. The server never calls this.
+    pub fn trust_apple_device_identity_ca(
+        state: &mut Arc<Self>,
+        ca: apple_certs::Certificate,
+    ) -> Result<(), String> {
+        let inner =
+            Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
+        inner.apple_pki.trust_device_identity_ca(ca);
+        Ok(())
+    }
+
     /// Send tenant email through `ses` instead of Services (for tests and embedding).
     pub fn configure_ses(state: &mut Arc<Self>, ses: mttx_aws::Ses) -> Result<(), String> {
         let inner =

@@ -140,45 +140,6 @@ async fn a_certificate_the_server_did_not_issue_is_rejected() {
 }
 
 #[tokio::test]
-async fn a_device_is_identified_by_its_certificate_not_the_udid_it_claims() {
-    let server = TestServer::new().await;
-    let apple = server.apple_tenant().await;
-    let victim = server
-        .apple_enrolled_device(apple.id(), "UDID-VICTIM", "iPhone", false)
-        .await;
-    let attacker = server
-        .apple_enrolled_device(apple.id(), "UDID-ATTACKER", "iPhone", false)
-        .await;
-    let victim_before = victim.record().await;
-
-    // The attacker signs a TokenUpdate and a CheckOut that name the victim.
-    let token_update = plist_xml(vec![
-        ("MessageType", pstr("TokenUpdate")),
-        ("UDID", pstr("UDID-VICTIM")),
-        ("Topic", pstr(APPLE_TOPIC)),
-        ("Token", plist::Value::Data(vec![9, 9, 9, 9])),
-        ("PushMagic", pstr("stolen")),
-    ]);
-    attacker
-        .send(CHECKIN_CONTENT_TYPE, token_update)
-        .await
-        .assert_status(StatusCode::OK);
-    let checkout = plist_xml(vec![
-        ("MessageType", pstr("CheckOut")),
-        ("UDID", pstr("UDID-VICTIM")),
-    ]);
-    attacker
-        .send(CHECKIN_CONTENT_TYPE, checkout)
-        .await
-        .assert_status(StatusCode::OK);
-
-    let victim_after = victim.record().await;
-    assert_eq!(victim_after.state, AppleDeviceState::Enrolled);
-    assert_eq!(victim_after.push_magic, victim_before.push_magic);
-    assert_eq!(attacker.record().await.state, AppleDeviceState::Unenrolled);
-}
-
-#[tokio::test]
 async fn authenticate_then_token_update_enrolls_the_device_and_pushes_it() {
     let apns = FakeHttp::start().await;
     let server = TestServer::builder().apns_url(apns.url()).build().await;

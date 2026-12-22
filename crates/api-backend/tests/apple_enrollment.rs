@@ -7,8 +7,8 @@ use mttx_api_backend::crypto::hash_secret;
 use mttx_depot::{NewAppleEnrollment, NewAppleScepChallenge};
 use mttx_domain::Timestamp;
 use mttx_testkit::{
-    APPLE_TOPIC, AppleDevice, AppleTenant, EnrollmentProfile, ScepClient, StatusCode,
-    TestResponseExt, TestServer,
+    APPLE_TOPIC, AppleDevice, AppleDeviceIdentity, AppleTenant, ProfileService, ScepClient,
+    StatusCode, TestResponseExt, TestServer,
 };
 
 async fn tenant_ca(server: &TestServer, apple: &AppleTenant) -> apple_certs::Certificate {
@@ -154,7 +154,7 @@ async fn expired_enrollment_links_are_gone() {
 }
 
 #[tokio::test]
-async fn profile_is_signed_by_the_tenant_ca_and_points_at_this_server() {
+async fn the_link_serves_a_profile_service_that_asks_for_the_device_identity() {
     let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
 
@@ -167,7 +167,25 @@ async fn profile_is_signed_by_the_tenant_ca_and_points_at_this_server() {
         response.header("content-type"),
         Some("application/x-apple-aspen-config")
     );
-    let profile = EnrollmentProfile::parse(&response.body);
+    let service = ProfileService::parse(&response.body);
+
+    service
+        .signer
+        .verify_signed_by(&tenant_ca(&server, &apple).await)
+        .unwrap();
+    assert_eq!(service.path(), apple.profile_path());
+    assert!(service.attributes.contains(&"UDID".to_owned()));
+    assert!(service.attributes.contains(&"SERIAL".to_owned()));
+}
+
+#[tokio::test]
+async fn signed_device_attributes_get_an_enrollment_profile_for_this_server() {
+    let server = TestServer::new().await;
+    let apple = server.apple_tenant().await;
+
+    let profile = server
+        .apple_enrollment_profile_for(&apple.enrollment_token, &AppleDeviceIdentity::new("UDID-1"))
+        .await;
 
     profile
         .signer
@@ -265,7 +283,7 @@ async fn enrollment_code_gates_the_profile() {
 }
 
 #[tokio::test]
-async fn profile_is_refused_once_the_device_limit_is_reached() {
+async fn new_devices_are_refused_a_profile_once_the_device_limit_is_reached() {
     let server = TestServer::new().await;
     let apple = server
         .apple_tenant_with(|config| {
@@ -280,32 +298,32 @@ async fn profile_is_refused_once_the_device_limit_is_reached() {
                 .max_devices = Some(1);
         })
         .await;
-    server
-        .get(apple.profile_path())
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
-
     let device = server.apple_device(apple.id(), "UDID-1").await;
     device
         .authenticate("iPhone")
         .await
         .assert_status(StatusCode::OK);
+    let new_device = AppleDeviceIdentity::new("UDID-2");
+
+    let service = server.apple_profile_service(&apple.enrollment_token).await;
     server
-        .get(apple.profile_path())
-        .send()
+        .apple_post_attributes(
+            &service.path(),
+            new_device.sign_attributes(Some(&service.challenge)),
+        )
         .await
         .assert_error(StatusCode::FORBIDDEN, "device-limit-reached");
+    server
+        .apple_enrollment_profile_for(&apple.enrollment_token, &AppleDeviceIdentity::new("UDID-1"))
+        .await;
 
     device
         .checkin("CheckOut", Vec::new())
         .await
         .assert_status(StatusCode::OK);
     server
-        .get(apple.profile_path())
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
+        .apple_enrollment_profile_for(&apple.enrollment_token, &new_device)
+        .await;
 }
 
 #[tokio::test]
@@ -340,7 +358,7 @@ async fn scep_issues_a_certificate_the_device_can_check_in_with() {
     let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
     let profile = server
-        .apple_enrollment_profile(&apple.enrollment_token)
+        .apple_enrollment_profile_for(&apple.enrollment_token, &AppleDeviceIdentity::new("UDID-1"))
         .await;
     let ca = tenant_ca(&server, &apple).await;
     let client = ScepClient::new();
@@ -421,6 +439,8 @@ async fn scep_refuses_an_expired_challenge() {
             challenge_sha256: hash_secret(challenge),
             tenant_id: apple.id().clone(),
             enrollment_id: enrollment.id,
+            udid: "UDID-1".to_owned(),
+            serial_number: "SER-UDID-1".to_owned(),
             expires_at: now.add_seconds(-1),
             created_at: now.add_minutes(-16),
         })
