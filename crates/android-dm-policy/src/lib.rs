@@ -183,6 +183,16 @@ impl PolicyDocument {
             }
         }
 
+        if settings.get("kiosk.lockTask") == Some(&SettingValue::Bool(true))
+            && !settings.contains_key("kiosk.allowedPackages")
+        {
+            issues.push(PolicyIssue::new(
+                "missing-setting",
+                "/payload/kiosk.lockTask",
+                "kiosk.lockTask needs kiosk.allowedPackages in the same policy",
+            ));
+        }
+
         if !issues.is_empty() {
             return Err(issues);
         }

@@ -184,7 +184,6 @@ Some settings only work in one mode: **Fully managed** (`device_owner`) or **Wor
 | `bluetoothDisabled` | true/false | Fully managed | Turns off Bluetooth. |
 | `wifiDisabled` | true/false | Fully managed | Stops the user changing Wi-Fi settings. |
 | `tetheringDisabled` | true/false | Fully managed | Blocks hotspot and tethering. |
-| `storage.disableDownload` | true/false | Both | Blocks installing apps from unknown sources. |
 | `workProfile.crossProfileDataSharingDisabled` | true/false | Fully managed | Blocks copying, sharing and contact lookups between the work and personal profiles. |
 
 **Passcode and lock screen**
@@ -196,7 +195,6 @@ Some settings only work in one mode: **Fully managed** (`device_owner`) or **Wor
 | `passwords.expirationTimeout` | Seconds | Both | How long until the passcode must be changed. |
 | `passwords.historyLength` | 0–100 | Both | How many previous passcodes can't be reused. |
 | `passwords.maxFailedAttempts` | 1–100 | Both | Wrong passcode attempts before the device is wiped. |
-| `storage.failedPasswordWipe` | 1–100 | Both | Same as `passwords.maxFailedAttempts`. |
 | `biometrics.disabled` | true/false | Both | Turns off fingerprint and face unlock. |
 | `keyguardDisabledFeatures` | List, such as `secure_camera`, `widgets`, `trust_agents`, `fingerprint`, `face` or `all` | Both | Lock screen features to turn off. |
 | `workProfile.passwordQuality` | As `passwords.quality` | Work profile | What the work profile passcode must contain. |
@@ -204,7 +202,7 @@ Some settings only work in one mode: **Fully managed** (`device_owner`) or **Wor
 | `workProfile.maximumFailedPasswordsForWipe` | 1–100 | Work profile | Wrong attempts before the work profile is removed. |
 
 :::warning
-`passwords.maxFailedAttempts` and `storage.failedPasswordWipe` **wipe** the device, or remove the work profile, once the limit is reached. They don't just lock it.
+`passwords.maxFailedAttempts` **wipes** the device, or removes the work profile, once the limit is reached. It doesn't just lock it.
 :::
 
 **Encryption**
@@ -217,6 +215,7 @@ Some settings only work in one mode: **Fully managed** (`device_owner`) or **Wor
 
 | Setting | Value | Mode | What it does |
 | --- | --- | --- | --- |
+| `apps.unknownSourcesDisabled` | true/false | Both | Blocks installing apps from outside an app store. |
 | `allowedApps` | List of package names | Both | Only these apps can run. Others are suspended. |
 | `blockedApps` | List of package names | Both | Suspends these apps. |
 | `appRestrictions` | Map of package name to settings | Both | Managed configuration for apps that support it. |
@@ -224,6 +223,7 @@ Some settings only work in one mode: **Fully managed** (`device_owner`) or **Wor
 | `permissions.deny` | List of `package/permission` | Both | Denies app permissions. |
 | `delegatedGrants` | List of `{package, scope}` | Fully managed | Lets another app perform some management tasks. |
 | `kiosk.allowedPackages` | List of package names | Fully managed | Apps allowed in kiosk (lock task) mode. |
+| `kiosk.lockTask` | true/false | Fully managed, Android 9+ | Opens the first app in `kiosk.allowedPackages` in kiosk mode, so the device can only use the allowed apps. Set `kiosk.allowedPackages` in the same policy. |
 
 **Network**
 
@@ -315,5 +315,4 @@ Review the converted policies and `MIGRATION.md` yourself before you deploy.
 - **Zero-touch enrollment.** Having devices bought from a reseller enroll themselves when first turned on.
 - **Managed Google Play.** Installing and updating apps from Google Play.
 - **Installing apps.** Mattrax can configure, allow and block apps, but can't install them yet.
-- **Kiosk mode.** `kiosk.lockTask` is accepted but doesn't start lock task mode yet.
-- **Play Integrity checks.** `management.playIntegrityEnabled` is accepted but has no effect yet.
+- **Play Integrity checks.** `management.playIntegrityEnabled` is accepted but has no effect yet. Follow [issue #1104](https://github.com/mattrax/Mattrax/issues/1104).

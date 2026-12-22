@@ -2,6 +2,7 @@
 // compatibility and preserve the registry's per-setting semantics.
 @file:Suppress("DEPRECATION")
 package app.mattrax.android
+import android.app.ActivityOptions
 import android.app.admin.*
 import android.content.*
 import android.content.pm.PackageManager
@@ -145,7 +146,7 @@ object DpmAdapter {
                 if (release) 0 else intValue(value, setting), "password_history_length",
                 { dpm.setPasswordHistoryLength(admin, it) }, { dpm.getPasswordHistoryLength(admin) },
             )
-            "passwords.maxFailedAttempts", "storage.failedPasswordWipe",
+            "passwords.maxFailedAttempts",
             "workProfile.maximumFailedPasswordsForWipe" -> return intPolicy(
                 if (release) 0 else intValue(value, setting), "maximum_failed_passwords_for_wipe",
                 { dpm.setMaximumFailedPasswordsForWipe(admin, it) }, { dpm.getMaximumFailedPasswordsForWipe(admin) },
@@ -168,8 +169,8 @@ object DpmAdapter {
                 }
                 return ok("storage_encryption_status" to status)
             }
-            "storage.disableDownload" -> return ok("downloads_disabled" to
-                setRestriction(dpm, admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, !release && bool(value, "storage.disableDownload")))
+            "apps.unknownSourcesDisabled" -> return ok("unknown_sources_disabled" to
+                setRestriction(dpm, admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, !release && bool(value, "apps.unknownSourcesDisabled")))
             "appRestrictions" -> {
                 val desired = if (release) emptyMap() else parseAppRestrictions(value)
                     ?: return err("invalid_value", "appRestrictions expects an object keyed by package")
@@ -245,8 +246,7 @@ object DpmAdapter {
             }
             "kiosk.lockTask" -> {
                 val enabled = !release && bool(value, "kiosk.lockTask")
-                dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
-                return ok("lock_task" to enabled, "lock_task_features" to dpm.getLockTaskFeatures(admin))
+                return if (enabled) startLockTask(context, dpm, admin) else stopLockTask(dpm, admin)
             }
             "wifi.networks" -> {
                 val networks = if (release) emptyList() else parseWifiNetworks(value)
@@ -338,6 +338,24 @@ object DpmAdapter {
     private fun intValue(value: Any?, name: String) = (asUInt(value)
         ?: throw IllegalArgumentException("$name expects a non-negative integer")).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     private fun intPolicy(value: Int, key: String, set: (Int) -> Unit, get: () -> Int) = run { set(value); ok(key to get()) }
+    private fun startLockTask(context: Context, dpm: DevicePolicyManager, admin: ComponentName): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return err("unsupported_api", "kiosk mode requires Android 9")
+        val pkg = dpm.getLockTaskPackages(admin).firstOrNull()
+            ?: return err("invalid_value", "kiosk.lockTask needs kiosk.allowedPackages")
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return err("invalid_value", "kiosk app $pkg is not installed or has no launcher activity")
+        dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val options = ActivityOptions.makeBasic().setLockTaskEnabled(true)
+        context.startActivity(intent, options.toBundle())
+        return ok("lock_task" to true, "lock_task_package" to pkg)
+    }
+    private fun stopLockTask(dpm: DevicePolicyManager, admin: ComponentName): String {
+        val packages = dpm.getLockTaskPackages(admin)
+        dpm.setLockTaskPackages(admin, emptyArray())
+        dpm.setLockTaskPackages(admin, packages)
+        return ok("lock_task" to false)
+    }
     private fun permissionEntry(entry: String) = DpmPureParsers.splitPackagePermission(entry)
         ?: throw IllegalArgumentException("invalid package.permission entry")
     private fun applyUsbFileTransfer(dpm: DevicePolicyManager, admin: ComponentName, disabled: Boolean): String {

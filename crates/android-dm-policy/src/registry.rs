@@ -329,7 +329,7 @@ static REGISTRY: &[SettingSpec] = &[
         Minimum,
         &[],
         Some((1, 100)),
-        "Failed attempts before lockout."
+        "Failed unlock attempts before the device is wiped, or the work profile is removed."
     ),
     spec!(
         "biometrics.disabled",
@@ -361,36 +361,6 @@ static REGISTRY: &[SettingSpec] = &[
         &["ENABLED", "REQUIRED"],
         None,
         "Storage encryption requirement."
-    ),
-    spec!(
-        "storage.failedPasswordWipe",
-        EncryptionStorage,
-        UInt,
-        Both,
-        BOTH,
-        14,
-        true,
-        false,
-        None,
-        Minimum,
-        &[],
-        Some((1, 100)),
-        "Failed passwords before wiping data."
-    ),
-    spec!(
-        "storage.disableDownload",
-        EncryptionStorage,
-        Bool,
-        Both,
-        BOTH,
-        14,
-        true,
-        false,
-        None,
-        FlagTrueWins,
-        &[],
-        None,
-        "Disable downloads in managed context."
     ),
     // Connectivity
     spec!(
@@ -523,6 +493,21 @@ static REGISTRY: &[SettingSpec] = &[
         "Managed application configuration keyed by package and key."
     ),
     spec!(
+        "apps.unknownSourcesDisabled",
+        AppRestrictionsPermissions,
+        Bool,
+        Both,
+        BOTH,
+        14,
+        true,
+        false,
+        None,
+        FlagTrueWins,
+        &[],
+        None,
+        "Block installing apps from unknown sources."
+    ),
+    spec!(
         "allowedApps",
         AppRestrictionsPermissions,
         Strings,
@@ -635,14 +620,14 @@ static REGISTRY: &[SettingSpec] = &[
         Bool,
         Device,
         DO,
-        21,
+        28,
         true,
         true,
         None,
         FlagTrueWins,
         &[],
         None,
-        "Enable lock task kiosk mode."
+        "Launch the first kiosk.allowedPackages app in lock task mode."
     ),
     // Wi-Fi configurations
     spec!(
@@ -812,7 +797,7 @@ pub fn normalize_key(key: &str) -> Option<String> {
         "maximumFailedPasswordsForWipe" => "passwords.maxFailedAttempts",
         "biometricsDisabled" => "biometrics.disabled",
         "storageEncryption" => "encryptionPolicy",
-        "failedPasswordWipe" => "storage.failedPasswordWipe",
+        "failedPasswordWipe" | "storage.failedPasswordWipe" => "passwords.maxFailedAttempts",
         "wifiNetworks" => "wifi.networks",
         "alwaysOnVpn" => "vpn.alwaysOn",
         "globalHttpProxy" => "proxy.global",
