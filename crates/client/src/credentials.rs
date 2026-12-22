@@ -1,6 +1,7 @@
 //! Persistent credential storage keyed by server URL.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -59,10 +60,11 @@ impl Credentials {
     pub fn load() -> Result<Self, String> {
         let path = Self::path()?;
         match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("could not parse '{}': {error}", path.display())),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|error| io_error("parse", &path, error))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(format!("could not read '{}': {error}", path.display())),
+            Err(error) => Err(io_error("read", &path, error)),
         }
     }
 
@@ -70,8 +72,7 @@ impl Credentials {
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path()?;
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("could not create '{}': {error}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|error| io_error("create", parent, error))?;
         }
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("could not encode credentials: {error}"))?;
@@ -86,13 +87,12 @@ impl Credentials {
             }
             let mut file = options
                 .open(&temp)
-                .map_err(|error| format!("could not write '{}': {error}", temp.display()))?;
+                .map_err(|error| io_error("write", &temp, error))?;
             file.write_all(&bytes)
-                .map_err(|error| format!("could not write '{}': {error}", temp.display()))?;
+                .map_err(|error| io_error("write", &temp, error))?;
             file.sync_all().ok();
         }
-        fs::rename(&temp, &path)
-            .map_err(|error| format!("could not replace '{}': {error}", path.display()))?;
+        fs::rename(&temp, &path).map_err(|error| io_error("replace", &path, error))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -130,8 +130,7 @@ impl LockGuard {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        fs::create_dir_all(&dir)
-            .map_err(|error| format!("could not create '{}': {error}", dir.display()))?;
+        fs::create_dir_all(&dir).map_err(|error| io_error("create", &dir, error))?;
         let safe: String = server
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -160,11 +159,15 @@ impl LockGuard {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(error) => {
-                    return Err(format!("could not create '{}': {error}", path.display()));
+                    return Err(io_error("create", &path, error));
                 }
             }
         }
     }
+}
+
+fn io_error(action: &str, path: &Path, error: impl fmt::Display) -> String {
+    format!("could not {action} '{}': {error}", path.display())
 }
 
 fn is_stale(path: &Path) -> bool {
