@@ -1493,7 +1493,6 @@ dependencies = [
  "dotenvy",
  "http",
  "lexopt",
- "mttx-version",
  "mttx-api-backend",
  "mttx-depot",
  "mttx-depot-mysql",
@@ -1501,6 +1500,7 @@ dependencies = [
  "mttx-storage",
  "mttx-storage-fs",
  "mttx-storage-s3",
+ "mttx-version",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -1515,10 +1515,6 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
 ]
-
-[[package]]
-name = "mttx-version"
-version = "0.1.0"
 
 [[package]]
 name = "mattraxd"
@@ -1568,11 +1564,11 @@ dependencies = [
  "android-dm-policy",
  "base64",
  "lexopt",
- "mttx-version",
  "mttx-api",
  "mttx-client",
  "mttx-config",
  "mttx-domain",
+ "mttx-version",
  "rand",
  "rpassword",
  "serde_json",
@@ -1617,15 +1613,16 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
- "mttx-version",
  "mttx-api",
  "mttx-config-schema",
  "mttx-depot",
  "mttx-depot-sqlite",
  "mttx-domain",
+ "mttx-services-sdk",
  "mttx-storage",
  "mttx-storage-fs",
  "mttx-testkit",
+ "mttx-version",
  "p256",
  "passkey-auth",
  "plist",
@@ -1639,7 +1636,6 @@ dependencies = [
  "scep",
  "serde",
  "serde_json",
- "mttx-services-sdk",
  "sha2",
  "specta",
  "time",
@@ -1751,6 +1747,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-services-sdk"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "hex",
+ "progenitor-client",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "mttx-storage"
 version = "0.1.0"
 dependencies = [
@@ -1825,6 +1837,10 @@ dependencies = [
  "tokio",
  "ulid",
 ]
+
+[[package]]
+name = "mttx-version"
+version = "0.1.0"
 
 [[package]]
 name = "nom"
@@ -2423,8 +2439,9 @@ dependencies = [
 
 [[package]]
 name = "ruse"
-version = "0.2.8"
-source = "git+https://github.com/oscartbeaumont/ruse?rev=7f5ffcb27ebfe36c33ae52a8213516bf45238b13#7f5ffcb27ebfe36c33ae52a8213516bf45238b13"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47dca5606616d32002f85cab34f888b0e3c77ae080873799d3dab67179333b83"
 dependencies = [
  "base64",
  "bytes",
@@ -2442,10 +2459,11 @@ dependencies = [
 
 [[package]]
 name = "ruse-hyper"
-version = "0.2.8"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "286a070030a1f2418ce8f8502a9afe8ee8f94e1f7b5cfb505d069c6b0b8ec013"
+checksum = "bf963940a609240677af3d5d999cf023cec38d942af4275fba2b12dcb2a2a272"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-sink",
  "futures-util",
@@ -2457,9 +2475,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-openapi"
-version = "0.2.8"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88495c4e4a289b379ba7a465361df4cc530df37e1654ab9a8e3a983e43ecaa3c"
+checksum = "a3da673b4de7d3bae74d5603cbdcdceeb88c7ae01a2eceaf7159718189cba405"
 dependencies = [
  "ruse",
  "ruse-static",
@@ -2473,9 +2491,9 @@ dependencies = [
 
 [[package]]
 name = "ruse-static"
-version = "0.2.8"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d65599c75724626236d70d63894b5b0db72a0f65a40caaf6290f36d92040cd69"
+checksum = "27c753f05954ed80b65b93f2b231f70b824fcde3a19ebb43e43287de6aac5ab3"
 dependencies = [
  "futures-core",
  "http",
@@ -2487,15 +2505,15 @@ dependencies = [
 
 [[package]]
 name = "ruse-static-build"
-version = "0.2.8"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "394e5adf899171b7ef58eff22d00165d5a63ae9828b1195795d1bd81ddde7fa2"
+checksum = "5f24370bb17cc3036424d763eef59c6a8924ae0ce52f4acea8a22a9c28a8447f"
 
 [[package]]
 name = "ruse-tracing"
-version = "0.2.8"
+version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40a018ee4a7d8ff6958f7bc32463efa611d6d792f2c89a43624cffe706f4950d"
+checksum = "e937078c2bd3c3ad5aacdf1e47fd2d097db7dd7cdcfcd4a9670b57c2c1049fc7"
 dependencies = [
  "http",
  "ruse",
@@ -2851,22 +2869,6 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
-]
-
-[[package]]
-name = "mttx-services-sdk"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "base64",
- "hex",
- "progenitor-client",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
 ]
 
 [[package]]
