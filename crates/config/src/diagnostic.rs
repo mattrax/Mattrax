@@ -127,9 +127,14 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+    fn with_severity(
+        severity: Severity,
+        code: &'static str,
+        message: impl Into<String>,
+        primary: Span,
+    ) -> Self {
         Self {
-            severity: Severity::Error,
+            severity,
             code,
             message: message.into(),
             primary,
@@ -138,15 +143,12 @@ impl Diagnostic {
         }
     }
 
+    pub fn new(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
+        Self::with_severity(Severity::Error, code, message, primary)
+    }
+
     pub fn warning(code: &'static str, message: impl Into<String>, primary: Span) -> Self {
-        Self {
-            severity: Severity::Warning,
-            code,
-            message: message.into(),
-            primary,
-            secondary: Vec::new(),
-            help: None,
-        }
+        Self::with_severity(Severity::Warning, code, message, primary)
     }
 
     pub fn with_secondary(mut self, span: Span, label: impl Into<String>) -> Self {
