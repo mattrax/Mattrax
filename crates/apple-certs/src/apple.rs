@@ -12,6 +12,12 @@ pub static APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY: &str =
 
 pub static APPLE_ROOT_CA: &str = include_str!("../assets/apple-root-ca.crt");
 
+/// The CA that issues the identity certificate built into every iPhone, iPad
+/// and Mac. Devices sign Profile Service responses with that identity. It
+/// expired in 2014 but still issues device certificates, so only signatures
+/// are checked against it.
+pub static APPLE_IPHONE_DEVICE_CA: &str = include_str!("../assets/apple-iphone-device-ca.crt");
+
 /// Sign an Apple Push CSR with a vendor certificate key (PKCS#1 v1.5 SHA-256).
 pub fn sign_apple_push_csr(
     csr_der: &[u8],

@@ -420,6 +420,40 @@ impl Certificate {
         Err(Error::Certificate("certificate chain too long".into()))
     }
 
+    /// Check that a path of signatures leads from this certificate through CA
+    /// certificates in `intermediates` to one of `anchors`. Validity periods
+    /// are ignored, for CAs that are expired but still in use. An anchor is
+    /// trusted by its own key, never by a copy in `intermediates`.
+    pub fn verify_chain_signatures(
+        &self,
+        intermediates: &[Certificate],
+        anchors: &[Certificate],
+    ) -> Result<()> {
+        let mut current = self.clone();
+        for _ in 0..=intermediates.len().min(8) {
+            if anchors
+                .iter()
+                .any(|anchor| current.verify_signed_by(anchor).is_ok())
+            {
+                return Ok(());
+            }
+            let next = intermediates.iter().find(|candidate| {
+                *candidate != &current
+                    && candidate.is_ca()
+                    && current.verify_signed_by(candidate).is_ok()
+            });
+            match next {
+                Some(next) => current = next.clone(),
+                None => {
+                    return Err(Error::Certificate(
+                        "certificate is not issued by a trusted CA".into(),
+                    ));
+                }
+            }
+        }
+        Err(Error::Certificate("certificate chain too long".into()))
+    }
+
     pub(crate) fn issuer_raw_der(&self) -> Result<Vec<u8>> {
         Ok(self.parsed()?.issuer.to_vec())
     }

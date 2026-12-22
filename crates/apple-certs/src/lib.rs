@@ -4,7 +4,7 @@
 #![cfg_attr(not(feature = "cms"), allow(dead_code))]
 
 pub use apple::{
-    APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY, APPLE_ROOT_CA,
+    APPLE_APPLICATION_INTEGRATION_2_CERTIFICATION_AUTHORITY, APPLE_IPHONE_DEVICE_CA, APPLE_ROOT_CA,
     APPLE_WORLDWIDE_DEVELOPER_RELATIONS_CERTIFICATION_AUTHORITY, ApnsCertificateInfo,
     apple_push_certificate_chain, apple_push_csr_plist, parse_apns_certificate_pem,
     sign_apple_push_csr, validate_apns_certificate,
@@ -12,9 +12,9 @@ pub use apple::{
 pub use cert::{Certificate, CertificateName};
 #[cfg(feature = "cms")]
 pub use cms::{
-    CmsSignedData, cms_degenerate_certificates, cms_enveloped_decrypt, cms_enveloped_encrypt,
-    cms_enveloped_encrypt_with_key, cms_parse_signed_data, cms_sign_inline,
-    cms_sign_with_attributes, cms_signed_data_content, cms_verify_detached,
+    CmsSignedData, CmsVerifiedContent, cms_degenerate_certificates, cms_enveloped_decrypt,
+    cms_enveloped_encrypt, cms_enveloped_encrypt_with_key, cms_parse_signed_data, cms_sign_inline,
+    cms_sign_with_attributes, cms_signed_data_content, cms_verify_attached, cms_verify_detached,
 };
 pub use csr::{
     csr_public_key_sha256, csr_public_key_spki, generate_csr, generate_csr_with_challenge,
