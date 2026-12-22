@@ -295,20 +295,15 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let email = req.payload.email.clone();
-            let mailer = state.mailer.clone();
-            let service_link = if mailer.is_none() {
-                crate::services::active_link_for_account(&state, &email)
-                    .await
-                    .map_err(internal)?
-            } else {
-                None
-            };
-            if mailer.is_none() && service_link.is_none() {
+            let Some(route) = crate::mail::route::login_code_route(&state, &email)
+                .await
+                .map_err(internal)?
+            else {
                 return Err(forbidden(
                     "email-login-disabled",
                     "email sign-in is disabled on this server",
                 ));
-            }
+            };
             if let Err(retry) =
                 state
                     .limits
@@ -344,23 +339,11 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
                 })
                 .await
                 .map_err(internal)?;
-            if let Some(mailer) = mailer {
-                mailer.send_code(&email, &code).await.map_err(|error| {
-                    problem(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "email-send-failed",
-                        error.to_string(),
-                    )
-                })?;
-            } else if let Some((tenant, link)) = service_link {
-                crate::services::send_login_code_via_services(
-                    &state, &tenant, &link, &email, &code,
-                )
+            crate::mail::route::send_login_code(&state, route, &email, &code)
                 .await
                 .map_err(|error| {
                     problem(StatusCode::SERVICE_UNAVAILABLE, "email-send-failed", error)
                 })?;
-            }
             let login_id_response = login_id.clone();
             Ok::<_, Errors<()>>(Responses::new(StartLoginResponse {
                 login_id: login_id_response,

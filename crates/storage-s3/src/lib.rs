@@ -9,7 +9,7 @@ use std::env;
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,6 +20,7 @@ use futures_channel::mpsc;
 use futures_core::stream::BoxStream;
 use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
+use mttx_aws::CredentialsProvider;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
     PresignedRequest, Storage, UploadedPart, validate_expected, validate_expires_in, validate_key,
@@ -43,256 +44,6 @@ const PART_PRESIGN_EXPIRES_IN: Duration = Duration::from_secs(15 * 60);
 
 /// How long to wait for S3 before giving up on regular requests.
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The default EC2 instance metadata endpoint.
-const METADATA_ENDPOINT: &str = "http://169.254.169.254";
-
-/// How long an IMDSv2 session token is requested to stay valid.
-const METADATA_TOKEN_TTL_SECONDS: &str = "21600";
-
-/// How long before expiration role credentials are refreshed.
-const CREDENTIAL_REFRESH_MARGIN: Duration = Duration::from_secs(5 * 60);
-
-#[derive(Clone, Debug)]
-struct CredentialsProvider {
-    source: CredentialsSource,
-    cached: Arc<RwLock<Option<CachedCredentials>>>,
-}
-
-#[derive(Clone, Debug)]
-enum CredentialsSource {
-    Static(Credentials),
-    Metadata { endpoint: String },
-}
-
-#[derive(Clone, Debug)]
-struct CachedCredentials {
-    credentials: Credentials,
-    expires_at: Timestamp,
-}
-
-impl CredentialsProvider {
-    fn new() -> Result<Self, S3Error> {
-        let env_credentials = if env_value("AWS_ACCESS_KEY_ID").is_some()
-            || env_value("AWS_SECRET_ACCESS_KEY").is_some()
-        {
-            Some(Credentials::from_env().ok_or(S3Error::MissingCredentials)?)
-        } else {
-            None
-        };
-
-        let source = if let Some(credentials) = env_credentials {
-            CredentialsSource::Static(credentials)
-        } else {
-            if env_value("AWS_EC2_METADATA_DISABLED")
-                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-            {
-                return Err(S3Error::MissingCredentials);
-            }
-
-            let endpoint = env_value("AWS_EC2_METADATA_SERVICE_ENDPOINT")
-                .unwrap_or_else(|| METADATA_ENDPOINT.to_owned());
-            let endpoint = endpoint.trim_end_matches('/').to_owned();
-            if let Err(source) = Url::parse(&endpoint) {
-                return Err(S3Error::MetadataEndpoint {
-                    value: endpoint,
-                    source,
-                });
-            }
-
-            CredentialsSource::Metadata { endpoint }
-        };
-
-        Ok(Self {
-            source,
-            cached: Arc::new(RwLock::new(None)),
-        })
-    }
-
-    async fn get(&self, http: &reqwest::Client) -> Result<Credentials, S3Error> {
-        match &self.source {
-            CredentialsSource::Static(credentials) => Ok(credentials.clone()),
-            CredentialsSource::Metadata { endpoint } => {
-                let now = Timestamp::now();
-                if let Some(cached) = self.read_cached()
-                    && !needs_refresh(&cached, now)
-                {
-                    return Ok(cached.credentials);
-                }
-
-                match fetch_metadata_credentials(http, endpoint).await {
-                    Ok(cached) => {
-                        let credentials = cached.credentials.clone();
-                        self.store_cached(cached);
-                        Ok(credentials)
-                    }
-                    Err(error) => {
-                        if let Some(cached) = self.read_cached()
-                            && cached.expires_at > Timestamp::now()
-                        {
-                            Ok(cached.credentials)
-                        } else {
-                            Err(error)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn read_cached(&self) -> Option<CachedCredentials> {
-        match self.cached.read() {
-            Ok(cached) => cached.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn store_cached(&self, cached: CachedCredentials) {
-        match self.cached.write() {
-            Ok(mut guard) => *guard = Some(cached),
-            Err(poisoned) => *poisoned.into_inner() = Some(cached),
-        }
-    }
-}
-
-fn needs_refresh(cached: &CachedCredentials, now: Timestamp) -> bool {
-    match now.checked_add(CREDENTIAL_REFRESH_MARGIN) {
-        Ok(threshold) => cached.expires_at <= threshold,
-        Err(_) => false,
-    }
-}
-
-async fn fetch_metadata_credentials(
-    http: &reqwest::Client,
-    endpoint: &str,
-) -> Result<CachedCredentials, S3Error> {
-    let token_url = format!("{endpoint}/latest/api/token");
-    let token_response = http
-        .put(&token_url)
-        .header(
-            "x-aws-ec2-metadata-token-ttl-seconds",
-            METADATA_TOKEN_TTL_SECONDS,
-        )
-        .send()
-        .await
-        .map_err(|source| S3Error::MetadataRequest {
-            operation: "fetch EC2 metadata token",
-            source,
-        })?;
-    if !token_response.status().is_success() {
-        return Err(S3Error::MetadataStatus {
-            operation: "fetch EC2 metadata token",
-            status: token_response.status(),
-        });
-    }
-    let token = token_response
-        .text()
-        .await
-        .map_err(|source| S3Error::MetadataRequest {
-            operation: "read EC2 metadata token",
-            source,
-        })?;
-    let token = token.trim();
-    if token.is_empty() {
-        return Err(S3Error::MetadataFormat { field: "token" });
-    }
-
-    let role_url = format!("{endpoint}/latest/meta-data/iam/security-credentials/");
-    let role_response = http
-        .get(&role_url)
-        .header("x-aws-ec2-metadata-token", token)
-        .send()
-        .await
-        .map_err(|source| S3Error::MetadataRequest {
-            operation: "load EC2 instance role",
-            source,
-        })?;
-    if !role_response.status().is_success() {
-        return Err(S3Error::MetadataStatus {
-            operation: "load EC2 instance role",
-            status: role_response.status(),
-        });
-    }
-    let role_text = role_response
-        .text()
-        .await
-        .map_err(|source| S3Error::MetadataRequest {
-            operation: "read EC2 instance role",
-            source,
-        })?;
-    let role = role_text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .ok_or(S3Error::MetadataFormat { field: "role" })?;
-    if !role.bytes().all(is_role_name_byte) {
-        return Err(S3Error::MetadataFormat { field: "role" });
-    }
-
-    let credentials_url = format!("{endpoint}/latest/meta-data/iam/security-credentials/{role}");
-    let credentials_response = http
-        .get(&credentials_url)
-        .header("x-aws-ec2-metadata-token", token)
-        .send()
-        .await
-        .map_err(|source| S3Error::MetadataRequest {
-            operation: "load EC2 instance credentials",
-            source,
-        })?;
-    if !credentials_response.status().is_success() {
-        return Err(S3Error::MetadataStatus {
-            operation: "load EC2 instance credentials",
-            status: credentials_response.status(),
-        });
-    }
-    let credentials_text =
-        credentials_response
-            .text()
-            .await
-            .map_err(|source| S3Error::MetadataRequest {
-                operation: "read EC2 instance credentials",
-                source,
-            })?;
-
-    parse_metadata_credentials(&credentials_text)
-}
-
-fn is_role_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"+=,.@_-".contains(&byte)
-}
-
-fn parse_metadata_credentials(body: &str) -> Result<CachedCredentials, S3Error> {
-    let response: serde_json::Value =
-        serde_json::from_str(body).map_err(|_| S3Error::MetadataFormat { field: "response" })?;
-    if response.get("Code").and_then(serde_json::Value::as_str) != Some("Success") {
-        return Err(S3Error::MetadataFormat { field: "Code" });
-    }
-
-    let key = metadata_field(&response, "AccessKeyId")?;
-    let secret = metadata_field(&response, "SecretAccessKey")?;
-    let token = metadata_field(&response, "Token")?;
-    let expires_at = metadata_field(&response, "Expiration")?
-        .parse::<Timestamp>()
-        .map_err(|_| S3Error::MetadataFormat {
-            field: "Expiration",
-        })?;
-
-    Ok(CachedCredentials {
-        credentials: Credentials::new_with_token(key, secret, token),
-        expires_at,
-    })
-}
-
-fn metadata_field<'a>(
-    response: &'a serde_json::Value,
-    field: &'static str,
-) -> Result<&'a str, S3Error> {
-    response
-        .get(field)
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or(S3Error::MetadataFormat { field })
-}
 
 /// File storage backed by an S3-compatible bucket.
 #[derive(Clone, Debug)]
@@ -390,7 +141,7 @@ impl S3Storage {
 
         let bucket = S3Bucket::new(endpoint, style, bucket, region).map_err(S3Error::Endpoint)?;
 
-        let credentials = CredentialsProvider::new()?;
+        let credentials = CredentialsProvider::from_env().map_err(S3Error::Credentials)?;
 
         install_tls_provider();
         let http = reqwest::Client::builder()
@@ -447,10 +198,19 @@ impl S3Storage {
     }
 
     async fn load_credentials(&self) -> Result<Credentials, StorageError> {
-        self.credentials
+        let credentials = self
+            .credentials
             .get(&self.http)
             .await
-            .map_err(|error| StorageError::backend("load S3 credentials", error))
+            .map_err(|error| StorageError::backend("load S3 credentials", error))?;
+        Ok(match credentials.session_token {
+            Some(token) => Credentials::new_with_token(
+                credentials.access_key_id,
+                credentials.secret_access_key,
+                token,
+            ),
+            None => Credentials::new(credentials.access_key_id, credentials.secret_access_key),
+        })
     }
 
     async fn signed_url(
@@ -1780,25 +1540,8 @@ enum S3Error {
     },
     /// The endpoint can't be used as an S3 endpoint.
     Endpoint(rusty_s3::BucketError),
-    /// AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY is missing when required.
-    MissingCredentials,
-    /// The EC2 metadata endpoint override isn't a URL.
-    MetadataEndpoint {
-        value: String,
-        source: url::ParseError,
-    },
-    /// A request to the EC2 metadata service couldn't be sent or read.
-    MetadataRequest {
-        operation: &'static str,
-        source: reqwest::Error,
-    },
-    /// The EC2 metadata service returned a failure status.
-    MetadataStatus {
-        operation: &'static str,
-        status: StatusCode,
-    },
-    /// The EC2 metadata service returned a response without a usable field.
-    MetadataFormat { field: &'static str },
+    /// No usable AWS credentials.
+    Credentials(mttx_aws::CredentialsError),
     /// The HTTP client couldn't be built.
     Client(reqwest::Error),
     /// The request couldn't be sent.
@@ -1839,25 +1582,7 @@ impl fmt::Display for S3Error {
                 write!(f, "AWS endpoint '{value}' is not valid: {source}")
             }
             Self::Endpoint(source) => write!(f, "invalid S3 endpoint: {source}"),
-            Self::MissingCredentials => write!(
-                f,
-                "no S3 credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN when using temporary credentials), or attach an IAM role to the EC2 instance"
-            ),
-            Self::MetadataEndpoint { value, source } => {
-                write!(f, "EC2 metadata endpoint '{value}' is not valid: {source}")
-            }
-            Self::MetadataRequest { operation, source } => {
-                write!(
-                    f,
-                    "could not reach the EC2 metadata service to {operation}: {source}"
-                )
-            }
-            Self::MetadataStatus { operation, status } => {
-                write!(f, "EC2 metadata service returned {status} to {operation}")
-            }
-            Self::MetadataFormat { field } => {
-                write!(f, "EC2 metadata response has no usable {field}")
-            }
+            Self::Credentials(source) => write!(f, "{source}"),
             Self::Client(source) => write!(f, "could not build the S3 HTTP client: {source}"),
             Self::Request {
                 bucket,
@@ -1900,20 +1625,14 @@ impl fmt::Display for S3Error {
 impl StdError for S3Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Url { source, .. }
-            | Self::EndpointUrl { source, .. }
-            | Self::MetadataEndpoint { source, .. } => Some(source),
+            Self::Url { source, .. } | Self::EndpointUrl { source, .. } => Some(source),
             Self::Endpoint(source) => Some(source),
-            Self::Client(source)
-            | Self::Request { source, .. }
-            | Self::MetadataRequest { source, .. } => Some(source),
+            Self::Credentials(source) => Some(source),
+            Self::Client(source) | Self::Request { source, .. } => Some(source),
             Self::Scheme { .. }
             | Self::MissingBucket { .. }
             | Self::BucketPath { .. }
             | Self::BucketUrl { .. }
-            | Self::MissingCredentials
-            | Self::MetadataStatus { .. }
-            | Self::MetadataFormat { .. }
             | Self::Response { .. }
             | Self::ResponseFormat { .. } => None,
         }
@@ -1929,28 +1648,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-
-    #[test]
-    fn parses_metadata_credentials() {
-        let json = r#"{
-            "Code": "Success",
-            "AccessKeyId": "ASIAEXAMPLEKEY",
-            "SecretAccessKey": "example-secret",
-            "Token": "example-token",
-            "Expiration": "2026-12-22T23:10:09Z"
-        }"#;
-
-        let parsed = parse_metadata_credentials(json).expect("metadata credentials should parse");
-        assert_eq!(parsed.credentials.key(), "ASIAEXAMPLEKEY");
-        assert_eq!(parsed.credentials.secret(), "example-secret");
-        assert_eq!(parsed.credentials.token(), Some("example-token"));
-        assert_eq!(
-            parsed.expires_at,
-            "2026-12-22T23:10:09Z"
-                .parse::<Timestamp>()
-                .expect("sample expiration should parse")
-        );
-    }
 
     #[test]
     fn parses_list_multipart_uploads_response() {

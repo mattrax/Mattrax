@@ -73,6 +73,7 @@ pub struct TestServerBuilder {
     crypto_key: [u8; 32],
     clock: Option<Arc<dyn Clock>>,
     cloud_platform_key: Option<(String, String)>,
+    ses_url: Option<String>,
 }
 
 impl TestServerBuilder {
@@ -121,6 +122,13 @@ impl TestServerBuilder {
         self
     }
 
+    /// Send tenant email through SES at `url`, usually a [`crate::FakeHttp`], as
+    /// Mattrax Cloud does.
+    pub fn ses_url(mut self, url: impl Into<String>) -> Self {
+        self.ses_url = Some(url.into());
+        self
+    }
+
     pub async fn build(self) -> TestServer {
         let dir = TestDir::new("server");
         let storage: Arc<dyn Storage> = Arc::new(
@@ -151,6 +159,20 @@ impl TestServerBuilder {
         if let Some((key, key_id)) = self.cloud_platform_key {
             ApiState::configure_cloud(&mut state, &key, &key_id)
                 .expect("configure cloud platform key");
+        }
+        if let Some(url) = self.ses_url {
+            let credentials = mttx_aws::CredentialsProvider::fixed(mttx_aws::Credentials {
+                access_key_id: "AKIDTEST".to_owned(),
+                secret_access_key: "test-secret".to_owned(),
+                session_token: Some("test-token".to_owned()),
+            });
+            let ses = mttx_aws::Ses::with_endpoint(
+                "us-east-1",
+                url::Url::parse(&url).expect("SES URL"),
+                credentials,
+            )
+            .expect("SES client");
+            ApiState::configure_ses(&mut state, ses).expect("configure SES");
         }
         let router = app_router(&state);
         TestServer {
@@ -210,6 +232,7 @@ impl TestServer {
             crypto_key: [7u8; 32],
             clock: None,
             cloud_platform_key: None,
+            ses_url: None,
         }
     }
 

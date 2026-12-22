@@ -38,11 +38,7 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
             };
 
             let error = (!errors.is_empty()).then(|| errors.join("; "));
-            let login = if state.mailer.is_some()
-                || crate::services::has_active_link(&state)
-                    .await
-                    .unwrap_or(false)
-            {
+            let login = if crate::mail::route::login_available(&state).await {
                 mttx_api::LoginMode::Email
             } else {
                 mttx_api::LoginMode::TokenOnly

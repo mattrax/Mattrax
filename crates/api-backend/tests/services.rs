@@ -555,6 +555,87 @@ async fn login_code_uses_smtp_when_configured_and_services_otherwise() {
 }
 
 #[tokio::test]
+async fn ses_sends_login_codes_and_queued_email_without_services() {
+    let services = FakeHttp::start().await;
+    let ses = FakeHttp::start().await;
+    let server = TestServer::builder()
+        .without_mail()
+        .services_url(services.url())
+        .ses_url(ses.url())
+        .build()
+        .await;
+    let tenant = server.tenant().await;
+
+    ses.enqueue(FakeResponse::json(
+        StatusCode::OK,
+        &json!({ "MessageId": "ses-login" }),
+    ));
+    server
+        .browser()
+        .await
+        .start_email_login(tenant.owner.as_str())
+        .await;
+    let request = ses.requests().last().unwrap().clone();
+    assert_eq!(request.path, "/v2/email/outbound-emails");
+    assert!(
+        request
+            .header("authorization")
+            .unwrap()
+            .starts_with("AWS4-HMAC-SHA256 Credential=AKIDTEST/")
+    );
+    assert_eq!(request.header("x-amz-security-token"), Some("test-token"));
+    let body = request.json();
+    assert_eq!(body["FromEmailAddress"], "Mattrax <hello@mattrax.app>");
+    assert_eq!(body["Destination"]["ToAddresses"][0], tenant.owner.as_str());
+    let content = &body["Content"]["Simple"];
+    assert_eq!(content["Subject"]["Data"], "Your Mattrax sign-in code");
+    assert!(
+        content["Body"]["Html"]["Data"]
+            .as_str()
+            .unwrap()
+            .contains("Use this code to sign in to Acme at mattrax.test.")
+    );
+
+    let row_id = insert_email_row(&server, &tenant).await;
+    ses.enqueue(FakeResponse::json(
+        StatusCode::OK,
+        &json!({ "MessageId": "ses-queued" }),
+    ));
+    mttx_api_backend::services::process_outbox_due(&server.state)
+        .await
+        .unwrap();
+    let row = server
+        .depot()
+        .service_outbox_get(&tenant.id, &row_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutboxState::Done);
+    assert_eq!(row.result.as_deref(), Some("ses-queued"));
+
+    let rejected = insert_email_row(&server, &tenant).await;
+    ses.enqueue(
+        FakeResponse::json(
+            StatusCode::BAD_REQUEST,
+            &json!({ "message": "Email address is not verified." }),
+        )
+        .header("x-amzn-ErrorType", "MessageRejected"),
+    );
+    mttx_api_backend::services::process_outbox_due(&server.state)
+        .await
+        .unwrap();
+    let row = server
+        .depot()
+        .service_outbox_get(&tenant.id, &rejected)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, OutboxState::Failed);
+
+    assert!(services.requests().is_empty());
+}
+
+#[tokio::test]
 async fn apns_signing_queues_an_outbox_row_and_reads_the_plist() {
     let fake = FakeHttp::start().await;
     let server = TestServer::builder()

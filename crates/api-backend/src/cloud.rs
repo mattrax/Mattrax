@@ -28,7 +28,6 @@ use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
 use mttx_domain::{Tenant, TenantId, Timestamp};
 use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 use ruse::StatusCode;
-use serde_json::json;
 
 use crate::handlers_services::HandlerError;
 use crate::services;
@@ -576,16 +575,11 @@ async fn maybe_queue_device_limit_email(
     if accounts.is_empty() {
         return Ok(());
     }
+    let template = crate::mail::templates::Template::CloudDeviceLimit {
+        active_devices: count,
+    };
     for account in &accounts {
-        services::enqueue_email(
-            state,
-            &link.tenant_id,
-            account,
-            "cloud_device_limit",
-            json!({ "active_devices": count }),
-            now,
-        )
-        .await?;
+        crate::mail::route::queue(state, &link.tenant_id, account, &template, now).await?;
     }
     runtime(cloud).limit_notified.insert(link.link_id.clone());
     Ok(())

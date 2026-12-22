@@ -342,11 +342,20 @@ Configure the platform key with these environment variables:
 | Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY`    | Enables Cloud mode       |
 | Platform key ID      | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
 | Server origin        | `MATTRAX_PUBLIC_URL`            | Yes in Cloud mode        |
+| SES region           | `AWS_REGION`                    | Yes in Cloud mode        |
 
 `MATTRAX_CLOUD_PLATFORM_KEY` is the base64 PKCS#8 DER private key of a pure
 ML-DSA-65 key pair. `MATTRAX_PUBLIC_URL` is sent as `server_origin` when a
-hosted link is created. If the key is invalid, or set without a public URL, the
-server fails at startup with a clear configuration error.
+hosted link is created. If the key is invalid, or set without a public URL or
+`AWS_REGION`, the server fails at startup with a clear configuration error.
+
+In Cloud mode the server sends tenant email (sign-in codes, APNs expiry
+reminders and the device limit email) itself through Amazon SES in
+`AWS_REGION`, instead of asking Services to send it. It uses the same
+templates, sender (`Mattrax <hello@mattrax.app>`) and daily caps as Services.
+Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or
+from the EC2 instance's IAM role, which needs `ses:SendEmail` on the
+`mattrax.app` identity. `MATTRAX_SMTP_URL` still takes precedence when set.
 
 The Worker's `PLATFORM_KEYS` JSON object must contain the matching platform
 public key, keyed by the same ID (for example

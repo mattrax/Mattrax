@@ -12,7 +12,7 @@ use mttx_domain::{Email, TenantId, Timestamp};
 use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, types};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::apple_push::active_record;
 use crate::state::ApiState;
@@ -111,7 +111,7 @@ pub(crate) fn encrypt_payload<T: Serialize>(
         .map_err(|error| error.to_string())
 }
 
-fn decrypt_payload<T: DeserializeOwned>(
+pub(crate) fn decrypt_payload<T: DeserializeOwned>(
     state: &ApiState,
     id: &str,
     payload: &str,
@@ -502,14 +502,14 @@ pub(crate) async fn refresh_active_link(
     Ok(None)
 }
 
-fn fail_row(row: &mut ServiceOutboxRow, now: Timestamp, error: String) {
+pub(crate) fn fail_row(row: &mut ServiceOutboxRow, now: Timestamp, error: String) {
     row.state = ServiceOutboxState::Failed;
     row.last_error = Some(error);
     row.completed_at = Some(now);
     row.locked_until = None;
 }
 
-fn retry_row(row: &mut ServiceOutboxRow, now: Timestamp, delay: i64, error: String) {
+pub(crate) fn retry_row(row: &mut ServiceOutboxRow, now: Timestamp, delay: i64, error: String) {
     row.state = ServiceOutboxState::Pending;
     row.next_attempt_at = now.add_seconds(delay);
     row.last_error = Some(error);
@@ -548,6 +548,11 @@ pub async fn process_outbox_due(state: &ApiState) -> Result<(), String> {
 }
 
 async fn process_outbox_row(state: &ApiState, mut row: ServiceOutboxRow) -> Result<(), String> {
+    if row.kind == ServiceOutboxKind::Email
+        && let Some(ses) = &state.ses
+    {
+        return crate::mail::route::deliver_queued(state, ses, row).await;
+    }
     let now = state.now();
     let Some(mut link) = state
         .depot
@@ -884,7 +889,7 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
                 .clone()
                 .unwrap_or_else(|| "this server".to_owned());
             let expires_at = not_after.unix_timestamp();
-            let date = format_iso_date(expires_at);
+            let date = crate::mail::templates::iso_date(expires_at);
             let subject = "Your Apple push certificate expires soon";
             let body = format!(
                 "The Apple push (APNs) certificate for {tenant_name} expires on {date}.\n\nApple devices stop receiving management commands once it expires. Renew it from the same Apple ID that created it, using your Mattrax server at {origin}.\n"
@@ -901,16 +906,11 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
                 continue;
             }
         } else {
+            let template = crate::mail::templates::Template::ApnsCertificateExpiring {
+                expires_at: not_after.unix_timestamp(),
+            };
             for account in accounts {
-                enqueue_email(
-                    state,
-                    &link.tenant_id,
-                    &account,
-                    "apns_certificate_expiring",
-                    json!({ "expires_at": not_after.unix_timestamp() }),
-                    now,
-                )
-                .await?;
+                crate::mail::route::queue(state, &link.tenant_id, &account, &template, now).await?;
             }
         }
         link.apns_expiry_notice = Some(notice);
@@ -921,24 +921,6 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-fn format_iso_date(unix_seconds: i64) -> String {
-    let days = unix_seconds.div_euclid(86_400);
-    // Civil date from Unix days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    if month <= 2 {
-        year += 1;
-    }
-    format!("{year:04}-{month:02}-{day:02}")
 }
 
 pub(crate) async fn send_login_code_via_services(

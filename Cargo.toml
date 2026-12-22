@@ -23,6 +23,7 @@ members = [
     "crates/android-dm-engine",
     "crates/android-dm-jni",
     "crates/apple-certs",
+    "crates/aws",
     "crates/services-sdk",
     "crates/apple-dm-policy",
     "crates/apple-dm-protocol",
@@ -40,6 +41,7 @@ async-trait = "0.1"
 lexopt = "0.3"
 mttx-api = { path = "crates/api" }
 mttx-api-backend = { path = "crates/api-backend" }
+mttx-aws = { path = "crates/aws" }
 mttx-client = { path = "crates/client" }
 mttx-config = { path = "crates/config" }
 mttx-config-schema = { path = "crates/config-schema" }

@@ -19,6 +19,7 @@ http = "1"
 http-body-util = "0.1"
 mttx-api.workspace = true
 mttx-api-backend.workspace = true
+mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-depot-sqlite.workspace = true
@@ -34,3 +35,4 @@ serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 ulid = "3"
+url = "2"

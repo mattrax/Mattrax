@@ -36,6 +36,8 @@ pub struct ApiState {
     pub mdm: MdmConfig,
     /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// Amazon SES, which Mattrax Cloud sends tenant email through directly.
+    pub ses: Option<mttx_aws::Ses>,
 }
 
 /// Public configuration for Android device management.
@@ -133,6 +135,11 @@ impl ApiState {
                 "MATTRAX_PUBLIC_URL is required with MATTRAX_CLOUD_PLATFORM_KEY".to_owned(),
             );
         }
+        let ses = if cloud.is_some() {
+            Some(cloud_ses()?)
+        } else {
+            None
+        };
         Ok(Arc::new(Self {
             storage,
             depot,
@@ -151,6 +158,7 @@ impl ApiState {
             apns_url,
             mdm: MdmConfig::from_env(public_url_ref_for_mdm.as_deref()),
             cloud,
+            ses,
         }))
     }
 
@@ -164,6 +172,14 @@ impl ApiState {
         let inner =
             Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
         inner.cloud = Some(Arc::new(cloud));
+        Ok(())
+    }
+
+    /// Send tenant email through `ses` instead of Services (for tests and embedding).
+    pub fn configure_ses(state: &mut Arc<Self>, ses: mttx_aws::Ses) -> Result<(), String> {
+        let inner =
+            Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
+        inner.ses = Some(ses);
         Ok(())
     }
 
@@ -257,6 +273,7 @@ impl ApiState {
             apns_url: apns_url.trim_end_matches('/').to_owned(),
             mdm: MdmConfig::default_for_tests(public_url_ref_for_mdm.as_deref()),
             cloud: None,
+            ses: None,
         })
     }
 
@@ -298,6 +315,20 @@ pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
 }
 
 pub const RATE_WINDOW: Duration = Duration::from_secs(60 * 60);
+
+/// SES in `AWS_REGION` with credentials from the environment or the EC2 instance role.
+fn cloud_ses() -> Result<mttx_aws::Ses, String> {
+    let region = env_trimmed("AWS_REGION")
+        .or_else(|| env_trimmed("AWS_DEFAULT_REGION"))
+        .ok_or_else(|| {
+            "AWS_REGION is required with MATTRAX_CLOUD_PLATFORM_KEY to send email through SES"
+                .to_owned()
+        })?;
+    let credentials =
+        mttx_aws::CredentialsProvider::from_env().map_err(|error| error.to_string())?;
+    mttx_aws::Ses::new(&region, credentials)
+        .map_err(|error| format!("could not build the SES client: {error}"))
+}
 
 fn env_trimmed(name: &str) -> Option<String> {
     std::env::var(name)

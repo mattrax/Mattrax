@@ -1,4 +1,8 @@
-//! Sign-in email delivery.
+//! Email delivery: SMTP and log mailers, the Mattrax Cloud templates and the
+//! routing in [`route`] that hides which transport sends a message.
+
+pub(crate) mod route;
+pub(crate) mod templates;
 
 use std::fmt;
 use std::pin::Pin;

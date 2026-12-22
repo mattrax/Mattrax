@@ -1,0 +1,20 @@
+[package]
+name = "mttx-aws"
+description = "AWS credentials, SigV4 signing and the SES client used by Mattrax"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+hex = "0.4"
+hmac = "0.13"
+jiff = { version = "1", default-features = false, features = ["std"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+url = "2"

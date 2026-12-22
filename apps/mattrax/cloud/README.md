@@ -56,10 +56,33 @@ don't block it. The server forwards only `Content-Type`, `Content-Encoding`,
 reach PostHog. Autocapture, session replay and heatmaps are off, query strings
 are dropped from captured URLs and enrollment sessions are redacted from paths.
 
+## IAM role
+
+The EC2 instance's `mattrax-cloud-ec2` instance profile and IAM role give the
+server its AWS access through instance metadata, with no stored keys. The role
+has two inline policies:
+
+- `storage`: read, write and delete objects and multipart uploads in the
+  storage bucket.
+- `email`: `ses:SendEmail` on the `mattrax.app` SES identity in
+  `us-east-1`, only from `hello@mattrax.app`.
+
+## Email
+
+In Cloud mode the server sends sign-in codes, APNs expiry reminders and the
+device limit email straight to SES with the instance role, rather than through
+Mattrax Services. It renders the Worker's hosted-tenant templates, which
+`crates/api-backend/src/mail/templates.rs` ports. The Worker's
+`templates.test.ts` writes `crates/api-backend/tests/fixtures/email` and the
+Rust tests check against it, so a template change fails until it is ported.
+The `mattrax.app` identity is verified in SES in `us-east-1` (see
+`apps/landing/infra/README.md`), and `/etc/mattrax/mattrax.env` sets
+`AWS_REGION=us-east-1`.
+
 ## Storage and tracing
 
 Production keeps files in the `mattrax-cloud-storage-101829795063-us-east-1`
-S3 bucket in `us-east-1` using the `mattrax-cloud-storage` IAM role attached
+S3 bucket in `us-east-1` using the `mattrax-cloud-ec2` IAM role attached
 to the EC2 instance. The bucket blocks public access, uses SSE-S3 and aborts
 incomplete multipart uploads after a day. The server's
 `/etc/mattrax/mattrax.env` sets

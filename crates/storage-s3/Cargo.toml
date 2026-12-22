@@ -17,6 +17,7 @@ futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4"
 jiff = { version = "1", default-features = false, features = ["std"] }
+mttx-aws.workspace = true
 mttx-storage.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 percent-encoding = "2"

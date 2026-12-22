@@ -1614,6 +1614,7 @@ dependencies = [
  "hyper-util",
  "jsonwebtoken",
  "mttx-api",
+ "mttx-aws",
  "mttx-config-schema",
  "mttx-depot",
  "mttx-depot-sqlite",
@@ -1645,6 +1646,21 @@ dependencies = [
  "ulid",
  "url",
  "webpki-roots",
+]
+
+[[package]]
+name = "mttx-aws"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "jiff",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]
@@ -1808,6 +1824,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jiff",
+ "mttx-aws",
  "mttx-storage",
  "percent-encoding",
  "quick-xml",
@@ -1833,6 +1850,7 @@ dependencies = [
  "http-body-util",
  "mttx-api",
  "mttx-api-backend",
+ "mttx-aws",
  "mttx-config-schema",
  "mttx-depot",
  "mttx-depot-sqlite",
@@ -1848,6 +1866,7 @@ dependencies = [
  "sha2",
  "tokio",
  "ulid",
+ "url",
 ]
 
 [[package]]
