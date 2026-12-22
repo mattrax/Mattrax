@@ -1,0 +1,40 @@
+The Mattrax Cloud Services License (the "License")
+Copyright (c) 2026-present Mattrax Technologies Inc.
+
+With regard to the Mattrax Cloud Services Software:
+
+This software and associated documentation files (the "Software") make up
+Mattrax Cloud Services, which are operated only by Mattrax Technologies Inc.
+("Mattrax"). The Software may only be used in production by Mattrax, or by you
+if you (and any entity that you represent) have a separate written agreement
+with Mattrax that permits it. Subject to the foregoing sentence, you are free
+to modify this Software and publish patches to the Software. You agree that
+Mattrax and/or its licensors (as applicable) retain all right, title and
+interest in and to all such modifications and/or patches, and all such
+modifications and/or patches may only be used, copied, modified, displayed,
+distributed, or otherwise exploited under the terms of this License.
+Notwithstanding the foregoing, you may copy and modify the Software for
+development and testing purposes. You are not granted any other rights beyond
+what is expressly stated herein. Subject to the foregoing, it is forbidden to
+copy, merge, publish, distribute, sublicense, host as a service, and/or sell
+the Software.
+
+This License applies only to the part of this Software that is not distributed
+under the AGPLv3 license. Any part of this Software which is served client-side
+as an image, font, cascading stylesheet (CSS), file which produces or is
+compiled, arranged, augmented, or combined into client-side JavaScript, in
+whole or in part, is copyrighted under the AGPLv3 license. The full text of
+this License shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+For all third party components incorporated into the Software, those
+components are licensed under the original license provided by the owner of
+the applicable component.
