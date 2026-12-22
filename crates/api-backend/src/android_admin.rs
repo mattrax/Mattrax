@@ -620,7 +620,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 Some(pin) => Some(
                     state
                         .crypto
-                        .encrypt_bytes(&pin_purpose(&action_id), pin.as_bytes())
+                        .encrypt_string(&pin_purpose(&action_id), pin)
                         .or_internal()?,
                 ),
                 None => None,
@@ -725,13 +725,12 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
                 return Err(action_not_found());
             };
             let pin = match &record.encrypted_secret {
-                Some(secret) => {
-                    let bytes = state
+                Some(secret) => Some(
+                    state
                         .crypto
-                        .decrypt_bytes(&pin_purpose(&record.id), secret)
-                        .or_internal()?;
-                    Some(String::from_utf8(bytes).or_internal()?)
-                }
+                        .decrypt_string(&pin_purpose(&record.id), secret)
+                        .or_internal()?,
+                ),
                 None => None,
             };
             Ok(Responses::new(record_to_api(&record, pin).or_internal()?))

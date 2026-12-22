@@ -148,6 +148,12 @@ impl SecretCrypto {
         XChaCha20Poly1305::new((&self.key).into())
     }
 
+    /// An HMAC-SHA256 keyed with a key derived for `purpose`.
+    fn mac(&self, purpose: &[u8]) -> Hmac<Sha256> {
+        <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&self.derive_key(purpose))
+            .expect("HMAC accepts keys of any length")
+    }
+
     /// Encrypt a secret for a tenant and name.
     pub fn encrypt(
         &self,
@@ -261,11 +267,20 @@ impl SecretCrypto {
             .map_err(|_| CryptoError::Decrypt)
     }
 
+    /// Encrypt a UTF-8 string with [`Self::encrypt_bytes`].
+    pub fn encrypt_string(&self, purpose: &str, plaintext: &str) -> Result<String, CryptoError> {
+        self.encrypt_bytes(purpose, plaintext.as_bytes())
+    }
+
+    /// Decrypt a UTF-8 string produced by [`Self::encrypt_string`].
+    pub fn decrypt_string(&self, purpose: &str, encoded: &str) -> Result<String, CryptoError> {
+        String::from_utf8(self.decrypt_bytes(purpose, encoded)?)
+            .map_err(|_| CryptoError::InvalidEnvelope("secret is not UTF-8".to_owned()))
+    }
+
     /// Compute the HMAC stored for a login code.
     pub fn login_code_hmac(&self, login_id: &LoginId, code: &str) -> [u8; 32] {
-        let key = self.derive_key(b"mattrax login code v1");
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac = self.mac(b"mattrax login code v1");
         mac.update(login_id.as_str().as_bytes());
         mac.update(&[0]);
         mac.update(code.as_bytes());
@@ -286,20 +301,48 @@ impl SecretCrypto {
 
     /// Sign arbitrary bytes with an HMAC key derived for `purpose`.
     pub fn hmac(&self, purpose: &[u8], message: &[u8]) -> [u8; 32] {
-        let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac = self.mac(purpose);
         mac.update(message);
         mac.finalize().into_bytes().into()
     }
 
     /// Verify an HMAC using constant-time comparison.
     pub fn hmac_verify(&self, purpose: &[u8], message: &[u8], expected: &[u8]) -> bool {
-        let key = self.derive_key(purpose);
-        let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(&key)
-            .expect("HMAC accepts keys of any length");
+        let mut mac = self.mac(purpose);
         mac.update(message);
         mac.verify_slice(expected).is_ok()
+    }
+
+    /// Sign a JSON value as `base64url(json).base64url(hmac)` with an HMAC key
+    /// derived for `purpose`.
+    pub fn sign_envelope<T: serde::Serialize>(
+        &self,
+        purpose: &[u8],
+        value: &T,
+    ) -> Result<String, serde_json::Error> {
+        let payload = serde_json::to_vec(value)?;
+        let mac = self.hmac(purpose, &payload);
+        Ok(format!(
+            "{}.{}",
+            Self::base64url(&payload),
+            Self::base64url(&mac)
+        ))
+    }
+
+    /// Verify and decode a token made by [`Self::sign_envelope`] for the same
+    /// `purpose`. Any malformed, forged or undecodable token is `None`.
+    pub fn verify_envelope<T: serde::de::DeserializeOwned>(
+        &self,
+        purpose: &[u8],
+        token: &str,
+    ) -> Option<T> {
+        let (payload, mac) = token.split_once('.')?;
+        let payload = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
+        if !self.hmac_verify(purpose, &payload, &mac) {
+            return None;
+        }
+        serde_json::from_slice(&payload).ok()
     }
 }
 

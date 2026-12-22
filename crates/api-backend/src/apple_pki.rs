@@ -84,11 +84,10 @@ impl ApplePki {
         let purpose = Self::ca_purpose(tenant, issuer_id);
         let encrypted = self
             .crypto
-            .encrypt_bytes(
+            .encrypt_string(
                 &purpose,
-                key.to_pkcs8_pem()
-                    .map_err(|error| ApplePkiError::new(error.to_string()))?
-                    .as_bytes(),
+                &key.to_pkcs8_pem()
+                    .map_err(|error| ApplePkiError::new(error.to_string()))?,
             )
             .map_err(|error| ApplePkiError::new(error.to_string()))?;
         self.storage

@@ -93,7 +93,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .map_err(|error| internal(error.to_string()))?;
             let encrypted_key = state
                 .crypto
-                .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
+                .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
                 .or_internal()?;
             state
                 .depot
@@ -235,7 +235,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                         .map_err(|error| internal(error.to_string()))?;
                     let encrypted_key = state
                         .crypto
-                        .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
+                        .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
                         .or_internal()?;
                     state
                         .depot
