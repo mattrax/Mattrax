@@ -101,8 +101,8 @@ export default function EnrollPage() {
               </div>
             </dl>
             <Show when={
-              (info().requested_email?.toLowerCase() ?? null) !== null &&
-              info().assigned_user_email != null &&
+              info().requested_email !== null &&
+              info().assigned_user_email !== null &&
               info().requested_email?.toLowerCase() !== info().assigned_user_email?.toLowerCase()
             }>
               <p role="status" class="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground">
