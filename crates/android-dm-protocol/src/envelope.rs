@@ -137,44 +137,20 @@ pub fn verify_signature(
         .map_err(|_| EnvelopeError::new("signature does not verify"))
 }
 
-/// Canonical metadata context for one encrypted request.
-pub fn request_context(
-    method: &str,
-    path: &str,
-    tenant_id: &TenantId,
-    device_id: &DeviceId,
-    server_key_id: &str,
-    ephemeral_public_key: &str,
-    nonce: &str,
-    issued_at: Timestamp,
-    sequence: u64,
-) -> Vec<u8> {
+/// Canonical metadata context for the request stored in `request`. The
+/// ciphertext and signature are not part of the context.
+pub fn request_context_for(method: &str, path: &str, request: &EncryptedRequest) -> Vec<u8> {
     let mut out = labeled(b"mattrax-android-dm-v1 request");
     field(&mut out, method.as_bytes());
     field(&mut out, path.as_bytes());
-    field(&mut out, tenant_id.as_str().as_bytes());
-    field(&mut out, device_id.as_str().as_bytes());
-    field(&mut out, server_key_id.as_bytes());
-    field(&mut out, ephemeral_public_key.as_bytes());
-    field(&mut out, nonce.as_bytes());
-    field(&mut out, &issued_at.unix_timestamp().to_le_bytes());
-    field(&mut out, &sequence.to_le_bytes());
+    field(&mut out, request.tenant_id.as_str().as_bytes());
+    field(&mut out, request.device_id.as_str().as_bytes());
+    field(&mut out, request.server_key_id.as_bytes());
+    field(&mut out, request.ephemeral_public_key.as_bytes());
+    field(&mut out, request.nonce.as_bytes());
+    field(&mut out, &request.issued_at.unix_timestamp().to_le_bytes());
+    field(&mut out, &request.sequence.to_le_bytes());
     out
-}
-
-/// Canonical context for the request stored in `request`.
-pub fn request_context_for(method: &str, path: &str, request: &EncryptedRequest) -> Vec<u8> {
-    request_context(
-        method,
-        path,
-        &request.tenant_id,
-        &request.device_id,
-        &request.server_key_id,
-        &request.ephemeral_public_key,
-        &request.nonce,
-        request.issued_at,
-        request.sequence,
-    )
 }
 
 /// Message signed by the device for a request: the context plus the hash of
@@ -271,21 +247,7 @@ pub fn prepare_device_request(
     let ephemeral_public_key = encode_public_key_spki_b64(&ephemeral_public)?;
     let nonce_bytes: [u8; 24] = random_bytes::<24>();
     let nonce = pem_b64::encode(&nonce_bytes);
-    let context = request_context(
-        method,
-        path,
-        tenant_id,
-        device_id,
-        server_key_id,
-        &ephemeral_public_key,
-        &nonce,
-        issued_at,
-        sequence,
-    );
-    let shared = ephemeral.diffie_hellman(&server_public);
-    let (request_key, response_key) = derive_request_keys(shared.raw_secret_bytes(), &context);
-    let ciphertext = seal(&request_key, &nonce_bytes, &context, plaintext)?;
-    let request = EncryptedRequest {
+    let mut request = EncryptedRequest {
         v: ENVELOPE_VERSION,
         tenant_id: tenant_id.clone(),
         device_id: device_id.clone(),
@@ -294,9 +256,13 @@ pub fn prepare_device_request(
         nonce,
         issued_at,
         sequence,
-        ciphertext,
+        ciphertext: String::new(),
         signature: String::new(),
     };
+    let context = request_context_for(method, path, &request);
+    let shared = ephemeral.diffie_hellman(&server_public);
+    let (request_key, response_key) = derive_request_keys(shared.raw_secret_bytes(), &context);
+    request.ciphertext = seal(&request_key, &nonce_bytes, &context, plaintext)?;
     let ciphertext_bytes = plaintext_ciphertext(&request)?;
     let signature_message = request_signature_message(&context, &ciphertext_bytes);
     Ok(PreparedDeviceRequest {

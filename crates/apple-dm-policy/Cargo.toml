@@ -23,7 +23,7 @@ validation = [
 [dependencies]
 apple-certs = { path = "../apple-certs", optional = true }
 mttx-domain = { workspace = true, optional = true }
-plist = { version = "1.8", optional = true }
+plist = { version = "1.11", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 serde_norway = { version = "0.9", optional = true }

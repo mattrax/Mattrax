@@ -89,51 +89,47 @@ impl SecretCrypto {
             }
         }
 
-        #[cfg(debug_assertions)]
-        {
-            let path = data_dir.join("secret.key");
-            if path.exists() {
-                let text = std::fs::read_to_string(&path).map_err(|source| CryptoError::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                let bytes = STANDARD
-                    .decode(text.trim())
-                    .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
-                let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-                    CryptoError::InvalidKey(format!(
-                        "expected 32 bytes in '{}', got {}",
-                        path.display(),
-                        bytes.len()
-                    ))
-                })?;
-                return Ok(Self::new(key));
-            }
+        if !cfg!(debug_assertions) {
+            return Err(CryptoError::MissingKey);
+        }
 
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|source| CryptoError::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-            }
-            let key = random_bytes::<KEY_LEN>();
-            let encoded = STANDARD.encode(key);
-            std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
+        let path = data_dir.join("secret.key");
+        if path.exists() {
+            let text = std::fs::read_to_string(&path).map_err(|source| CryptoError::Io {
                 path: path.clone(),
                 source,
             })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-            Ok(Self::new(key))
+            let bytes = STANDARD
+                .decode(text.trim())
+                .map_err(|error| CryptoError::InvalidKey(error.to_string()))?;
+            let key: [u8; KEY_LEN] = bytes.try_into().map_err(|bytes: Vec<u8>| {
+                CryptoError::InvalidKey(format!(
+                    "expected 32 bytes in '{}', got {}",
+                    path.display(),
+                    bytes.len()
+                ))
+            })?;
+            return Ok(Self::new(key));
         }
 
-        #[cfg(not(debug_assertions))]
-        {
-            Err(CryptoError::MissingKey)
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| CryptoError::Io {
+                path: path.clone(),
+                source,
+            })?;
         }
+        let key = random_bytes::<KEY_LEN>();
+        let encoded = STANDARD.encode(key);
+        std::fs::write(&path, &encoded).map_err(|source| CryptoError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(Self::new(key))
     }
 
     pub fn kid(&self) -> &str {

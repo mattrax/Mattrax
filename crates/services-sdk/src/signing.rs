@@ -6,12 +6,11 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::rand::fill as fill_random;
-use aws_lc_rs::signature::{
-    KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
-};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use getrandom::{SysRng, fill as fill_random};
+use ml_dsa::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _};
+use ml_dsa::{B32, EncodedVerifyingKey, Keypair as _, MlDsa65, Signature, VerifyingKey};
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
@@ -39,7 +38,7 @@ impl std::error::Error for SigningError {}
 /// A tenant link or new-link ML-DSA-65 key pair.
 #[derive(Clone)]
 pub struct SigningKey {
-    pair: PqdsaKeyPair,
+    key: ml_dsa::SigningKey<MlDsa65>,
 }
 
 impl fmt::Debug for SigningKey {
@@ -59,22 +58,19 @@ impl SigningKey {
 
     /// Derive a key deterministically from a 32-byte FIPS 204 seed.
     pub fn from_seed(seed: &[u8]) -> Result<Self, SigningError> {
-        if seed.len() != 32 {
-            return Err(SigningError(format!(
-                "an ML-DSA-65 seed is 32 bytes, got {}",
-                seed.len()
-            )));
-        }
-        let pair = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed)
-            .map_err(|_| SigningError("could not derive ML-DSA-65 key from seed".to_owned()))?;
-        Ok(Self { pair })
+        let seed = B32::try_from(seed).map_err(|_| {
+            SigningError(format!("an ML-DSA-65 seed is 32 bytes, got {}", seed.len()))
+        })?;
+        Ok(Self {
+            key: ml_dsa::SigningKey::from_seed(&seed),
+        })
     }
 
     /// Load a key stored as PKCS#8 DER.
     pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, SigningError> {
-        let pair = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der)
+        let key = ml_dsa::SigningKey::from_pkcs8_der(der)
             .map_err(|_| SigningError("invalid ML-DSA-65 PKCS#8 private key".to_owned()))?;
-        Ok(Self { pair })
+        Ok(Self { key })
     }
 
     /// Load a key stored as base64 PKCS#8 DER, as used by server config.
@@ -87,9 +83,9 @@ impl SigningKey {
 
     /// Export the key as PKCS#8 DER (the seed encoding).
     pub fn to_pkcs8_der(&self) -> Result<Vec<u8>, SigningError> {
-        self.pair
-            .to_pkcs8v1()
-            .map(|document| document.as_ref().to_vec())
+        self.key
+            .to_pkcs8_der()
+            .map(|document| document.as_bytes().to_vec())
             .map_err(|_| SigningError("could not export ML-DSA-65 private key".to_owned()))
     }
 
@@ -100,7 +96,7 @@ impl SigningKey {
 
     /// The raw 1952-byte public key.
     pub fn public_key_raw(&self) -> Vec<u8> {
-        let bytes = self.pair.public_key().as_ref().to_vec();
+        let bytes = self.key.verifying_key().encode().to_vec();
         debug_assert_eq!(bytes.len(), PUBLIC_KEY_BYTES);
         bytes
     }
@@ -120,13 +116,11 @@ impl SigningKey {
 
     /// Sign `message` with pure ML-DSA-65 and an empty context string.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SigningError> {
-        let mut signature = vec![0u8; SIGNATURE_BYTES];
-        let length = self
-            .pair
-            .sign(message, &mut signature)
-            .map_err(|_| SigningError("could not sign request".to_owned()))?;
-        signature.truncate(length);
-        Ok(signature)
+        self.key
+            .expanded_key()
+            .sign_randomized(message, &[], &mut SysRng)
+            .map(|signature| signature.encode().to_vec())
+            .map_err(|_| SigningError("could not sign request".to_owned()))
     }
 }
 
@@ -162,19 +156,20 @@ pub fn verify_ml_dsa_65(
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), SigningError> {
-    if public_key_raw.len() != PUBLIC_KEY_BYTES {
-        return Err(SigningError(
-            "ML-DSA-65 public key must be 1952 bytes".to_owned(),
-        ));
-    }
+    let public_key = EncodedVerifyingKey::<MlDsa65>::try_from(public_key_raw)
+        .map_err(|_| SigningError("ML-DSA-65 public key must be 1952 bytes".to_owned()))?;
     if signature.len() != SIGNATURE_BYTES {
         return Err(SigningError(
             "ML-DSA-65 signature must be 3309 bytes".to_owned(),
         ));
     }
-    UnparsedPublicKey::new(&ML_DSA_65, public_key_raw)
-        .verify(message, signature)
-        .map_err(|_| SigningError("invalid ML-DSA-65 signature".to_owned()))
+    let signature = Signature::<MlDsa65>::try_from(signature)
+        .map_err(|_| SigningError("invalid ML-DSA-65 signature".to_owned()))?;
+    if VerifyingKey::<MlDsa65>::decode(&public_key).verify_with_context(message, &[], &signature) {
+        Ok(())
+    } else {
+        Err(SigningError("invalid ML-DSA-65 signature".to_owned()))
+    }
 }
 
 /// The Worker's stable error codes.

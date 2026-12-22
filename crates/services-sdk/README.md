@@ -21,8 +21,5 @@ an OpenAPI 3.0 copy of the 3.1 document served at
 signature). The landing tests verify them with WebCrypto; the Rust signer in
 `src/signing.rs` builds the same canonical strings and verifies the same
 signatures. `SignedClient` wraps the generated API types and signs every
-request with `aws-lc-rs` ML-DSA-65, returning typed `ErrorCode`s and the
-`Mattrax-Billing-Status` header. aws-lc-rs is the only dependency here that
-needs a C toolchain; on Windows x86/x86-64 its build needs NASM unless the
-`prebuilt-nasm` feature or `AWS_LC_SYS_PREBUILT_NASM=1` is used (CMake is not
-needed for non-FIPS builds).
+request with ML-DSA-65 from the pure Rust `ml-dsa` crate, returning typed
+`ErrorCode`s and the `Mattrax-Billing-Status` header.

@@ -65,13 +65,14 @@ ruse-tracing = "0.2.10"
 specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
 reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
-# Upstream PR #4580: update base64 to 0.23 (source identical to 0.9.1; also
-# carries the hashlink 0.12 / hashbrown 0.17 dependency update from main).
-sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "9ba6929df8c28f26a86bcdd802772a5d8b57b2b3" }
+# Upstream PR #4580 (base64 0.23, hashlink 0.12 / hashbrown 0.17) with
+# sqlx-sqlite allowing libsqlite3-sys 0.41.
+sqlx-core = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
+sqlx-sqlite = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
 # Upstream main: ring has moved to getrandom 0.4 and windows-link 0.2.1.
 ring = { git = "https://github.com/briansmith/ring", rev = "2fe4f13d6e5139b946982759e9fe29644f0b67ef" }
-# Upstream saml v0.1.0-alpha.5 with base64 0.23 and quick-xml 0.42.
-saml = { git = "https://github.com/oscartbeaumont/saml", rev = "8499ba47f2a1b651c41aacf9d9c6e640bec29726" }
+# Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43.
+saml = { git = "https://github.com/oscartbeaumont/saml", rev = "531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8" }
 # Upstream opentelemetry-rust v0.33.1 with rand 0.10.
 opentelemetry = { git = "https://github.com/oscartbeaumont/opentelemetry-rust", rev = "488a37c58e364489454ca058b782d69d57dd0e9e" }
 opentelemetry_sdk = { git = "https://github.com/oscartbeaumont/opentelemetry-rust", rev = "488a37c58e364489454ca058b782d69d57dd0e9e" }
@@ -84,13 +85,23 @@ asn1-rs-impl = { git = "https://github.com/oscartbeaumont/asn1-rs", rev = "ef54c
 der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4de8725e31db50f04255f1b2bf7609c3e8" }
 # Upstream PR #56: jni-sys-macros with syn 3.
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
-# prost v0.14.6 with prost-derive on syn 3.
-prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "6f76bc1769de3022aaa0d3474df4cfea415b6e72" }
+# prost v0.14.6 with prost-derive on syn 3 and without itertools.
+prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "f42641f11e9966f9f9ef13c3cb5ef246eedbf45c" }
 # Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
 zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
 curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
+# Upstream plist v1.11.0 with quick-xml 0.43.
+plist = { git = "https://github.com/oscartbeaumont/rust-plist", rev = "11e859c5daa58c8134d718361e524496a32adbaa" }
 # rusty-s3 v0.12.0 with time instead of jiff for signing timestamps.
 rusty-s3 = { git = "https://github.com/oscartbeaumont/rusty-s3", rev = "2da640a6e3c235de5983a4d0857989a5c50148c1" }
+# Local Ruse main with getrandom 0.4 (ruse-restart), waiting on a crates.io release.
+ruse = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse" }
+ruse-hyper = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-hyper" }
+ruse-openapi = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-openapi" }
+ruse-restart = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-restart" }
+ruse-static = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-static" }
+ruse-static-build = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-static-build" }
+ruse-tracing = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-tracing" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

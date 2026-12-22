@@ -31,7 +31,7 @@ apple-certs = { path = "../apple-certs" }
 apple-dm-policy = { path = "../apple-dm-policy" }
 apple-dm-protocol = { path = "../apple-dm-protocol" }
 scep = { path = "../scep" }
-plist = "1.8"
+plist = "1.11"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
 mttx-config-schema.workspace = true
@@ -48,7 +48,6 @@ serde_json = "1"
 sha2 = "0.11"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
-rcgen = { version = "0.14", features = ["x509-parser"] }
 x509-parser = { version = "0.18", features = ["verify"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
@@ -58,7 +57,7 @@ http-body-util = "0.1"
 ulid = "3"
 passkey-auth = "0.3.2"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8"] }
-saml = { version = "0.1.0-alpha.5", default-features = false, features = [
+saml = { version = "0.1.0-alpha.6", default-features = false, features = [
     "ecdsa-sha",
     "rsa-sha",
     "slo",
