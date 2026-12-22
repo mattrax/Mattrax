@@ -1,7 +1,11 @@
 name: CI
 
-# Checks only: lint, landing typecheck/tests/build dry-run, and workspace
-# web/Rust checks. Deploys and releases run separately in release.yaml.
+# Lint, landing typecheck/tests/build dry-run and workspace web/Rust checks on
+# every pull request and push, then the landing production deploy on main.
+# Releases run separately in release.yaml.
+#
+# Pull requests run without secrets: they live only in the `production`
+# environment, which is restricted to main and used only by the deploy job.
 
 on:
   push:
@@ -29,7 +33,7 @@ env:
 
 jobs:
 
-  # Runs in parallel with the other checks; never blocks deploys or previews.
+  # Runs in parallel with the other checks; never blocks the deploy.
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -109,10 +113,134 @@ jobs:
       - name: Build landing page
         run: pnpm --filter @mattrax/landing build
 
-      # Validate the exact Build Output that release.yaml deploys.
+      # Validate the Build Output the deploy job publishes.
       - name: Validate build output
         run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
 
+  # Production deploy of the landing Worker and docs on every push to main.
+  # Secrets live in the `production` environment, which only main can use, and
+  # each one is passed only to the step that calls Stripe or Cloudflare. Pull
+  # request runs never reach this job and have no secrets at all.
+  deploy:
+    name: Deploy landing
+    needs: [landing]
+    if: >-
+      github.repository == 'mattrax/Mattrax' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: production
+      url: https://mattrax.app
+    permissions:
+      contents: read
+    env:
+      # JSON map of Cloud platform public keys, from repository variable.
+      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
+      # Not a secret; the same ID is in apps/landing/cloudflare.config.ts.
+      CLOUDFLARE_ACCOUNT_ID: f8b7c4b3e3ed4fb3d04a4264e21dd18e
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Rspress `lastUpdated` reads per-file Git history.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Keeps the Stripe product and price in sync and gives the build the
+      # self-hosted price ID.
+      - name: Sync Stripe price
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
+        run: node apps/landing/scripts/stripe-sync.mjs price
+
+      - name: Build landing page
+        run: pnpm --filter @mattrax/landing build
+
+      # Creates the webhook endpoint on first deploy, when Stripe returns its
+      # signing secret.
+      - name: Ensure Stripe webhook
+        id: stripe
+        env:
+          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
+        run: node apps/landing/scripts/stripe-sync.mjs webhook
+
+      # The runtime key is a Cloudflare Worker secret set outside CI, so GitHub
+      # never holds it. Only the webhook secret Stripe returns once is passed on.
+      - name: Set Worker Stripe webhook secret
+        if: steps.stripe.outputs.webhook_created == 'true'
+        env:
+          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
+            --worker mattrax --type secret_text --text "$STRIPE_WEBHOOK_SECRET"
+
+      # Migrations run before the new version takes traffic, so each one must
+      # keep working with the version that is live.
+      - name: Apply D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm --filter @mattrax/landing exec cf d1 migrations apply 989221c1-bf46-47f0-bf72-d05646773465
+
+      - name: Deploy to Cloudflare Workers
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          for url in \
+            "https://mattrax.app/" \
+            "https://mattrax.app/docs/" \
+            "https://mattrax.app/docs/apple-mdm" \
+            "https://mattrax.app/docs/llms.txt" \
+            "https://mattrax.app/manifest.webmanifest" \
+            "https://mattrax.app/legal" \
+            "https://mattrax.app/legal/privacy" \
+            "https://mattrax.app/legal/terms" \
+            "https://mattrax.app/legal/security" \
+            "https://mattrax.app/.well-known/security.txt"; do
+            curl --fail --silent --show-error \
+              --retry 5 --retry-all-errors --retry-delay 3 \
+              --output /dev/null "$url"
+            echo "OK $url"
+          done
+
+      # `cf deploy` switches traffic before the smoke test runs, so a failed
+      # probe leaves the previous version live only after restoring it. `cf`
+      # has no rollback command yet, so create a deployment for the previous
+      # version instead.
+      - name: Roll back if the smoke test fails
+        if: failure() && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The deployment that failed the probe is the newest one, so the
+          # version before it is the one that was live beforehand.
+          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
+          pnpm --filter @mattrax/landing exec cf workers deployments create \
+            --worker mattrax \
+            --strategy percentage \
+            --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
   check:
     name: Check
     runs-on: ubuntu-24.04

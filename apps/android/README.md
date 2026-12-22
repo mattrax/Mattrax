@@ -21,9 +21,13 @@ cd apps/android && ./gradlew testDebugUnitTest assembleRelease
 The native library lives at `app/src/main/jniLibs/<abi>/libandroid_dm_jni.so`;
 without it the app starts and reports `engine_unavailable`. Release signing
 uses `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
-and `ANDROID_KEY_PASSWORD`, falling back to debug signing when absent. CI
-accepts `ANDROID_KEYSTORE_BASE64` and publishes signed APK/AAB artifacts;
-Google Play uploads use `ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64`.
+and `ANDROID_KEY_PASSWORD`, falling back to debug signing when absent. The
+release workflow reads `ANDROID_KEYSTORE_BASE64` and
+`ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64` from the `release` environment,
+attaches the signed APK/AAB to the GitHub Release and uploads the AAB to Google
+Play: stable releases roll out on production and pre-releases go to internal
+testing. The version code is derived from the release version (see
+`.github/scripts/resolve-version.sh`), so each version can be uploaded once.
 
 ## Layout
 

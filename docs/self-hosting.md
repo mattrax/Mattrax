@@ -76,9 +76,8 @@ per tenant once the server is running.
 | Tag | Tracks |
 | --- | --- |
 | `latest` | The newest stable release. |
-| `<version>` / `<major>.<minor>` | An immutable release tag. |
-| `main` | The latest build from `main`. |
-| `sha-<short>` | A specific commit build. |
+| `<version>` / `<major>.<minor>` | An immutable release tag. Pre-releases, such as `0.2.0-beta.1`, only get their own version tag. |
+| `sha-<short>` | The release built from a specific commit. |
 
 Images are built for `linux/amd64` and `linux/arm64`. The release workflow is
 the only publisher.

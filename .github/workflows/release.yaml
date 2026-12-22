@@ -1,52 +1,45 @@
 name: Release
 
-# Deploys and publishes without depending on CI:
-
-# - pull requests: landing Cloudflare previews and release archives/Android;
-# - pushes to main: landing production deploy, archives and ghcr image tags;
-# - tags v*: GitHub Release archives, signed Android APK/AAB and image tags;
-# - workflow_dispatch: landing deploy on main, archives, optional Play upload.
+# Publishes a Mattrax release: server and CLI binaries for every platform, the
+# Android app, the Docker image and a GitHub Release.
 #
-# Deploy and publish jobs never depend on the lint/check jobs in ci.yaml.
+# - Publishing a GitHub Release with a `v<version>` tag builds that tag,
+#   attaches the assets, pushes the Docker image and uploads the Android app
+#   to Google Play. A stable release moves `latest` and rolls out on the
+#   production track; a pre-release goes to internal testing.
+# - Running the workflow manually with a pre-release version, such as
+#   0.2.0-beta.1, builds the selected commit and publishes it as that GitHub
+#   pre-release. Untick `publish` to only build.
+#
+# Nothing is published unless every build succeeds. Signing and Play secrets
+# live in the `release` environment, which only main and `v*` tags can use.
+# See .github/scripts/resolve-version.sh for the version rules.
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  pull_request:
-    # `ready_for_review` lets a human trigger checks for a bot-authored draft
-    # pull request, and `closed` cleans up the preview deployment.
-    types: [opened, synchronize, reopened, ready_for_review, closed]
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      publish_play_store:
-        description: Publish the signed Android AAB to Google Play
+      version:
+        description: Pre-release version, such as 0.2.0-beta.1
+        required: true
+        type: string
+      publish:
+        description: Publish the pre-release (untick to only build)
         type: boolean
-        default: false
-      play_track:
-        description: Google Play release track
-        type: choice
-        options:
-          - internal
-          - alpha
-          - beta
-          - production
-        default: internal
+        default: true
 
-# Cancel superseded pull request runs; never interrupt a production deploy
-# or tag release so main/tag deploy runs stay in order.
+# Runs for the same version queue instead of racing each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: release-${{ github.event.release.tag_name || inputs.version }}
+  cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
-  CF_SEND_TELEMETRY: "false"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Each build/release job gets its own 4-core runner.
+  # Each build job gets its own 4-core runner.
   CARGO_BUILD_JOBS: "4"
   RUST_BACKTRACE: "1"
   # Pin the release toolchain so published binaries come from a known compiler.
@@ -54,6 +47,9 @@ env:
   # Pin ziglang to a specific wheel and hash instead of resolving from PyPI.
   ZIGLANG_VERSION: "0.17.1"
   ZIGLANG_SHA256: "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54"
+  # macOS SDK the Apple targets link against when cross-compiling.
+  MACOS_SDK_VERSION: "15.5"
+  MACOS_SDK_SHA256: "c15cf0f3f17d714d1aa5a642da8e118db53d79429eb015771ba816aa7c6c1cbd"
   # Android SDK/NDK versions used to cross-compile the JNI library and build
   # the signed APK.
   ANDROID_BUILD_TOOLS: "36.0.0"
@@ -61,377 +57,69 @@ env:
 
 jobs:
 
-  # Landing Worker deploy and PR previews.
-  landing-build:
-    name: Landing build
-    env:
-      # JSON map of Cloud platform public keys, from repository variable.
-      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
-    # Closed pull requests only need cleanup; tag releases skip landing.
-    if: >-
-      github.event.action != 'closed' &&
-      (github.event_name != 'push' || github.ref_type != 'tag')
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Rspress `lastUpdated` reads per-file Git history.
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # Keeps the Stripe product, price and webhook in sync and gives the build
-      # the self-hosted price ID. Pull requests do not touch live Stripe.
-      - name: Sync Stripe price
-        if: github.event_name != 'pull_request'
-        env:
-          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
-            echo "::warning::STRIPE_SETUP_API_KEY is not set; building with the placeholder Stripe price."
-            exit 0
-          fi
-          node apps/landing/scripts/stripe-sync.mjs price
-
-      # Build the landing page and Rspress docs, then copy docs into the
-      # Worker's static assets under /docs/.
-      - name: Build landing page
-        run: pnpm --filter @mattrax/landing build
-
-      # Validate the exact Build Output that landing-deploy publishes.
-      - name: Validate build output
-        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --dry-run
-
-      # Production deploys are built from this output.
-      # Forked and Dependabot pull requests never deploy, so skip their upload.
-      - name: Upload build output
-        if: >-
-          github.event_name == 'push' ||
-          github.event_name == 'workflow_dispatch' ||
-          (github.event.pull_request.head.repo.full_name == github.repository &&
-          github.actor != 'dependabot[bot]')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: worker-build
-          path: apps/landing/.cloudflare/output/v1
-          include-hidden-files: true
-          # Allow re-running a failed workflow with the same artifact name.
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 7
-
-  landing-deploy:
-    name: Landing deploy
-    env:
-      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
-    needs: landing-build
-    if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          cache: pnpm
-
-      # Deploying existing Build Output only needs the `cf` binary and the
-      # configuration, so skip the install scripts.
-      - name: Install deploy dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Download build output
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: worker-build
-          path: apps/landing/.cloudflare/output/v1
-
-      # Ensures the price ID matches the build and creates the webhook endpoint
-      # on first deploy, when Stripe returns its signing secret.
-      - name: Ensure Stripe price and webhook
-        id: stripe
-        env:
-          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$STRIPE_SETUP_API_KEY" ]; then
-            echo "::warning::STRIPE_SETUP_API_KEY is not set; using the placeholder Stripe price."
-            exit 0
-          fi
-          node apps/landing/scripts/stripe-sync.mjs price
-          node apps/landing/scripts/stripe-sync.mjs webhook
-
-      # The runtime key is a Cloudflare Worker secret set outside CI, so GitHub
-      # never holds it. Only the webhook secret Stripe returns once is passed on.
-      - name: Set Worker Stripe webhook secret
-        env:
-          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
-          STRIPE_WEBHOOK_CREATED: ${{ steps.stripe.outputs.webhook_created }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          if [ "$STRIPE_WEBHOOK_CREATED" = "true" ]; then
-            pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
-              --worker mattrax --type secret_text --text "$STRIPE_WEBHOOK_SECRET"
-          fi
-
-      # Migrations run before the new version takes traffic, so each one must
-      # keep working with the version that is live.
-      - name: Apply D1 migrations
-        run: pnpm --filter @mattrax/landing exec cf d1 migrations apply 989221c1-bf46-47f0-bf72-d05646773465
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Deploy to Cloudflare Workers
-        id: deploy
-        run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Smoke test
-        run: |
-          set -euo pipefail
-          for url in \
-            "https://mattrax.app/" \
-            "https://mattrax.app/docs/" \
-            "https://mattrax.app/docs/apple-mdm" \
-            "https://mattrax.app/docs/llms.txt" \
-            "https://mattrax.app/manifest.webmanifest" \
-            "https://mattrax.app/legal" \
-            "https://mattrax.app/legal/privacy" \
-            "https://mattrax.app/legal/terms" \
-            "https://mattrax.app/legal/security" \
-            "https://mattrax.app/.well-known/security.txt"; do
-            curl --fail --silent --show-error \
-              --retry 5 --retry-all-errors --retry-delay 3 \
-              --output /dev/null "$url"
-            echo "OK $url"
-          done
-
-      # `cf deploy` switches traffic before the smoke test runs, so a failed
-      # probe leaves the previous version live only after restoring it. `cf`
-      # has no rollback command yet, so create a deployment for the previous
-      # version instead.
-      - name: Roll back if the smoke test fails
-        if: failure() && steps.deploy.outcome == 'success'
-        continue-on-error: true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          # The deployment that failed the probe is the newest one, so the
-          # version before it is the one that was live beforehand.
-          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
-          pnpm --filter @mattrax/landing exec cf workers deployments create \
-            --worker mattrax \
-            --strategy percentage \
-            --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
-
-  preview-deploy:
-    name: Preview deploy
-    needs: landing-build
-    # Secrets are unavailable to forked pull requests, and Dependabot runs get a
-    # read-only token, so those never deploy a preview.
-    if: >-
-      github.event.action != 'closed' &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      url: ${{ steps.preview.outputs.url }}
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Rspress `lastUpdated` reads per-file Git history.
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          cache: pnpm
-
-      # `cf previews deploy` builds with `isPreview` set, so this job needs the
-      # full toolchain even though the build job already validated the site.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Publish preview
-        id: preview
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          output="$(pnpm --filter @mattrax/landing exec cf previews deploy \
-            --preview-name "pr-$PR_NUMBER")"
-          printf '%s\n' "$output"
-          url="$(printf '%s' "$output" | jq -er '.preview_urls[0]')"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-
-  preview-comment:
-    name: Preview comment
-    needs: preview-deploy
-    runs-on: ubuntu-latest
+  version:
+    name: Resolve version
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # This job never runs repository code, so it is the only one that gets
-    # permission to write to the pull request.
-    permissions:
-      pull-requests: write
-    steps:
-      - name: Comment preview URL
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          PREVIEW_URL: ${{ needs.preview-deploy.outputs.url }}
-        with:
-          script: |
-            const marker = "<!-- cloudflare-preview -->";
-            const body = [
-              marker,
-              "### Cloudflare preview",
-              "",
-              `**${process.env.PREVIEW_URL}**`,
-              "",
-              `Commit \`${context.payload.pull_request.head.sha.slice(0, 7)}\` · updated on every push to this pull request.`,
-            ].join("\n");
-
-            const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            const comments = await github.paginate(
-              github.rest.issues.listComments,
-              { owner, repo, issue_number, per_page: 100 },
-            );
-            const existing = comments.find(
-              (comment) =>
-                comment.user?.login === "github-actions[bot]" &&
-                comment.body?.includes(marker),
-            );
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number,
-                body,
-              });
-            }
-
-  preview-cleanup:
-    name: Preview cleanup
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      minor_version: ${{ steps.version.outputs.minor_version }}
+      short: ${{ steps.version.outputs.short }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      android_version_code: ${{ steps.version.outputs.android_version_code }}
+      play_track: ${{ steps.version.outputs.play_track }}
+      publish: ${{ steps.publish.outputs.publish }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The pull request ref is deleted when an unmerged pull request
-          # closes, so read the configuration from the base branch instead.
-          ref: ${{ github.event.pull_request.base.ref }}
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Delete preview
+      - name: Resolve version
+        id: version
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: bash .github/scripts/resolve-version.sh
+
+      - name: Decide whether to publish
+        id: publish
+        env:
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/workers/mattrax/previews/pr-$PR_NUMBER"
-          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api")"
-
-          case "$status" in
-            200)
-              pnpm --filter @mattrax/landing exec cf previews delete \
-                "pr-$PR_NUMBER" \
-                --worker mattrax \
-                --force
-              ;;
-            404)
-              echo "No preview exists for PR #$PR_NUMBER."
-              ;;
-            *)
-              echo "Unexpected Cloudflare API response for the preview: HTTP $status" >&2
+          if [ "$GITHUB_REPOSITORY" != "mattrax/Mattrax" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_PUBLISH" != "true" ]; then
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Pre-releases are published from main. Untick publish to build another branch."
               exit 1
-              ;;
-          esac
-
-  # Desktop/server binaries, Android, Docker image and GitHub releases.
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>/dev/null; then
+              echo "::error::$TAG already exists. Pick the next pre-release number."
+              exit 1
+            fi
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+  # Server and CLI binaries. Every target cross-compiles on Linux.
   build:
-    if: github.event.action != 'closed'
     name: Build ${{ matrix.name }}
+    needs: [version]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
+      MATTRAX_VERSION: ${{ needs.version.outputs.version }}
       # Only x86_64 Windows is released; downloading the arm64 CRT/SDK too
       # roughly doubles the cargo-xwin cache size and download time.
       XWIN_ARCH: x86_64
@@ -465,25 +153,25 @@ jobs:
             docker_arch: linux-arm64
           - name: macOS x86_64
             slug: macos-x86_64
-            runner: macos-15
+            runner: ubuntu-24.04
             kind: macos
             target: x86_64-apple-darwin
             rust_targets: x86_64-apple-darwin
-            tools: ""
-            apt_packages: ""
-            zig: false
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: python3-venv
+            zig: true
             web: false
             windows: false
             docker_arch: ""
           - name: macOS aarch64
             slug: macos-aarch64
-            runner: macos-15
+            runner: ubuntu-24.04
             kind: macos
             target: aarch64-apple-darwin
             rust_targets: aarch64-apple-darwin
-            tools: ""
-            apt_packages: ""
-            zig: false
+            tools: cargo-zigbuild@0.25.0
+            apt_packages: python3-venv
+            zig: true
             web: false
             windows: false
             docker_arch: ""
@@ -502,8 +190,7 @@ jobs:
     steps:
       # Runs before checkout so git gets parallel checkout; apt-update also
       # primes the package index for the cross-compilation tool install below.
-      - if: runner.os == 'Linux'
-        uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
+      - uses: lockyer-labs/github-actions-hacks@f84aa28deec7c0c75ebd8261cb7683f70680b9b6 # v0.5.0
         with:
           docker: false
           apt-update: true
@@ -511,9 +198,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Resolve version
-        run: bash .github/scripts/resolve-version.sh
 
       - if: matrix.web
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -558,6 +242,28 @@ jobs:
         with:
           tool: ${{ matrix.tools }}
 
+      # Zig links Apple targets against the frameworks in the macOS SDK, which
+      # Linux runners do not have. The SDK is pinned by version and checksum.
+      - name: Cache macOS SDK
+        if: matrix.kind == 'macos'
+        id: macos-sdk
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/macos-sdk
+          key: macos-sdk-${{ env.MACOS_SDK_VERSION }}-${{ env.MACOS_SDK_SHA256 }}
+
+      - name: Download macOS SDK
+        if: matrix.kind == 'macos' && steps.macos-sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/MacOSX$MACOS_SDK_VERSION.sdk.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/joseluisq/macosx-sdks/releases/download/$MACOS_SDK_VERSION/MacOSX$MACOS_SDK_VERSION.sdk.tar.xz"
+          echo "$MACOS_SDK_SHA256  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/macos-sdk"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/macos-sdk"
+          rm "$archive"
+
       - name: Cache cargo-xwin MSVC CRT and SDK
         if: matrix.windows
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -572,7 +278,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-${{ matrix.slug }}
-          save-if: ${{ github.event_name != 'pull_request' }}
 
       # ring is patched to a git revision in Cargo.toml. Built from a git
       # checkout, its build script assembles the Windows x86_64 code with
@@ -604,7 +309,10 @@ jobs:
         if: matrix.kind == 'macos'
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
+        run: |
+          set -euo pipefail
+          export SDKROOT="$RUNNER_TEMP/macos-sdk/MacOSX$MACOS_SDK_VERSION.sdk"
+          cargo zigbuild --release --locked --target ${{ matrix.target }} -p mttx -p mattraxd
 
       - name: Build Windows binaries
         if: matrix.kind == 'windows'
@@ -659,23 +367,12 @@ jobs:
 
   package:
     name: Package binaries
-    needs: [build]
+    needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag_version: ${{ steps.version.outputs.tag_version }}
-      short: ${{ steps.version.outputs.short }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Resolve version
-        id: version
-        run: bash .github/scripts/resolve-version.sh
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: binaries-*
@@ -700,19 +397,21 @@ jobs:
           retention-days: 14
 
   android:
-    if: github.event.action != 'closed'
-    name: Android APK
+    name: Android app
+    needs: [version]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    outputs:
-      signing: ${{ steps.build-apk.outputs.signing }}
+    # The release environment holds the signing key. A build-only run skips it
+    # and produces a debug-signed app, so any branch can be built.
+    environment: ${{ needs.version.outputs.publish == 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+    env:
+      MATTRAX_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Resolve version
-        run: bash .github/scripts/resolve-version.sh
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -720,10 +419,6 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          # Enhanced Caching is free for public repositories and saves more
-          # Gradle state than the basic actions/cache provider.
-          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
@@ -742,7 +437,7 @@ jobs:
       - name: Install Rust Android targets and cargo-ndk
         run: |
           set -euo pipefail
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup default "$RUST_TOOLCHAIN"
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
@@ -753,7 +448,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-android
-          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Build Android JNI
         run: |
@@ -765,52 +459,45 @@ jobs:
             -o "$PWD/apps/android/app/src/main/jniLibs" \
             build --release --locked -p android-dm-jni
 
-      - name: Build signed APK
-        id: build-apk
+      - name: Write signing keystore
+        if: needs.version.outputs.publish == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set in the release environment"
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.keystore"
+
+      - name: Build signed APK and AAB
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ needs.version.outputs.publish == 'true' && format('{0}/android-release.keystore', runner.temp) || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ needs.version.outputs.android_version_code }}
         run: |
           set -euo pipefail
-          VERSION="$MATTRAX_VERSION"
-          signing=debug
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-              if [ -z "${!name:-}" ]; then
-                echo "::error::$name must be set together with the other Android signing secrets"
-                exit 1
-              fi
-            done
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-release.keystore"
-            export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/android-release.keystore"
-            signing=release
-          else
-            echo "::warning title=Android debug signing::Android release signing secrets are not configured; building a debug-signed release APK."
-          fi
-
-          # Google Play requires a unique, monotonically increasing version code
-          # for every upload; GITHUB_RUN_NUMBER is monotonic per workflow.
-          version_code="${GITHUB_RUN_NUMBER:-1}"
-          echo "Building Android APK/AAB $VERSION ($signing signing, version code $version_code)"
-
           cd apps/android
           ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon \
-            -PmattraxVersionName="$VERSION" \
-            -PmattraxVersionCode="$version_code"
+            -PmattraxVersionName="$MATTRAX_VERSION" \
+            -PmattraxVersionCode="$VERSION_CODE"
 
-          apk="app/build/outputs/apk/release/app-release.apk"
-          aab="app/build/outputs/bundle/release/app-release.aab"
+      - name: Verify and collect artifacts
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/android-release.keystore"
+          apk="apps/android/app/build/outputs/apk/release/app-release.apk"
+          aab="apps/android/app/build/outputs/bundle/release/app-release.aab"
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           "$sdk_root/build-tools/$ANDROID_BUILD_TOOLS/apksigner" verify --verbose --print-certs "$apk"
           jarsigner -verify "$aab" >/dev/null
-
-          mkdir -p "$GITHUB_WORKSPACE/dist-android"
-          cp "$apk" "$GITHUB_WORKSPACE/dist-android/mattrax-android-${VERSION}.apk"
-          cp "$aab" "$GITHUB_WORKSPACE/dist-android/mattrax-android-${VERSION}.aab"
-          echo "signing=$signing" >> "$GITHUB_OUTPUT"
-          ls -lh "$GITHUB_WORKSPACE/dist-android"
+          mkdir -p dist-android
+          cp "$apk" "dist-android/mattrax-android-${MATTRAX_VERSION}.apk"
+          cp "$aab" "dist-android/mattrax-android-${MATTRAX_VERSION}.aab"
+          ls -lh dist-android
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -818,71 +505,12 @@ jobs:
           path: dist-android
           retention-days: 14
 
-  play:
-    name: Google Play
-    needs: [android]
-    if: >-
-      github.repository == 'mattrax/Mattrax' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_play_store))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: android
-          path: dist-android
-
-      - name: Check Play prerequisites
-        id: prereq
-        env:
-          PLAY_SERVICE_ACCOUNT_JSON_BASE64: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64 }}
-          ANDROID_SIGNING: ${{ needs.android.outputs.signing }}
-        run: |
-          set -euo pipefail
-          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON_BASE64" ]; then
-            echo "::notice title=Google Play publishing skipped::ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64 is not configured."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$ANDROID_SIGNING" != "release" ]; then
-            echo "::error::Google Play publishing requires the Android release signing secrets (ANDROID_KEYSTORE_*)."
-            exit 1
-          fi
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-
-      - name: Write Play service account
-        if: steps.prereq.outputs.publish == 'true'
-        env:
-          PLAY_SERVICE_ACCOUNT_JSON_BASE64: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64 }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON_BASE64" | base64 --decode > "$RUNNER_TEMP/play-service-account.json"
-          chmod 600 "$RUNNER_TEMP/play-service-account.json"
-
-      - name: Upload to Google Play
-        if: steps.prereq.outputs.publish == 'true'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJson: ${{ runner.temp }}/play-service-account.json
-          packageName: app.mattrax.android
-          releaseFiles: dist-android/*.aab
-          tracks: ${{ github.event_name == 'workflow_dispatch' && inputs.play_track || 'internal' }}
-          status: completed
-
   image:
     name: Docker image
-    needs: [package]
-    if: >-
-      github.repository == 'mattrax/Mattrax' &&
-      (github.ref == 'refs/heads/main' ||
-       (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+    needs: [version, package, android]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment: release
     permissions:
       contents: read
       packages: write
@@ -910,10 +538,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-
       - name: Smoke test the image
         env:
-          VERSION: ${{ needs.package.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -960,25 +587,16 @@ jobs:
       - name: Build and push multi-arch image
         env:
           IMAGE: ghcr.io/mattrax/mattrax
-          VERSION: ${{ needs.package.outputs.version }}
-          TAG_VERSION: ${{ needs.package.outputs.tag_version }}
-          SHORT: ${{ needs.package.outputs.short }}
-          PRERELEASE: ${{ needs.package.outputs.prerelease }}
-          REF_TYPE: ${{ github.ref_type }}
+          VERSION: ${{ needs.version.outputs.version }}
+          MINOR_VERSION: ${{ needs.version.outputs.minor_version }}
+          SHORT: ${{ needs.version.outputs.short }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
 
-          tags=()
-          if [ "$REF_TYPE" = "tag" ]; then
-            tags+=(--tag "$IMAGE:$TAG_VERSION")
-            tags+=(--tag "$IMAGE:sha-$SHORT")
-            if [ "$PRERELEASE" != "true" ]; then
-              tags+=(--tag "$IMAGE:${TAG_VERSION%.*}")
-              tags+=(--tag "$IMAGE:latest")
-            fi
-          else
-            tags+=(--tag "$IMAGE:main")
-            tags+=(--tag "$IMAGE:sha-$SHORT")
+          tags=(--tag "$IMAGE:$VERSION" --tag "$IMAGE:sha-$SHORT")
+          if [ "$PRERELEASE" != "true" ]; then
+            tags+=(--tag "$IMAGE:$MINOR_VERSION" --tag "$IMAGE:latest")
           fi
 
           docker buildx build \
@@ -993,16 +611,50 @@ jobs:
             --push \
             dist/docker
 
-  release:
-    name: GitHub Release
-    needs: [package, android]
-    if: >-
-      github.repository == 'mattrax/Mattrax' &&
-      github.ref_type == 'tag' &&
-      startsWith(github.ref_name, 'v')
+  play:
+    name: Google Play
+    needs: [version, package, android]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Holds the Play service account.
     environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android
+          path: dist-android
+
+      - name: Write Play service account
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON_BASE64: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON_BASE64" ]; then
+            echo "::error::ANDROID_PLAY_SERVICE_ACCOUNT_JSON_BASE64 is not set in the release environment"
+            exit 1
+          fi
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON_BASE64" | base64 --decode > "$RUNNER_TEMP/play-service-account.json"
+          chmod 600 "$RUNNER_TEMP/play-service-account.json"
+
+      - name: Upload to Google Play
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJson: ${{ runner.temp }}/play-service-account.json
+          packageName: app.mattrax.android
+          releaseFiles: dist-android/*.aab
+          releaseName: ${{ needs.version.outputs.version }}
+          tracks: ${{ needs.version.outputs.play_track }}
+          status: completed
+
+  github-release:
+    name: GitHub Release
+    needs: [version, package, android]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
@@ -1022,7 +674,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for f in *.tar.gz *.zip *.apk; do sha256sum "$f"; done > SHA256SUMS
+          for f in *.tar.gz *.zip *.apk *.aab; do sha256sum "$f"; done > SHA256SUMS
           cat SHA256SUMS
 
       - name: Attest release artifacts
@@ -1030,18 +682,31 @@ jobs:
         with:
           subject-checksums: dist/SHA256SUMS
 
-      - name: Create GitHub Release
+      # A published release already exists: attach the assets, and fill in
+      # generated notes if it was published without any. A manual run creates
+      # the tag at the commit it built and the pre-release with it.
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          REF_NAME: ${{ github.ref_name }}
-          PRERELEASE: ${{ needs.package.outputs.prerelease }}
+          TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS
+          assets=(./*.tar.gz ./*.zip ./*.apk ./*.aab SHA256SUMS)
 
-          args=(--repo "$GITHUB_REPOSITORY" --title "$REF_NAME" --generate-notes)
-          if [ "$PRERELEASE" = "true" ]; then
-            args+=(--prerelease)
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            if [ -z "$RELEASE_BODY" ]; then
+              notes="$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" --jq .body)"
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes "$notes"
+            fi
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --generate-notes \
+              --prerelease
           fi
-          gh release create "$REF_NAME" ./*.tar.gz ./*.zip ./*.apk SHA256SUMS "${args[@]}"

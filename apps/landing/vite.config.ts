@@ -5,7 +5,8 @@ import { prerender } from "prerender-crawler/vite";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig } from "vite";
+import type { Plugin } from "vite";
 
 // Unit tests run in Node and inject their own bindings.
 const isTest = process.env.VITEST !== undefined;
