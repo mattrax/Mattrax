@@ -144,7 +144,7 @@ A queued action that hasn't reached the device yet can be cancelled with `mttx d
 
 ## Policies
 
-Apple devices take three kinds of policy. List them in `mattrax.yaml` like any other [policy](../policies/):
+Apple devices take three kinds of policy. List them in `mattrax.yaml` like any other [policy](../policies/index.md):
 
 ```yaml
 policies:
@@ -202,9 +202,9 @@ To show a profile as verified, sign it yourself with a certificate devices alrea
 - be smaller than 1 MiB; and
 - not contain an MDM payload (`com.apple.mdm`), because Mattrax manages that itself.
 
-It doesn't yet check the settings inside each payload. A profile with a misspelled key passes validation, and the device either ignores the key or refuses the profile. Try new profiles on a test device first, and use [conditions](../policies/#conditions) to limit a profile to the OS versions that support it.
+It doesn't yet check the settings inside each payload. A profile with a misspelled key passes validation, and the device either ignores the key or refuses the profile. Try new profiles on a test device first, and use [conditions](../policies/index.md#conditions) to limit a profile to the OS versions that support it.
 
-A planned `validate: false` option will skip these checks for one policy. See [Skipping validation](../policies/#skipping-validation).
+A planned `validate: false` option will skip these checks for one policy. See [Skipping validation](../policies/index.md#skipping-validation).
 
 ### Secrets in profiles
 

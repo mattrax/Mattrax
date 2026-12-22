@@ -51,7 +51,7 @@ Both run the same software with the same features. See [Pricing](./pricing.md) a
 ## Where to start
 
 - New to Mattrax? Follow the [Guide](./guide.md) to create a tenant and make your first deployment.
-- Managing a fleet? Read the platform page for [Apple](./management/apple.md) or [Android](./management/android.md), then [Policies](./policies/).
+- Managing a fleet? Read the platform page for [Apple](./management/apple.md) or [Android](./management/android.md), then [Policies](./policies/index.md).
 - Running your own server? Start with [Self-hosting](./self-hosting.md).
 
 :::info

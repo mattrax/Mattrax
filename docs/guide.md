@@ -110,7 +110,7 @@ policies:
 | `tenant.sso` | Identity providers for single sign-on. See [Single sign-on](#single-sign-on). |
 | `tenant.ci` | Which CI pipelines may act for the tenant. See [Set up GitHub](#set-up-github). |
 | `accounts` | The administrators. See [Manage administrators](#manage-administrators). |
-| `policies` | The device settings to apply. See [Policies](./policies/). |
+| `policies` | The device settings to apply. See [Policies](./policies/index.md). |
 
 Mattrax rejects keys it doesn't know, so a typo is caught by `mttx validate` instead of being silently ignored.
 
