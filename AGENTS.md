@@ -41,3 +41,9 @@ Do not introduce new concepts without approval. Document every approved concept 
 ## Style
 
 Avoid useless tests, especially tests that validate external libraries or are tautological.
+
+## Rules
+
+Do edit `README.md` or add new content to `docs/*` without explicit approval. You should always update existing docs when functionality changes to keep them relevant.
+
+Avoid comments in code. Avoid workarounds, fix issues as you find them.
