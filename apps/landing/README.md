@@ -61,7 +61,10 @@ token. The SDK and those extensions are bundled from `posthog-js` (the
 from PostHog at runtime and Dependabot updates them with the rest of the
 dependencies. Using another PostHog feature, such as session replay, needs its
 extension imported there too. PostHog loads after the page's `load` event once
-the browser is idle, so it never delays the largest contentful paint.
+the browser is idle, so it never delays the largest contentful paint. The docs
+under `/docs/` call the same `initAnalytics` from their theme's `Layout`
+(`docs/.config/theme/components/Layout`), so they report to the same project
+through the same proxy.
 
 Requests go through the Worker's `/ph_4DkU/*` reverse proxy
 (`src/lib/posthog-proxy.ts`, called from `src/middleware.ts`). Filter lists
