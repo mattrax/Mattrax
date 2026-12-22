@@ -15,8 +15,8 @@ const origin = process.env.SITE_ORIGIN ?? "https://mattrax.app";
  * Paths are anchored to this file rather than the working directory so the
  * config can live beside the content: `root` stays `docs/` (the markdown is
  * not nested), the custom theme stays `docs/.config/theme`, and the build
- * output stays in the repository-root `doc_build/` copied into the landing
- * Worker's static assets under `/docs/`.
+ * output goes to `apps/landing/doc_build/`, which the landing build copies
+ * into the Worker's static assets under `/docs/`.
  */
 const docsRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -59,7 +59,7 @@ const perRoute =
 
 export default defineConfig({
   root: docsRoot,
-  outDir: path.join(repoRoot, "doc_build"),
+  outDir: path.join(repoRoot, "apps/landing/doc_build"),
   themeDir: fileURLToPath(new URL("./theme", import.meta.url)),
   base,
   siteOrigin: origin,

@@ -40,7 +40,7 @@ the Worker. The Worker script runs only for the PostHog reverse proxy
 match an asset. `vite build` writes
 the Build Output to `.cloudflare/output`.
 
-The build runs `rspress build` into the repository-root `doc_build/`,
+The build runs `rspress build` into `doc_build/`,
 prerenders the landing routes, then `scripts/copy-docs.mjs` copies
 `doc_build/` into the Worker's static assets as `docs/`. No extra Worker or
 domain is needed: Cloudflare serves both the landing pages and `/docs/*` from
