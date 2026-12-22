@@ -15,7 +15,7 @@ use android_dm_protocol::{
 use mttx_config_schema::ResolvedConfig;
 use mttx_testkit::{
     AndroidDevice, Credential, StatusCode, TestResponse, TestResponseExt, TestServer, TestTenant,
-    android_domain, camera_policy, minimal_config, unique_email,
+    camera_policy, minimal_config, unique_email,
 };
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ async fn members(
 }
 
 async fn enrolled(server: &TestServer, mode: ManagementMode) -> (TestTenant, AndroidDevice) {
-    let tenant = android_tenant(&server).await;
+    let tenant = android_tenant(server).await;
     let device = server.enroll_android(&tenant, mode).await;
     (tenant, device)
 }
@@ -340,7 +340,7 @@ async fn devices_are_invisible_to_other_tenants() {
         .get_as(device.api_path(), &other.token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     let through_other_tenant = format!("/api/v1/tenants/{}/devices/{}", other.id, device.id);
     server
         .get_as(&through_other_tenant, &other.token)

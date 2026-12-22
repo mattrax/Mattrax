@@ -17,7 +17,7 @@ use serde_json::json;
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
 const SESSION_COOKIE: &str = "__Host-mattrax_session";
-const ACS: &str = "/api/v1/auth/sso/acs";
+const ACS: &str = "/auth/sso/acs";
 
 struct TestClock(Mutex<i64>);
 
@@ -58,7 +58,7 @@ fn set_cookie(response: &TestResponse, name: &str) -> Option<String> {
 
 async fn service_provider(server: &TestServer) -> SpDescriptor {
     let xml = server
-        .get("/api/v1/auth/sso/metadata")
+        .get("/auth/sso/metadata")
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -104,7 +104,7 @@ async fn sign_in(
     email: &str,
 ) -> TestResponse {
     let started = server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": format!("{tenant}/{provider}"), "tenant": tenant, "return_to": "/" }))
         .send()
@@ -164,8 +164,9 @@ async fn saml_sign_in_grants_the_roles_the_identity_holds() {
     );
     server.activate_config(&tenant.id, &config).await;
 
-    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str()).await;
-    finished.assert_status(StatusCode::SEE_OTHER);
+    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str())
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
     let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
     server
@@ -197,7 +198,7 @@ async fn a_saml_response_must_finish_in_the_browser_that_started_it_and_is_accep
     server.activate_config(&tenant.id, &config).await;
 
     let started = server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": format!("{}/acme-saml", tenant.id), "tenant": tenant.id, "return_to": "/" }))
         .send()
@@ -287,8 +288,9 @@ async fn the_same_saml_identity_is_accepted_by_every_tenant_that_declares_it() {
         server.activate_config(&tenant.id, &config).await;
     }
 
-    let finished = sign_in(&server, &idp, &first.id, "acme-saml", alice.as_str()).await;
-    finished.assert_status(StatusCode::SEE_OTHER);
+    let finished = sign_in(&server, &idp, &first.id, "acme-saml", alice.as_str())
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
     let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
     server
         .get(format!("/api/v1/tenants/{}/devices", second.id))
@@ -312,8 +314,9 @@ async fn a_saml_session_lasts_its_tenants_provider_max_session_age() {
         json!([{ "provider": "acme-saml", "email": alice.as_str(), "role": "helpdesk" }]),
     );
     server.activate_config(&tenant.id, &config).await;
-    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str()).await;
-    finished.assert_status(StatusCode::SEE_OTHER);
+    let finished = sign_in(&server, &idp, &tenant.id, "acme-saml", alice.as_str())
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
     let cookie = format!("{SESSION_COOKIE}={}", session(&finished));
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
 
@@ -387,7 +390,7 @@ async fn the_acs_the_identity_provider_posts_to_is_served_by_this_server() {
     );
     server.activate_config(&tenant.id, &config).await;
     let started = server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": format!("{}/acme-saml", tenant.id), "tenant": tenant.id, "return_to": "/" }))
         .send()

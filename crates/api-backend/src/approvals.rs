@@ -287,13 +287,13 @@ pub async fn signed_in(
         let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
         let context = state.tenant_context(&tenant, false).await?;
         if !sso::accepts_identity(&context.access, &signed.identity) {
-            return Err(crate::auth::forbidden(
+            return Err(forbidden(
                 "not-granted",
                 "this sign-in isn't granted access to this tenant",
             ));
         }
     } else if !state.login_allows(&signed.identity) {
-        return Err(crate::auth::forbidden(
+        return Err(forbidden(
             "login-denied",
             "this sign-in isn't allowed to sign in to the server",
         ));

@@ -259,7 +259,7 @@ async fn strangers_cannot_use_a_tenants_file_routes() {
         .json(json!({ "files": [] }))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
         .post_as(
             format!("/api/v1/tenants/{}/files/downloads", tenant.id),
@@ -268,5 +268,5 @@ async fn strangers_cannot_use_a_tenants_file_routes() {
         .json(json!({ "sha256": [] }))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }

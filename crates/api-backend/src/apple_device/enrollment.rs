@@ -197,7 +197,7 @@ pub(super) async fn enroll_profile_response(
     state: &ApiState,
     token: &str,
     uri: &http::Uri,
-    headers: &http::HeaderMap,
+    headers: &HeaderMap,
 ) -> Response<Body> {
     let tenant = match tenant_for_token(state, token).await {
         Ok(tenant) => tenant,

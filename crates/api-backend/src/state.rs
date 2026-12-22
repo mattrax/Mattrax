@@ -138,7 +138,8 @@ impl ApiState {
                 "cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned(),
             );
         }
-        let (server_provider, server_sign_in) = sso::server_runtime(settings)?;
+        let now = sso::system_time(seams.clock.now());
+        let (server_provider, server_sign_in) = sso::server_runtime(settings, now)?;
         let management_key = ManagementKey::new(
             Arc::clone(&depot),
             crypto.clone(),
@@ -218,8 +219,9 @@ impl ApiState {
         secrets: &BTreeMap<SecretRef, String>,
     ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
         let public_url = self.public_url.clone();
+        let now = sso::system_time(self.now());
         CompiledAccess::compile(config, &self.server_sign_in, |provider| {
-            sso::tenant_identity(provider, &public_url, secrets)
+            sso::tenant_identity(provider, &public_url, secrets, now)
         })
     }
 

@@ -14,8 +14,7 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandAck, CommandOutcome, MDM_PREFIX, ManifestChange, SyncResponse};
 use mttx_domain::Sha256;
 use mttx_testkit::{
-    AndroidDevice, StatusCode, TestServer, TestTenant, android_domain, android_policy,
-    camera_policy,
+    AndroidDevice, StatusCode, TestServer, TestTenant, android_policy, camera_policy,
 };
 use serde_json::{Value, json};
 
@@ -51,7 +50,7 @@ fn sync_path() -> String {
 }
 
 async fn enrolled_device(server: &TestServer) -> (TestTenant, AndroidDevice) {
-    let tenant = android_tenant(&server).await;
+    let tenant = android_tenant(server).await;
     let device = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;

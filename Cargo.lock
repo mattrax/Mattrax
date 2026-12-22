@@ -1937,6 +1937,7 @@ dependencies = [
  "p256",
  "pkcs1 0.8.0",
  "plist",
+ "quick-xml",
  "rand 0.10.5",
  "reqwest",
  "ruse",

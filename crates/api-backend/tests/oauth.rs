@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
 const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
-const TOKEN_PATH: &str = "/api/v1/oauth/token";
+const TOKEN_PATH: &str = "/oauth/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CODE_ALPHABET: &str = "BCDFGHJKLMNPQRSTVWXZ";
 
@@ -65,7 +65,7 @@ fn oauth_error(response: &TestResponse) -> String {
 
 async fn start_device(server: &TestServer, tenant: Option<&str>) -> Value {
     server
-        .post("/api/v1/oauth/device_authorization")
+        .post("/oauth/device_authorization")
         .json(json!({ "tenant": tenant }))
         .send()
         .await
@@ -95,7 +95,7 @@ async fn sign_in(
     verified: bool,
 ) -> TestResponse {
     let start = server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
         .send()
@@ -108,7 +108,7 @@ async fn sign_in(
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
@@ -124,7 +124,7 @@ async fn decide(
     code: &str,
 ) -> TestResponse {
     let mut request = server
-        .post(format!("/api/v1/auth/approvals/{approval}"))
+        .post(format!("/auth/approvals/{approval}"))
         .json(json!({ "decision": decision, "user_code": code }));
     if let Some(cookie) = cookie {
         request = request.header("cookie", format!("{APPROVAL_COOKIE}={cookie}"));
@@ -210,7 +210,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
     let server = builder(&fake).build().await;
     let body = start_device(&server, None).await;
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
-    let page = format!("/api/v1/auth/approvals/{id}");
+    let page = format!("/auth/approvals/{id}");
 
     let before = server
         .get(page.clone())
@@ -291,7 +291,7 @@ async fn approving_needs_the_signed_in_browser_its_origin_and_the_typed_code() {
     assert!(polled.json_value().get("access_token").is_none());
 
     server
-        .get(format!("/api/v1/auth/approvals/{id}"))
+        .get(format!("/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
@@ -325,7 +325,7 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
     };
 
     let session = server
-        .get_as("/api/v1/auth/session", &credential)
+        .get_as("/auth/session", &credential)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -365,7 +365,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     let id = approval_id(body["device_code"].as_str().unwrap()).to_owned();
 
     let start = server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "server", "return_to": "/", "approval": id }))
         .send()
@@ -389,7 +389,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .header("cookie", binding.split(';').next().unwrap())
         .send()
@@ -425,7 +425,7 @@ async fn approvals_expire_ten_minutes_after_they_start() {
 
     clock.advance(601);
     server
-        .get(format!("/api/v1/auth/approvals/{id}"))
+        .get(format!("/auth/approvals/{id}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");

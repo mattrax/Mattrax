@@ -44,7 +44,7 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let info = server
-        .get(format!("/api/v1/auth/enrollments/{token}"))
+        .get(format!("/auth/enrollments/{token}"))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -53,7 +53,7 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
     assert_eq!(info["android"], json!(true));
     assert_eq!(info["apple"], json!(false));
     server
-        .get("/api/v1/auth/enrollments/mtenr_unknown")
+        .get("/auth/enrollments/mtenr_unknown")
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
@@ -82,12 +82,12 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
         .to_owned();
     assert_ne!(new, old);
     server
-        .get(format!("/api/v1/auth/enrollments/{old}"))
+        .get(format!("/auth/enrollments/{old}"))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
     server
-        .get(format!("/api/v1/auth/enrollments/{new}"))
+        .get(format!("/auth/enrollments/{new}"))
         .send()
         .await
         .assert_status(StatusCode::OK);

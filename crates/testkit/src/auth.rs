@@ -17,7 +17,7 @@ impl Credential {
     pub fn apply<'a>(&self, request: TestRequest<'a>, method: &str, url: &str) -> TestRequest<'a> {
         let proof = self.key.proof(method, url, Some(&self.secret));
         request
-            .header("authorization", &format!("DPoP {}", self.secret))
+            .header("authorization", format!("DPoP {}", self.secret))
             .header("dpop", &proof)
     }
 }

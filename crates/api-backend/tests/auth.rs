@@ -98,7 +98,7 @@ async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
 
     let session = server.session_for(&alice).await;
     let body = server
-        .get_as("/api/v1/auth/session", &session)
+        .get_as("/auth/session", &session)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -115,7 +115,7 @@ async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
 
     let stale = server.session_for(&outsider).await;
     let body = server
-        .get_as("/api/v1/auth/session", &stale)
+        .get_as("/auth/session", &stale)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -134,22 +134,22 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     let server = TestServer::builder().build().await;
     let alice = unique_email("alice");
     let session = server.session_for(&alice).await;
-    let url = format!("{PUBLIC_URL}/api/v1/auth/session");
+    let url = format!("{PUBLIC_URL}/auth/session");
     let authorization = format!("DPoP {}", session.secret);
 
     server
-        .get_as("/api/v1/auth/session", &session)
+        .get_as("/auth/session", &session)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", &authorization)
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -163,7 +163,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -173,7 +173,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", &authorization)
         .header(
             "dpop",
@@ -192,7 +192,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
     )
     .await;
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", format!("DPoP {browser_secret}"))
         .header(
             "dpop",
@@ -203,7 +203,7 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
         .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
 
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("authorization", format!("dpop {}", session.secret))
         .header(
             "dpop",
@@ -219,12 +219,12 @@ async fn signing_out_revokes_the_session_for_every_later_request() {
     let server = TestServer::builder().build().await;
     let owner = server.tenant().await;
     server
-        .delete_as("/api/v1/auth/session", &owner.token)
+        .delete_as("/auth/session", &owner.token)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
     server
-        .get_as("/api/v1/auth/session", &owner.token)
+        .get_as("/auth/session", &owner.token)
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
@@ -258,14 +258,14 @@ async fn a_server_session_lasts_exactly_the_server_max_session_age() {
 
     clock.advance(3600);
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", cookie(&secret))
         .send()
         .await
         .assert_status(StatusCode::OK);
     clock.advance(1);
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", cookie(&secret))
         .send()
         .await
@@ -315,7 +315,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     )
     .await;
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", cookie(&owner))
         .send()
         .await

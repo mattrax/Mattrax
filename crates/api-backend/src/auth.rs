@@ -521,6 +521,19 @@ async fn tenant_caller(
         ));
     }
     let permissions = context.access.permissions(who);
+    if permissions.is_empty() {
+        return Err(if who.session.is_some() {
+            forbidden(
+                "no-access",
+                "this sign-in has no access to this tenant",
+            )
+        } else {
+            forbidden(
+                "not-allowed",
+                "this token has no access to this tenant",
+            )
+        });
+    }
     let caller = authenticated.caller();
     Ok((
         TenantCaller::__new(caller, permissions.clone()),

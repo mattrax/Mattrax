@@ -9,10 +9,7 @@
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode, Uri};
-use mttx_api_backend::crypto;
-use mttx_depot::NewTenant;
-use mttx_domain::TenantId;
-use mttx_testkit::{TestResponseExt as _, TestServer, unique_email};
+use mttx_testkit::{TestResponseExt as _, TestServer};
 
 #[tokio::test]
 async fn apple_mdm_requests_need_a_well_formed_signature() {

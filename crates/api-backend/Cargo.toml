@@ -55,6 +55,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 ulid = "3"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8"] }
+quick-xml = "0.43"
 saml = { version = "0.1.0-alpha.6", default-features = false, features = [
     "ecdsa-sha",
     "rsa-sha",

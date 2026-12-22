@@ -79,7 +79,7 @@ fn cookie_value(set_cookie: &str) -> String {
 
 async fn start(server: &TestServer) -> TestResponse {
     server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": "server", "return_to": "/" }))
         .send()
@@ -101,7 +101,7 @@ async fn finish(
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
@@ -116,9 +116,9 @@ async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String 
     cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"))
 }
 
-fn session_request(server: &TestServer, secret: &str) -> mttx_testkit::TestRequest<'_> {
+fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit::TestRequest<'a> {
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", format!("{SESSION_COOKIE}={secret}"))
 }
 
@@ -173,8 +173,9 @@ async fn signing_in_through_the_server_creates_a_cookie_session_and_returns_to_t
     let server = builder(&fake).build().await;
     let owner = unique_email("owner");
     let started = start(&server).await;
-    let finished = finish(&server, &fake, &started, owner.as_str(), true).await;
-    finished.assert_status(StatusCode::SEE_OTHER);
+    let finished = finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
     assert_eq!(
         finished.header("location"),
         Some(format!("{PUBLIC_URL}/").as_str())
@@ -200,14 +201,16 @@ async fn the_login_claim_refuses_accounts_outside_it_and_unverified_emails() {
     let server = builder(&fake).build().await;
     let outsider = Email::parse("outsider@elsewhere.test").expect("email");
     let started = start(&server).await;
-    let refused = finish(&server, &fake, &started, outsider.as_str(), true).await;
-    refused.assert_error(StatusCode::FORBIDDEN, "login-denied");
+    let refused = finish(&server, &fake, &started, outsider.as_str(), true)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "login-denied");
     assert!(set_cookie(&refused, SESSION_COOKIE).is_none());
 
     let owner = unique_email("owner");
     let started = start(&server).await;
-    let unverified = finish(&server, &fake, &started, owner.as_str(), false).await;
-    unverified.assert_error(StatusCode::FORBIDDEN, "login-denied");
+    let unverified = finish(&server, &fake, &started, owner.as_str(), false)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "login-denied");
     assert!(set_cookie(&unverified, SESSION_COOKIE).is_none());
 }
 
@@ -227,14 +230,14 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
 
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}=someone-else"))
         .send()
@@ -259,14 +262,14 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
 
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}x"
+            "/auth/sso/callback?code=code-1&state={state}x"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
     server
-        .get("/api/v1/auth/sso/callback?code=code-1")
+        .get("/auth/sso/callback?code=code-1")
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -304,7 +307,7 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let state = location_param(&started, "state");
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?error=access_denied&state={state}"
+            "/auth/sso/callback?error=access_denied&state={state}"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
@@ -326,7 +329,7 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let state = location_param(&started, "state");
     server
         .get(format!(
-            "/api/v1/auth/sso/callback?code=code-1&state={state}"
+            "/auth/sso/callback?code=code-1&state={state}"
         ))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
@@ -415,7 +418,7 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let server_only = server
-        .get("/api/v1/auth/providers")
+        .get("/auth/providers")
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -444,7 +447,7 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
     .expect("configuration");
     server.activate_config(&tenant.id, &config).await;
     let offered = server
-        .get(format!("/api/v1/auth/providers?tenant={}", tenant.id))
+        .get(format!("/auth/providers?tenant={}", tenant.id))
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -461,7 +464,7 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
         "a token provider can't sign people in: {ids:?}"
     );
     assert!(
-        !ids.contains(&"entra"),
-        "entra isn't a sign-in provider for this tenant: {ids:?}"
+        ids.contains(&"entra"),
+        "entra is a sign-in provider for this tenant: {ids:?}"
     );
 }

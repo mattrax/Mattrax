@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
-use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
     EncryptedRequest, MDM_PREFIX, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
     UnenrollResponse, UserUnenrollRequest, WakeEvent, envelope, pem_b64,
@@ -15,7 +14,6 @@ use android_dm_protocol::{
 use bytes::Bytes;
 use http::{Response, StatusCode};
 use mttx_depot::{DeviceRecord, DeviceState, DeviceSyncUpdate};
-use mttx_domain::percent_decode;
 use ruse::Body;
 use serde::Serialize;
 
@@ -68,17 +66,6 @@ pub(super) fn internal_error(error: impl std::fmt::Display) -> Response<RespBody
         "internal-error",
         error.to_string(),
     )
-}
-
-pub(super) fn query_value(uri: &http::Uri, name: &str) -> Option<String> {
-    let query = uri.query()?;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(key, true).ok().as_deref() == Some(name) {
-            return percent_decode(value, true).ok();
-        }
-    }
-    None
 }
 
 pub(super) fn decode_json<T: serde::de::DeserializeOwned>(

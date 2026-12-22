@@ -53,10 +53,17 @@ pub mod worker;
 pub use crypto::SecretCrypto;
 pub use state::ApiState;
 
-pub fn router(state: Arc<ApiState>) -> Router {
+/// The sign-in and OAuth routes at the origin root, where identity providers
+/// and clients reach them.
+pub fn root_auth_router(state: Arc<ApiState>) -> Router {
     Api::<mttx_api::V1>::new()
         .group(handlers_auth::auth(Arc::clone(&state)))
-        .group(handlers_auth::oauth(Arc::clone(&state)))
+        .group(handlers_auth::oauth(state))
+        .into_router()
+}
+
+pub fn router(state: Arc<ApiState>) -> Router {
+    Api::<mttx_api::V1>::new()
         .group(handlers_tenants::tenants(Arc::clone(&state)))
         .group(handlers_secrets::secrets(Arc::clone(&state)))
         .group(handlers_files::files(Arc::clone(&state)))

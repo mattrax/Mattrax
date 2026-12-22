@@ -410,8 +410,12 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     let api = router(Arc::clone(&state));
     validate_access_control(&api)
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
+    let auth = mttx_api_backend::root_auth_router(Arc::clone(&state));
+    validate_access_control(&auth)
+        .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = Router::new()
         .nest("/api/v1", api)
+        .merge(auth)
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",
         ))

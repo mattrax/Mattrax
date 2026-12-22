@@ -32,39 +32,39 @@ async fn cookie_requests_that_change_state_must_come_from_the_servers_origin() {
     let cookie = format!("__Host-mattrax_session={secret}");
 
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .delete("/api/v1/auth/session")
+        .delete("/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .delete("/api/v1/auth/session")
+        .delete("/auth/session")
         .header("cookie", &cookie)
         .header("origin", "https://evil.example")
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .delete("/api/v1/auth/session")
+        .delete("/auth/session")
         .header("cookie", &cookie)
         .header("origin", PUBLIC_URL)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .header("cookie", &cookie)
         .send()
         .await
@@ -76,7 +76,7 @@ async fn dpop_requests_need_no_origin_because_no_browser_sends_them() {
     let server = TestServer::builder().build().await;
     let owner = server.tenant().await;
     server
-        .delete_as("/api/v1/auth/session", &owner.token)
+        .delete_as("/auth/session", &owner.token)
         .send()
         .await
         .assert_status(StatusCode::NO_CONTENT);
@@ -91,13 +91,13 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
     let start = json!({ "provider": "server", "return_to": "/" });
 
     server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .json(&start)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("cookie", &cookie)
         .header("origin", "https://evil.example")
         .json(&start)
@@ -105,7 +105,7 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
         .await
         .assert_error(StatusCode::FORBIDDEN, "origin-mismatch");
     server
-        .post("/api/v1/auth/approvals/anything")
+        .post("/auth/approvals/anything")
         .header("cookie", &cookie)
         .json(json!({ "decision": "approve", "user_code": "ABCD" }))
         .send()

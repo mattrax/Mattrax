@@ -168,7 +168,7 @@ async fn files_are_stored_per_tenant() {
         .json(json!({ "sha256": [file.sha256.as_hex()] }))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]

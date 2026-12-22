@@ -3919,7 +3919,7 @@ async fn test_apple_purge(depot: &dyn Depot) {
     let owner = email("apple-purge-owner");
     let tenant = new_id::<TenantId>();
     let now = test_now();
-    create_tenant(depot, &tenant, &"Apple Purge".to_owned(), &owner, &[]).await;
+    create_tenant(depot, &tenant, "Apple Purge", &owner, &[]).await;
 
     let certificate = ok(depot
         .apple_certificate_create(NewAppleIssuedCertificate {

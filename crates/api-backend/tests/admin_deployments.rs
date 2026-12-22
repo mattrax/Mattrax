@@ -166,7 +166,7 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         .get_as(tenant_path(&tenant, "/deployments/2"), &stranger)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -181,7 +181,7 @@ async fn removing_an_administrator_locks_them_out() {
         .get_as(&tenant_root, &bob_token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     server.deploy(&tenant, &with_admin(&tenant, &bob)).await;
     server
@@ -199,7 +199,7 @@ async fn removing_an_administrator_locks_them_out() {
         .get_as(&tenant_root, &bob_token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
         .get_as(&tenant_root, &tenant.token)
         .send()
@@ -236,7 +236,7 @@ async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
     );
 
     let forced = server.approve_deployment(&tenant, &fourth, true).await;
-    assert_eq!(forced.status, mttx_domain::DeploymentStatus::Active);
+    assert_eq!(forced.status, DeploymentStatus::Active);
     let record: Value = server
         .get_as(tenant_path(&tenant, ""), &tenant.token)
         .send()

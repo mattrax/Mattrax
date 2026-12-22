@@ -103,7 +103,10 @@ impl ProviderRuntime {
 }
 
 /// The server's provider, from the environment (part 02, "Server provider").
-pub fn server_runtime(settings: &Settings) -> Result<(ProviderRuntime, ServerSignIn), String> {
+pub fn server_runtime(
+    settings: &Settings,
+    now: SystemTime,
+) -> Result<(ProviderRuntime, ServerSignIn), String> {
     let public_url = settings.public_url.trim_end_matches('/').to_owned();
     let max_session_age = match settings.sso_max_session_age.as_deref() {
         Some(value) => parse_max_session_age(value)
@@ -191,7 +194,7 @@ pub fn server_runtime(settings: &Settings) -> Result<(ProviderRuntime, ServerSig
     let identity = match &protocol {
         Protocol::Oidc(runtime) => oidc_identity(&runtime.issuer, &runtime.client_id),
         Protocol::Saml(SamlRuntime::MetadataUrl(url)) => format!("saml:{url}"),
-        Protocol::Saml(SamlRuntime::Inline(xml)) => saml_inline(xml)?.identity,
+        Protocol::Saml(SamlRuntime::Inline(xml)) => saml_inline(xml, now)?.identity,
     };
     let runtime = ProviderRuntime {
         id: "server".to_owned(),
@@ -230,9 +233,44 @@ pub struct InlineSaml {
     pub identity: String,
 }
 
-pub fn saml_inline(xml: &str) -> Result<InlineSaml, String> {
+/// Parses IdP metadata, refusing aggregates and documents past their
+/// `validUntil`.
+fn parse_saml_metadata(xml: &[u8], now: SystemTime) -> Result<IdpDescriptor, String> {
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(element)) => {
+                let local = element.name().local_name();
+                if local.as_ref() != "EntityDescriptor" {
+                    return Err("SAML metadata must be a single EntityDescriptor".to_owned());
+                }
+                break;
+            }
+            Ok(
+                quick_xml::events::Event::Decl(_)
+                | quick_xml::events::Event::Comment(_)
+                | quick_xml::events::Event::PI(_)
+                | quick_xml::events::Event::Text(_),
+            ) => {}
+            Ok(quick_xml::events::Event::Eof) => {
+                return Err("SAML metadata has no EntityDescriptor".to_owned());
+            }
+            Ok(_) => return Err("SAML metadata must be a single EntityDescriptor".to_owned()),
+            Err(error) => return Err(format!("SAML metadata is not valid XML: {error}")),
+        }
+    }
     let descriptor =
-        IdpDescriptor::from_metadata_xml(xml.as_bytes()).map_err(|error| error.to_string())?;
+        IdpDescriptor::from_metadata_xml(xml).map_err(|error| error.to_string())?;
+    if let Some(valid_until) = descriptor.valid_until
+        && valid_until <= now
+    {
+        return Err("the SAML metadata is past its validUntil".to_owned());
+    }
+    Ok(descriptor)
+}
+
+pub fn saml_inline(xml: &str, now: SystemTime) -> Result<InlineSaml, String> {
+    let descriptor = parse_saml_metadata(xml.as_bytes(), now)?;
     let mut fingerprints: Vec<[u8; 32]> = descriptor
         .signing_certs
         .iter()
@@ -257,6 +295,7 @@ pub fn tenant_identity(
     provider: &Provider,
     public_url: &str,
     secrets: &BTreeMap<SecretRef, String>,
+    now: SystemTime,
 ) -> Result<String, String> {
     if let Some(saml) = &provider.saml {
         if let Some(url) = &saml.metadata_url {
@@ -264,7 +303,7 @@ pub fn tenant_identity(
         }
         let xml = resolve_opt(&saml.metadata, secrets)?
             .ok_or_else(|| "the SAML provider needs metadata or metadata_url".to_owned())?;
-        return Ok(saml_inline(&xml)?.identity);
+        return Ok(saml_inline(&xml, now)?.identity);
     }
     provider
         .identity_key(Some(public_url))
@@ -302,6 +341,7 @@ pub fn tenant_runtime(
     context: &TenantContext,
     public_url: &str,
     max_session_age: u64,
+    now: SystemTime,
 ) -> Result<Option<ProviderRuntime>, String> {
     let empty = BTreeMap::new();
     let secrets = context
@@ -312,7 +352,7 @@ pub fn tenant_runtime(
     if provider.is_token_provider() {
         return Ok(None);
     }
-    let identity = tenant_identity(provider, public_url, secrets)?;
+    let identity = tenant_identity(provider, public_url, secrets, now)?;
     let protocol = if let Some(saml) = &provider.saml {
         let runtime = match (&saml.metadata_url, &saml.metadata) {
             (Some(url), None) => SamlRuntime::MetadataUrl(resolve_text(url, secrets)?),
@@ -385,7 +425,14 @@ pub fn tenant_provider(
         return Ok(None);
     };
     let max = state.server_provider.max_session_age;
-    tenant_runtime(provider, context, &state.settings.public_url, max).map_err(internal)
+    tenant_runtime(
+        provider,
+        context,
+        &state.settings.public_url,
+        max,
+        system_time(state.now()),
+    )
+    .map_err(internal)
 }
 
 /// The token providers of a tenant whose issuer matches, as `(audience, identity)`.
@@ -436,6 +483,7 @@ pub fn sign_in_providers(
                         context,
                         &state.settings.public_url,
                         state.server_provider.max_session_age,
+                        system_time(state.now()),
                     )
                     .map_err(internal)?
                     {
@@ -719,7 +767,7 @@ async fn saml_descriptor(
     runtime: &SamlRuntime,
 ) -> Result<IdpDescriptor, Errors<()>> {
     match runtime {
-        SamlRuntime::Inline(xml) => saml_inline(xml)
+        SamlRuntime::Inline(xml) => saml_inline(xml, system_time(state.now()))
             .map(|inline| inline.descriptor)
             .map_err(|message| bad_request("invalid-provider", message)),
         SamlRuntime::MetadataUrl(url) => {
@@ -742,8 +790,8 @@ async fn saml_descriptor(
                     "the SAML metadata endpoint returned an error",
                 ));
             }
-            IdpDescriptor::from_metadata_xml(&response.body)
-                .map_err(|error| bad_request("invalid-provider", error.to_string()))
+            parse_saml_metadata(&response.body, system_time(state.now()))
+                .map_err(|message| bad_request("invalid-provider", message))
         }
     }
 }
@@ -922,7 +970,7 @@ fn saml_email(assertion: &saml::Identity) -> Option<String> {
     })
 }
 
-fn system_time(timestamp: Timestamp) -> SystemTime {
+pub(crate) fn system_time(timestamp: Timestamp) -> SystemTime {
     let seconds = timestamp.unix_timestamp().max(0) as u64;
     UNIX_EPOCH + Duration::from_secs(seconds)
 }

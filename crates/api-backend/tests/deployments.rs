@@ -352,7 +352,7 @@ async fn access_entries_in_the_active_deployment_control_access() {
         .get_as(&tenant_path, &admin_token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     let mut granted = base_config(&tenant);
     granted["tenant"]["access"]
@@ -374,7 +374,7 @@ async fn access_entries_in_the_active_deployment_control_access() {
         .get_as(&tenant_path, &admin_token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     try_activate(&server, &tenant, granted.version.get())
         .await
@@ -409,7 +409,7 @@ async fn pending_deployments_do_not_change_access() {
         .get_as(format!("/api/v1/tenants/{}", tenant.id), &admin_token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -511,7 +511,7 @@ async fn deployments_are_isolated_between_tenants() {
             .get_as(&path, &globex.token)
             .send()
             .await
-            .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+            .assert_error(StatusCode::FORBIDDEN, "no-access");
     }
     server
         .post_as(

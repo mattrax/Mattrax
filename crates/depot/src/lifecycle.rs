@@ -105,9 +105,6 @@ pub fn apply_sync_metadata(device: &mut DeviceRecord, update: &DeviceSyncUpdate)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use android_dm_policy::ManagementMode;
-    use android_dm_protocol::{CertificateId, DeviceId};
-    use mttx_domain::{TenantId, Timestamp};
 
     #[test]
     fn command_state_machine_is_exhaustive_and_terminal_is_absorbing() {

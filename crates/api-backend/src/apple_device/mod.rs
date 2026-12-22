@@ -16,7 +16,7 @@ use mttx_depot::{
     AppleDeviceRecord, AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
     NewAppleCommand, NewAppleUserChannel,
 };
-use mttx_domain::{SecretRef, TenantId, Timestamp, percent_decode, percent_encode};
+use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use ruse_openapi::OpenAPI;
 use serde::Deserialize;
@@ -130,14 +130,6 @@ pub(crate) async fn ensure_device_information_queued(
         .await
         .map_err(|error| error.to_string())?;
     Ok(true)
-}
-
-pub(super) fn html_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 pub(super) struct VerifiedMdm {

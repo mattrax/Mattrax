@@ -14,7 +14,6 @@ mod links;
 use links::{approval_state, complete_callback, complete_response, start_link};
 use mttx_services_sdk::SigningKey;
 use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer};
-use serde_json::json;
 
 fn platform_key() -> SigningKey {
     SigningKey::from_seed(&[7u8; 32]).unwrap()

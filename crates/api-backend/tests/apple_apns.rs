@@ -101,8 +101,8 @@ async fn apns_endpoints_need_the_apns_permissions() {
         expect(
             start,
             *permission == Permission::ApnsWrite,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "services-signing-unavailable",
+            StatusCode::CONFLICT,
+            "services-not-linked",
         );
         let imported = server
             .post_as(&import, &credential)
@@ -131,7 +131,7 @@ async fn another_tenants_apns_status_is_forbidden() {
         )
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -176,8 +176,8 @@ async fn services_signing_is_unavailable_until_tenants_can_link() {
         .send()
         .await
         .assert_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "services-signing-unavailable",
+            StatusCode::CONFLICT,
+            "services-not-linked",
         );
     assert!(services.requests().is_empty());
 }

@@ -14,7 +14,6 @@ use android_dm_protocol::{
     SyncRequest,
     pem_b64,
 };
-use base64::Engine as _;
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use mttx_domain::{Email, EntropyRng, SystemEntropy, TenantId};
@@ -454,7 +453,7 @@ impl TestServer {
             .as_ref()
             .expect("build the server with fake_oidc() to approve enrollments");
         let start = self
-            .post("/api/v1/auth/sso/start")
+            .post("/auth/sso/start")
             .header("origin", PUBLIC_URL)
             .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
             .send()
@@ -466,13 +465,13 @@ impl TestServer {
         fake.set_claims(json!({ "aud": "client-123", "sub": email.as_str(), "name": "Person" }));
         fake.set_identity(Some(&nonce), email.as_str(), true);
         let callback = self
-            .get(format!("/api/v1/auth/sso/callback?code=code-1&state={state}"))
+            .get(format!("/auth/sso/callback?code=code-1&state={state}"))
             .header("cookie", format!("{BINDING_COOKIE}={binding}"))
             .send()
             .await
             .assert_status(StatusCode::SEE_OTHER);
         let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
-        self.post(format!("/api/v1/auth/approvals/{approval}"))
+        self.post(format!("/auth/approvals/{approval}"))
             .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
             .header("origin", PUBLIC_URL)
             .json(json!({ "decision": "approve", "user_code": user_code, "device_user": device_user }))

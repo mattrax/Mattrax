@@ -124,18 +124,18 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         .get_as(secrets_path.clone(), &bob)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
         .put_as(secret_path.clone(), &bob)
         .json(json!({ "value": "stolen" }))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
         .delete_as(secret_path.clone(), &bob)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     let deleted = server
         .delete_as(secret_path.clone(), &tenant.token)

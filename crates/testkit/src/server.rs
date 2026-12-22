@@ -5,7 +5,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{apple_device, install_tls_provider, sessions};
-use mttx_depot::{Depot, NewTenant};
+use mttx_depot::Depot;
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
 use mttx_egress::{Egress, ReqwestEgress};
@@ -199,8 +199,9 @@ impl TestServerBuilder {
 /// The routes `mattrax serve` mounts, without the OpenAPI, static asset and
 /// tracing layers.
 fn app_router(state: &Arc<ApiState>) -> ruse::Router {
-    let mut router =
-        ruse::Router::new().nest("/api/v1", mttx_api_backend::router(Arc::clone(state)));
+    let mut router = ruse::Router::new()
+        .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
+        .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
     for endpoint in apple_device::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }

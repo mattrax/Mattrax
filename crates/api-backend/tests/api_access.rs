@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use http::{Method, StatusCode};
 use mttx_api_backend::sessions;
 use mttx_domain::{Clock, TenantId, Timestamp};
-use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, minimal_config, new_id, unique_email};
+use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
 use serde_json::{Value, json};
 
 struct TestClock(Mutex<i64>);
@@ -64,15 +64,15 @@ async fn routes_for_removed_features_are_not_served() {
         (Method::GET, "/api/v1/me"),
         (
             Method::GET,
-            "/api/v1/auth/sso/providers?email=alice@acme.example",
+            "/auth/sso/providers?email=alice@acme.example",
         ),
-        (Method::GET, "/api/v1/auth/sso/okta/start"),
-        (Method::POST, "/api/v1/auth/email/code"),
-        (Method::POST, "/api/v1/auth/passkey/register/start"),
-        (Method::GET, "/api/v1/oauth/authorize"),
-        (Method::POST, "/api/v1/oauth/register"),
-        (Method::POST, "/api/v1/oauth/revoke"),
-        (Method::GET, "/api/v1/auth/requests/ABCD-EFGH"),
+        (Method::GET, "/auth/sso/okta/start"),
+        (Method::POST, "/auth/email/code"),
+        (Method::POST, "/auth/passkey/register/start"),
+        (Method::GET, "/oauth/authorize"),
+        (Method::POST, "/oauth/register"),
+        (Method::POST, "/oauth/revoke"),
+        (Method::GET, "/auth/requests/ABCD-EFGH"),
     ] {
         server
             .request(method.clone(), path)
@@ -126,7 +126,7 @@ async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_an
 
     let unsigned = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4IiwiaXNzIjoiaHR0cHM6Ly9pZHAudGVzdCJ9.c2ln";
     server
-        .get("/api/v1/auth/session")
+        .get("/auth/session")
         .bearer(unsigned)
         .send()
         .await
@@ -230,7 +230,7 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
         .post_as(format!("/api/v1/tenants/{deleted}/restore"), &bob_session)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     let restored = server
         .post_as(format!("/api/v1/tenants/{deleted}/restore"), &alice_session)

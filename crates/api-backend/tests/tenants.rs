@@ -226,7 +226,7 @@ async fn list_tenants_shows_only_the_callers_tenants_with_their_permissions() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert!(list["items"][0]["permissions"].as_array().unwrap().len() > 0);
+    assert!(!list["items"][0]["permissions"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -318,7 +318,7 @@ async fn only_the_tenants_administrators_can_delete_or_restore_it() {
         .delete_as(tenant_path(&acme), &globex.token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
         .delete_as(tenant_path(&acme), &acme.token)
         .send()
@@ -328,7 +328,7 @@ async fn only_the_tenants_administrators_can_delete_or_restore_it() {
         .post_as(format!("{}/restore", tenant_path(&acme)), &globex.token)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]

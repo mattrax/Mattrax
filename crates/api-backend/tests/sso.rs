@@ -42,7 +42,7 @@ async fn begin(
     return_to: &str,
 ) -> mttx_testkit::TestResponse {
     server
-        .post("/api/v1/auth/sso/start")
+        .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
         .json(json!({ "provider": format!("{tenant}/{provider}"), "tenant": tenant, "return_to": return_to }))
         .send()
@@ -53,7 +53,7 @@ async fn begin(
 async fn the_service_provider_metadata_names_this_server_as_the_endpoints() {
     let server = TestServer::builder().build().await;
     let response = server
-        .get("/api/v1/auth/sso/metadata")
+        .get("/auth/sso/metadata")
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -79,7 +79,7 @@ async fn sign_in_return_paths_must_stay_on_this_server() {
         "/\\evil.example",
     ] {
         let response = server
-            .post("/api/v1/auth/sso/start")
+            .post("/auth/sso/start")
             .header("origin", PUBLIC_URL)
             .json(json!({ "provider": "server", "tenant": tenant.id, "return_to": return_to }))
             .send()

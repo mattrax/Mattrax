@@ -97,9 +97,17 @@ mod tests {
 
     #[test]
     fn administrator_holds_everything_and_self_enrollment_is_not_an_administrator() {
-        let admin: PermissionSet = built_in_role(ADMINISTRATOR).unwrap().iter().copied().collect();
+        let admin: PermissionSet = built_in_role(ADMINISTRATOR)
+            .expect("built-in administrator role")
+            .iter()
+            .copied()
+            .collect();
         assert!(is_administrator(&admin));
-        let user: PermissionSet = built_in_role(SELF_ENROLLMENT).unwrap().iter().copied().collect();
+        let user: PermissionSet = built_in_role(SELF_ENROLLMENT)
+            .expect("built-in self-enrollment role")
+            .iter()
+            .copied()
+            .collect();
         assert!(!is_administrator(&user));
         assert_eq!(built_in_role("helpdesk"), None);
     }

@@ -3,7 +3,7 @@
 
 use mttx_api::StartTenantLinkResponse;
 use mttx_testkit::{
-    FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant,
+    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant,
 };
 use serde_json::json;
 
