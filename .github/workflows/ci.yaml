@@ -136,8 +136,6 @@ jobs:
     permissions:
       contents: read
     env:
-      # JSON map of Cloud platform public keys, from repository variable.
-      PLATFORM_KEYS: ${{ vars.PLATFORM_KEYS }}
       # Not a secret; the same ID is in apps/landing/cloudflare.config.ts.
       CLOUDFLARE_ACCOUNT_ID: f8b7c4b3e3ed4fb3d04a4264e21dd18e
     steps:
