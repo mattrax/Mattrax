@@ -166,16 +166,16 @@ export default defineConfig({
           ],
         },
         {
-          text: "Operations",
-          collapsible: true,
-          collapsed: false,
-          items: [{ text: "Self-hosting", link: "/self-hosting" }],
-        },
-        {
           text: "Policies",
           collapsible: true,
           collapsed: false,
           items: [{ text: "Policies", link: "/policies/" }],
+        },
+        {
+          text: "Operations",
+          collapsible: true,
+          collapsed: false,
+          items: [{ text: "Self-hosting", link: "/self-hosting" }],
         },
         {
           text: "Developer",
