@@ -32,11 +32,15 @@ export default function Nav() {
     closeBrandMenu();
     logo.focus();
   };
+  // Only focus moving to another element closes the panel. iOS blurs to
+  // nothing when a touch ends, which must leave it open.
   const dismissOnFocusOut = (event: FocusEvent) => {
-    if (!panel.contains(event.relatedTarget as Node | null)) closeBrandMenu();
+    const next = event.relatedTarget as Node | null;
+    if (next && !panel.contains(next)) closeBrandMenu();
   };
 
-  const openBrandMenu = () => {
+  /** Opens the panel; keyboard and mouse openings move focus into it, touch ones do not. */
+  const openBrandMenu = (focusFirst: boolean) => {
     if (panel.matches(":popover-open")) return;
     if (!CSS.supports("position-area: block-end")) {
       const { left, bottom } = logo.getBoundingClientRect();
@@ -47,7 +51,7 @@ export default function Nav() {
     document.addEventListener("pointerdown", dismissOutside, true);
     document.addEventListener("keydown", dismissOnEscape);
     panel.addEventListener("focusout", dismissOnFocusOut);
-    firstItem.focus();
+    if (focusFirst) firstItem.focus();
   };
 
   // iOS Safari fires no contextmenu event for a long press on a link, so
@@ -69,13 +73,19 @@ export default function Nav() {
     cancelPress();
     pressTimer = setTimeout(() => {
       longPressed = true;
-      openBrandMenu();
+      openBrandMenu(false);
     }, 450);
   };
   const onPointerMove = (event: PointerEvent) => {
     if (Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) > 10) cancelPress();
   };
-  // The tap that ends a long press must not also follow the link home.
+  // Releasing a long press must not follow the link home, nor send the
+  // emulated mouse events that move focus and dismiss the panel. Cancelling
+  // touchend stops both; the click check covers browsers that click anyway.
+  const onTouchEnd = (event: TouchEvent) => {
+    cancelPress();
+    if (longPressed && event.cancelable) event.preventDefault();
+  };
   const onClick = (event: MouseEvent) => {
     if (longPressed) event.preventDefault();
     longPressed = false;
@@ -85,12 +95,15 @@ export default function Nav() {
     <header class="relative bg-canvas pb-2 before:absolute before:inset-x-0 before:bottom-full before:h-screen before:bg-canvas before:content-[''] pt-[max(0.5rem,calc(var(--edge-top-height)_+_0.25rem))]">
       <nav aria-label="Primary" class="shell flex items-center justify-between gap-2 sm:gap-4">
         <a
-          ref={logo}
+          ref={(el) => {
+            logo = el;
+            el.addEventListener("touchend", onTouchEnd, { passive: false });
+          }}
           href="/"
           aria-label="Mattrax home"
           onContextMenu={(event) => {
             event.preventDefault();
-            openBrandMenu();
+            openBrandMenu((event as PointerEvent).pointerType !== "touch");
           }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
