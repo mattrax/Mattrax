@@ -358,7 +358,6 @@ async fn a_renewed_certificate_stays_bound_to_its_device() {
 async fn devices_that_downloaded_profiles_together_cannot_enroll_past_the_tenant_limit() {
     let server = TestServer::new().await;
     let apple = server.apple_tenant_with(with_max_devices(2)).await;
-    server.apple_ca(apple.id()).await;
     let identities: Vec<_> = (1..=4)
         .map(|n| AppleDeviceIdentity::new(&format!("UDID-{n}")))
         .collect();
@@ -440,4 +439,14 @@ async fn a_link_limit_counts_only_devices_enrolled_through_that_link() {
         .authenticate("iPhone")
         .await
         .assert_error(StatusCode::FORBIDDEN, "device-limit-reached");
+}
+
+#[tokio::test]
+async fn concurrent_first_use_creates_one_tenant_ca() {
+    let server = TestServer::new().await;
+    let apple = server.apple_tenant().await;
+
+    let cas = join_all((0..8).map(|_| server.apple_ca(apple.id()))).await;
+
+    assert!(cas.windows(2).all(|pair| pair[0] == pair[1]));
 }

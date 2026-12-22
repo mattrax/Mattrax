@@ -90,8 +90,8 @@ impl ApplePki {
         Ok(verified.content)
     }
 
-    async fn try_lease(&self, name: &str, seconds: i64) -> Result<Option<LeaseGuard>> {
-        LeaseGuard::try_acquire(&self.depot, self.clock.as_ref(), "apple", name, seconds)
+    async fn lease(&self, name: &str, seconds: i64) -> Result<Option<LeaseGuard>> {
+        LeaseGuard::acquire(&self.depot, self.clock.as_ref(), "apple", name, seconds)
             .await
             .map_err(|error| ApplePkiError::new(error.to_string()))
     }
@@ -166,17 +166,9 @@ impl ApplePki {
             }
         }
         let lease_name = format!("apple:pki:{tenant}");
-        let Some(_lease) = self.try_lease(&lease_name, 60).await? else {
-            if let Some(current) = self
-                .depot
-                .apple_ca_current(tenant)
-                .await
-                .map_err(|error| ApplePkiError::new(error.to_string()))?
-            {
-                return Ok(current);
-            }
+        let Some(_lease) = self.lease(&lease_name, 60).await? else {
             return Err(ApplePkiError::new(
-                "another replica is generating the Apple tenant CA",
+                "timed out waiting for another request to generate the Apple tenant CA",
             ));
         };
         if let Some(current) = self

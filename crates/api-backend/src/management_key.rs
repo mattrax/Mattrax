@@ -97,7 +97,7 @@ impl ManagementKey {
         if let Some(state) = self.current().await? {
             return Ok(state);
         }
-        let Some(_lease) = LeaseGuard::try_acquire(
+        let Some(_lease) = LeaseGuard::acquire(
             &self.depot,
             self.clock.as_ref(),
             "mk",
@@ -107,10 +107,9 @@ impl ManagementKey {
         .await
         .map_err(|error| error.to_string())?
         else {
-            if let Some(state) = self.current().await? {
-                return Ok(state);
-            }
-            return Err("another replica is generating the management key".to_owned());
+            return Err(
+                "timed out waiting for another replica to generate the management key".to_owned(),
+            );
         };
         if let Some(state) = self.current().await? {
             return Ok(state);
