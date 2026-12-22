@@ -5,11 +5,11 @@ use std::time::Duration;
 use lexopt::prelude::*;
 use mttx_api::{StartTenantLinkRequest, TenantLinkStatus, TenantServices};
 use mttx_client::Client;
-use mttx_client::config as config_file;
 use mttx_domain::TenantId;
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, parse_tenant, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
+use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "services",
@@ -46,36 +46,25 @@ const UNLINK: Action = Action {
     run: unlink,
 };
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
-fn parse_tenant(
+/// Parse the `--tenant` option the status, retry and unlink actions share,
+/// then run with that tenant.
+fn run_for_tenant(
     parser: &mut lexopt::Parser,
     action: &'static Action,
-) -> Result<Option<TenantId>, Error> {
+    run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut tenant_arg: Option<TenantId> = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
-                return Ok(None);
+                return Ok(());
             }
-            Long("tenant") => {
-                let value = parser.value()?.string()?;
-                tenant_arg = Some(TenantId::parse(&value).map_err(|error| error.to_string())?);
-            }
+            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    match tenant_arg {
-        Some(tenant) => Ok(Some(tenant)),
-        None => Ok(Some(metadata.tenant_id()?)),
-    }
+    with_tenant(tenant_arg, run)
 }
 
 fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
@@ -89,10 +78,7 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => {
-                let value = parser.value()?.string()?;
-                tenant_arg = Some(TenantId::parse(&value).map_err(|error| error.to_string())?);
-            }
+            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Long("rekey") => rekey_of = Some(parser.value()?.string()?),
             Long("code") => code = Some(parser.value()?.string()?),
             Long("no-open") => no_open = true,
@@ -102,15 +88,8 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     if rekey_of.is_some() != code.is_some() {
         return Err(Usage::new("--rekey and --code must be given together").into());
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = match tenant_arg {
-        Some(tenant) => tenant,
-        None => metadata.tenant_id()?,
-    };
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        link_tenant(&mut client, &tenant, rekey_of, code, !no_open).await
+    with_tenant(tenant_arg, async |client, tenant| {
+        link_tenant(client, tenant, rekey_of, code, !no_open).await
     })
 }
 
@@ -148,7 +127,7 @@ pub(crate) async fn link_tenant(
         println!("Open this URL to approve the tenant and add billing:");
         println!("  {url}");
         if open_browser_on_code {
-            let _ = open_browser(url);
+            open_browser(url);
         }
     }
     println!("Waiting for approval...");
@@ -178,63 +157,26 @@ pub(crate) async fn link_tenant(
     }
 }
 
-fn open_browser(url: &str) -> Result<(), std::io::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-}
-
 fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(tenant) = parse_tenant(parser, action)? else {
-        return Ok(());
-    };
-    let metadata = config_file::load_metadata()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let services = client.get_tenant_services(&tenant).await?;
-        print_status(&services);
-        Ok::<(), Error>(())
+    run_for_tenant(parser, action, async |client, tenant| {
+        print_status(&client.get_tenant_services(tenant).await?);
+        Ok(())
     })
 }
 
 fn retry(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(tenant) = parse_tenant(parser, action)? else {
-        return Ok(());
-    };
-    let metadata = config_file::load_metadata()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let services = client.retry_tenant_services(&tenant).await?;
-        print_status(&services);
-        Ok::<(), Error>(())
+    run_for_tenant(parser, action, async |client, tenant| {
+        print_status(&client.retry_tenant_services(tenant).await?);
+        Ok(())
     })
 }
 
 fn unlink(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let Some(tenant) = parse_tenant(parser, action)? else {
-        return Ok(());
-    };
-    let metadata = config_file::load_metadata()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let services = client.unlink_tenant_services(&tenant).await?;
+    run_for_tenant(parser, action, async |client, tenant| {
+        let services = client.unlink_tenant_services(tenant).await?;
         println!("Unlinked the tenant from Mattrax Services.");
         print_status(&services);
-        Ok::<(), Error>(())
+        Ok(())
     })
 }
 

@@ -6,10 +6,9 @@ use mttx_api::{
     DevicePlatform, DeviceStatus,
 };
 use mttx_client::Client;
-use mttx_client::config as config_file;
 use mttx_domain::TenantId;
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, parse_u32, positionals, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
@@ -249,13 +248,6 @@ fn device_display(device: &DeviceDetail) -> String {
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
 fn parse_mode(value: &str) -> Result<DeviceMode, Error> {
     match value {
         "device_owner" | "device-owner" | "owner" => Ok(DeviceMode::DeviceOwner),
@@ -409,25 +401,14 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             Long("mode") => mode = Some(parse_mode(&parser.value()?.string()?)?),
             Long("state") => state = Some(parse_state(&parser.value()?.string()?)?),
             Long("search") => search = Some(parser.value()?.string()?),
-            Long("limit") => {
-                limit = Some(
-                    parser
-                        .value()?
-                        .parse::<u32>()
-                        .map_err(|error| Usage::new(format!("invalid --limit: {error}")))?,
-                );
-            }
+            Long("limit") => limit = Some(parse_u32(parser, "--limit")?),
             Long("cursor") => cursor = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
+    with_tenant(None, async |client, tenant| {
         let page = client
-            .list_devices(&tenant, platform, mode, state, search, limit, cursor)
+            .list_devices(tenant, platform, mode, state, search, limit, cursor)
             .await?;
         if page.items.is_empty() {
             println!("No devices.");
@@ -632,29 +613,14 @@ fn print_detail(device: &DeviceDetail) {
 }
 
 fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut id = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if id.is_some() {
-                    return Err(Usage::new("unexpected extra argument").into());
-                }
-                id = Some(value.string()?);
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let device = client.get_device(&tenant, &id).await?;
+    let Some(mut values) = positionals(parser, action, 1)? else {
+        return Ok(());
+    };
+    let id = values
+        .pop()
+        .ok_or_else(|| Usage::new("a device id is required"))?;
+    with_tenant(None, async |client, tenant| {
+        let device = client.get_device(tenant, &id).await?;
         print_detail(&device);
         Ok::<(), Error>(())
     })
@@ -702,12 +668,8 @@ fn run_bulk(operation: BulkOperation, device_ids: Vec<String>, yes: bool) -> Res
             "stdin is not a terminal; pass --yes to skip confirmation",
         ));
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        execute_bulk(&mut client, &tenant, operation, device_ids, yes).await
+    with_tenant(None, async |client, tenant| {
+        execute_bulk(client, tenant, operation, device_ids, yes).await
     })
 }
 
@@ -1032,71 +994,42 @@ fn print_action(device_id: &str, device_action: &DeviceAction) {
     }
 }
 
+/// Parse the `<id> <action-id>` arguments of the action and cancel-action
+/// actions. Returns None after printing `--help`.
+fn device_and_action_ids(
+    parser: &mut lexopt::Parser,
+    action: &'static Action,
+) -> Result<Option<(String, String)>, Error> {
+    let Some(values) = positionals(parser, action, 2)? else {
+        return Ok(None);
+    };
+    let mut values = values.into_iter();
+    let id = values
+        .next()
+        .ok_or_else(|| Usage::new("a device id is required"))?;
+    let action_id = values
+        .next()
+        .ok_or_else(|| Usage::new("an action id is required"))?;
+    Ok(Some((id, action_id)))
+}
+
 fn action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut id = None;
-    let mut action_id = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if id.is_none() {
-                    id = Some(value.string()?);
-                } else if action_id.is_none() {
-                    action_id = Some(value.string()?);
-                } else {
-                    return Err(Usage::new("unexpected extra argument").into());
-                }
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
-    let action_id = action_id.ok_or_else(|| Usage::new("an action id is required"))?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let device_action = client.get_device_action(&tenant, &id, &action_id).await?;
+    let Some((id, action_id)) = device_and_action_ids(parser, action)? else {
+        return Ok(());
+    };
+    with_tenant(None, async |client, tenant| {
+        let device_action = client.get_device_action(tenant, &id, &action_id).await?;
         print_action(&id, &device_action);
         Ok::<(), Error>(())
     })
 }
 
 fn cancel_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut id = None;
-    let mut action_id = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => {
-                if id.is_none() {
-                    id = Some(value.string()?);
-                } else if action_id.is_none() {
-                    action_id = Some(value.string()?);
-                } else {
-                    return Err(Usage::new("unexpected extra argument").into());
-                }
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
-    }
-    let id = id.ok_or_else(|| Usage::new("a device id is required"))?;
-    let action_id = action_id.ok_or_else(|| Usage::new("an action id is required"))?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let device_action = client
-            .cancel_device_action(&tenant, &id, &action_id)
-            .await?;
+    let Some((id, action_id)) = device_and_action_ids(parser, action)? else {
+        return Ok(());
+    };
+    with_tenant(None, async |client, tenant| {
+        let device_action = client.cancel_device_action(tenant, &id, &action_id).await?;
         println!(
             "Cancelled {} action {} for {id}.",
             action_type_text(&device_action.action_type),

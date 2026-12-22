@@ -10,13 +10,12 @@ use lexopt::prelude::*;
 use mttx_api::{
     AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest, ServiceOutboxState,
 };
-use mttx_client::Client;
-use mttx_client::config as config_file;
 use mttx_config::{PolicyEntry, ResolvedConfig};
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
+use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "apple",
@@ -64,13 +63,6 @@ fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
 fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut apple_id_arg = None;
     let mut no_open = false;
@@ -87,13 +79,9 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
     let output_path = PathBuf::from("apple-apns-csr.plist");
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let active = client.get_apple_apns(&tenant).await?.active;
+    with_tenant(None, async |client, tenant| {
+        let active = client.get_apple_apns(tenant).await?.active;
         if let Some(active) = &active {
             println!(
                 "Renewing the APNs certificate for topic {} (expires {}).",
@@ -108,7 +96,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }
-        let created = client.start_apple_apns_request(&tenant, &apple_id).await?;
+        let created = client.start_apple_apns_request(tenant, &apple_id).await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
         if let Some(outbox_id) = &created.outbox_id {
@@ -118,7 +106,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 if tokio::time::Instant::now() > deadline {
                     return Err("timed out waiting for the signing request".into());
                 }
-                let item = client.get_tenant_service_outbox(&tenant, outbox_id).await?;
+                let item = client.get_tenant_service_outbox(tenant, outbox_id).await?;
                 match item.state {
                     ServiceOutboxState::Done => {
                         let plist = item.result.ok_or_else(|| {
@@ -145,7 +133,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
         println!("Open this URL to verify your email and approve the CSR:");
         println!("  {}", created.verification_url);
         if !no_open {
-            let _ = open_browser(&created.verification_url);
+            open_browser(&created.verification_url);
         }
         println!("Waiting for approval...");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
@@ -153,7 +141,7 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
             if tokio::time::Instant::now() > deadline {
                 return Err("timed out waiting for the signing request".into());
             }
-            let status = client.get_apple_apns(&tenant).await?;
+            let status = client.get_apple_apns(tenant).await?;
             let Some(pending) = status.pending else {
                 return Err("the signing request is no longer pending".into());
             };
@@ -206,23 +194,6 @@ fn finish_plist(
     Ok(())
 }
 
-fn open_browser(url: &str) -> Result<(), std::io::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    }
-}
-
 fn read(path: &PathBuf) -> Result<String, Error> {
     std::fs::read_to_string(path)
         .map_err(|error| format!("could not read '{}': {error}", path.display()).into())
@@ -270,19 +241,15 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         apple_id,
         force,
     };
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let imported = match client.import_apple_apns(&tenant, &request).await {
+    with_tenant(None, async |client, tenant| {
+        let imported = match client.import_apple_apns(tenant, &request).await {
             Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
                 eprintln!("warning: {}", api.problem.detail);
                 if !prompt::confirm("Replace the active certificate anyway?", false)? {
                     return Err("import cancelled".into());
                 }
                 request.force = true;
-                client.import_apple_apns(&tenant, &request).await?
+                client.import_apple_apns(tenant, &request).await?
             }
             result => result?,
         };
@@ -314,12 +281,8 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let status = client.get_apple_apns(&tenant).await?;
+    with_tenant(None, async |client, tenant| {
+        let status = client.get_apple_apns(tenant).await?;
         match &status.active {
             Some(active) => {
                 println!("Active certificate:");
