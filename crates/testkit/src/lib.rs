@@ -51,7 +51,7 @@ pub use apple::{
 pub use auth::{Browser, Credential};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use oidc::{GithubActions, GithubJob, OidcIssuer};
+pub use oidc::{GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};

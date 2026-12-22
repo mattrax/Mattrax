@@ -76,7 +76,7 @@ export const syncSelfHostedItem = (organizationId: string) =>
 
 export const onSubscriptionComplete = (organizationId: string) =>
   syncSelfHostedItem(organizationId).pipe(
-    Effect.catch((cause) => Effect.logWarning("Could not sync the self-hosted subscription item", cause)),
+    Effect.catch((error) => Effect.logWarning("Could not sync the self-hosted subscription item", error)),
   ) satisfies Effect.Effect<void, never, AppServices>;
 
 /** The one writer of `tenant_links.status`. Stripe sync is best-effort. */

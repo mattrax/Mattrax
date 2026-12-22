@@ -64,11 +64,7 @@ impl Machine for Tenant {
     type Effect = Effect;
     type Error = Error;
 
-    fn step(
-        state: Option<&TenantState>,
-        event: Event,
-        cx: &Cx<'_>,
-    ) -> Result<Next<Self>, Error> {
+    fn step(state: Option<&TenantState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let next = match (state, event) {
             (None, Event::Delete) => TenantState::Active,
             (Some(TenantState::Active), Event::Delete) => TenantState::Deleted {

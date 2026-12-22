@@ -8,10 +8,11 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use async_trait::async_trait;
+use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::android::{
-    CleanupCounts, DeviceEnrollOutcome, NewDeviceEnrollment, DeviceFilter, DeviceListFilter,
-    DeviceListPage, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
-    EnrolledUser, PkiStateRecord, StoredDevice, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage, DevicePage,
+    DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
+    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
@@ -20,23 +21,18 @@ use mttx_depot::apple::{
     AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
     NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use mttx_depot::lifecycle::{apply_sync_metadata, CommandState};
-use mttx_depot::SessionClaimsUpdate;
+use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
-    DeploymentApprove, DeploymentCreate, DeploymentPage, ActivationPlan, Depot,
+    ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession,
-    NewTenant, Page, SessionRecord, TenantCreate,
-    TenantDelete, TenantRestore,
+    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
+    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Activation,
-    Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, 
-    SecretInfo,
-    SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
-    Tenant, TenantId, Timestamp, 
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
+    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
@@ -78,7 +74,11 @@ impl SqliteDepot {
         clippy::disallowed_methods,
         reason = "file-mode setup creates the database directory before the pool opens it"
     )]
-    async fn connect_with(url: &str, clock: Arc<dyn Clock>, same_thread: bool) -> Result<Self, Error> {
+    async fn connect_with(
+        url: &str,
+        clock: Arc<dyn Clock>,
+        same_thread: bool,
+    ) -> Result<Self, Error> {
         let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
         let is_memory = options.is_memory();
         let options = options
@@ -336,7 +336,9 @@ async fn backend_apple_command_next(
     };
     let state = apple_command_machine_state(&command)?;
     let cx = mttx_depot::machines::machine_cx(now);
-    let transition = match mttx_depot::machines::machine_run::<mttx_depot::machines::apple_command::AppleCommand>(
+    let transition = match mttx_depot::machines::machine_run::<
+        mttx_depot::machines::apple_command::AppleCommand,
+    >(
         Some(&state),
         mttx_depot::machines::apple_command::Event::Deliver { at: now },
         &cx,
@@ -364,7 +366,9 @@ async fn backend_apple_command_next(
         if let Some(action_transition) = step_device_action(&action, event, now)? {
             let action_next = action_transition
                 .to()
-                .ok_or_else(|| data_error(OP, "device action delivery produced no state".to_owned()))?
+                .ok_or_else(|| {
+                    data_error(OP, "device action delivery produced no state".to_owned())
+                })?
                 .clone();
             write_device_action_state(&mut *tx, &action, &action_next, OP).await?;
         }
@@ -571,7 +575,6 @@ mttx_depot::depot_sql_impl!(
     "check SQLite depot"
 );
 
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -691,10 +694,7 @@ mod tests {
             )
             .await
             .expect("create tenant");
-        let deleted = depot
-            .tenant_delete(&tenant)
-            .await
-            .expect("delete tenant");
+        let deleted = depot.tenant_delete(&tenant).await.expect("delete tenant");
         match deleted {
             TenantDelete::Deleted(tenant) => {
                 assert_eq!(tenant.deleted_at, Some(now));

@@ -2,13 +2,12 @@ use std::path::PathBuf;
 
 use mttx_api::{
     CommonError, CreateTenantError, CreateTenantResponse, GetDeploymentConfigYamlError,
-    GetSessionError, GetTenantError, Health, HealthStatus,
-    SessionInfo, TenantView,
+    GetSessionError, GetTenantError, Health, HealthStatus, SessionInfo, TenantView,
 };
 use mttx_domain::{Tenant, TenantId, Timestamp};
 use mttx_machine::{
-    Answer, Cx, Embed, Kind, Machine, Next, Wait, WaitEffect, WaitError, WaitEvent, WaitFailure,
-    WaitState, embed,
+    Answer, Cx, Embed, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
+    embed,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -127,7 +126,9 @@ pub enum InitState {
 #[allow(clippy::large_enum_variant)]
 #[derive(Kind)]
 pub enum InitEvent {
-    Begin { context: InitContext },
+    Begin {
+        context: InitContext,
+    },
     PathsChecked {
         config_exists: bool,
         config_tenant: Option<TenantId>,
@@ -148,21 +149,54 @@ pub enum InitEvent {
 
 #[derive(Clone, Debug)]
 pub enum InitEffect {
-    CheckPath { config_path: PathBuf, pending_path: PathBuf },
-    CheckHealth { server: String },
-    CheckSession { server: String },
+    CheckPath {
+        config_path: PathBuf,
+        pending_path: PathBuf,
+    },
+    CheckHealth {
+        server: String,
+    },
+    CheckSession {
+        server: String,
+    },
     SignIn(super::sign_in::SignInEffect),
     PromptName,
-    WritePending { path: PathBuf, pending: PendingInit },
-    RemovePending { path: PathBuf },
-    CreateTenant { server: String, tenant_id: TenantId, name: String },
-    OpenBrowser { approve_url: String },
-    PollTenant { server: String, tenant_id: TenantId },
-    ExportConfig { server: String, tenant_id: TenantId },
-    WriteConfig { config_path: PathBuf, contents: String },
+    WritePending {
+        path: PathBuf,
+        pending: PendingInit,
+    },
+    RemovePending {
+        path: PathBuf,
+    },
+    CreateTenant {
+        server: String,
+        tenant_id: TenantId,
+        name: String,
+    },
+    OpenBrowser {
+        approve_url: String,
+    },
+    PollTenant {
+        server: String,
+        tenant_id: TenantId,
+    },
+    ExportConfig {
+        server: String,
+        tenant_id: TenantId,
+    },
+    WriteConfig {
+        config_path: PathBuf,
+        contents: String,
+    },
     Sleep(Duration),
-    ReportAlreadyDone { config_path: PathBuf, tenant_id: TenantId },
-    ReportWrongIdentity { expected_provider: String, expected_subject: String },
+    ReportAlreadyDone {
+        config_path: PathBuf,
+        tenant_id: TenantId,
+    },
+    ReportWrongIdentity {
+        expected_provider: String,
+        expected_subject: String,
+    },
 }
 
 pub struct Init;
@@ -172,7 +206,9 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
     let mut random = [0u8; 16];
     cx.entropy.fill_bytes(&mut random[6..]);
     let ulid = ulid::Ulid::from_parts(millis, u128::from_be_bytes(random));
-    TenantId::parse(format!("tnt_{ulid}")).unwrap_or_else(|_| TenantId::parse("tnt_00000000000000000000000000").expect("constant ULID is valid"))
+    TenantId::parse(format!("tnt_{ulid}")).unwrap_or_else(|_| {
+        TenantId::parse("tnt_00000000000000000000000000").expect("constant ULID is valid")
+    })
 }
 
 fn offset(timestamp: Timestamp) -> OffsetDateTime {
@@ -234,7 +270,12 @@ fn after_session(
             }],
         ));
     }
-    if let Some(name) = context.name.clone().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()) {
+    if let Some(name) = context
+        .name
+        .clone()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+    {
         let pending = PendingInit {
             server: context.server.clone(),
             name,
@@ -294,20 +335,7 @@ fn poll_wait(
     ready_tenant: Option<Tenant>,
     cx: &Cx<'_>,
 ) -> Result<Next<Init>, InitError> {
-    let next = Wait::<()>::step(Some(&state), event, cx).map_err(|error| {
-        InitError::Invalid(match error {
-            WaitError::TooEarly => "poll timer fired too early",
-            _ => "polling was not waiting",
-        })
-    })?;
-    let wait_state = next
-        .state
-        .ok_or(InitError::Invalid("polling ended"))?;
-    let effect = next
-        .effects
-        .into_iter()
-        .next()
-        .ok_or(InitError::Invalid("polling produced no effect"))?;
+    let (wait_state, effect) = Wait::advance(state, event, cx).map_err(InitError::Invalid)?;
     match effect {
         WaitEffect::Poll => Ok(Next::new(
             Some(InitState::AwaitingLink {
@@ -468,14 +496,13 @@ impl Machine for Init {
                 let session = match result {
                     Ok(session) => session,
                     Err(CallError::Api(failure))
-                        if matches!(
-                            failure.error,
-                            GetSessionError::SessionExpired { .. }
-                        ) =>
+                        if matches!(failure.error, GetSessionError::SessionExpired { .. }) =>
                     {
                         None
                     }
-                    Err(error) => return Err(init_error(error, GetSessionError::is_session_expired)),
+                    Err(error) => {
+                        return Err(init_error(error, GetSessionError::is_session_expired));
+                    }
                 };
                 if let Some(session) = session {
                     after_session(
@@ -509,7 +536,13 @@ impl Machine for Init {
                         ..
                     } = previous
                     {
-                        after_session(context.clone(), pending.clone(), session, *from_wrong_identity, cx)
+                        after_session(
+                            context.clone(),
+                            pending.clone(),
+                            session,
+                            *from_wrong_identity,
+                            cx,
+                        )
                     } else {
                         Err(InitError::Invalid("sign-in saved without a session"))
                     }
@@ -527,14 +560,16 @@ impl Machine for Init {
             }
             (
                 Some(InitState::WrongIdentity {
-                    context,
-                    pending,
-                    ..
+                    context, pending, ..
                 }),
                 InitEvent::Continue,
             ) => start_signin(context.clone(), Some(pending.clone()), true, cx),
             (
-                Some(InitState::AskingName { context, pending, session }),
+                Some(InitState::AskingName {
+                    context,
+                    pending,
+                    session,
+                }),
                 InitEvent::NameEntered(raw),
             ) => {
                 let name = raw.trim().to_owned();
@@ -585,11 +620,9 @@ impl Machine for Init {
                     }],
                 ))
             }
-            (
-                Some(InitState::Creating { context, pending }),
-                InitEvent::TenantCreated(result),
-            ) => {
-                let response = result.map_err(|error| init_error(error, CreateTenantError::is_session_expired))?;
+            (Some(InitState::Creating { context, pending }), InitEvent::TenantCreated(result)) => {
+                let response = result
+                    .map_err(|error| init_error(error, CreateTenantError::is_session_expired))?;
                 match response {
                     CreateTenantResponse::Created { tenant } => Ok(Next::new(
                         Some(InitState::Exporting {
@@ -612,28 +645,8 @@ impl Machine for Init {
                         pending.expires_at = Some(expires_at);
                         let deadline = offset(expires_at);
                         let interval = Duration::seconds(2);
-                        let wait = Wait::<()>::step(
-                            None,
-                            WaitEvent::Start { interval, deadline },
-                            cx,
-                        )
-                        .map_err(|error| {
-                            InitError::Invalid(match error {
-                                WaitError::ZeroInterval => "poll interval must be positive",
-                                _ => "polling was not started",
-                            })
-                        })?;
-                        let wait_state = wait
-                            .state
-                            .ok_or(InitError::Invalid("polling did not start"))?;
-                        let effect = wait
-                            .effects
-                            .into_iter()
-                            .next()
-                            .ok_or(InitError::Invalid("polling produced no effect"))?;
-                        if !matches!(effect, WaitEffect::Poll) {
-                            return Err(InitError::Invalid("polling did not ask to poll"));
-                        }
+                        let wait_state = Wait::<()>::start(interval, deadline, cx)
+                            .map_err(InitError::Invalid)?;
                         Ok(Next::new(
                             Some(InitState::AwaitingLink {
                                 context: context.clone(),
@@ -677,7 +690,9 @@ impl Machine for Init {
                     {
                         None
                     }
-                    Err(error) => return Err(init_error(error, GetTenantError::is_session_expired)),
+                    Err(error) => {
+                        return Err(init_error(error, GetTenantError::is_session_expired));
+                    }
                 };
                 let answer = if ready_tenant.is_some() {
                     Answer::Ready(())
@@ -700,7 +715,14 @@ impl Machine for Init {
                     wait,
                 }),
                 InitEvent::Due,
-            ) => poll_wait(context.clone(), pending.clone(), *wait, WaitEvent::Due, None, cx),
+            ) => poll_wait(
+                context.clone(),
+                pending.clone(),
+                *wait,
+                WaitEvent::Due,
+                None,
+                cx,
+            ),
             (
                 Some(InitState::Exporting {
                     context,
@@ -709,7 +731,9 @@ impl Machine for Init {
                 }),
                 InitEvent::ConfigExported(result),
             ) => {
-                let exported = result.map_err(|error| init_error(error, GetDeploymentConfigYamlError::is_session_expired))?;
+                let exported = result.map_err(|error| {
+                    init_error(error, GetDeploymentConfigYamlError::is_session_expired)
+                })?;
                 let is_cloud = context.server == CLOUD_URL;
                 let contents = crate::init::render_config(
                     &exported,
@@ -730,10 +754,7 @@ impl Machine for Init {
                     }],
                 ))
             }
-            (
-                Some(InitState::Writing { context, .. }),
-                InitEvent::Written(result),
-            ) => {
+            (Some(InitState::Writing { context, .. }), InitEvent::Written(result)) => {
                 result.map_err(InitError::File)?;
                 Ok(Next::new(
                     Some(InitState::Done),

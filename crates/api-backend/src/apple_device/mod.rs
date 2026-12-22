@@ -247,7 +247,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         ruse::Response<status::Code<200>, Body>,
     >::post("appleEnrollDevice", "/mdm/apple/enroll/:tenant")
     .annotate(OpenAPI::Exclude(true))
-        .handle({
+    .handle({
         let state = Arc::clone(&state);
         move |req| {
             let state = Arc::clone(&state);
@@ -282,7 +282,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         ruse::Response<status::Code<200>, Body>,
     >::post("appleScepPost", "/mdm/apple/scep/:tenant")
     .annotate(OpenAPI::Exclude(true))
-        .handle({
+    .handle({
         let state = Arc::clone(&state);
         move |req| {
             let state = Arc::clone(&state);
@@ -299,7 +299,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         "/mdm/apple/mdm",
     )
     .annotate(OpenAPI::Exclude(true))
-        .handle({
+    .handle({
         let state = Arc::clone(&state);
         move |req| {
             let state = Arc::clone(&state);
@@ -351,7 +351,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         "/mdm/apple/assets/:policy",
     )
     .annotate(OpenAPI::Exclude(true))
-        .handle({
+    .handle({
         let state = Arc::clone(&state);
         move |req| {
             let state = Arc::clone(&state);

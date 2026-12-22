@@ -100,9 +100,7 @@ async fn finish(
     fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -233,16 +231,12 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
     );
 
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", format!("{SIGNIN_COOKIE}=someone-else"))
         .send()
         .await
@@ -265,9 +259,7 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
     );
 
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}x"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}x"))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -332,9 +324,7 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -403,7 +393,7 @@ async fn an_unreachable_identity_provider_is_503_and_keeps_the_session() {
     let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
 
     fake.set_discovery_status(500);
-    clock.advance(301);
+    clock.advance(601);
     session_request(&server, &secret)
         .send()
         .await
@@ -415,6 +405,216 @@ async fn an_unreachable_identity_provider_is_503_and_keeps_the_session() {
         .send()
         .await
         .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_on_the_network_is_retried_once_with_the_same_token() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let issued = fake.token_forms().len();
+
+    fake.set_refresh_token(Some("refresh-2"));
+    fake.disconnect_token_requests(1);
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let forms = fake.token_forms();
+    assert_eq!(forms.len(), issued + 2);
+    assert!(
+        forms[issued..]
+            .iter()
+            .all(|form| form.contains("refresh_token=refresh-1"))
+    );
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let forms = fake.token_forms();
+    assert_eq!(forms.len(), issued + 3);
+    assert!(forms.last().unwrap().contains("refresh_token=refresh-2"));
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_on_the_network_twice_is_503_and_writes_nothing() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let hash = mttx_api_backend::crypto::hash_secret(&secret);
+    let before = server
+        .depot()
+        .session_by_secret(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    let issued = fake.token_forms().len();
+
+    fake.disconnect_token_requests(2);
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+    assert_eq!(fake.token_forms().len(), issued + 2, "one retry, no more");
+    let after = server
+        .depot()
+        .session_by_secret(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.claims, before.claims);
+    assert_eq!(after.claims_checked_at, before.claims_checked_at);
+    assert_eq!(after.idp_refresh_token, before.idp_refresh_token);
+    assert_eq!(after.revoked_at, None);
+
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(
+        fake.token_forms()
+            .last()
+            .unwrap()
+            .contains("refresh_token=refresh-1")
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified_email() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    fake.set_refresh_id_token(false);
+
+    fake.set_userinfo(
+        200,
+        json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": true, "groups": ["it"] }),
+    );
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(fake.requests_to("/userinfo"), 1);
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+    assert_eq!(body["email"], json!(owner.as_str()));
+    assert_eq!(body["can_create_tenants"], json!(true));
+
+    fake.set_userinfo(
+        200,
+        json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": false }),
+    );
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(fake.requests_to("/userinfo"), 2);
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+    assert_eq!(
+        body["email"],
+        json!(null),
+        "an unverified email doesn't count"
+    );
+    assert_eq!(body["can_create_tenants"], json!(false));
+}
+
+#[tokio::test]
+async fn a_userinfo_subject_other_than_the_sessions_ends_the_session() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    fake.set_refresh_id_token(false);
+    fake.set_userinfo(
+        200,
+        json!({ "sub": "someone-else", "email": owner.as_str(), "email_verified": true }),
+    );
+
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn a_userinfo_refusal_ends_the_session_and_a_userinfo_outage_keeps_it() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    let signed_in_at = clock.now();
+    fake.set_refresh_id_token(false);
+
+    fake.set_userinfo(500, json!({ "error": "unavailable" }));
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+    let stored = server
+        .depot()
+        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.claims_checked_at, signed_in_at,
+        "only success writes"
+    );
+    assert_eq!(stored.revoked_at, None);
+
+    fake.set_userinfo(401, json!({ "error": "invalid_token" }));
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn discovery_and_keys_are_fetched_once_per_ten_minutes() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    sign_in(&server, &fake, unique_email("first").as_str()).await;
+    sign_in(&server, &fake, unique_email("second").as_str()).await;
+    assert_eq!(fake.requests_to("/.well-known/openid-configuration"), 1);
+    assert_eq!(fake.requests_to("/.well-known/jwks"), 1);
+
+    clock.advance(600);
+    sign_in(&server, &fake, unique_email("third").as_str()).await;
+    assert_eq!(fake.requests_to("/.well-known/openid-configuration"), 2);
+    assert_eq!(fake.requests_to("/.well-known/jwks"), 2);
 }
 
 #[tokio::test]

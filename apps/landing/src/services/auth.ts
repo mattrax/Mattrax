@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP, jwt, organization } from "better-auth/plugins";
@@ -5,7 +6,7 @@ import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { stripe } from "@better-auth/stripe";
 import type Stripe from "stripe";
-import { Effect } from "effect";
+import type { Effect } from "effect";
 import { authorizeReference, onSubscriptionComplete, stripePlans } from "./billing";
 import { mattraxServerDiscovery, orgsClaim } from "./sso";
 import { assertOrganizationDeletable, notifyInvitation, sendSignInCode } from "./identity";
@@ -14,7 +15,7 @@ import type { AppServices } from "./runtime";
 export type RunServices = <A, E>(effect: Effect.Effect<A, E, AppServices>) => Promise<A>;
 
 export interface AuthDeps {
-  readonly db: D1Database;
+  readonly db: D1Database | DatabaseSync;
   readonly publicUrl: string;
   readonly secret: string;
   readonly stripe: Stripe;
@@ -53,7 +54,9 @@ export function createAuth(deps: AuthDeps) {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/email-otp/send-verification-otp") return;
-        const email = typeof ctx.body?.email === "string" ? ctx.body.email.toLowerCase() : null;
+        const body: unknown = ctx.body;
+        const email =
+          typeof body === "object" && body !== null && "email" in body && typeof body.email === "string" ? body.email.toLowerCase() : null;
         if (!email) return;
         if (!(await deps.rateLimit(`otp-email:${email}`, true))) {
           throw new APIError("TOO_MANY_REQUESTS", { message: "Too many sign-in codes for this address. Try again in a minute." });

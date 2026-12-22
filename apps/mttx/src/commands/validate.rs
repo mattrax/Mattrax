@@ -5,9 +5,9 @@
 //! APNs status need the server, and are skipped when there is no sign-in.
 
 use lexopt::prelude::*;
-use mttx_config::{Resolved, ResolvedConfig};
-use mttx_client::deployment;
 use mttx_client::Client;
+use mttx_client::deployment;
+use mttx_config::{Resolved, ResolvedConfig};
 
 use super::{Action, Command, block_on, print_config_warnings, selected_config, server_url};
 use crate::error::{Error, Reported, Usage};
@@ -71,7 +71,8 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
     };
     let server = server_url(resolved);
     let outcome = block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?).map_err(crate::error::client)?;
+        let mut client =
+            Client::new(&server, crate::host::context()?).map_err(crate::error::client)?;
         let diagnostics = deployment::check_secrets(&mut client, &tenant_id, resolved)
             .await
             .map_err(crate::error::client)?;
@@ -127,11 +128,20 @@ fn print_hints(resolved: &Resolved) {
         .next()
         .unwrap_or(&server)
         .to_owned();
-    if let Some(domain) = config.tenant.domain.as_ref().and_then(|text| text.as_plain()) {
+    if let Some(domain) = config
+        .tenant
+        .domain
+        .as_ref()
+        .and_then(|text| text.as_plain())
+    {
         let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        println!("hint: DNS: androidenrollment.{domain} CNAME {host} (Android work-email enrollment)");
+        println!(
+            "hint: DNS: androidenrollment.{domain} CNAME {host} (Android work-email enrollment)"
+        );
         if let Some(id) = &config.tenant.id {
-            println!("hint: DNS: _mattrax.{domain} TXT \"{id}\" (proves the domain belongs to this tenant)");
+            println!(
+                "hint: DNS: _mattrax.{domain} TXT \"{id}\" (proves the domain belongs to this tenant)"
+            );
         }
     }
     for provider in &config.tenant.providers {

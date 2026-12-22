@@ -2039,10 +2039,11 @@ impl Depot for $depot {
         ) -> Result<bool, Error> {
             const OP: &str = "refresh session claims";
             let result = mttx_sql::query(
-                "UPDATE sessions SET claims = ?, claims_checked_at = ?, idp_refresh_token = COALESCE(?, idp_refresh_token)
+                "UPDATE sessions SET claims = ?, email = ?, claims_checked_at = ?, idp_refresh_token = COALESCE(?, idp_refresh_token)
                  WHERE id = ? AND claims_checked_at = ? AND revoked_at IS NULL",
             )
             .bind(update.claims)
+            .bind(update.email.map(|email| email.as_str().to_owned()))
             .bind(encode_ts(update.claims_checked_at))
             .bind(update.idp_refresh_token)
             .bind(id.as_str())

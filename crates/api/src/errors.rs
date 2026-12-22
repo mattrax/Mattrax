@@ -11,101 +11,56 @@ use specta::Type;
 use crate::Issue;
 
 macro_rules! endpoint_error {
-    ($name:ident { $( $(#[$meta:meta])* $code:literal => $variant:ident { $($(#[$fmeta:meta])* $field:ident : $ty:ty),* $(,)? } ),* $(,)? }) => {
+    ($name:ident { $( $code:literal => $variant:ident $({ $($field:ident : $ty:ty),* $(,)? })? ),* $(,)? }) => {
+        endpoint_error!(@define $name
+            [ $( $code => $variant { $($($field : $ty),*)? } ),* ]
+            [
+                "unauthorized" => Unauthorized {},
+                "session-expired" => SessionExpired {},
+                "session-revoked" => SessionRevoked {},
+                "session-required" => SessionRequired {},
+                "origin-mismatch" => OriginMismatch {},
+                "insufficient-permission" => InsufficientPermission {},
+                "no-access" => NoAccess {},
+                "not-allowed" => NotAllowed {},
+                "tenant-creation-denied" => TenantCreationDenied {},
+                "tenant-not-found" => TenantNotFound {},
+                "invalid-config" => InvalidConfig { issues: Vec<Issue> },
+                "invalid-request" => InvalidRequest {},
+                "invalid-tenant" => InvalidTenant { issues: Vec<Issue> },
+                "invalid-return-to" => InvalidReturnTo {},
+                "invalid-version" => InvalidVersion {},
+                "internal-error" => InternalError {},
+                "http-error" => HttpError {}
+            ]
+        );
+    };
+    (@issues) => { &[] };
+    (@issues $issues:ident) => { $issues };
+    (@define $name:ident
+        [ $( $code:literal => $variant:ident { $($field:ident : $ty:ty),* } ),* ]
+        [ $( $common_code:literal => $common:ident { $($common_field:ident : $common_ty:ty),* } ),* ]
+    ) => {
         /// A typed error response.
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
         #[serde(tag = "code")]
         pub enum $name {
-            $( $(#[$meta])* #[serde(rename = $code)] $variant { $( $(#[$fmeta])* $field: $ty ),* }, )*
-            #[serde(rename = "unauthorized")]
-            Unauthorized {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "session-expired")]
-            SessionExpired {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "session-revoked")]
-            SessionRevoked {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "session-required")]
-            SessionRequired {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "origin-mismatch")]
-            OriginMismatch {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "insufficient-permission")]
-            InsufficientPermission {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "no-access")]
-            NoAccess {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "not-allowed")]
-            NotAllowed {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "tenant-creation-denied")]
-            TenantCreationDenied {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "tenant-not-found")]
-            TenantNotFound {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "invalid-config")]
-            InvalidConfig {
-                #[serde(default)]
-                detail: String,
-                #[serde(default)]
-                issues: Vec<Issue>,
-            },
-            #[serde(rename = "invalid-request")]
-            InvalidRequest {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "invalid-tenant")]
-            InvalidTenant {
-                #[serde(default)]
-                detail: String,
-                #[serde(default)]
-                issues: Vec<Issue>,
-            },
-            #[serde(rename = "invalid-return-to")]
-            InvalidReturnTo {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "invalid-version")]
-            InvalidVersion {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "internal-error")]
-            InternalError {
-                #[serde(default)]
-                detail: String,
-            },
-            #[serde(rename = "http-error")]
-            HttpError {
-                #[serde(default)]
-                detail: String,
-            },
+            $(
+                #[serde(rename = $code)]
+                $variant {
+                    #[serde(default)]
+                    detail: String,
+                    $( #[serde(default)] $field: $ty, )*
+                },
+            )*
+            $(
+                #[serde(rename = $common_code)]
+                $common {
+                    #[serde(default)]
+                    detail: String,
+                    $( #[serde(default)] $common_field: $common_ty, )*
+                },
+            )*
             #[serde(other)]
             Unrecognised,
         }
@@ -123,23 +78,7 @@ macro_rules! endpoint_error {
             pub fn detail(&self) -> &str {
                 match self {
                     $( Self::$variant { detail, .. } => detail, )*
-                    Self::Unauthorized { detail }
-                    | Self::SessionExpired { detail }
-                    | Self::SessionRevoked { detail }
-                    | Self::SessionRequired { detail }
-                    | Self::OriginMismatch { detail }
-                    | Self::InsufficientPermission { detail }
-                    | Self::NoAccess { detail }
-                    | Self::NotAllowed { detail }
-                    | Self::TenantCreationDenied { detail }
-                    | Self::TenantNotFound { detail }
-                    | Self::InvalidConfig { detail, .. }
-                    | Self::InvalidRequest { detail }
-                    | Self::InvalidTenant { detail, .. }
-                    | Self::InvalidReturnTo { detail }
-                    | Self::InvalidVersion { detail }
-                    | Self::InternalError { detail }
-                    | Self::HttpError { detail } => detail,
+                    $( Self::$common { detail, .. } => detail, )*
                     Self::Unrecognised => "the server returned an error this version of mttx doesn't recognise; upgrade mttx",
                 }
             }
@@ -152,8 +91,9 @@ macro_rules! endpoint_error {
             /// The issue list on a validation or warning error, when present.
             pub fn issues(&self) -> &[Issue] {
                 match self {
-                    Self::InvalidConfig { issues, .. } | Self::InvalidTenant { issues, .. } => issues,
-                    _ => &[],
+                    $( Self::$variant { $($field,)* .. } => endpoint_error!(@issues $($field)*), )*
+                    $( Self::$common { $($common_field,)* .. } => endpoint_error!(@issues $($common_field)*), )*
+                    Self::Unrecognised => &[],
                 }
             }
 
@@ -161,187 +101,155 @@ macro_rules! endpoint_error {
             /// endpoint can return.
             pub fn common(&self) -> Option<CommonError> {
                 match self {
-                    Self::Unauthorized { detail } => Some(CommonError::Unauthorized { detail: detail.clone() }),
-                    Self::SessionExpired { detail } => Some(CommonError::SessionExpired { detail: detail.clone() }),
-                    Self::SessionRevoked { detail } => Some(CommonError::SessionRevoked { detail: detail.clone() }),
-                    Self::SessionRequired { detail } => Some(CommonError::SessionRequired { detail: detail.clone() }),
-                    Self::OriginMismatch { detail } => Some(CommonError::OriginMismatch { detail: detail.clone() }),
-                    Self::InsufficientPermission { detail } => Some(CommonError::InsufficientPermission { detail: detail.clone() }),
-                    Self::NoAccess { detail } => Some(CommonError::NoAccess { detail: detail.clone() }),
-                    Self::NotAllowed { detail } => Some(CommonError::NotAllowed { detail: detail.clone() }),
-                    Self::TenantCreationDenied { detail } => Some(CommonError::TenantCreationDenied { detail: detail.clone() }),
-                    Self::TenantNotFound { detail } => Some(CommonError::TenantNotFound { detail: detail.clone() }),
-                    Self::InvalidConfig { detail, issues } => Some(CommonError::InvalidConfig { detail: detail.clone(), issues: issues.clone() }),
-                    Self::InvalidRequest { detail } => Some(CommonError::InvalidRequest { detail: detail.clone() }),
-                    Self::InvalidTenant { detail, issues } => Some(CommonError::InvalidTenant { detail: detail.clone(), issues: issues.clone() }),
-                    Self::InvalidReturnTo { detail } => Some(CommonError::InvalidReturnTo { detail: detail.clone() }),
-                    Self::InvalidVersion { detail } => Some(CommonError::InvalidVersion { detail: detail.clone() }),
-                    Self::InternalError { detail } => Some(CommonError::InternalError { detail: detail.clone() }),
-                    Self::HttpError { detail } => Some(CommonError::HttpError { detail: detail.clone() }),
-                    Self::Unrecognised => None,
+                    $(
+                        Self::$common { detail, $($common_field),* } => Some(CommonError::$common {
+                            detail: detail.clone(),
+                            $( $common_field: $common_field.clone(), )*
+                        }),
+                    )*
                     $( Self::$variant { .. } => None, )*
+                    Self::Unrecognised => None,
                 }
             }
         }
     };
 }
-
 endpoint_error!(CommonError {});
 
 endpoint_error!(ListTenantsError {});
 endpoint_error!(CreateTenantError {
-    "tenant-id-taken" => TenantIdTaken { #[serde(default)] detail: String },
-    "services-unavailable" => ServicesUnavailable { #[serde(default)] detail: String },
-    "services-error" => ServicesError { #[serde(default)] detail: String },
+    "tenant-id-taken" => TenantIdTaken,
+    "services-unavailable" => ServicesUnavailable,
+    "services-error" => ServicesError,
 });
 endpoint_error!(GetTenantError {});
 endpoint_error!(DeleteTenantError {});
 endpoint_error!(RestoreTenantError {
-    "not-deleted" => NotDeleted { #[serde(default)] detail: String },
-    "tenant-expired" => TenantExpired { #[serde(default)] detail: String },
+    "not-deleted" => NotDeleted,
+    "tenant-expired" => TenantExpired,
 });
 
 endpoint_error!(CreateFileUploadsError {
-    "invalid-file" => InvalidFile { #[serde(default)] detail: String },
-    "file-too-large" => FileTooLarge { #[serde(default)] detail: String },
-    "hash-mismatch" => HashMismatch { #[serde(default)] detail: String },
+    "invalid-file" => InvalidFile,
+    "file-too-large" => FileTooLarge,
+    "hash-mismatch" => HashMismatch,
 });
 endpoint_error!(CreateFileUploadPartsError {
-    "invalid-upload-token" => InvalidUploadToken { #[serde(default)] detail: String },
-    "invalid-part" => InvalidPart { #[serde(default)] detail: String },
+    "invalid-upload-token" => InvalidUploadToken,
+    "invalid-part" => InvalidPart,
 });
 endpoint_error!(CompleteFileUploadError {
-    "invalid-file" => InvalidFile { #[serde(default)] detail: String },
-    "invalid-upload-token" => InvalidUploadToken { #[serde(default)] detail: String },
-    "invalid-part" => InvalidPart { #[serde(default)] detail: String },
-    "hash-mismatch" => HashMismatch { #[serde(default)] detail: String },
+    "invalid-file" => InvalidFile,
+    "invalid-upload-token" => InvalidUploadToken,
+    "invalid-part" => InvalidPart,
+    "hash-mismatch" => HashMismatch,
 });
 endpoint_error!(AbortFileUploadError {
-    "invalid-upload-token" => InvalidUploadToken { #[serde(default)] detail: String },
+    "invalid-upload-token" => InvalidUploadToken,
 });
 endpoint_error!(CreateFileDownloadsError {
-    "invalid-file" => InvalidFile { #[serde(default)] detail: String },
+    "invalid-file" => InvalidFile,
 });
 endpoint_error!(UploadBlobError {});
 endpoint_error!(DownloadBlobError {});
 
 endpoint_error!(CreateDeploymentError {
-    "invalid-secrets" => InvalidSecrets {
-        #[serde(default)]
-        detail: String,
-        #[serde(default)]
-        issues: Vec<Issue>,
-    },
-    "missing-apns" => MissingApns {
-        #[serde(default)]
-        detail: String,
-        #[serde(default)]
-        issues: Vec<Issue>,
-    },
-    "missing-files" => MissingFiles {
-        #[serde(default)]
-        detail: String,
-        #[serde(default)]
-        issues: Vec<Issue>,
-    },
+    "invalid-secrets" => InvalidSecrets { issues: Vec<Issue> },
+    "missing-apns" => MissingApns { issues: Vec<Issue> },
+    "missing-files" => MissingFiles { issues: Vec<Issue> },
 });
 endpoint_error!(ListDeploymentsError {
-    "invalid-cursor" => InvalidCursor { #[serde(default)] detail: String },
+    "invalid-cursor" => InvalidCursor,
 });
 endpoint_error!(GetDeploymentError {
-    "deployment-not-found" => DeploymentNotFound { #[serde(default)] detail: String },
+    "deployment-not-found" => DeploymentNotFound,
 });
 endpoint_error!(GetDeploymentConfigError {
-    "deployment-not-found" => DeploymentNotFound { #[serde(default)] detail: String },
+    "deployment-not-found" => DeploymentNotFound,
 });
 endpoint_error!(GetDeploymentConfigYamlError {
-    "deployment-not-found" => DeploymentNotFound { #[serde(default)] detail: String },
+    "deployment-not-found" => DeploymentNotFound,
 });
 endpoint_error!(ApproveDeploymentError {
-    "unacknowledged-warnings" => UnacknowledgedWarnings {
-        #[serde(default)]
-        detail: String,
-        #[serde(default)]
-        issues: Vec<Issue>,
-    },
-    "approver-locked-out" => ApproverLockedOut { #[serde(default)] detail: String },
-    "domain-unverified" => DomainUnverified { #[serde(default)] detail: String },
-    "domain-taken" => DomainTaken { #[serde(default)] detail: String },
-    "deployment-not-found" => DeploymentNotFound { #[serde(default)] detail: String },
-    "already-active" => AlreadyActive { #[serde(default)] detail: String },
-    "active-changed" => ActiveChanged { #[serde(default)] detail: String },
+    "unacknowledged-warnings" => UnacknowledgedWarnings { issues: Vec<Issue> },
+    "approver-locked-out" => ApproverLockedOut,
+    "domain-unverified" => DomainUnverified,
+    "domain-taken" => DomainTaken,
+    "deployment-not-found" => DeploymentNotFound,
+    "already-active" => AlreadyActive,
+    "active-changed" => ActiveChanged,
 });
 
 endpoint_error!(ListSecretsError {});
 endpoint_error!(PutSecretError {
-    "invalid-secret" => InvalidSecret { #[serde(default)] detail: String },
-    "secret-not-found" => SecretNotFound { #[serde(default)] detail: String },
-    "secret-version-required" => SecretVersionRequired { #[serde(default)] detail: String },
+    "invalid-secret" => InvalidSecret,
+    "secret-not-found" => SecretNotFound,
+    "secret-version-required" => SecretVersionRequired,
 });
 endpoint_error!(DeleteSecretError {
-    "secret-not-found" => SecretNotFound { #[serde(default)] detail: String },
+    "secret-not-found" => SecretNotFound,
 });
 
 endpoint_error!(ListDevicesError {});
 endpoint_error!(GetDeviceError {
-    "device-not-found" => DeviceNotFound { #[serde(default)] detail: String },
+    "device-not-found" => DeviceNotFound,
 });
 endpoint_error!(CreateDeviceActionError {
-    "device-not-found" => DeviceNotFound { #[serde(default)] detail: String },
-    "action-pending" => ActionPending { #[serde(default)] detail: String },
-    "action-unsupported" => ActionUnsupported { #[serde(default)] detail: String },
+    "device-not-found" => DeviceNotFound,
+    "action-pending" => ActionPending,
+    "action-unsupported" => ActionUnsupported,
 });
 endpoint_error!(GetDeviceActionError {
-    "action-not-found" => ActionNotFound { #[serde(default)] detail: String },
+    "action-not-found" => ActionNotFound,
 });
 endpoint_error!(CancelDeviceActionError {
-    "action-not-found" => ActionNotFound { #[serde(default)] detail: String },
-    "action-already-delivered" => ActionAlreadyDelivered { #[serde(default)] detail: String },
-    "action-not-cancellable" => ActionNotCancellable { #[serde(default)] detail: String },
+    "action-not-found" => ActionNotFound,
+    "action-already-delivered" => ActionAlreadyDelivered,
+    "action-not-cancellable" => ActionNotCancellable,
 });
 endpoint_error!(DeleteDeviceError {
-    "device-not-found" => DeviceNotFound { #[serde(default)] detail: String },
-    "device-still-managed" => DeviceStillManaged { #[serde(default)] detail: String },
+    "device-not-found" => DeviceNotFound,
+    "device-still-managed" => DeviceStillManaged,
 });
 endpoint_error!(RotateEnrollmentTokenError {});
 
 endpoint_error!(GetAuthProvidersError {
-    "invalid-provider" => InvalidProvider { #[serde(default)] detail: String },
+    "invalid-provider" => InvalidProvider,
 });
 endpoint_error!(PostSsoStartError {
-    "invalid-provider" => InvalidProvider { #[serde(default)] detail: String },
-    "invalid-state" => InvalidState { #[serde(default)] detail: String },
-    "provider-not-found" => ProviderNotFound { #[serde(default)] detail: String },
-    "provider-not-offered" => ProviderNotOffered { #[serde(default)] detail: String },
-    "idp-unavailable" => IdpUnavailable { #[serde(default)] detail: String },
+    "invalid-provider" => InvalidProvider,
+    "invalid-state" => InvalidState,
+    "provider-not-found" => ProviderNotFound,
+    "provider-not-offered" => ProviderNotOffered,
+    "idp-unavailable" => IdpUnavailable,
 });
 endpoint_error!(GetSsoCallbackError {
-    "invalid-state" => InvalidState { #[serde(default)] detail: String },
-    "invalid-response" => InvalidResponse { #[serde(default)] detail: String },
-    "idp-rejected" => IdpRejected { #[serde(default)] detail: String },
-    "login-denied" => LoginDenied { #[serde(default)] detail: String },
+    "invalid-state" => InvalidState,
+    "invalid-response" => InvalidResponse,
+    "idp-rejected" => IdpRejected,
+    "login-denied" => LoginDenied,
 });
 endpoint_error!(PostSsoAcsError {
-    "invalid-state" => InvalidState { #[serde(default)] detail: String },
-    "invalid-response" => InvalidResponse { #[serde(default)] detail: String },
-    "saml-rejected" => SamlRejected { #[serde(default)] detail: String },
-    "login-denied" => LoginDenied { #[serde(default)] detail: String },
+    "invalid-state" => InvalidState,
+    "invalid-response" => InvalidResponse,
+    "saml-rejected" => SamlRejected,
+    "login-denied" => LoginDenied,
 });
 endpoint_error!(GetSsoMetadataError {});
 endpoint_error!(GetSessionError {});
 endpoint_error!(DeleteSessionError {});
 endpoint_error!(GetApprovalError {
-    "approval-not-found" => ApprovalNotFound { #[serde(default)] detail: String },
+    "approval-not-found" => ApprovalNotFound,
 });
 endpoint_error!(PostApprovalError {
-    "approval-not-found" => ApprovalNotFound { #[serde(default)] detail: String },
-    "approval-finished" => ApprovalFinished { #[serde(default)] detail: String },
-    "approval-changed" => ApprovalChanged { #[serde(default)] detail: String },
-    "approval-binding" => ApprovalBinding { #[serde(default)] detail: String },
-    "approval-not-signed-in" => ApprovalNotSignedIn { #[serde(default)] detail: String },
+    "approval-not-found" => ApprovalNotFound,
+    "approval-finished" => ApprovalFinished,
+    "approval-changed" => ApprovalChanged,
+    "approval-binding" => ApprovalBinding,
+    "approval-not-signed-in" => ApprovalNotSignedIn,
 });
 endpoint_error!(GetEnrollmentError {
-    "not-found" => NotFound { #[serde(default)] detail: String },
+    "not-found" => NotFound,
 });
 endpoint_error!(PostOAuthDeviceAuthorizationError {});
 
@@ -364,29 +272,28 @@ pub enum PostOAuthTokenError {
 }
 
 endpoint_error!(StartTenantServicesLinkError {
-    "services-off" => ServicesOff { #[serde(default)] detail: String },
-    "services-link-active" => ServicesLinkActive { #[serde(default)] detail: String },
+    "services-off" => ServicesOff,
+    "services-link-active" => ServicesLinkActive,
 });
 endpoint_error!(UnlinkTenantServicesError {
-    "cloud-tenant-always-linked" => CloudTenantAlwaysLinked { #[serde(default)] detail: String },
-    "services-not-linked" => ServicesNotLinked { #[serde(default)] detail: String },
-    "services-unavailable" => ServicesUnavailable { #[serde(default)] detail: String },
+    "cloud-tenant-always-linked" => CloudTenantAlwaysLinked,
+    "services-not-linked" => ServicesNotLinked,
+    "services-unavailable" => ServicesUnavailable,
 });
 endpoint_error!(StartAppleApnsRequestError {
-    "invalid-apple-id" => InvalidAppleId { #[serde(default)] detail: String },
-    "services-off" => ServicesOff { #[serde(default)] detail: String },
-    "services-signing-unavailable" => ServicesSigningUnavailable { #[serde(default)] detail: String },
-    "services-unavailable" => ServicesUnavailable { #[serde(default)] detail: String },
+    "invalid-apple-id" => InvalidAppleId,
+    "services-off" => ServicesOff,
+    "services-signing-unavailable" => ServicesSigningUnavailable,
+    "services-unavailable" => ServicesUnavailable,
 });
 endpoint_error!(ImportAppleApnsError {
-    "invalid-apple-id" => InvalidAppleId { #[serde(default)] detail: String },
-    "invalid-certificate" => InvalidCertificate { #[serde(default)] detail: String },
-    "invalid-private-key" => InvalidPrivateKey { #[serde(default)] detail: String },
-    "no-apns-request" => NoApnsRequest { #[serde(default)] detail: String },
-    "apns-topic-change" => ApnsTopicChange { #[serde(default)] detail: String },
+    "invalid-apple-id" => InvalidAppleId,
+    "invalid-certificate" => InvalidCertificate,
+    "invalid-private-key" => InvalidPrivateKey,
+    "no-apns-request" => NoApnsRequest,
+    "apns-topic-change" => ApnsTopicChange,
 });
 endpoint_error!(GetAppleApnsError {});
-
 
 /// Every typed error schema, so the OpenAPI document lists them.
 pub const ERROR_SCHEMAS: &[ruse::Schema] = &[
@@ -472,49 +379,115 @@ fn error_spec(operation: &str) -> Option<(&'static str, &'static [&'static str],
     let name = operation.rsplit('.').next().unwrap_or(operation);
     let (schema, statuses) = match name {
         "listTenants" => ("ListTenantsError", &["401", "403", "500"][..]),
-        "createTenant" => ("CreateTenantError", &["400", "401", "403", "409", "422", "500"][..]),
+        "createTenant" => (
+            "CreateTenantError",
+            &["400", "401", "403", "409", "422", "500"][..],
+        ),
         "getTenant" => ("GetTenantError", &["401", "403", "404", "500"][..]),
         "deleteTenant" => ("DeleteTenantError", &["401", "403", "404", "500"][..]),
-        "restoreTenant" => ("RestoreTenantError", &["401", "403", "404", "409", "410", "500"][..]),
-        "createFileUploads" => ("CreateFileUploadsError", &["400", "401", "403", "422", "500"][..]),
-        "createFileUploadParts" => ("CreateFileUploadPartsError", &["400", "401", "403", "422", "500"][..]),
-        "completeFileUpload" => ("CompleteFileUploadError", &["400", "401", "403", "422", "500"][..]),
+        "restoreTenant" => (
+            "RestoreTenantError",
+            &["401", "403", "404", "409", "410", "500"][..],
+        ),
+        "createFileUploads" => (
+            "CreateFileUploadsError",
+            &["400", "401", "403", "422", "500"][..],
+        ),
+        "createFileUploadParts" => (
+            "CreateFileUploadPartsError",
+            &["400", "401", "403", "422", "500"][..],
+        ),
+        "completeFileUpload" => (
+            "CompleteFileUploadError",
+            &["400", "401", "403", "422", "500"][..],
+        ),
         "abortFileUpload" => ("AbortFileUploadError", &["400", "401", "403", "500"][..]),
-        "createFileDownloads" => ("CreateFileDownloadsError", &["400", "401", "403", "500"][..]),
+        "createFileDownloads" => (
+            "CreateFileDownloadsError",
+            &["400", "401", "403", "500"][..],
+        ),
         "uploadBlob" => ("UploadBlobError", &["400", "403", "500"][..]),
         "downloadBlob" => ("DownloadBlobError", &["403", "404", "500"][..]),
-        "createDeployment" => ("CreateDeploymentError", &["400", "401", "403", "422", "500"][..]),
+        "createDeployment" => (
+            "CreateDeploymentError",
+            &["400", "401", "403", "422", "500"][..],
+        ),
         "listDeployments" => ("ListDeploymentsError", &["400", "401", "403", "500"][..]),
         "getDeployment" => ("GetDeploymentError", &["401", "403", "404", "500"][..]),
-        "getDeploymentConfig" => ("GetDeploymentConfigError", &["401", "403", "404", "500"][..]),
-        "getDeploymentConfigYaml" => ("GetDeploymentConfigYamlError", &["401", "403", "404", "500"][..]),
-        "approveDeployment" => ("ApproveDeploymentError", &["401", "403", "404", "409", "422", "500"][..]),
+        "getDeploymentConfig" => (
+            "GetDeploymentConfigError",
+            &["401", "403", "404", "500"][..],
+        ),
+        "getDeploymentConfigYaml" => (
+            "GetDeploymentConfigYamlError",
+            &["401", "403", "404", "500"][..],
+        ),
+        "approveDeployment" => (
+            "ApproveDeploymentError",
+            &["401", "403", "404", "409", "422", "500"][..],
+        ),
         "listSecrets" => ("ListSecretsError", &["401", "403", "500"][..]),
         "putSecret" => ("PutSecretError", &["400", "401", "403", "422", "500"][..]),
         "deleteSecret" => ("DeleteSecretError", &["401", "403", "404", "500"][..]),
         "listDevices" => ("ListDevicesError", &["400", "401", "403", "500"][..]),
         "getDevice" => ("GetDeviceError", &["401", "403", "404", "500"][..]),
-        "createDeviceAction" => ("CreateDeviceActionError", &["400", "401", "403", "404", "409", "422", "500"][..]),
+        "createDeviceAction" => (
+            "CreateDeviceActionError",
+            &["400", "401", "403", "404", "409", "422", "500"][..],
+        ),
         "getDeviceAction" => ("GetDeviceActionError", &["401", "403", "404", "500"][..]),
-        "cancelDeviceAction" => ("CancelDeviceActionError", &["401", "403", "404", "409", "500"][..]),
-        "deleteDevice" => ("DeleteDeviceError", &["401", "403", "404", "409", "500"][..]),
-        "rotateEnrollmentToken" => ("RotateEnrollmentTokenError", &["401", "403", "404", "500"][..]),
+        "cancelDeviceAction" => (
+            "CancelDeviceActionError",
+            &["401", "403", "404", "409", "500"][..],
+        ),
+        "deleteDevice" => (
+            "DeleteDeviceError",
+            &["401", "403", "404", "409", "500"][..],
+        ),
+        "rotateEnrollmentToken" => (
+            "RotateEnrollmentTokenError",
+            &["401", "403", "404", "500"][..],
+        ),
         "getAuthProviders" => ("GetAuthProvidersError", &["400", "404", "500"][..]),
-        "postSsoStart" => ("PostSsoStartError", &["400", "403", "404", "502", "500"][..]),
-        "getSsoCallback" => ("GetSsoCallbackError", &["400", "401", "403", "502", "500"][..]),
+        "postSsoStart" => (
+            "PostSsoStartError",
+            &["400", "403", "404", "502", "500"][..],
+        ),
+        "getSsoCallback" => (
+            "GetSsoCallbackError",
+            &["400", "401", "403", "502", "500"][..],
+        ),
         "postSsoAcs" => ("PostSsoAcsError", &["400", "401", "403", "500"][..]),
         "getSsoMetadata" => ("GetSsoMetadataError", &["500"][..]),
         "getSession" => ("GetSessionError", &["401", "500"][..]),
         "deleteSession" => ("DeleteSessionError", &["401", "500"][..]),
         "getApproval" => ("GetApprovalError", &["401", "403", "404", "500"][..]),
-        "postApproval" => ("PostApprovalError", &["400", "401", "403", "404", "409", "500"][..]),
+        "postApproval" => (
+            "PostApprovalError",
+            &["400", "401", "403", "404", "409", "500"][..],
+        ),
         "getEnrollment" => ("GetEnrollmentError", &["404", "500"][..]),
-        "oauthDeviceAuthorization" => ("PostOAuthDeviceAuthorizationError", &["400", "404", "500"][..]),
+        "oauthDeviceAuthorization" => (
+            "PostOAuthDeviceAuthorizationError",
+            &["400", "404", "500"][..],
+        ),
         "oauthToken" => ("PostOAuthTokenError", &["400", "500"][..]),
-        "startTenantServicesLink" => ("StartTenantServicesLinkError", &["401", "403", "404", "409", "422", "503", "500"][..]),
-        "unlinkTenantServices" => ("UnlinkTenantServicesError", &["401", "403", "404", "409", "503", "500"][..]),
-        "startAppleApnsRequest" => ("StartAppleApnsRequestError", &["400", "401", "403", "409", "422", "503", "500"][..]),
-        "importAppleApns" => ("ImportAppleApnsError", &["400", "401", "403", "409", "422", "500"][..]),
+        "startTenantServicesLink" => (
+            "StartTenantServicesLinkError",
+            &["401", "403", "404", "409", "422", "503", "500"][..],
+        ),
+        "unlinkTenantServices" => (
+            "UnlinkTenantServicesError",
+            &["401", "403", "404", "409", "503", "500"][..],
+        ),
+        "startAppleApnsRequest" => (
+            "StartAppleApnsRequestError",
+            &["400", "401", "403", "409", "422", "503", "500"][..],
+        ),
+        "importAppleApns" => (
+            "ImportAppleApnsError",
+            &["400", "401", "403", "409", "422", "500"][..],
+        ),
         "getAppleApns" => ("GetAppleApnsError", &["401", "403", "404", "500"][..]),
         "getHealth" => ("CommonError", &["503"][..]),
         _ => return None,

@@ -32,6 +32,8 @@ pub struct FakeResponse {
     pub status: StatusCode,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
+    /// Close the connection without answering, as a network failure.
+    pub disconnect: bool,
 }
 
 impl FakeResponse {
@@ -40,6 +42,7 @@ impl FakeResponse {
             status,
             headers: Vec::new(),
             body: Bytes::new(),
+            disconnect: false,
         }
     }
 
@@ -48,6 +51,15 @@ impl FakeResponse {
             status,
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
             body: Bytes::from(body.to_string()),
+            disconnect: false,
+        }
+    }
+
+    /// Close the connection after reading the request, without a response.
+    pub fn disconnect() -> Self {
+        Self {
+            disconnect: true,
+            ..Self::status(StatusCode::OK)
         }
     }
 
@@ -171,6 +183,9 @@ async fn serve_connection(socket: &mut TcpStream, shared: &Mutex<Inner>) -> Resu
                 .unwrap_or_else(|| inner.fallback.clone())
         }
     };
+    if reply.disconnect {
+        return Ok(());
+    }
 
     let mut response = format!(
         "HTTP/1.1 {}\r\ncontent-length: {}\r\nconnection: close\r\n",

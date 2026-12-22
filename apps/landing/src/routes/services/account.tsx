@@ -3,7 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import { ErrorAlert, Section, ServicesHead } from "~/components/services";
 import { ServicesShell } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
-import { authClient, errorText, refreshSession, session } from "~/services/auth-client";
+import { authClient, authError, errorText, refreshSession, session } from "~/services/auth-client";
 
 const THEME_KEY = "mattrax-theme";
 type Theme = "light" | "dark" | "system";
@@ -38,31 +38,31 @@ export default function ServicesAccountPage() {
 
   const passkeys = createLoader(
     () => current()?.user.id ?? null,
-    async (id) => {
-      if (!id) return [] as Passkey[];
+    async (id): Promise<Passkey[]> => {
+      if (!id) return [];
       const { data, error: failure } = await authClient.passkey.listUserPasskeys();
-      if (failure) throw failure;
-      return (data ?? []) as Passkey[];
+      if (failure) throw authError(failure);
+      return data ?? [];
     },
   );
   const sessions = createLoader(
     () => current()?.user.id ?? null,
-    async (id) => {
-      if (!id) return [] as ActiveSession[];
+    async (id): Promise<ActiveSession[]> => {
+      if (!id) return [];
       const { data, error: failure } = await authClient.listSessions();
-      if (failure) throw failure;
-      return (data ?? []) as ActiveSession[];
+      if (failure) throw authError(failure);
+      return data ?? [];
     },
   );
 
-  const run = async (label: string, action: () => Promise<unknown>) => {
+  const run = async (label: string, action: () => Promise<void>) => {
     if (busy()) return;
     setBusy(label);
     setError(null);
     try {
       await action();
-    } catch (cause) {
-      setError(errorText(cause));
+    } catch (error_) {
+      setError(errorText(error_));
     } finally {
       setBusy(null);
     }
@@ -71,14 +71,14 @@ export default function ServicesAccountPage() {
   const saveName = () =>
     run("name", async () => {
       const { error: failure } = await authClient.updateUser({ name: name().trim() });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       await refreshSession();
     });
 
   const addPasskey = () =>
     run("passkey", async () => {
       const { error: failure } = await authClient.passkey.addPasskey({ name: passkeyName().trim() || undefined });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       setPasskeyName("");
       passkeys.reload();
     });
@@ -86,21 +86,21 @@ export default function ServicesAccountPage() {
   const removePasskey = (id: string) =>
     run(`passkey-${id}`, async () => {
       const { error: failure } = await authClient.passkey.deletePasskey({ id });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       passkeys.reload();
     });
 
   const revokeSession = (token: string) =>
     run(`session-${token}`, async () => {
       const { error: failure } = await authClient.revokeSession({ token });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       sessions.reload();
     });
 
   const signOutEverywhere = () =>
     run("sessions", async () => {
       const { error: failure } = await authClient.revokeOtherSessions();
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       sessions.reload();
     });
 

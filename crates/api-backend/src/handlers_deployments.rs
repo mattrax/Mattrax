@@ -637,7 +637,8 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 verify_domain(&state, tenant, domain).await?;
             }
             let access = state
-                .compile_access(&target.config, &target.secrets)
+                .cached_access(&target)
+                .await
                 .map_err(|_| internal("the deployment's configuration does not compile"))?;
             let plan = ActivationPlan {
                 force: force.unwrap_or(false),

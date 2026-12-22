@@ -445,10 +445,7 @@ pub(crate) enum UnlinkOutcome {
     Unlinked,
 }
 
-pub(crate) async fn unlink(
-    state: &ApiState,
-    tenant: &TenantId,
-) -> Result<UnlinkOutcome, String> {
+pub(crate) async fn unlink(state: &ApiState, tenant: &TenantId) -> Result<UnlinkOutcome, String> {
     let Some(mut link) = state
         .depot
         .tenant_service_link_get(tenant)

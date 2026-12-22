@@ -175,10 +175,7 @@ async fn services_signing_is_unavailable_until_tenants_can_link() {
         .json(serde_json::json!({"apple_id": "it@example.test"}))
         .send()
         .await
-        .assert_error(
-            StatusCode::CONFLICT,
-            "services-not-linked",
-        );
+        .assert_error(StatusCode::CONFLICT, "services-not-linked");
     assert!(services.requests().is_empty());
 }
 

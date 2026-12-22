@@ -258,9 +258,9 @@ impl ApproveDeploymentError {
 impl std::fmt::Display for ApproveDeploymentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnacknowledgedWarnings(_) => {
-                f.write_str("the deployment has warnings; approve it with --force to acknowledge them")
-            }
+            Self::UnacknowledgedWarnings(_) => f.write_str(
+                "the deployment has warnings; approve it with --force to acknowledge them",
+            ),
             Self::ApproverLockedOut(detail)
             | Self::DomainUnverified(detail)
             | Self::DomainTaken(detail) => f.write_str(detail),

@@ -35,10 +35,10 @@ export const sha256HexOfBytes = (bytes: Uint8Array<ArrayBuffer>) => Effect.promi
 
 /** Codes are typed in groups of four; the hash is of the normalised form. */
 export function normaliseCode(value: string): string {
-  return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return value.toUpperCase().replaceAll(/[^A-Z0-9]/g, "");
 }
 
-export const newCode = Effect.map(randomBase32(12), (code) => code.match(/.{1,4}/g)!.join("-"));
+export const newCode = Effect.map(randomBase32(12), (code) => (code.match(/.{1,4}/g) ?? []).join("-"));
 
 export const codeHash = (code: string) => sha256Hex(`code:${normaliseCode(code)}`);
 
@@ -69,7 +69,7 @@ export function normaliseOrigin(value: string): string | null {
 
 export function normaliseTenantName(value: string): string | null {
   const trimmed = value.trim();
-  return trimmed.length >= 1 && trimmed.length <= 64 && /^[\x20-\x7e]+$/.test(trimmed) ? trimmed : null;
+  return trimmed.length >= 1 && trimmed.length <= 64 && /^[\u0020-\u007e]+$/.test(trimmed) ? trimmed : null;
 }
 
 export function validTenantId(value: string): boolean {
@@ -88,7 +88,7 @@ export function decodeBase64(value: string): Uint8Array<ArrayBuffer> | null {
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
-  for (let index = 0; index < a.length; index++) diff |= a[index]! ^ b[index]!;
+  for (let index = 0; index < a.length; index++) diff |= a[index] ^ b[index];
   return diff === 0;
 }
 

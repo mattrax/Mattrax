@@ -11,7 +11,7 @@ fn link_error<E: std::fmt::Display>(error: CallError<E>, expired: fn(&E) -> bool
 }
 use mttx_domain::Timestamp;
 use mttx_machine::{
-    Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitError, WaitEvent, WaitFailure, WaitState,
+    Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -93,18 +93,7 @@ fn poll(
     event: WaitEvent<()>,
     cx: &Cx<'_>,
 ) -> Result<Next<Link>, LinkError> {
-    let next = Wait::<()>::step(Some(&state), event, cx).map_err(|error| {
-        LinkError::Invalid(match error {
-            WaitError::TooEarly => "poll timer fired too early",
-            _ => "polling was not waiting",
-        })
-    })?;
-    let wait_state = next.state.ok_or(LinkError::Invalid("polling ended"))?;
-    let effect = next
-        .effects
-        .into_iter()
-        .next()
-        .ok_or(LinkError::Invalid("polling produced no effect"))?;
+    let (wait_state, effect) = Wait::advance(state, event, cx).map_err(LinkError::Invalid)?;
     match effect {
         WaitEffect::Poll => Ok(Next::new(
             Some(LinkState::AwaitingApproval {
@@ -154,45 +143,26 @@ impl Machine for Link {
                 Err(LinkError::Invalid("link has finished"))
             }
             (Some(LinkState::Starting), LinkEvent::TenantChecked(result)) => {
-                let view = result.map_err(|error| link_error(error, GetTenantError::is_session_expired))?;
+                let view = result
+                    .map_err(|error| link_error(error, GetTenantError::is_session_expired))?;
                 if is_active(&view) {
                     Ok(Next::new(
                         Some(LinkState::Linked),
                         vec![LinkEffect::Report(LinkReport::AlreadyLinked)],
                     ))
                 } else {
-                    Ok(Next::new(Some(LinkState::Starting), vec![LinkEffect::StartLink]))
+                    Ok(Next::new(
+                        Some(LinkState::Starting),
+                        vec![LinkEffect::StartLink],
+                    ))
                 }
             }
             (Some(LinkState::Starting), LinkEvent::Started(result)) => match result {
                 Ok(started) => {
                     let expires_at = offset(started.expires_at);
                     let interval = Duration::seconds(2);
-                    let wait = Wait::<()>::step(
-                        None,
-                        WaitEvent::Start {
-                            interval,
-                            deadline: expires_at,
-                        },
-                        cx,
-                    )
-                    .map_err(|error| {
-                        LinkError::Invalid(match error {
-                            WaitError::ZeroInterval => "poll interval must be positive",
-                            _ => "polling was not started",
-                        })
-                    })?;
-                    let wait_state = wait
-                        .state
-                        .ok_or(LinkError::Invalid("polling did not start"))?;
-                    let effect = wait
-                        .effects
-                        .into_iter()
-                        .next()
-                        .ok_or(LinkError::Invalid("polling produced no effect"))?;
-                    if !matches!(effect, WaitEffect::Poll) {
-                        return Err(LinkError::Invalid("polling did not ask to poll"));
-                    }
+                    let wait_state =
+                        Wait::<()>::start(interval, expires_at, cx).map_err(LinkError::Invalid)?;
                     Ok(Next::new(
                         Some(LinkState::AwaitingApproval {
                             approve_url: started.approve_url.clone(),
@@ -219,7 +189,10 @@ impl Machine for Link {
                         vec![LinkEffect::Report(LinkReport::AlreadyLinked)],
                     ))
                 }
-                Err(error) => Err(link_error(error, StartTenantServicesLinkError::is_session_expired)),
+                Err(error) => Err(link_error(
+                    error,
+                    StartTenantServicesLinkError::is_session_expired,
+                )),
             },
             (
                 Some(LinkState::AwaitingApproval {
@@ -242,7 +215,9 @@ impl Machine for Link {
                     {
                         Answer::Pending
                     }
-                    Err(error) => return Err(link_error(error, GetTenantError::is_session_expired)),
+                    Err(error) => {
+                        return Err(link_error(error, GetTenantError::is_session_expired));
+                    }
                 };
                 poll(
                     approve_url.clone(),

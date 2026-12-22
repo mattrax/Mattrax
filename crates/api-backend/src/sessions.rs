@@ -259,8 +259,13 @@ async fn refresh(
         .map_err(internal)?;
     match sso::refresh_claims(state, provider, &record, &token).await {
         Ok(outcome) => {
+            let email =
+                identity_from_claims(&record.provider, &record.subject, &outcome.claims, false)
+                    .email
+                    .and_then(|email| Email::parse(&email).ok());
             let update = SessionClaimsUpdate {
                 claims: serde_json::to_string(&outcome.claims).map_err(internal)?,
+                email,
                 claims_checked_at: state.now(),
                 idp_refresh_token: outcome
                     .refresh_token
@@ -291,11 +296,18 @@ async fn refresh(
             revoke(state, &record.id).await?;
             Err(session_expired(&record))
         }
-        Err(sso::RefreshError::Unreachable(message)) => Err(problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "idp-unavailable",
-            format!("the identity provider could not be reached: {message}"),
-        )),
+        Err(sso::RefreshError::Unreachable(message)) => {
+            state
+                .depot
+                .ephemeral_take("session-refresh", &claim_key, state.now())
+                .await
+                .map_err(internal)?;
+            Err(problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "idp-unavailable",
+                format!("the identity provider could not be reached: {message}"),
+            ))
+        }
     }
 }
 

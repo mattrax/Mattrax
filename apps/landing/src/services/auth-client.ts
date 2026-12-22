@@ -57,6 +57,19 @@ export function bumpMemberships() {
   setMembershipRevision((value) => value + 1);
 }
 
+export class AuthClientError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function authError(failure: { readonly code?: string | undefined; readonly message?: string | undefined }): AuthClientError {
+  return new AuthClientError(failure.code ?? "", failure.message ?? "");
+}
+
 export function errorText(cause: unknown, fallback = "Something went wrong. Try again."): string {
   if (cause && typeof cause === "object" && "message" in cause && typeof cause.message === "string" && cause.message) {
     return cause.message;

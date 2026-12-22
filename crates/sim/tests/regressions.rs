@@ -45,7 +45,11 @@ fn record() {
         .and_then(|steps| steps.parse().ok())
         .unwrap_or(25);
     let run = mttx_sim::explore(seed, steps);
-    let property = run.result.as_ref().err().map(|failure| failure.property.to_owned());
+    let property = run
+        .result
+        .as_ref()
+        .err()
+        .map(|failure| failure.property.to_owned());
     let trace = Trace {
         seed,
         property,

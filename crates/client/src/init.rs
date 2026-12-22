@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mttx_domain::{Timestamp, TenantId};
+use mttx_domain::{TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
@@ -77,7 +77,11 @@ pub fn remove_pending(context: &Context, path: &Path) -> Result<(), Error> {
 /// Adds the client-side `tenant.id` and `tenant.server` to a configuration the
 /// server exported. The export's `tenant:` block comes first, so they go
 /// straight after it. `server` is omitted for Mattrax Cloud.
-pub fn render_config(exported: &str, tenant_id: &TenantId, server: Option<&str>) -> Result<String, Error> {
+pub fn render_config(
+    exported: &str,
+    tenant_id: &TenantId,
+    server: Option<&str>,
+) -> Result<String, Error> {
     let mut lines = exported.lines();
     let mut out = String::with_capacity(exported.len() + 128);
     let mut found = false;
@@ -95,7 +99,10 @@ pub fn render_config(exported: &str, tenant_id: &TenantId, server: Option<&str>)
         ));
     }
     let rest: Vec<&str> = lines.collect();
-    if rest.iter().any(|line| line.starts_with("  id:") || line.starts_with("  server:")) {
+    if rest
+        .iter()
+        .any(|line| line.starts_with("  id:") || line.starts_with("  server:"))
+    {
         return Err(Error::Other(
             "the server's configuration already sets tenant.id or tenant.server".to_owned(),
         ));

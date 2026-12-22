@@ -6,7 +6,6 @@ import { Effect } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { forbidden, invalidRequest, nowSeconds } from "./common";
 import { LinkStore } from "./link-store";
-import type { TenantLink } from "./link-store";
 import {
   canonicalRequest,
   HEADER_KEY_ID,
@@ -94,6 +93,6 @@ export const authenticateLink = Effect.gen(function* () {
   const link = yield* links.linkById(signed.keyId);
   if (!link) return yield* Effect.fail(forbidden("This link does not exist."));
   if (!(yield* verify(link.publicKey, signed))) return yield* Effect.fail(signatureInvalid());
-  return { link: link as TenantLink, signed };
+  return { link, signed };
 });
 

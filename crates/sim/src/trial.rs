@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::actions::{Action, Actor, Grant, Role};
+use crate::actions::{Action, Actor, EnrollTwist, Grant, Role};
 use crate::seams::splitmix;
 use crate::world::{Failure, World};
 
@@ -97,9 +97,65 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
             tenant,
         }
     };
+    if world.credentials(actor).is_empty() && prng.chance(70) {
+        return Action::SignIn { actor };
+    }
     let roll = prng.below(100);
     if tenants == 0 && roll >= 8 {
         return create(prng);
+    }
+    if prng.chance(12) {
+        return if !world.cli_usable(actor) {
+            Action::CliSignIn {
+                actor,
+                replica,
+                wrong_code: prng.chance(30),
+            }
+        } else if prng.chance(70) {
+            Action::CliListTenants { actor, replica }
+        } else {
+            Action::CliSignOut { actor, replica }
+        };
+    }
+    let enrolled: Vec<usize> = (0..tenants)
+        .filter(|&tenant| !world.tenants[tenant].devices.is_empty())
+        .collect();
+    if !enrolled.is_empty() && prng.chance(10) {
+        return Action::CheckIn {
+            replica,
+            tenant: prng.pick(&enrolled),
+            device: prng.below(4),
+            replay: prng.chance(25),
+        };
+    }
+    if tenants > 0 && prng.chance(12) {
+        let tenant = prng.below(tenants);
+        let actor = if prng.chance(50) {
+            world.tenants[tenant].creator
+        } else {
+            actor
+        };
+        return Action::EnrollAndroid {
+            actor,
+            replica,
+            tenant,
+            shared: prng.chance(30),
+            twist: prng.pick(&[
+                EnrollTwist::None,
+                EnrollTwist::None,
+                EnrollTwist::CompleteEarly,
+                EnrollTwist::CompleteTwice,
+                EnrollTwist::ConcurrentComplete,
+            ]),
+        };
+    }
+    if prng.chance(10) {
+        return match prng.below(20) {
+            0..=6 => Action::IdpRemove { actor },
+            7..=11 => Action::IdpRestore { actor },
+            12..=14 => Action::IdpOutage { down: true },
+            _ => Action::IdpOutage { down: false },
+        };
     }
     match roll {
         0..=7 => {
@@ -131,18 +187,27 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
                 replica,
                 tenant,
                 grants,
+                max_devices: prng.pick(&[None, None, Some(1), Some(2)]),
             }
         }
         50..=73 => {
             let tenant = prng.below(tenants);
             let model = &world.tenants[tenant];
-            let versions: Vec<u32> = model.deployments.iter().map(|deployment| deployment.version).collect();
+            let versions: Vec<u32> = model
+                .deployments
+                .iter()
+                .map(|deployment| deployment.version)
+                .collect();
             let version = if prng.chance(15) {
                 versions.iter().max().copied().unwrap_or(0) + 1
             } else {
                 prng.pick(&versions)
             };
-            let actor = if prng.chance(60) { model.creator } else { actor };
+            let actor = if prng.chance(60) {
+                model.creator
+            } else {
+                actor
+            };
             Action::Approve {
                 actor,
                 replica,
@@ -159,13 +224,19 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
                 return create(prng);
             }
             let tenant = prng.pick(&racing);
-            let versions: Vec<u32> = world.tenants[tenant].deployments.iter().map(|deployment| deployment.version).collect();
+            let versions: Vec<u32> = world.tenants[tenant]
+                .deployments
+                .iter()
+                .map(|deployment| deployment.version)
+                .collect();
             let first = prng.pick(&versions);
             let mut second = prng.pick(&versions);
             if second == first {
-                second = versions[(versions.iter().position(|&v| v == first).unwrap_or(0) + 1) % versions.len()];
+                second = versions
+                    [(versions.iter().position(|&v| v == first).unwrap_or(0) + 1) % versions.len()];
             }
-            let other_replica = (replica + 1 + prng.below(world.replicas().max(2) - 1)) % world.replicas().max(1);
+            let other_replica =
+                (replica + 1 + prng.below(world.replicas().max(2) - 1)) % world.replicas().max(1);
             Action::ConcurrentApprove {
                 tenant,
                 first,
@@ -185,16 +256,17 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
         }
         88..=93 => Action::Restart { replica },
         _ => Action::Advance {
-            seconds: 1 + prng.next_u64() % 240,
+            seconds: match prng.below(10) {
+                0..=5 => 1 + prng.next_u64() % 240,
+                6..=8 => 240 + prng.next_u64() % 3600,
+                _ => 3600 + prng.next_u64() % crate::world::MAX_ADVANCE,
+            },
         },
     }
 }
 
 /// Runs steps until `next` returns `None`, checking the properties after each.
-async fn drive(
-    seed: u64,
-    mut next: impl FnMut(&World, usize) -> Option<Action>,
-) -> Explored {
+async fn drive(seed: u64, mut next: impl FnMut(&World, usize) -> Option<Action>) -> Explored {
     let mut world = match World::new(seed, REPLICAS).await {
         Ok(world) => world,
         Err(failure) => {
@@ -248,9 +320,14 @@ pub fn explore(seed: u64, steps: usize) -> Explored {
 
 /// Replays `actions` from `seed`. Fails with the same property the recording did.
 pub fn replay(seed: u64, actions: &[Action]) -> Result<(), Failure> {
+    replay_run(seed, actions).result
+}
+
+/// Replays `actions` from `seed`, keeping the coverage the run reached.
+pub fn replay_run(seed: u64, actions: &[Action]) -> Explored {
     block_on(async move {
         let mut remaining = actions.iter();
-        drive(seed, move |_, _| remaining.next().cloned()).await.result
+        drive(seed, move |_, _| remaining.next().cloned()).await
     })
 }
 

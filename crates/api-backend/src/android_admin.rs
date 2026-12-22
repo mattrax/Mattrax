@@ -360,7 +360,12 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
         async move {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            let Some(device) = state.depot.device_get_any(&tenant, &id).await.or_internal()? else {
+            let Some(device) = state
+                .depot
+                .device_get_any(&tenant, &id)
+                .await
+                .or_internal()?
+            else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "device-not-found",

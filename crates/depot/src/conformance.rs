@@ -3214,7 +3214,10 @@ async fn test_apple_devices(depot: &dyn Depot) {
     let reauthenticated_facts: serde_json::Value =
         serde_json::from_str(&reauthenticated.facts).expect("reauthenticated Apple device facts");
     assert_eq!(reauthenticated_facts["os_version"], "18.2");
-    assert_eq!(reauthenticated_facts["product_name"], serde_json::Value::Null);
+    assert_eq!(
+        reauthenticated_facts["product_name"],
+        serde_json::Value::Null
+    );
     assert_eq!(reauthenticated.manifest_token, None);
     assert_eq!(reauthenticated.topic, None);
     assert_eq!(reauthenticated.push_token, None);

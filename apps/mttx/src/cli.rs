@@ -79,7 +79,10 @@ fn dispatch(name: &OsStr, parser: &mut lexopt::Parser) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "tests fail loudly when their setup is wrong")]
+#[allow(
+    clippy::unwrap_used,
+    reason = "tests fail loudly when their setup is wrong"
+)]
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;

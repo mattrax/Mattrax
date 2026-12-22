@@ -116,13 +116,7 @@ fn yaml_tags_and_files_resolve() {
         .iter()
         .map(|site| site.name().clone())
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            secret("acme-domain"),
-            secret("support-email")
-        ]
-    );
+    assert_eq!(names, vec![secret("acme-domain"), secret("support-email")]);
     assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
     assert_eq!(resolved.sources.len(), 1);
 
@@ -1028,10 +1022,7 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
         secret_info("stale", 2, false),
         secret_info("deleted", 1, true),
     ]);
-    assert_eq!(
-        codes(&diagnostics),
-        ["stale-secret", "missing-secret"]
-    );
+    assert_eq!(codes(&diagnostics), ["stale-secret", "missing-secret"]);
     assert!(diagnostics.render().contains("!Secret stale@2"));
 }
 
@@ -1041,7 +1032,8 @@ fn providers_config(providers: &str) -> String {
     )
 }
 
-const OIDC: &str = "        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
+const OIDC: &str =
+    "        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
 
 #[test]
 fn provider_ids_must_be_unique_and_non_empty() {
@@ -1055,7 +1047,10 @@ fn provider_ids_must_be_unique_and_non_empty() {
         ["provider-duplicate-id", "provider-duplicate-identity"]
     );
 
-    let empty = dir.write("empty.yaml", providers_config(&format!("      - id: \" \"\n{OIDC}")));
+    let empty = dir.write(
+        "empty.yaml",
+        providers_config(&format!("      - id: \" \"\n{OIDC}")),
+    );
     assert_eq!(
         codes(&resolve(&empty, &DiskFiles).expect_err("empty id")),
         ["provider-invalid-id"]

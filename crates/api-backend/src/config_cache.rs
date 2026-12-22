@@ -7,19 +7,72 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{DeploymentVersion, SecretRef, Sha256, TenantId};
+use mttx_config_schema::{ConfigIssue, ResolvedConfig};
+use mttx_domain::{DeploymentVersion, SecretRef, Sha256, TenantId, Timestamp};
 use tokio::sync::Mutex;
 
+use crate::access::CompiledAccess;
 use crate::deployment_secrets::load_secret_map;
 use crate::state::{ApiState, config_key};
 
 const CAPACITY: usize = 256;
 
-/// A resolved configuration and the decrypted secrets it references.
+/// A resolved configuration, the decrypted secrets it references, and its
+/// access rules once compiled.
 pub struct CachedConfig {
     pub config: ResolvedConfig,
     pub secrets: BTreeMap<SecretRef, String>,
+    access: Mutex<Option<Compiled>>,
+}
+
+/// Access rules compiled against one server provider identity. `until` is
+/// the earliest `validUntil` of inline SAML metadata the rules depend on.
+#[derive(Clone)]
+struct Compiled {
+    server: String,
+    until: Option<Timestamp>,
+    access: Arc<CompiledAccess>,
+}
+
+/// The output of compiling a configuration's access rules: the rules, and
+/// when they stop being valid.
+pub type CompileOutcome = Result<(CompiledAccess, Option<Timestamp>), Vec<ConfigIssue>>;
+
+impl CachedConfig {
+    pub fn new(config: ResolvedConfig, secrets: BTreeMap<SecretRef, String>) -> Self {
+        Self {
+            config,
+            secrets,
+            access: Mutex::new(None),
+        }
+    }
+
+    /// The access rules compiled against `server` (the server provider's
+    /// identity key). They are compiled on first use, and again when the
+    /// server provider differs or `now` reaches the `validUntil` of inline
+    /// SAML metadata they used. Failures are not kept.
+    pub async fn access(
+        &self,
+        server: &str,
+        now: Timestamp,
+        compile: impl FnOnce() -> CompileOutcome,
+    ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
+        let mut slot = self.access.lock().await;
+        if let Some(found) = slot.as_ref()
+            && found.server == server
+            && found.until.is_none_or(|until| now < until)
+        {
+            return Ok(Arc::clone(&found.access));
+        }
+        let (access, until) = compile()?;
+        let access = Arc::new(access);
+        *slot = Some(Compiled {
+            server: server.to_owned(),
+            until,
+            access: Arc::clone(&access),
+        });
+        Ok(access)
+    }
 }
 
 /// A bounded least-recently-used cache of resolved configurations.
@@ -66,7 +119,7 @@ impl ConfigCache {
         let config = serde_json::from_slice(&bytes)
             .map_err(|error| format!("stored config is invalid JSON: {error}"))?;
         let secrets = load_secret_map(state, tenant, version).await?;
-        let entry = Arc::new(CachedConfig { config, secrets });
+        let entry = Arc::new(CachedConfig::new(config, secrets));
         self.entries.lock().await.insert(key, Arc::clone(&entry));
         Ok(Some(entry))
     }
@@ -121,9 +174,97 @@ impl<K: Ord + Clone, V: Clone> Lru<K, V> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use super::Lru;
+    use mttx_config_schema::{ResolvedConfig, ServerProviderKind};
+    use mttx_domain::Timestamp;
+
+    use super::{CachedConfig, Lru};
+    use crate::access::{CompiledAccess, ServerSignIn};
+
+    fn server(identity: &str) -> ServerSignIn {
+        ServerSignIn {
+            kind: ServerProviderKind::Oidc {
+                issuer: "https://idp.example.test".to_owned(),
+                client_id: "client".to_owned(),
+            },
+            identity: identity.to_owned(),
+            public_url: "https://mattrax.example.test".to_owned(),
+            max_session_age: 3600,
+            login_claim: None,
+        }
+    }
+
+    fn config() -> CachedConfig {
+        let config: ResolvedConfig = serde_json::from_value(serde_json::json!({
+            "tenant": { "name": "Acme", "access": [] },
+        }))
+        .unwrap();
+        CachedConfig::new(config, BTreeMap::new())
+    }
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_unix_timestamp(1_800_000_000 + seconds).unwrap()
+    }
+
+    #[tokio::test]
+    async fn compiled_access_is_reused_until_the_server_or_its_validity_changes() {
+        let cached = config();
+        let compiles = Cell::new(0);
+        let compile = |identity: &'static str, until: Option<Timestamp>| {
+            let compiles = &compiles;
+            move || {
+                compiles.set(compiles.get() + 1);
+                Ok((CompiledAccess::empty(&server(identity)), until))
+            }
+        };
+
+        let first = cached
+            .access("oidc:a", at(0), compile("oidc:a", Some(at(100))))
+            .await
+            .unwrap();
+        let again = cached
+            .access("oidc:a", at(99), compile("oidc:a", Some(at(100))))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(compiles.get(), 1);
+
+        cached
+            .access("oidc:a", at(100), compile("oidc:a", None))
+            .await
+            .unwrap();
+        assert_eq!(compiles.get(), 2, "recompiled at validUntil");
+
+        cached
+            .access("oidc:b", at(101), compile("oidc:b", None))
+            .await
+            .unwrap();
+        assert_eq!(compiles.get(), 3, "recompiled for another server provider");
+
+        cached
+            .access("oidc:b", at(10_000), compile("oidc:b", None))
+            .await
+            .unwrap();
+        assert_eq!(compiles.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_compile_is_not_kept() {
+        let cached = config();
+        let failed = cached.access("oidc:a", at(0), || Err(Vec::new())).await;
+        assert!(failed.is_err());
+        let compiled = cached
+            .access("oidc:a", at(0), || {
+                Ok((CompiledAccess::empty(&server("oidc:a")), None))
+            })
+            .await;
+        assert!(compiled.is_ok());
+    }
 
     #[test]
     fn lru_tracks_recency_within_capacity() {

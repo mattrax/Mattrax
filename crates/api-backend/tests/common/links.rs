@@ -2,9 +2,7 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 use mttx_api::StartTenantLinkResponse;
-use mttx_testkit::{
-    FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant,
-};
+use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant};
 use serde_json::json;
 
 /// The `CompleteResponse` Cloud Services returns for a link, approved by `approver`.

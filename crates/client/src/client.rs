@@ -102,6 +102,45 @@ macro_rules! platform_ruse_client {
     }};
 }
 
+/// Calls `endpoint` on `base` presenting `auth`, decoding a failure into the
+/// endpoint's typed error.
+macro_rules! call {
+    ($self:ident, $base:expr, $auth:expr, $endpoint:expr, $error:ty, $path:expr, $query:expr, $payload:expr) => {{
+        let transport = RuseTransport {
+            context: $self.context.clone(),
+            auth: $auth,
+        };
+        let client = platform_ruse_client!(transport, $base);
+        $endpoint
+            .call(&client, Args::new($path, $query, (), $payload))
+            .await
+            .map_err(map_ruse_error::<$error, _>)
+    }};
+}
+
+/// Calls an `/api/v1` endpoint presenting the current credential.
+macro_rules! api {
+    ($self:ident, $endpoint:expr, $error:ty, $path:expr, $query:expr, $payload:expr) => {
+        async {
+            let auth = $self.current_auth().await.map_err(CallError::Other)?;
+            call!(
+                $self,
+                $self.api_base(),
+                auth,
+                $endpoint,
+                $error,
+                $path,
+                $query,
+                $payload
+            )
+        }
+        .await
+    };
+    ($self:ident, $endpoint:expr, $error:ty, $path:expr) => {
+        api!($self, $endpoint, $error, $path, (), ruse::NoPayload)
+    };
+}
+
 impl Client {
     /// A client for `server` that presents the session stored for it.
     pub fn new(server: impl Into<String>, context: Context) -> Result<Self, Error> {
@@ -217,27 +256,22 @@ impl Client {
             .ok_or_else(|| Error::Other("GitHub OIDC response has no value".to_owned()))
     }
 
-    /// Builds a Ruse client with placeholder credentials for every access
-    /// middleware. The real credential is applied by the transport, which
-    /// replaces these placeholder headers.
-    fn platform_client(&self, base: String, auth: Auth) -> PlatformClient {
-        let transport = RuseTransport {
-            context: self.context.clone(),
-            auth,
-        };
-        platform_ruse_client!(transport, base)
-    }
-
     /// Ends the stored session on the server. Always uses the stored key, even
     /// when another credential is in use for other requests.
     pub async fn sign_out_stored(&self) -> Result<(), Error> {
         let auth = self.stored_auth()?;
-        let client = self.platform_client(self.server.clone(), auth);
-        let endpoint = DELETE_SESSION;
-        match endpoint.call(&client, Args::new((), (), (), ruse::NoPayload)).await {
-            Ok(_) => Ok(()),
-            Err(error) => Err(map_ruse_error::<DeleteSessionError, _>(error).into_error()),
-        }
+        call!(
+            self,
+            self.server.clone(),
+            auth,
+            DELETE_SESSION,
+            DeleteSessionError,
+            (),
+            (),
+            ruse::NoPayload
+        )
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     /// GET /health (no authentication).
@@ -245,22 +279,25 @@ impl Client {
     /// Returns the report for both `200` and `503`. A `503` report means a
     /// dependency is down, and its fields say which.
     pub async fn health(&self) -> Result<Health, CallError<CommonError>> {
-        let client = self.platform_client(self.api_base(), Auth::None);
+        let unexpected = || {
+            CallError::Other(Error::Other(
+                "the server returned an unexpected health report".to_owned(),
+            ))
+        };
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth: Auth::None,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
         match GET_HEALTH
             .call(&client, Args::new((), (), (), ruse::NoPayload))
             .await
         {
-            Ok(responses) => responses.take::<Health, _>().map_err(|_| {
-                CallError::Other(Error::Other(
-                    "the server returned an unexpected health report".to_owned(),
-                ))
-            }),
-            Err(ClientError::Declared(errors)) => match errors.take::<HealthUnavailable, _>() {
-                Ok(HealthUnavailable(health)) => Ok(health),
-                Err(_) => Err(CallError::Other(Error::Other(
-                    "the server returned an unexpected health report".to_owned(),
-                ))),
-            },
+            Ok(responses) => responses.take::<Health, _>().map_err(|_| unexpected()),
+            Err(ClientError::Declared(errors)) => errors
+                .take::<HealthUnavailable, _>()
+                .map(|HealthUnavailable(health)| health)
+                .map_err(|_| unexpected()),
             Err(error) => Err(map_ruse_error_other(error)),
         }
     }
@@ -274,18 +311,17 @@ impl Client {
         let payload = DeviceAuthorizationRequest {
             tenant: tenant.cloned(),
         };
-        let client = self.platform_client(self.server.clone(), Auth::None);
-        match POST_OAUTH_DEVICE_AUTHORIZATION
-            .call(&client, Args::new((), (), (), payload))
-            .await
-        {
-            Ok(responses) => responses.take::<DeviceAuthorization, _>().map_err(|_| {
-                CallError::Other(Error::Other(
-                    "the server returned an unexpected device authorization".to_owned(),
-                ))
-            }),
-            Err(error) => Err(map_ruse_error::<PostOAuthDeviceAuthorizationError, _>(error)),
-        }
+        call!(
+            self,
+            self.server.clone(),
+            Auth::None,
+            POST_OAUTH_DEVICE_AUTHORIZATION,
+            PostOAuthDeviceAuthorizationError,
+            (),
+            (),
+            payload
+        )
+        .and_then(take)
     }
 
     /// Polls the device sign-in with the key the session will be bound to.
@@ -294,8 +330,11 @@ impl Client {
         key: &DpopKey,
         device_code: &str,
     ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
-        let auth = Auth::ProofOnly { key: key.clone() };
-        let client = self.platform_client(self.server.clone(), auth);
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth: Auth::ProofOnly { key: key.clone() },
+        };
+        let client = platform_ruse_client!(transport, self.server.clone());
         let body = ruse::Body::from(
             url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs([
@@ -304,19 +343,14 @@ impl Client {
                 ])
                 .finish(),
         );
-        let response = match POST_OAUTH_TOKEN
+        let response = POST_OAUTH_TOKEN
             .call_raw(&client, Args::new((), (), (), body))
             .await
-        {
-            Ok(response) => response,
-            Err(error) => return Err(map_ruse_error::<PostOAuthTokenError, _>(error)),
-        };
+            .map_err(map_ruse_error::<PostOAuthTokenError, _>)?;
         let status = response.status();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|error| CallError::Other(Error::Other(format!("could not read response: {error}"))))?;
+        let bytes = response.into_body().collect().await.map_err(|error| {
+            CallError::Other(Error::Other(format!("could not read response: {error}")))
+        })?;
         if status.is_success() {
             return serde_json::from_slice::<DeviceGrant>(&bytes)
                 .map_err(|error| CallError::Other(Error::Json(error)));
@@ -352,21 +386,24 @@ impl Client {
         }
     }
 
+    async fn session_as(&self, auth: Auth) -> Result<Session, CallError<GetSessionError>> {
+        call!(
+            self,
+            self.server.clone(),
+            auth,
+            GET_SESSION,
+            GetSessionError,
+            (),
+            (),
+            ruse::NoPayload
+        )
+        .and_then(take)
+    }
+
     /// The signed-in session, as the stored credential presents it.
     pub async fn session_typed(&self) -> Result<Session, CallError<GetSessionError>> {
         let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.server.clone(), auth);
-        match GET_SESSION
-            .call(&client, Args::new((), (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => responses.take::<SessionInfo, _>().map_err(|_| {
-                CallError::Other(Error::Other(
-                    "the server returned an unexpected session".to_owned(),
-                ))
-            }),
-            Err(error) => Err(map_ruse_error::<GetSessionError, _>(error)),
-        }
+        self.session_as(auth).await
     }
 
     /// The signed-in session, as the stored credential presents it.
@@ -380,22 +417,11 @@ impl Client {
         token: &str,
         key: &DpopKey,
     ) -> Result<Session, CallError<GetSessionError>> {
-        let auth = Auth::Dpop {
+        self.session_as(Auth::Dpop {
             token: token.to_owned(),
             key: key.clone(),
-        };
-        let client = self.platform_client(self.server.clone(), auth);
-        match GET_SESSION
-            .call(&client, Args::new((), (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => responses.take::<SessionInfo, _>().map_err(|_| {
-                CallError::Other(Error::Other(
-                    "the server returned an unexpected session".to_owned(),
-                ))
-            }),
-            Err(error) => Err(map_ruse_error::<GetSessionError, _>(error)),
-        }
+        })
+        .await
     }
 
     /// The session a token and key would present, before it is stored.
@@ -406,18 +432,19 @@ impl Client {
     }
 
     pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
         let query = ListTenantsQuery {
             deleted: deleted.then_some(true),
         };
-        match LIST_TENANTS
-            .call(&client, Args::new((), query, (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<TenantList, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<ListTenantsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            LIST_TENANTS,
+            ListTenantsError,
+            (),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     /// Creates a tenant under the client-chosen `tenant_id`. Retrying with the
@@ -427,20 +454,12 @@ impl Client {
         tenant_id: &TenantId,
         name: &str,
     ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.api_base(), auth);
         let payload = CreateTenantRequest {
             tenant_id: tenant_id.clone(),
             name: name.to_owned(),
             return_to: None,
         };
-        match CREATE_TENANT
-            .call(&client, Args::new((), (), (), payload))
-            .await
-        {
-            Ok(responses) => take::<CreateTenantResponse, CreateTenantError, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<CreateTenantError, _>(error)),
-        }
+        api!(self, CREATE_TENANT, CreateTenantError, (), (), payload).and_then(take)
     }
 
     /// Creates a tenant under the client-chosen `tenant_id`.
@@ -458,52 +477,25 @@ impl Client {
         &self,
         id: &TenantId,
     ) -> Result<TenantView, CallError<GetTenantError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: id.clone(),
-        };
-        match GET_TENANT
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take::<TenantView, GetTenantError, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<GetTenantError, _>(error)),
-        }
+        api!(self, GET_TENANT, GetTenantError, tenant_path(id)).and_then(take)
     }
 
     pub async fn get_tenant(&self, id: &TenantId) -> Result<TenantView, Error> {
-        self.get_tenant_typed(id).await.map_err(CallError::into_error)
+        self.get_tenant_typed(id)
+            .await
+            .map_err(CallError::into_error)
     }
 
     pub async fn delete_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: id.clone(),
-        };
-        match DELETE_TENANT
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<Tenant, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<DeleteTenantError, _>(error).into_error()),
-        }
+        api!(self, DELETE_TENANT, DeleteTenantError, tenant_path(id))
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
     pub async fn restore_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: id.clone(),
-        };
-        match RESTORE_TENANT
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<Tenant, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<RestoreTenantError, _>(error).into_error()),
-        }
+        api!(self, RESTORE_TENANT, RestoreTenantError, tenant_path(id))
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
     pub async fn list_secrets(
@@ -511,21 +503,19 @@ impl Client {
         tenant: &TenantId,
         include_deleted: bool,
     ) -> Result<SecretList, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let query = ListSecretsQuery {
             include_deleted: include_deleted.then_some(true),
         };
-        match LIST_SECRETS
-            .call(&client, Args::new(path, query, (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<SecretList, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<ListSecretsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            LIST_SECRETS,
+            ListSecretsError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn put_secret(
@@ -534,8 +524,6 @@ impl Client {
         name: &SecretName,
         value: &str,
     ) -> Result<SecretVersionInfo, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
         let path = SecretPath {
             tenant: tenant.clone(),
             name: name.clone(),
@@ -543,29 +531,19 @@ impl Client {
         let payload = PutSecretRequest {
             value: value.to_owned(),
         };
-        match PUT_SECRET
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => take_into_error::<SecretVersionInfo, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<PutSecretError, _>(error).into_error()),
-        }
+        api!(self, PUT_SECRET, PutSecretError, path, (), payload)
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
     pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
         let path = SecretPath {
             tenant: tenant.clone(),
             name: name.clone(),
         };
-        match DELETE_SECRET
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => Err(map_ruse_error::<DeleteSecretError, _>(error).into_error()),
-        }
+        api!(self, DELETE_SECRET, DeleteSecretError, path)
+            .map(drop)
+            .map_err(CallError::into_error)
     }
 
     pub async fn create_deployment(
@@ -574,19 +552,17 @@ impl Client {
         config: ResolvedConfig,
         message: Option<String>,
     ) -> Result<Deployment, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let payload = CreateDeploymentRequest { config, message };
-        match CREATE_DEPLOYMENT
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => take_into_error::<Deployment, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<CreateDeploymentError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            CREATE_DEPLOYMENT,
+            CreateDeploymentError,
+            tenant_path(tenant),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn list_deployments(
@@ -595,19 +571,17 @@ impl Client {
         limit: Option<u32>,
         cursor: Option<DeploymentVersion>,
     ) -> Result<DeploymentList, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let query = ListDeploymentsQuery { limit, cursor };
-        match LIST_DEPLOYMENTS
-            .call(&client, Args::new(path, query, (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<DeploymentList, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<ListDeploymentsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            LIST_DEPLOYMENTS,
+            ListDeploymentsError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_deployment(
@@ -615,19 +589,14 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<DeploymentDetail, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeploymentPath {
-            tenant: tenant.clone(),
-            version,
-        };
-        match GET_DEPLOYMENT
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<DeploymentDetail, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<GetDeploymentError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            GET_DEPLOYMENT,
+            GetDeploymentError,
+            deployment_path(tenant, version)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_deployment_config(
@@ -635,21 +604,14 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<ResolvedConfig, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeploymentPath {
-            tenant: tenant.clone(),
-            version,
-        };
-        match GET_DEPLOYMENT_CONFIG
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<ResolvedConfig, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<GetDeploymentConfigError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            GET_DEPLOYMENT_CONFIG,
+            GetDeploymentConfigError,
+            deployment_path(tenant, version)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     /// The deployment's configuration as the YAML a tenant repository holds.
@@ -659,19 +621,13 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<String, CallError<GetDeploymentConfigYamlError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeploymentPath {
-            tenant: tenant.clone(),
-            version,
-        };
-        match GET_DEPLOYMENT_CONFIG_YAML
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take::<String, GetDeploymentConfigYamlError, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<GetDeploymentConfigYamlError, _>(error)),
-        }
+        api!(
+            self,
+            GET_DEPLOYMENT_CONFIG_YAML,
+            GetDeploymentConfigYamlError,
+            deployment_path(tenant, version)
+        )
+        .and_then(take)
     }
 
     /// The deployment's configuration as YAML.
@@ -692,22 +648,18 @@ impl Client {
         version: DeploymentVersion,
         force: bool,
     ) -> Result<Deployment, CallError<mttx_api::ApproveDeploymentError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeploymentPath {
-            tenant: tenant.clone(),
-            version,
-        };
         let payload = ApproveDeploymentRequest {
             force: force.then_some(true),
         };
-        match APPROVE_DEPLOYMENT
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => take::<Deployment, mttx_api::ApproveDeploymentError, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<mttx_api::ApproveDeploymentError, _>(error)),
-        }
+        api!(
+            self,
+            APPROVE_DEPLOYMENT,
+            mttx_api::ApproveDeploymentError,
+            deployment_path(tenant, version),
+            (),
+            payload
+        )
+        .and_then(take)
     }
 
     /// Approves a deployment, which activates it. The failures a caller can act
@@ -737,21 +689,17 @@ impl Client {
         tenant: &TenantId,
         files: Vec<FileUploadSpec>,
     ) -> Result<CreateFileUploadsResponse, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let payload = CreateFileUploadsRequest { files };
-        match CREATE_FILE_UPLOADS
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<CreateFileUploadsResponse, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<CreateFileUploadsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            CREATE_FILE_UPLOADS,
+            CreateFileUploadsError,
+            tenant_path(tenant),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_file_upload_parts(
@@ -760,22 +708,17 @@ impl Client {
         upload_id: &str,
         parts: Vec<u32>,
     ) -> Result<CreateFileUploadPartsResponse, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = UploadPath {
-            tenant: tenant.clone(),
-            upload_id: upload_id.to_owned(),
-        };
         let payload = CreateFileUploadPartsRequest { parts };
-        match CREATE_FILE_UPLOAD_PARTS
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => take_into_error::<CreateFileUploadPartsResponse, _, _>(responses),
-            Err(error) => {
-                Err(map_ruse_error::<CreateFileUploadPartsError, _>(error).into_error())
-            }
-        }
+        api!(
+            self,
+            CREATE_FILE_UPLOAD_PARTS,
+            CreateFileUploadPartsError,
+            upload_path(tenant, upload_id),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn complete_file_upload(
@@ -784,38 +727,28 @@ impl Client {
         upload_id: &str,
         parts: Vec<UploadedPartInput>,
     ) -> Result<FileInfo, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = UploadPath {
-            tenant: tenant.clone(),
-            upload_id: upload_id.to_owned(),
-        };
         let payload = CompleteFileUploadRequest { parts };
-        match COMPLETE_FILE_UPLOAD
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<FileInfo, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<CompleteFileUploadError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            COMPLETE_FILE_UPLOAD,
+            CompleteFileUploadError,
+            upload_path(tenant, upload_id),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn abort_file_upload(&self, tenant: &TenantId, upload_id: &str) -> Result<(), Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = UploadPath {
-            tenant: tenant.clone(),
-            upload_id: upload_id.to_owned(),
-        };
-        match ABORT_FILE_UPLOAD
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => Err(map_ruse_error::<AbortFileUploadError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            ABORT_FILE_UPLOAD,
+            AbortFileUploadError,
+            upload_path(tenant, upload_id)
+        )
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_file_downloads(
@@ -823,19 +756,17 @@ impl Client {
         tenant: &TenantId,
         hashes: Vec<Sha256>,
     ) -> Result<CreateFileDownloadsResponse, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let payload = CreateFileDownloadsRequest { sha256: hashes };
-        match CREATE_FILE_DOWNLOADS
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => take_into_error::<CreateFileDownloadsResponse, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<CreateFileDownloadsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            CREATE_FILE_DOWNLOADS,
+            CreateFileDownloadsError,
+            tenant_path(tenant),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -849,11 +780,6 @@ impl Client {
         limit: Option<u32>,
         cursor: Option<String>,
     ) -> Result<DeviceList, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let query = ListDevicesQuery {
             platform,
             mode,
@@ -862,29 +788,27 @@ impl Client {
             limit,
             cursor,
         };
-        match LIST_DEVICES
-            .call(&client, Args::new(path, query, (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<DeviceList, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<ListDevicesError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            LIST_DEVICES,
+            ListDevicesError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_device(&self, tenant: &TenantId, device: &str) -> Result<DeviceDetail, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DevicePath {
-            tenant: tenant.clone(),
-            device: device.to_owned(),
-        };
-        match GET_DEVICE
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<DeviceDetail, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<GetDeviceError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            GET_DEVICE,
+            GetDeviceError,
+            device_path(tenant, device)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_device_action(
@@ -893,21 +817,16 @@ impl Client {
         device: &str,
         action_type: DeviceActionType,
     ) -> Result<DeviceAction, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DevicePath {
-            tenant: tenant.clone(),
-            device: device.to_owned(),
-        };
-        match CREATE_DEVICE_ACTION
-            .call(&client, Args::new(path, (), (), action_type))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<DeviceAction, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<CreateDeviceActionError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            CREATE_DEVICE_ACTION,
+            CreateDeviceActionError,
+            device_path(tenant, device),
+            (),
+            action_type
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_device_action(
@@ -916,22 +835,14 @@ impl Client {
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeviceActionPath {
-            tenant: tenant.clone(),
-            device: device.to_owned(),
-            action: action.to_owned(),
-        };
-        match GET_DEVICE_ACTION
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<DeviceAction, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<GetDeviceActionError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            GET_DEVICE_ACTION,
+            GetDeviceActionError,
+            device_action_path(tenant, device, action)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn cancel_device_action(
@@ -940,38 +851,25 @@ impl Client {
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DeviceActionPath {
-            tenant: tenant.clone(),
-            device: device.to_owned(),
-            action: action.to_owned(),
-        };
-        match CANCEL_DEVICE_ACTION
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<DeviceAction, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<CancelDeviceActionError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            CANCEL_DEVICE_ACTION,
+            CancelDeviceActionError,
+            device_action_path(tenant, device, action)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn delete_device(&self, tenant: &TenantId, device: &str) -> Result<(), Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = DevicePath {
-            tenant: tenant.clone(),
-            device: device.to_owned(),
-        };
-        match DELETE_DEVICE
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => Err(map_ruse_error::<DeleteDeviceError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            DELETE_DEVICE,
+            DeleteDeviceError,
+            device_path(tenant, device)
+        )
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     pub async fn start_apple_apns_request(
@@ -979,23 +877,19 @@ impl Client {
         tenant: &TenantId,
         apple_id: &str,
     ) -> Result<StartAppleApnsResponse, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
         let payload = StartAppleApnsRequest {
             apple_id: apple_id.to_owned(),
         };
-        match START_APPLE_APNS_REQUEST
-            .call(&client, Args::new(path, (), (), payload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<StartAppleApnsResponse, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<StartAppleApnsRequestError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            START_APPLE_APNS_REQUEST,
+            StartAppleApnsRequestError,
+            tenant_path(tenant),
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn import_apple_apns(
@@ -1003,35 +897,22 @@ impl Client {
         tenant: &TenantId,
         request: &ImportAppleApnsRequest,
     ) -> Result<AppleApnsCertificateSummary, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
-        match IMPORT_APPLE_APNS
-            .call(&client, Args::new(path, (), (), request.clone()))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<AppleApnsCertificateSummary, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<ImportAppleApnsError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            IMPORT_APPLE_APNS,
+            ImportAppleApnsError,
+            tenant_path(tenant),
+            (),
+            request.clone()
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_apple_apns(&self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
-        match GET_APPLE_APNS
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => take_into_error::<AppleApnsStatus, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<GetAppleApnsError, _>(error).into_error()),
-        }
+        api!(self, GET_APPLE_APNS, GetAppleApnsError, tenant_path(tenant))
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
     /// Starts linking the tenant to Mattrax Cloud Services.
@@ -1039,18 +920,15 @@ impl Client {
         &self,
         tenant: &TenantId,
     ) -> Result<StartTenantLinkResponse, CallError<StartTenantServicesLinkError>> {
-        let auth = self.current_auth().await.map_err(CallError::Other)?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
-        match START_TENANT_SERVICES_LINK
-            .call(&client, Args::new(path, (), (), StartTenantLinkRequest::default()))
-            .await
-        {
-            Ok(responses) => take::<StartTenantLinkResponse, StartTenantServicesLinkError, _, _>(responses),
-            Err(error) => Err(map_ruse_error::<StartTenantServicesLinkError, _>(error)),
-        }
+        api!(
+            self,
+            START_TENANT_SERVICES_LINK,
+            StartTenantServicesLinkError,
+            tenant_path(tenant),
+            (),
+            StartTenantLinkRequest::default()
+        )
+        .and_then(take)
     }
 
     /// Starts linking the tenant to Mattrax Cloud Services.
@@ -1064,164 +942,65 @@ impl Client {
     }
 
     pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<Tenant, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
-        match UNLINK_TENANT_SERVICES
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<Tenant, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<UnlinkTenantServicesError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            UNLINK_TENANT_SERVICES,
+            UnlinkTenantServicesError,
+            tenant_path(tenant)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
-        let auth = self.current_auth().await?;
-        let client = self.platform_client(self.api_base(), auth);
-        let path = TenantPath {
-            tenant: tenant.clone(),
-        };
-        match ROTATE_ENROLLMENT_TOKEN
-            .call(&client, Args::new(path, (), (), ruse::NoPayload))
-            .await
-        {
-            Ok(responses) => {
-                take_into_error::<EnrollmentUrl, _, _>(responses)
-            }
-            Err(error) => Err(map_ruse_error::<RotateEnrollmentTokenError, _>(error).into_error()),
-        }
+        api!(
+            self,
+            ROTATE_ENROLLMENT_TOKEN,
+            RotateEnrollmentTokenError,
+            tenant_path(tenant)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 }
 
+fn tenant_path(tenant: &TenantId) -> TenantPath {
+    TenantPath {
+        tenant: tenant.clone(),
+    }
+}
 
-type PlatformClient = ruse::client::Client<
-    RuseTransport,
-    ruse::middleware::list::Cons<
-        TenantPermissionIncludingDeleted<TenantsWrite>,
-        ruse::middleware::list::Cons<
-            TenantPermissionIncludingDeleted<SecretsWrite>,
-            ruse::middleware::list::Cons<
-                TenantPermissionIncludingDeleted<SecretsRead>,
-                ruse::middleware::list::Cons<
-                    TenantPermissionIncludingDeleted<
-                        DevicesSelfEnroll,
-                    >,
-                    ruse::middleware::list::Cons<
-                        TenantPermissionIncludingDeleted<
-                            DevicesRead,
-                        >,
-                        ruse::middleware::list::Cons<
-                            TenantPermissionIncludingDeleted<
-                                DevicesManage,
-                            >,
-                            ruse::middleware::list::Cons<
-                                TenantPermissionIncludingDeleted<
-                                    DeploymentsWrite,
-                                >,
-                                ruse::middleware::list::Cons<
-                                    TenantPermissionIncludingDeleted<
-                                        DeploymentsRead,
-                                    >,
-                                    ruse::middleware::list::Cons<
-                                        TenantPermissionIncludingDeleted<
-                                            DeploymentsApprove,
-                                        >,
-                                        ruse::middleware::list::Cons<
-                                            TenantPermissionIncludingDeleted<
-                                                ApnsWrite,
-                                            >,
-                                            ruse::middleware::list::Cons<
-                                                TenantPermissionIncludingDeleted<
-                                                    ApnsRead,
-                                                >,
-                                                ruse::middleware::list::Cons<
-                                                    TenantPermission<
-                                                        TenantsWrite,
-                                                    >,
-                                                    ruse::middleware::list::Cons<
-                                                        TenantPermission<
-                                                            SecretsWrite,
-                                                        >,
-                                                        ruse::middleware::list::Cons<
-                                                            TenantPermission<
-                                                                SecretsRead,
-                                                            >,
-                                                            ruse::middleware::list::Cons<
-                                                                TenantPermission<
-                                                                    DevicesSelfEnroll,
-                                                                >,
-                                                                ruse::middleware::list::Cons<
-                                                                    TenantPermission<
-                                                                        DevicesRead,
-                                                                    >,
-                                                                    ruse::middleware::list::Cons<
-                                                                        TenantPermission<
-                                                                            DevicesManage,
-                                                                        >,
-                                                                        ruse::middleware::list::Cons<
-                                                                            TenantPermission<
-                                                                                DeploymentsWrite,
-                                                                            >,
-                                                                            ruse::middleware::list::Cons<
-                                                                                TenantPermission<
-                                                                                    DeploymentsRead,
-                                                                                >,
-                                                                                ruse::middleware::list::Cons<
-                                                                                    TenantPermission<
-                                                                                        DeploymentsApprove,
-                                                                                    >,
-                                                                                    ruse::middleware::list::Cons<
-                                                                                        TenantPermission<
-                                                                                            ApnsWrite,
-                                                                                        >,
-                                                                                        ruse::middleware::list::Cons<
-                                                                                            TenantPermission<
-                                                                                                ApnsRead,
-                                                                                            >,
-                                                                                            ruse::middleware::list::Cons<
-                                                                                                TenantAdmin,
-                                                                                                ruse::middleware::list::Cons<
-                                                                                                    TenantCreator,
-                                                                                                    ruse::middleware::list::Cons<
-                                                                                                        access::Session,
-                                                                                                        ruse::middleware::list::Nil,
-                                                                                                    >,
-                                                                                                >,
-                                                                                            >,
-                                                                                        >,
-                                                                                    >,
-                                                                                >,
-                                                                            >,
-                                                                        >,
-                                                                    >,
-                                                                >,
-                                                            >,
-                                                        >,
-                                                    >,
-                                                >,
-                                            >,
-                                        >,
-                                    >,
-                                >,
-                            >,
-                        >,
-                    >,
-                >,
-            >,
-        >,
-    >,
->;
+fn deployment_path(tenant: &TenantId, version: DeploymentVersion) -> DeploymentPath {
+    DeploymentPath {
+        tenant: tenant.clone(),
+        version,
+    }
+}
 
-fn take<T: 'static, E, Out, I>(
-    responses: ruse::Responses<Out>,
-) -> Result<T, CallError<E>>
+fn upload_path(tenant: &TenantId, upload_id: &str) -> UploadPath {
+    UploadPath {
+        tenant: tenant.clone(),
+        upload_id: upload_id.to_owned(),
+    }
+}
+
+fn device_path(tenant: &TenantId, device: &str) -> DevicePath {
+    DevicePath {
+        tenant: tenant.clone(),
+        device: device.to_owned(),
+    }
+}
+
+fn device_action_path(tenant: &TenantId, device: &str, action: &str) -> DeviceActionPath {
+    DeviceActionPath {
+        tenant: tenant.clone(),
+        device: device.to_owned(),
+        action: action.to_owned(),
+    }
+}
+
+fn take<T: 'static, E, Out, I>(responses: ruse::Responses<Out>) -> Result<T, CallError<E>>
 where
-    E: DeserializeOwned,
     Out: ruse::ResponseSet + ruse::Contains<T, I>,
 {
     responses.take::<T, _>().map_err(|_| {
@@ -1230,25 +1009,11 @@ where
         ))
     })
 }
-
-fn take_into_error<T: 'static, Out, I>(
-    responses: ruse::Responses<Out>,
-) -> Result<T, Error>
-where
-    Out: ruse::ResponseSet + ruse::Contains<T, I>,
-{
-    responses.take::<T, _>().map_err(|_| {
-        Error::Other("the server returned an unexpected response".to_owned())
-    })
-}
-
 fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
     error: ClientError<ruse::Errors<L>>,
 ) -> CallError<E> {
     match error {
-        ClientError::Unexpected {
-            status, body, ..
-        } => {
+        ClientError::Unexpected { status, body, .. } => {
             let problem = parse_problem_bytes(status, &body);
             match serde_json::from_slice::<E>(&body) {
                 Ok(error) => CallError::Api(Box::new(ApiFailure {
@@ -1284,9 +1049,9 @@ fn map_ruse_error_other<L: ruse::ResponseSet, E>(
         ClientError::TooLarge { limit } => CallError::Other(Error::Other(format!(
             "the response is larger than the {limit} byte limit"
         ))),
-        ClientError::Declared(_) => {
-            CallError::Other(Error::Other("the server returned an unexpected error".to_owned()))
-        }
+        ClientError::Declared(_) => CallError::Other(Error::Other(
+            "the server returned an unexpected error".to_owned(),
+        )),
     }
 }
 

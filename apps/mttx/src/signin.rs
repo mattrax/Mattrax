@@ -1,6 +1,7 @@
 //! Terminal side of sign-in: shows the code and link, opens the browser and
 //! stores the session. The protocol lives in `mttx_client::signin`.
 
+use mttx_client::{Stored, StoredCredential};
 use mttx_domain::TenantId;
 
 use crate::error::Error;
@@ -18,25 +19,16 @@ pub fn open_browser(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-/// Signs in to `server` and stores the session in place of any earlier one.
-/// With `tenant`, the approval offers that tenant's sign-in options.
-pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
-    let context = crate::host::context()?;
-    let (credential, stored) = mttx_client::signin::sign_in_stored(
-        &context,
-        server,
-        tenant,
-        |authorization| {
-            let url = &authorization.verification_uri_complete;
-            println!("Open this URL in your browser and approve the sign-in:");
-            println!("  {url}");
-            println!("Enter this code on that page: {}", authorization.user_code);
-            open_browser(url);
-        },
-    )
-    .await
-    .map_err(crate::error::client)?;
-    let account = credential.account().to_owned();
+/// Shows the sign-in code and link, and opens the link.
+pub fn announce(user_code: &str, approve_url: &str) {
+    println!("Open this URL in your browser and approve the sign-in:");
+    println!("  {approve_url}");
+    println!("Enter this code on that page: {user_code}");
+    open_browser(approve_url);
+}
+
+/// Reports a stored sign-in.
+pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
     if let Some(error) = &stored.previous_sign_out_error {
         eprintln!("warning: could not end the earlier session on the server: {error}");
     }
@@ -45,6 +37,26 @@ pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Resul
     } else {
         ""
     };
-    println!("Signed in to {} as {account}{replaced}", stored.server);
+    println!(
+        "Signed in to {} as {}{replaced}",
+        stored.server,
+        credential.display_name()
+    );
+}
+
+/// Signs in to `server` and stores the session in place of any earlier one.
+/// With `tenant`, the approval offers that tenant's sign-in options.
+pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
+    let context = crate::host::context()?;
+    let (credential, stored) =
+        mttx_client::signin::sign_in_stored(&context, server, tenant, |authorization| {
+            announce(
+                &authorization.user_code,
+                &authorization.verification_uri_complete,
+            );
+        })
+        .await
+        .map_err(crate::error::client)?;
+    report_stored(&credential, &stored);
     Ok(())
 }

@@ -21,7 +21,7 @@ export default function LinkFinishPage() {
         bumpMemberships();
         window.location.assign(result.redirect);
       })
-      .catch((cause: unknown) => setFailure(errorMessage(cause)));
+      .catch((error: unknown) => setFailure(errorMessage(error)));
   });
 
   return (

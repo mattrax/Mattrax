@@ -17,18 +17,34 @@ export function migratedDatabase(): DatabaseSync {
 }
 
 export function sqliteD1(db: DatabaseSync): D1Database {
+  const unsupported = () => {
+    throw new Error("Not supported by the test database.");
+  };
+  const meta = (changes: number, lastRowId: number): D1Result["meta"] => ({
+    duration: 0,
+    size_after: 0,
+    rows_read: 0,
+    rows_written: changes,
+    last_row_id: lastRowId,
+    changed_db: changes > 0,
+    changes,
+  });
   const statement = (sql: string, values: unknown[] = []) => ({
     bind: (...args: unknown[]) => statement(sql, args),
+    raw: unsupported,
     first: async <T>() => (db.prepare(sql).get(...(values as never[])) ?? null) as T | null,
-    all: async <T>() => ({ results: db.prepare(sql).all(...(values as never[])) as T[], success: true, meta: {} }),
+    all: async <T>() => ({ results: db.prepare(sql).all(...(values as never[])) as T[], success: true, meta: meta(0, 0) }),
     run: async () => {
       const result = db.prepare(sql).run(...(values as never[]));
-      return { success: true, results: [], meta: { changes: Number(result.changes) } };
+      return { success: true, results: [], meta: meta(Number(result.changes), Number(result.lastInsertRowid)) };
     },
   });
   return {
     prepare: (sql: string) => statement(sql),
-    batch: async (statements: { run: () => Promise<unknown> }[]) => {
+    exec: unsupported,
+    withSession: unsupported,
+    dump: unsupported,
+    batch: async (statements: { run: () => Promise<D1Result> }[]) => {
       db.exec("BEGIN");
       try {
         const results = [];
@@ -40,7 +56,7 @@ export function sqliteD1(db: DatabaseSync): D1Database {
         throw error;
       }
     },
-  } as unknown as D1Database;
+  } as D1Database;
 }
 
 let counter = 0;

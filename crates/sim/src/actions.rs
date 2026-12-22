@@ -79,6 +79,9 @@ pub enum Action {
         replica: usize,
         tenant: usize,
         grants: Vec<Grant>,
+        /// The configuration's `max_devices`.
+        #[serde(default)]
+        max_devices: Option<u32>,
     },
     /// Approve a deployment version.
     Approve {
@@ -105,6 +108,55 @@ pub enum Action {
     },
     /// Restart a replica with empty caches, on the same depot.
     Restart { replica: usize },
-    /// Move the clock forward. Kept under the OIDC recheck interval.
+    /// Move the clock forward, from seconds up to two days: past the claim
+    /// refresh interval and past `max_session_age`.
     Advance { seconds: u64 },
+    /// `mttx auth login` on the actor's CLI: the device sign-in, approved in a
+    /// browser through the IdP, after a wrong code first when `wrong_code`.
+    CliSignIn {
+        actor: Actor,
+        replica: usize,
+        wrong_code: bool,
+    },
+    /// `mttx tenants list` on the actor's CLI.
+    CliListTenants { actor: Actor, replica: usize },
+    /// `mttx auth logout` on the actor's CLI.
+    CliSignOut { actor: Actor, replica: usize },
+    /// An Android device enrolls with the tenant's enrollment token, and
+    /// `actor` approves it in a browser, for themself or as a shared device.
+    EnrollAndroid {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        shared: bool,
+        twist: EnrollTwist,
+    },
+    /// An enrolled Android device syncs. With `replay`, its envelope is sent
+    /// again to another replica.
+    CheckIn {
+        replica: usize,
+        tenant: usize,
+        device: usize,
+        replay: bool,
+    },
+    /// The IdP removes the user: it refuses their sign-ins and refreshes.
+    IdpRemove { actor: Actor },
+    /// The IdP knows the user again.
+    IdpRestore { actor: Actor },
+    /// The IdP goes down, or comes back.
+    IdpOutage { down: bool },
+}
+
+/// What else happens around an enrollment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollTwist {
+    #[default]
+    None,
+    /// The device tries to complete before the approval.
+    CompleteEarly,
+    /// The device completes, loses the response and completes again.
+    CompleteTwice,
+    /// Two completions of the same approval race on two replicas.
+    ConcurrentComplete,
 }

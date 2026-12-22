@@ -1,5 +1,6 @@
 import { membershipsRevision, session } from "~/services/auth-client";
-import { listMemberships, type Membership } from "~/services/client";
+import { listMemberships } from "~/services/client";
+import type { Membership } from "~/services/client";
 import { createLoader } from "./loader";
 
 /** The signed-in person's organisations and roles. Reloads after changes; empty while signed out. */

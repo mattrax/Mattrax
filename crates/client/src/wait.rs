@@ -5,8 +5,10 @@
 //! results back in.
 
 use mttx_domain::Timestamp;
-use mttx_machine::{Answer, Cx, Entropy as MachineEntropy, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState};
 use mttx_machine::run;
+use mttx_machine::{
+    Answer, Cx, Entropy as MachineEntropy, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
+};
 use std::time::Duration;
 use time::OffsetDateTime;
 
@@ -62,11 +64,10 @@ pub async fn until<T>(
             .map_err(|error| Error::Other(format!("polling failed: {error:?}")))?;
         let (_, next) = transition.into_parts();
         state = next.state;
-        let effect = next
-            .effects
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Other("the wait machine did not say what to do".to_owned()))?;
+        let effect =
+            next.effects.into_iter().next().ok_or_else(|| {
+                Error::Other("the wait machine did not say what to do".to_owned())
+            })?;
         event = match effect {
             WaitEffect::Poll => WaitEvent::Answer(poll().await?),
             WaitEffect::Sleep(duration) => {

@@ -429,9 +429,14 @@ async fn available_actions_depend_on_the_management_mode() {
         available_actions(&server, &profile_tenant, &profile).await,
         json!(["sync", "lock", "wipe", "unenroll"])
     );
-    request_action(&server, &profile_tenant, &profile, json!({ "type": "restart" }))
-        .await
-        .assert_error(StatusCode::CONFLICT, "action-unsupported");
+    request_action(
+        &server,
+        &profile_tenant,
+        &profile,
+        json!({ "type": "restart" }),
+    )
+    .await
+    .assert_error(StatusCode::CONFLICT, "action-unsupported");
 }
 
 #[tokio::test]

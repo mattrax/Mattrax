@@ -111,14 +111,23 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         let client = Client::new(&server, context).map_err(crate::error::client)?;
         let session = client.session().await.map_err(crate::error::client)?;
         println!("Server: {}", client.server());
-        println!("Account: {}", session.email.as_ref().map_or_else(|| session.subject.clone(), ToString::to_string));
+        println!(
+            "Account: {}",
+            session
+                .email
+                .as_ref()
+                .map_or_else(|| session.subject.clone(), ToString::to_string)
+        );
         println!("Provider: {}", session.provider);
         if let Some(stored) = client.stored() {
             let protection = stored.key.protection();
             if protection.hardware_backed() {
                 println!("Key: {} (hardware-backed)", protection.name());
             } else {
-                println!("Key: {} (not hardware-backed; the private key is in the credentials file)", protection.name());
+                println!(
+                    "Key: {} (not hardware-backed; the private key is in the credentials file)",
+                    protection.name()
+                );
             }
         }
         println!(

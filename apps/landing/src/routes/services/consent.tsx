@@ -5,7 +5,7 @@ import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN } from "~/lib/server-origin";
-import { authClient } from "~/services/auth-client";
+import { authClient, authError } from "~/services/auth-client";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 
@@ -33,7 +33,7 @@ export default function ConsentPage() {
   const decide = (accept: boolean) =>
     run(accept ? "allow" : "deny", async () => {
       const { data, error: failure } = await authClient.oauth2.consent({ accept, oauth_query: window.location.search });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       if (data?.url) window.location.assign(data.url);
     });
 

@@ -1,6 +1,6 @@
 use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
-use rand::CryptoRng;
+use rand::{CryptoRng, RngExt};
 
 use crate::ber::{self, Tlv};
 use crate::crypto::{self, DigestAlg};
@@ -626,10 +626,8 @@ pub fn cms_enveloped_encrypt(
     content: &[u8],
     recipient_cert: &Certificate,
 ) -> Result<Vec<u8>> {
-    let mut key = [0u8; 16];
-    let mut iv = [0u8; 16];
-    rng.fill_bytes(&mut key);
-    rng.fill_bytes(&mut iv);
+    let key: [u8; 16] = rng.random();
+    let iv: [u8; 16] = rng.random();
     cms_enveloped_encrypt_with_key(rng, content, recipient_cert, &key, &iv)
 }
 

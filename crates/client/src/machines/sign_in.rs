@@ -1,6 +1,10 @@
-use mttx_api::{DeviceAuthorization, PostOAuthDeviceAuthorizationError, GetSessionError, SessionInfo};
-use mttx_machine::{Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitError, WaitEvent, WaitFailure, WaitState};
+use mttx_api::{
+    DeviceAuthorization, GetSessionError, PostOAuthDeviceAuthorizationError, SessionInfo,
+};
 use mttx_domain::TenantId;
+use mttx_machine::{
+    Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
+};
 use time::{Duration, OffsetDateTime};
 
 use crate::client::DeviceGrant;
@@ -67,11 +71,22 @@ pub enum SignInEvent {
 
 #[derive(Clone)]
 pub enum SignInEffect {
-    RequestAuthorization { tenant: Option<TenantId> },
-    OpenBrowser { user_code: String, approve_url: String },
-    PollToken { device_code: String, key: DpopKey },
+    RequestAuthorization {
+        tenant: Option<TenantId>,
+    },
+    OpenBrowser {
+        user_code: String,
+        approve_url: String,
+    },
+    PollToken {
+        device_code: String,
+        key: DpopKey,
+    },
     Sleep(Duration),
-    CheckSession { token: String, key: DpopKey },
+    CheckSession {
+        token: String,
+        key: DpopKey,
+    },
     SaveCredential(StoredCredential),
     Abort(GoneReason),
 }
@@ -79,12 +94,23 @@ pub enum SignInEffect {
 impl std::fmt::Debug for SignInEffect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RequestAuthorization { tenant } => f.debug_tuple("RequestAuthorization").field(tenant).finish(),
-            Self::OpenBrowser { user_code, approve_url } => f.debug_struct("OpenBrowser").field("user_code", user_code).field("approve_url", approve_url).finish(),
-            Self::PollToken { device_code, .. } => f.debug_tuple("PollToken").field(device_code).finish(),
+            Self::RequestAuthorization { tenant } => {
+                f.debug_tuple("RequestAuthorization").field(tenant).finish()
+            }
+            Self::OpenBrowser {
+                user_code,
+                approve_url,
+            } => f
+                .debug_struct("OpenBrowser")
+                .field("user_code", user_code)
+                .field("approve_url", approve_url)
+                .finish(),
+            Self::PollToken { .. } => f.debug_struct("PollToken").finish_non_exhaustive(),
             Self::Sleep(duration) => f.debug_tuple("Sleep").field(duration).finish(),
-            Self::CheckSession { token, .. } => f.debug_tuple("CheckSession").field(token).finish(),
-            Self::SaveCredential(credential) => f.debug_tuple("SaveCredential").field(credential).finish(),
+            Self::CheckSession { .. } => f.debug_struct("CheckSession").finish_non_exhaustive(),
+            Self::SaveCredential(credential) => {
+                f.debug_tuple("SaveCredential").field(credential).finish()
+            }
             Self::Abort(reason) => f.debug_tuple("Abort").field(reason).finish(),
         }
     }
@@ -92,50 +118,39 @@ impl std::fmt::Debug for SignInEffect {
 
 pub struct SignIn;
 
-#[allow(clippy::too_many_arguments)]
 fn wait_poll(
-    device_code: String,
-    key: DpopKey,
-    wait_event: WaitEvent<DeviceGrant>,
+    awaiting: &SignInState,
+    event: WaitEvent<DeviceGrant>,
     cx: &Cx<'_>,
-    state: WaitState,
-    user_code: String,
-    approve_url: String,
-    interval: Duration,
-    expires_at: OffsetDateTime,
     refusal: Option<GoneReason>,
 ) -> Result<Next<SignIn>, SignInError> {
-    let next = Wait::<DeviceGrant>::step(Some(&state), wait_event, cx).map_err(|error| {
-        SignInError::Invalid(match error {
-            WaitError::TooEarly => "poll timer fired too early",
-            _ => "polling was not waiting",
-        })
-    })?;
-    let wait_state = next.state.ok_or(SignInError::Invalid("polling ended"))?;
-    let effect = next.effects.into_iter().next().ok_or(SignInError::Invalid("polling produced no effect"))?;
+    let SignInState::AwaitingApproval {
+        device_code,
+        key,
+        wait,
+        ..
+    } = awaiting
+    else {
+        return Err(SignInError::Invalid("polling was not waiting"));
+    };
+    let (wait_state, effect) = Wait::advance(*wait, event, cx).map_err(SignInError::Invalid)?;
+    let waiting = || {
+        let mut next = awaiting.clone();
+        if let SignInState::AwaitingApproval { wait, .. } = &mut next {
+            *wait = wait_state;
+        }
+        next
+    };
     match effect {
         WaitEffect::Poll => Ok(Next::new(
-            Some(SignInState::AwaitingApproval {
-                user_code,
-                approve_url,
-                interval,
-                expires_at,
+            Some(waiting()),
+            vec![SignInEffect::PollToken {
                 device_code: device_code.clone(),
                 key: key.clone(),
-                wait: wait_state,
-            }),
-            vec![SignInEffect::PollToken { device_code, key }],
+            }],
         )),
         WaitEffect::Sleep(duration) => Ok(Next::new(
-            Some(SignInState::AwaitingApproval {
-                user_code,
-                approve_url,
-                interval,
-                expires_at,
-                device_code,
-                key,
-                wait: wait_state,
-            }),
+            Some(waiting()),
             vec![SignInEffect::Sleep(duration)],
         )),
         WaitEffect::Done(grant) => {
@@ -148,7 +163,10 @@ fn wait_poll(
                     key: key.clone(),
                     session: None,
                 }),
-                vec![SignInEffect::CheckSession { token, key }],
+                vec![SignInEffect::CheckSession {
+                    token,
+                    key: key.clone(),
+                }],
             ))
         }
         WaitEffect::Failed(failure) => {
@@ -156,11 +174,13 @@ fn wait_poll(
                 WaitFailure::TimedOut => GoneReason::TimedOut,
                 WaitFailure::Refused => refusal.unwrap_or(GoneReason::Denied),
             };
-            Ok(Next::new(Some(SignInState::Gone), vec![SignInEffect::Abort(reason)]))
+            Ok(Next::new(
+                Some(SignInState::Gone),
+                vec![SignInEffect::Abort(reason)],
+            ))
         }
     }
 }
-
 impl Machine for SignIn {
     type State = SignInState;
     type Event = SignInEvent;
@@ -183,26 +203,17 @@ impl Machine for SignIn {
             }
             (Some(SignInState::Starting), SignInEvent::Authorized(result)) => {
                 let authorization = result.map_err(|error| SignInError::Api(error.to_string()))?;
-                let key = DpopKey::generate_with(|dst| cx.entropy.fill_bytes(dst)).map_err(SignInError::Api)?;
-                let interval = Duration::seconds(i64::try_from(authorization.interval.max(1)).unwrap_or(i64::MAX));
-                let expires_at = cx.now + Duration::seconds(i64::try_from(authorization.expires_in).unwrap_or(i64::MAX));
-                let wait = Wait::<DeviceGrant>::step(
-                    None,
-                    WaitEvent::Start {
-                        interval,
-                        deadline: expires_at,
-                    },
-                    cx,
-                )
-                .map_err(|error| SignInError::Invalid(match error {
-                    WaitError::ZeroInterval => "poll interval must be positive",
-                    _ => "polling was not started",
-                }))?;
-                let wait_state = wait.state.ok_or(SignInError::Invalid("polling did not start"))?;
-                let effect = wait.effects.into_iter().next().ok_or(SignInError::Invalid("polling produced no effect"))?;
-                let WaitEffect::Poll = effect else {
-                    return Err(SignInError::Invalid("polling did not ask to poll"));
-                };
+                let key = DpopKey::generate_with(|dst| cx.entropy.fill_bytes(dst))
+                    .map_err(SignInError::Api)?;
+                let interval = Duration::seconds(
+                    i64::try_from(authorization.interval.max(1)).unwrap_or(i64::MAX),
+                );
+                let expires_at = cx.now
+                    + Duration::seconds(
+                        i64::try_from(authorization.expires_in).unwrap_or(i64::MAX),
+                    );
+                let wait_state = Wait::<DeviceGrant>::start(interval, expires_at, cx)
+                    .map_err(SignInError::Invalid)?;
                 Ok(Next::new(
                     Some(SignInState::AwaitingApproval {
                         user_code: authorization.user_code.clone(),
@@ -226,15 +237,7 @@ impl Machine for SignIn {
                 ))
             }
             (
-                Some(SignInState::AwaitingApproval {
-                    user_code,
-                    approve_url,
-                    interval,
-                    expires_at,
-                    device_code,
-                    key,
-                    wait,
-                }),
+                Some(awaiting @ SignInState::AwaitingApproval { .. }),
                 SignInEvent::Polled(result),
             ) => {
                 let mut refusal = None;
@@ -256,44 +259,15 @@ impl Machine for SignIn {
                             return Err(SignInError::Api(failure.into_error().to_string()));
                         }
                     },
-                    Err(CallError::Other(error)) => return Err(SignInError::Api(error.to_string())),
+                    Err(CallError::Other(error)) => {
+                        return Err(SignInError::Api(error.to_string()));
+                    }
                 };
-                wait_poll(
-                    device_code.clone(),
-                    key.clone(),
-                    WaitEvent::Answer(answer),
-                    cx,
-                    *wait,
-                    user_code.clone(),
-                    approve_url.clone(),
-                    *interval,
-                    *expires_at,
-                    refusal,
-                )
+                wait_poll(awaiting, WaitEvent::Answer(answer), cx, refusal)
             }
-            (
-                Some(SignInState::AwaitingApproval {
-                    user_code,
-                    approve_url,
-                    interval,
-                    expires_at,
-                    device_code,
-                    key,
-                    wait,
-                }),
-                SignInEvent::Due,
-            ) => wait_poll(
-                device_code.clone(),
-                key.clone(),
-                WaitEvent::Due,
-                cx,
-                *wait,
-                user_code.clone(),
-                approve_url.clone(),
-                *interval,
-                *expires_at,
-                None,
-            ),
+            (Some(awaiting @ SignInState::AwaitingApproval { .. }), SignInEvent::Due) => {
+                wait_poll(awaiting, WaitEvent::Due, cx, None)
+            }
             (
                 Some(SignInState::Granted {
                     token,

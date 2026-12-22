@@ -5,8 +5,9 @@ import { CommandBlock, ErrorAlert, Section, ServicesHead } from "~/components/se
 import { ServicesShell } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
 import { createMemberships, membershipFor } from "~/lib/memberships";
-import { authClient, bumpMemberships, errorText } from "~/services/auth-client";
-import { canManage, type Role } from "~/services/client";
+import { authClient, authError, bumpMemberships, errorText } from "~/services/auth-client";
+import { canManage } from "~/services/client";
+import type { Role } from "~/services/client";
 
 type Member = { id: string; role: string; user: { id: string; name: string; email: string } };
 type Invitation = { id: string; email: string; role: string; status: string };
@@ -16,8 +17,8 @@ async function loadPeople(org: string) {
     authClient.organization.getFullOrganization({ query: { organizationId: org } }),
     authClient.organization.listInvitations({ query: { organizationId: org } }),
   ]);
-  if (full.error) throw full.error;
-  if (invitations.error) throw invitations.error;
+  if (full.error) throw authError(full.error);
+  if (invitations.error) throw authError(invitations.error);
   return {
     members: (full.data?.members ?? []) as Member[],
     invitations: ((invitations.data ?? []) as Invitation[]).filter((invitation) => invitation.status === "pending"),
@@ -50,8 +51,8 @@ export default function MembersPage() {
       await action();
       setNotice(done);
       people.reload();
-    } catch (cause) {
-      setError(errorText(cause));
+    } catch (error_) {
+      setError(errorText(error_));
     } finally {
       setBusy(null);
     }
@@ -65,7 +66,7 @@ export default function MembersPage() {
       "invite",
       async () => {
         const { error: failure } = await authClient.organization.inviteMember({ email: address, role: inviteRole(), organizationId: params.org });
-        if (failure) throw failure;
+        if (failure) throw authError(failure);
         setEmail("");
       },
       `Invitation sent to ${address}.`,
@@ -77,7 +78,7 @@ export default function MembersPage() {
       `role-${member.id}`,
       async () => {
         const { error: failure } = await authClient.organization.updateMemberRole({ memberId: member.id, role, organizationId: params.org });
-        if (failure) throw failure;
+        if (failure) throw authError(failure);
       },
       `${member.user.name || member.user.email} is now ${role}.`,
     );
@@ -88,7 +89,7 @@ export default function MembersPage() {
       `remove-${member.id}`,
       async () => {
         const { error: failure } = await authClient.organization.removeMember({ memberIdOrEmail: member.id, organizationId: params.org });
-        if (failure) throw failure;
+        if (failure) throw authError(failure);
         bumpMemberships();
       },
       `${member.user.email} was removed.`,
@@ -100,7 +101,7 @@ export default function MembersPage() {
       `cancel-${invitation.id}`,
       async () => {
         const { error: failure } = await authClient.organization.cancelInvitation({ invitationId: invitation.id });
-        if (failure) throw failure;
+        if (failure) throw authError(failure);
       },
       `The invitation to ${invitation.email} was cancelled.`,
     );

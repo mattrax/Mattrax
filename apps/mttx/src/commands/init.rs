@@ -13,9 +13,9 @@ use lexopt::prelude::*;
 use mttx_api::CreateTenantResponse;
 use mttx_client::init;
 use mttx_client::machines::{
-    GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState, SignInEffect,
-    SignInEvent,
+    Init, InitContext, InitEffect, InitError, InitEvent, InitState, SignInEffect, SignInEvent,
 };
+use mttx_client::signin::Performed;
 use mttx_client::{CLOUD_URL, Client, Context, normalise_server};
 use mttx_domain::{DeploymentVersion, Tenant};
 use mttx_machine::{Cx, run as run_machine};
@@ -154,9 +154,7 @@ async fn init(
                     } else {
                         None
                     };
-                    if !config_exists
-                        && let Some(pending) = &pending
-                    {
+                    if !config_exists && let Some(pending) = &pending {
                         println!(
                             "Resuming the tenant {} from {}.",
                             pending.tenant_id,
@@ -170,14 +168,14 @@ async fn init(
                     });
                 }
                 InitEffect::CheckHealth { server } => {
-                    let probe = Client::new(&server, context.clone())
-                        .map_err(crate::error::client)?;
+                    let probe =
+                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
                     let result = probe.health().await;
                     next_event = Some(InitEvent::HealthChecked(result));
                 }
                 InitEffect::CheckSession { server } => {
-                    let client = Client::new(&server, context.clone())
-                        .map_err(crate::error::client)?;
+                    let client =
+                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
                     let result = if client.stored().is_some() {
                         match client.session_typed().await {
                             Ok(session) => Ok(Some(session)),
@@ -217,8 +215,8 @@ async fn init(
                     tenant_id,
                     name,
                 } => {
-                    let client = Client::new(&server, context.clone())
-                        .map_err(crate::error::client)?;
+                    let client =
+                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
                     let result = client.create_tenant_typed(&tenant_id, &name).await;
                     if let Ok(CreateTenantResponse::Created { tenant }) = &result {
                         created_tenant = Some(tenant.clone());
@@ -232,8 +230,8 @@ async fn init(
                     println!("Waiting for approval...");
                 }
                 InitEffect::PollTenant { server, tenant_id } => {
-                    let client = Client::new(&server, context.clone())
-                        .map_err(crate::error::client)?;
+                    let client =
+                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
                     let result = client.get_tenant_typed(&tenant_id).await;
                     if let Ok(view) = &result {
                         created_tenant = Some(view.tenant.clone());
@@ -241,10 +239,12 @@ async fn init(
                     next_event = Some(InitEvent::Polled(result));
                 }
                 InitEffect::ExportConfig { server, tenant_id } => {
-                    let client = Client::new(&server, context.clone())
-                        .map_err(crate::error::client)?;
+                    let client =
+                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
                     let version = first_version()?;
-                    let result = client.get_deployment_config_yaml_typed(&tenant_id, version).await;
+                    let result = client
+                        .get_deployment_config_yaml_typed(&tenant_id, version)
+                        .await;
                     next_event = Some(InitEvent::ConfigExported(result));
                 }
                 InitEffect::WriteConfig {
@@ -259,7 +259,10 @@ async fn init(
                         let directory = config_path.parent().unwrap_or_else(|| Path::new("."));
                         let agents_path = directory.join("AGENTS.md");
                         if crate::host::is_file(&agents_path)? {
-                            println!("Skipped {} because it already exists", agents_path.display());
+                            println!(
+                                "Skipped {} because it already exists",
+                                agents_path.display()
+                            );
                         } else {
                             crate::host::write_file(&agents_path, AGENTS_MD.as_bytes())?;
                             println!("Wrote {}", agents_path.display());
@@ -322,63 +325,24 @@ async fn run_signin_effect(
     server: &str,
     effect: SignInEffect,
 ) -> Result<Option<SignInEvent>, Error> {
-    match effect {
-        SignInEffect::RequestAuthorization { tenant } => {
-            let client = Client::with_credential(server, context.clone(), None);
-            let result = client.device_authorization(tenant.as_ref()).await;
-            Ok(Some(SignInEvent::Authorized(result)))
-        }
-        SignInEffect::OpenBrowser {
+    match mttx_client::signin::perform(context, server, effect)
+        .await
+        .map_err(crate::error::client)?
+    {
+        Performed::Event(event) => Ok(Some(event)),
+        Performed::Announce {
             user_code,
             approve_url,
         } => {
-            println!("Open this URL in your browser and approve the sign-in:");
-            println!("  {approve_url}");
-            println!("Enter this code on that page: {user_code}");
-            signin::open_browser(&approve_url);
+            signin::announce(&user_code, &approve_url);
             Ok(None)
         }
-        SignInEffect::PollToken { device_code, key } => {
-            let client = Client::with_credential(server, context.clone(), None);
-            let result = client.device_token_typed(&key, &device_code).await;
-            Ok(Some(SignInEvent::Polled(result)))
+        Performed::Saved { credential, stored } => {
+            signin::report_stored(&credential, &stored);
+            Ok(Some(SignInEvent::Saved(Ok(()))))
         }
-        SignInEffect::Sleep(duration) => {
-            let duration = std::time::Duration::try_from(duration)
-                .map_err(|error| crate::error::msg(format!("invalid sleep: {error}")))?;
-            tokio::time::sleep(duration).await;
-            Ok(Some(SignInEvent::Due))
-        }
-        SignInEffect::CheckSession { token, key } => {
-            let client = Client::with_credential(server, context.clone(), None);
-            let result = client.session_with_key_typed(&token, &key).await;
-            Ok(Some(SignInEvent::Session(result)))
-        }
-        SignInEffect::SaveCredential(credential) => {
-            let result = mttx_client::store_sign_in(context, server, credential.clone()).await;
-            match result {
-                Ok(stored) => {
-                    if let Some(error) = &stored.previous_sign_out_error {
-                        eprintln!(
-                            "warning: could not end the earlier session on the server: {error}"
-                        );
-                    }
-                    println!("Signed in to {} as {}", stored.server, credential.account());
-                    Ok(Some(SignInEvent::Saved(Ok(()))))
-                }
-                Err(error) => Ok(Some(SignInEvent::Saved(Err(error.to_string())))),
-            }
-        }
-        SignInEffect::Abort(reason) => Err(crate::error::msg(match reason {
-            GoneReason::Denied => "the sign-in was denied on the approval page".to_owned(),
-            GoneReason::Expired | GoneReason::TimedOut => {
-                "the sign-in request expired before it was approved; run `mttx auth login` again"
-                    .to_owned()
-            }
-        })),
     }
 }
-
 fn first_version() -> Result<DeploymentVersion, Error> {
     DeploymentVersion::from_str("1").map_err(|error| crate::error::msg(error.to_string()))
 }

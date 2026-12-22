@@ -18,13 +18,13 @@ use mttx_config_schema::{
 };
 use mttx_depot::SessionRecord;
 use mttx_domain::{SecretRef, TenantId, Timestamp};
-use mttx_egress::{Policy, Request};
-use openidconnect::core::CoreClient;
+use mttx_egress::{Egress, Policy, Request};
+use openidconnect::core::{CoreClient, CoreIdToken, CoreIdTokenVerifier, CoreProviderMetadata};
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, Nonce, PkceCodeChallenge,
     PkceCodeVerifier, RedirectUrl, RefreshToken, Scope,
 };
-use openidconnect::{OAuth2TokenResponse as _, TokenResponse as _};
+use openidconnect::{ClaimsVerificationError, OAuth2TokenResponse as _, TokenResponse as _};
 use ruse::{Errors, StatusCode};
 use saml::{
     Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha256 as Sha256Hasher};
 use crate::access::{CompiledAccess, Identity, LoginClaim, ServerSignIn, Who};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
-use crate::oidc::{self};
+use crate::oidc::{self, BearerError};
 use crate::sessions::identity_from_claims;
 use crate::settings::Settings;
 use crate::state::ApiState;
@@ -259,8 +259,7 @@ fn parse_saml_metadata(xml: &[u8], now: SystemTime) -> Result<IdpDescriptor, Str
             Err(error) => return Err(format!("SAML metadata is not valid XML: {error}")),
         }
     }
-    let descriptor =
-        IdpDescriptor::from_metadata_xml(xml).map_err(|error| error.to_string())?;
+    let descriptor = IdpDescriptor::from_metadata_xml(xml).map_err(|error| error.to_string())?;
     if let Some(valid_until) = descriptor.valid_until
         && valid_until <= now
     {
@@ -297,16 +296,29 @@ pub fn tenant_identity(
     secrets: &BTreeMap<SecretRef, String>,
     now: SystemTime,
 ) -> Result<String, String> {
+    tenant_identity_until(provider, public_url, secrets, now).map(|(identity, _)| identity)
+}
+
+/// A tenant provider's identity, and the `validUntil` of its inline SAML
+/// metadata, after which the identity no longer compiles.
+pub fn tenant_identity_until(
+    provider: &Provider,
+    public_url: &str,
+    secrets: &BTreeMap<SecretRef, String>,
+    now: SystemTime,
+) -> Result<(String, Option<SystemTime>), String> {
     if let Some(saml) = &provider.saml {
         if let Some(url) = &saml.metadata_url {
-            return Ok(format!("saml:{}", resolve_text(url, secrets)?));
+            return Ok((format!("saml:{}", resolve_text(url, secrets)?), None));
         }
         let xml = resolve_opt(&saml.metadata, secrets)?
             .ok_or_else(|| "the SAML provider needs metadata or metadata_url".to_owned())?;
-        return Ok(saml_inline(&xml, now)?.identity);
+        let inline = saml_inline(&xml, now)?;
+        return Ok((inline.identity, inline.descriptor.valid_until));
     }
     provider
         .identity_key(Some(public_url))
+        .map(|identity| (identity, None))
         .ok_or_else(|| "the provider's settings are incomplete".to_owned())
 }
 
@@ -649,12 +661,11 @@ pub async fn start(
     };
     let redirect = match &provider.protocol {
         Protocol::Oidc(runtime) => {
-            let metadata =
-                oidc::discover(Arc::clone(&state.egress), provider.policy, &runtime.issuer)
-                    .await
-                    .map_err(|message| {
-                        problem(StatusCode::BAD_GATEWAY, "idp-unavailable", message)
-                    })?;
+            let metadata = oidc_metadata(state, provider, runtime)
+                .await
+                .map_err(|error| {
+                    problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error))
+                })?;
             let token_uri = oidc::token_endpoint(&metadata).map_err(internal)?;
             let auth_type = oidc::auth_type(
                 &oidc::auth_methods(&metadata),
@@ -759,7 +770,103 @@ fn saml_tracker_key(state: &ApiState) -> [u8; 32] {
         .hmac(SAML_TRACKER_PURPOSE, b"login tracker key")
 }
 
-/// The IdP's descriptor, fetched through the policy for URLs.
+/// How long fetched SAML metadata is reused.
+pub const SAML_METADATA_TTL_SECONDS: i64 = 600;
+
+/// Why SAML metadata couldn't be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MetadataError {
+    /// The metadata URL couldn't be reached, or answered with an error.
+    Unreachable(String),
+    /// The document isn't a single, current `EntityDescriptor`.
+    Invalid(String),
+}
+
+impl MetadataError {
+    fn into_problem(self) -> Errors<()> {
+        match self {
+            Self::Unreachable(message) => {
+                problem(StatusCode::BAD_GATEWAY, "idp-unavailable", message)
+            }
+            Self::Invalid(message) => bad_request("invalid-provider", message),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SamlDocument {
+    body: bytes::Bytes,
+    fetched_at: Timestamp,
+}
+
+/// SAML metadata fetched from `metadata_url`s, per URL and fetch policy, so
+/// a tenant naming the server's URL can't reuse its trusted fetch.
+///
+/// Only documents that parsed are kept, and every use parses the copy again,
+/// so the single-`EntityDescriptor` rule and `validUntil` still hold.
+/// Failures aren't kept.
+#[derive(Debug, Default)]
+pub struct SamlMetadataCache {
+    entries: tokio::sync::RwLock<BTreeMap<(String, bool), SamlDocument>>,
+}
+
+impl SamlMetadataCache {
+    /// The IdP descriptor at `url`. Without `refetch`, a copy younger than
+    /// `SAML_METADATA_TTL_SECONDS` is reused. With `refetch` (an assertion
+    /// no cached certificate verified), the URL is fetched again unless the
+    /// copy is younger than `oidc::REFETCH_SECONDS`, which gives `None`.
+    pub async fn descriptor(
+        &self,
+        egress: &dyn Egress,
+        now: Timestamp,
+        policy: Policy,
+        url: &str,
+        refetch: bool,
+    ) -> Result<Option<IdpDescriptor>, MetadataError> {
+        let key = (url.to_owned(), policy == Policy::Trusted);
+        let cached = self.entries.read().await.get(&key).cloned();
+        if let Some(found) = cached {
+            let age = now.unix_timestamp() - found.fetched_at.unix_timestamp();
+            let limit = if refetch {
+                oidc::REFETCH_SECONDS
+            } else {
+                SAML_METADATA_TTL_SECONDS
+            };
+            if (0..limit).contains(&age) {
+                if refetch {
+                    return Ok(None);
+                }
+                return parse_saml_metadata(&found.body, system_time(now))
+                    .map(Some)
+                    .map_err(MetadataError::Invalid);
+            }
+        }
+        let parsed =
+            url::Url::parse(url).map_err(|error| MetadataError::Invalid(error.to_string()))?;
+        let response = egress
+            .send(policy, Request::new(Method::GET, parsed))
+            .await
+            .map_err(|error| MetadataError::Unreachable(error.to_string()))?;
+        if !response.status.is_success() {
+            return Err(MetadataError::Unreachable(
+                "the SAML metadata endpoint returned an error".to_owned(),
+            ));
+        }
+        let descriptor = parse_saml_metadata(&response.body, system_time(now))
+            .map_err(MetadataError::Invalid)?;
+        self.entries.write().await.insert(
+            key,
+            SamlDocument {
+                body: response.body,
+                fetched_at: now,
+            },
+        );
+        Ok(Some(descriptor))
+    }
+}
+
+/// The IdP's descriptor: parsed from inline metadata, or from the cached
+/// `metadata_url` document.
 async fn saml_descriptor(
     state: &ApiState,
     policy: Policy,
@@ -769,29 +876,29 @@ async fn saml_descriptor(
         SamlRuntime::Inline(xml) => saml_inline(xml, system_time(state.now()))
             .map(|inline| inline.descriptor)
             .map_err(|message| bad_request("invalid-provider", message)),
-        SamlRuntime::MetadataUrl(url) => {
-            let parsed = url::Url::parse(url).map_err(|error| internal(error.to_string()))?;
-            let response = state
-                .egress
-                .send(policy, Request::new(Method::GET, parsed))
-                .await
-                .map_err(|error| {
-                    problem(
-                        StatusCode::BAD_GATEWAY,
-                        "idp-unavailable",
-                        error.to_string(),
-                    )
-                })?;
-            if !response.status.is_success() {
-                return Err(problem(
-                    StatusCode::BAD_GATEWAY,
-                    "idp-unavailable",
-                    "the SAML metadata endpoint returned an error",
-                ));
-            }
-            parse_saml_metadata(&response.body, system_time(state.now()))
-                .map_err(|message| bad_request("invalid-provider", message))
-        }
+        SamlRuntime::MetadataUrl(url) => state
+            .saml_metadata
+            .descriptor(&*state.egress, state.now(), policy, url, false)
+            .await
+            .map_err(MetadataError::into_problem)?
+            .ok_or_else(|| internal("the SAML metadata cache returned nothing")),
+    }
+}
+
+/// A newly fetched descriptor for `metadata_url` providers, when a refetch is
+/// due. Inline metadata only changes with a deployment, so it gives `None`.
+async fn refetched_saml_descriptor(
+    state: &ApiState,
+    policy: Policy,
+    runtime: &SamlRuntime,
+) -> Result<Option<IdpDescriptor>, Errors<()>> {
+    match runtime {
+        SamlRuntime::Inline(_) => Ok(None),
+        SamlRuntime::MetadataUrl(url) => state
+            .saml_metadata
+            .descriptor(&*state.egress, state.now(), policy, url, true)
+            .await
+            .map_err(MetadataError::into_problem),
     }
 }
 
@@ -871,9 +978,9 @@ pub async fn acs(
         .decode(saml_response)
         .or_else(|_| URL_SAFE_NO_PAD.decode(saml_response))
         .map_err(|_| bad_request("invalid-response", "the SAML response isn't base64"))?;
-    let assertion = sp
-        .consume_response(ConsumeResponse {
-            idp: &idp,
+    let consume = |idp: &IdpDescriptor| {
+        sp.consume_response(ConsumeResponse {
+            idp,
             peer_crypto_policy: None,
             saml_response: &response_xml,
             binding: SsoResponseBinding::HttpPost,
@@ -886,7 +993,15 @@ pub async fn acs(
             replay_mode: ReplayMode::All,
             holder_of_key_cert: None,
         })
-        .map_err(|error| unauthorized_code("saml-rejected", error.to_string()))?;
+    };
+    let assertion = match consume(&idp) {
+        Ok(assertion) => assertion,
+        Err(error) => match refetched_saml_descriptor(state, provider.policy, runtime).await? {
+            Some(refetched) => consume(&refetched)
+                .map_err(|error| unauthorized_code("saml-rejected", error.to_string()))?,
+            None => return Err(unauthorized_code("saml-rejected", error.to_string())),
+        },
+    };
     if matches!(assertion.name_id().format, NameIdFormat::Transient) {
         return Err(unauthorized_code(
             "saml-rejected",
@@ -969,6 +1084,11 @@ fn saml_email(assertion: &saml::Identity) -> Option<String> {
     })
 }
 
+pub(crate) fn timestamp(time: SystemTime) -> Option<Timestamp> {
+    let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Timestamp::from_unix_timestamp(i64::try_from(seconds).ok()?).ok()
+}
+
 pub(crate) fn system_time(timestamp: Timestamp) -> SystemTime {
     let seconds = timestamp.unix_timestamp().max(0) as u64;
     UNIX_EPOCH + Duration::from_secs(seconds)
@@ -1029,9 +1149,9 @@ pub async fn callback(
             "this provider doesn't use OpenID Connect",
         ));
     };
-    let metadata = oidc::discover(Arc::clone(&state.egress), provider.policy, &runtime.issuer)
+    let metadata = oidc_metadata(state, &provider, runtime)
         .await
-        .map_err(|message| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", message))?;
+        .map_err(|error| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error)))?;
     let token_uri = oidc::token_endpoint(&metadata).map_err(internal)?;
     let auth_type = oidc::auth_type(
         &oidc::auth_methods(&metadata),
@@ -1040,7 +1160,7 @@ pub async fn callback(
     let redirect =
         RedirectUrl::new(callback_url(state)).map_err(|error| internal(error.to_string()))?;
     let client = CoreClient::from_provider_metadata(
-        metadata,
+        metadata.clone(),
         ClientId::new(runtime.client_id.clone()),
         runtime.client_secret.clone().map(ClientSecret::new),
     )
@@ -1061,17 +1181,21 @@ pub async fn callback(
     let id_token = exchange.id_token().ok_or_else(|| {
         unauthorized_code("idp-rejected", "the identity provider sent no ID token")
     })?;
-    let verifier_for_token = client.id_token_verifier();
-    let nonce = sign_in.nonce.clone();
-    id_token
-        .claims(&verifier_for_token, |received: Option<&Nonce>| {
-            if received.map(Nonce::secret) == Some(&nonce) {
-                Ok(())
-            } else {
-                Err("the ID token's nonce doesn't match".to_owned())
-            }
-        })
-        .map_err(|error| unauthorized_code("idp-rejected", error.to_string()))?;
+    verify_id_token(
+        state,
+        &provider,
+        runtime,
+        metadata,
+        id_token,
+        Some(&sign_in.nonce),
+    )
+    .await
+    .map_err(|error| match error {
+        TokenCheck::Invalid(message) => unauthorized_code("idp-rejected", message),
+        TokenCheck::Unreachable(message) => {
+            problem(StatusCode::BAD_GATEWAY, "idp-unavailable", message)
+        }
+    })?;
     let claims = jwt_payload(&id_token.to_string())
         .ok_or_else(|| unauthorized_code("idp-rejected", "the ID token payload is malformed"))?;
     let subject = claims
@@ -1099,6 +1223,144 @@ pub fn jwt_payload(token: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// The provider's discovery document and keys, from the per-issuer cache.
+async fn oidc_metadata(
+    state: &ApiState,
+    provider: &ProviderRuntime,
+    runtime: &OidcRuntime,
+) -> Result<CoreProviderMetadata, BearerError> {
+    oidc::provider_metadata(
+        &state.issuers,
+        &*state.egress,
+        state.now(),
+        provider.policy,
+        &runtime.issuer,
+    )
+    .await
+}
+
+fn describe(error: BearerError) -> String {
+    match error {
+        BearerError::Unreachable(message) => message,
+        BearerError::Malformed | BearerError::NoKey | BearerError::Invalid => {
+            "the identity provider's discovery document is invalid".to_owned()
+        }
+    }
+}
+
+fn id_token_verifier(
+    state: &ApiState,
+    metadata: CoreProviderMetadata,
+    runtime: &OidcRuntime,
+) -> CoreIdTokenVerifier<'static> {
+    let client_id = ClientId::new(runtime.client_id.clone());
+    let issuer = metadata.issuer().clone();
+    let algs = metadata.id_token_signing_alg_values_supported().clone();
+    let keys = metadata.jwks().clone();
+    let verifier = match &runtime.client_secret {
+        Some(secret) => CoreIdTokenVerifier::new_confidential_client(
+            client_id,
+            ClientSecret::new(secret.clone()),
+            issuer,
+            keys,
+        ),
+        None => CoreIdTokenVerifier::new_public_client(client_id, issuer, keys),
+    };
+    let clock = Arc::clone(&state.clock);
+    verifier.set_allowed_algs(algs).set_time_fn(move || {
+        chrono::DateTime::from_timestamp(clock.now().unix_timestamp(), 0)
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+    })
+}
+
+/// Why an ID token didn't verify.
+enum TokenCheck {
+    Invalid(String),
+    Unreachable(String),
+}
+
+/// Verifies an ID token with the provider's cached keys. A signature no
+/// cached key verifies refetches the keys once (at most once a minute), so
+/// the provider can rotate them. `nonce` is checked when given.
+async fn verify_id_token(
+    state: &ApiState,
+    provider: &ProviderRuntime,
+    runtime: &OidcRuntime,
+    metadata: CoreProviderMetadata,
+    id_token: &CoreIdToken,
+    nonce: Option<&str>,
+) -> Result<(), TokenCheck> {
+    let check = move |received: Option<&Nonce>| match nonce {
+        None => Ok(()),
+        Some(expected) if received.map(|value| value.secret().as_str()) == Some(expected) => Ok(()),
+        Some(_) => Err("the ID token's nonce doesn't match".to_owned()),
+    };
+    let error = match id_token.claims(&id_token_verifier(state, metadata, runtime), check) {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    if !matches!(error, ClaimsVerificationError::SignatureVerification(_)) {
+        return Err(TokenCheck::Invalid(error.to_string()));
+    }
+    let rotated = oidc::rotated_metadata(
+        &state.issuers,
+        &*state.egress,
+        state.now(),
+        provider.policy,
+        &runtime.issuer,
+    )
+    .await
+    .map_err(|failure| match failure {
+        BearerError::Unreachable(message) => TokenCheck::Unreachable(message),
+        _ => TokenCheck::Invalid(error.to_string()),
+    })?
+    .ok_or_else(|| TokenCheck::Invalid(error.to_string()))?;
+    id_token
+        .claims(&id_token_verifier(state, rotated, runtime), check)
+        .map(|_| ())
+        .map_err(|error| TokenCheck::Invalid(error.to_string()))
+}
+
+/// Reads the provider's UserInfo endpoint with a refreshed access token. Its
+/// `sub` must equal the session's subject. A refusal or a mismatch ends the
+/// session; a server error or an unreachable endpoint doesn't.
+async fn user_info(
+    state: &ApiState,
+    policy: Policy,
+    url: url::Url,
+    access_token: &str,
+    subject: &str,
+) -> Result<Value, RefreshError> {
+    let mut request = Request::new(Method::GET, url);
+    let bearer = http::HeaderValue::from_str(&format!("Bearer {access_token}"))
+        .map_err(|_| RefreshError::Refused)?;
+    request.headers.insert(http::header::AUTHORIZATION, bearer);
+    request.headers.insert(
+        http::header::ACCEPT,
+        http::HeaderValue::from_static("application/json"),
+    );
+    let response = state
+        .egress
+        .send(policy, request)
+        .await
+        .map_err(|error| RefreshError::Unreachable(error.to_string()))?;
+    if response.status.is_server_error() {
+        return Err(RefreshError::Unreachable(format!(
+            "the UserInfo endpoint answered {}",
+            response.status
+        )));
+    }
+    if !response.status.is_success() {
+        return Err(RefreshError::Refused);
+    }
+    let claims: Value =
+        serde_json::from_slice(&response.body).map_err(|_| RefreshError::Refused)?;
+    if !claims.is_object() || claims.get("sub").and_then(Value::as_str) != Some(subject) {
+        return Err(RefreshError::Refused);
+    }
+    Ok(claims)
+}
+
 /// What a refresh returns.
 pub struct RefreshOutcome {
     pub claims: Value,
@@ -1123,9 +1385,10 @@ pub async fn refresh_claims(
     let Some(runtime) = &provider.oidc else {
         return Err(RefreshError::Refused);
     };
-    let metadata = oidc::discover(Arc::clone(&state.egress), provider.policy, &runtime.issuer)
+    let metadata = oidc_metadata(state, provider, runtime)
         .await
-        .map_err(RefreshError::Unreachable)?;
+        .map_err(|error| RefreshError::Unreachable(describe(error)))?;
+    let user_info_url = metadata.userinfo_endpoint().map(|url| url.url().clone());
     let token_uri = oidc::token_endpoint(&metadata).map_err(|_| RefreshError::Refused)?;
     let auth_type = oidc::auth_type(
         &oidc::auth_methods(&metadata),
@@ -1133,7 +1396,7 @@ pub async fn refresh_claims(
     );
     let redirect = RedirectUrl::new(callback_url(state)).map_err(|_| RefreshError::Refused)?;
     let client = CoreClient::from_provider_metadata(
-        metadata,
+        metadata.clone(),
         ClientId::new(runtime.client_id.clone()),
         runtime.client_secret.clone().map(ClientSecret::new),
     )
@@ -1144,27 +1407,44 @@ pub async fn refresh_claims(
         egress: Arc::clone(&state.egress),
         policy: provider.policy,
     };
-    let response = match client
-        .exchange_refresh_token(&RefreshToken::new(token.to_owned()))
-        .request_async(&http)
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(match error {
-                openidconnect::RequestTokenError::Request(_) => {
-                    RefreshError::Unreachable(error.to_string())
-                }
-                _ => RefreshError::Refused,
-            });
+    let refresh = RefreshToken::new(token.to_owned());
+    let mut retried = false;
+    let response = loop {
+        match client
+            .exchange_refresh_token(&refresh)
+            .request_async(&http)
+            .await
+        {
+            Ok(response) => break response,
+            Err(openidconnect::RequestTokenError::Request(_)) if !retried => retried = true,
+            Err(error @ openidconnect::RequestTokenError::Request(_)) => {
+                return Err(RefreshError::Unreachable(error.to_string()));
+            }
+            Err(_) => return Err(RefreshError::Refused),
         }
     };
     let refresh_token = response.refresh_token().map(|token| token.secret().clone());
-    let id_token = response.id_token().ok_or(RefreshError::Refused)?;
-    let verifier = client.id_token_verifier();
-    id_token
-        .claims(&verifier, |_: Option<&Nonce>| Ok(()))
-        .map_err(|_| RefreshError::Refused)?;
+    let Some(id_token) = response.id_token() else {
+        let url = user_info_url.ok_or(RefreshError::Refused)?;
+        let claims = user_info(
+            state,
+            provider.policy,
+            url,
+            response.access_token().secret(),
+            &record.subject,
+        )
+        .await?;
+        return Ok(RefreshOutcome {
+            claims,
+            refresh_token,
+        });
+    };
+    verify_id_token(state, provider, runtime, metadata, id_token, None)
+        .await
+        .map_err(|error| match error {
+            TokenCheck::Invalid(_) => RefreshError::Refused,
+            TokenCheck::Unreachable(message) => RefreshError::Unreachable(message),
+        })?;
     let claims = jwt_payload(&id_token.to_string()).ok_or(RefreshError::Refused)?;
     let subject = claims
         .get("sub")

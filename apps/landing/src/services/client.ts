@@ -109,8 +109,8 @@ export function formatAgo(seconds: number, now = Date.now() / 1000): string {
   const delta = Math.max(0, Math.round(now - seconds));
   if (delta < 60) return "just now";
   if (delta < 3600) return `${Math.floor(delta / 60)} min ago`;
-  if (delta < 86400) return `${Math.floor(delta / 3600)} h ago`;
-  return `${Math.floor(delta / 86400)} d ago`;
+  if (delta < 86_400) return `${Math.floor(delta / 3600)} h ago`;
+  return `${Math.floor(delta / 86_400)} d ago`;
 }
 
 export const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message : "Something went wrong. Try again.");

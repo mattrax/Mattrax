@@ -6,7 +6,7 @@ import { ServicesShell } from "~/components/services/shell";
 import { liveSubscription, listSubscriptions } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
 import { createMemberships, membershipFor } from "~/lib/memberships";
-import { authClient } from "~/services/auth-client";
+import { authClient, authError } from "~/services/auth-client";
 import { canManage, errorMessage, formatDate, listLinks } from "~/services/client";
 import { billingPagePath } from "~/services/paths";
 import { createAction } from "~/lib/actions";
@@ -43,7 +43,7 @@ export default function BillingPage() {
         successUrl: returnUrl(),
         cancelUrl: returnUrl(),
       });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       if (result?.url) window.location.assign(result.url);
     });
 
@@ -54,7 +54,7 @@ export default function BillingPage() {
         customerType: "organization",
         returnUrl: returnUrl(),
       });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       if (result?.url) window.location.assign(result.url);
     });
 

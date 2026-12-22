@@ -1,0 +1,84 @@
+{
+  "seed": 7,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "bob",
+      "replica": 1,
+      "wrong_code": false
+    },
+    {
+      "op": "cli_list_tenants",
+      "actor": "bob",
+      "replica": 2
+    },
+    {
+      "op": "idp_outage",
+      "down": true
+    },
+    {
+      "op": "advance",
+      "seconds": 400
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 0,
+      "wrong_code": false
+    },
+    {
+      "op": "idp_outage",
+      "down": false
+    },
+    {
+      "op": "idp_remove",
+      "actor": "mallory"
+    },
+    {
+      "op": "advance",
+      "seconds": 400
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "idp_restore",
+      "actor": "mallory"
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 2,
+      "wrong_code": true
+    },
+    {
+      "op": "cli_sign_out",
+      "actor": "bob",
+      "replica": 0
+    },
+    {
+      "op": "advance",
+      "seconds": 50000
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "version": 1,
+      "force": false
+    }
+  ]
+}

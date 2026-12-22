@@ -12,8 +12,8 @@ export function createAction() {
     setError(null);
     try {
       await action();
-    } catch (cause) {
-      setError(errorText(cause));
+    } catch (error_) {
+      setError(errorText(error_));
     } finally {
       setBusy(null);
     }

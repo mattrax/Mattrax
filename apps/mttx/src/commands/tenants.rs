@@ -41,12 +41,18 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
     }
     with_server(server, async |client| {
-        let list = client.list_tenants(deleted).await.map_err(crate::error::client)?;
+        let list = client
+            .list_tenants(deleted)
+            .await
+            .map_err(crate::error::client)?;
         if list.items.is_empty() {
             println!("No tenants.");
             return Ok(());
         }
-        println!("{:<28} {:<24} {:<8} {:<8} DELETED", "ID", "NAME", "ACTIVE", "PERMS");
+        println!(
+            "{:<28} {:<24} {:<8} {:<8} DELETED",
+            "ID", "NAME", "ACTIVE", "PERMS"
+        );
         for entry in list.items {
             let tenant = entry.tenant;
             let active = tenant

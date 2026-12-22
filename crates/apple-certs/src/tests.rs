@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use mttx_domain::{EntropyRng, SystemEntropy};
+use rand::RngExt;
 
 use crate::ber;
 use crate::*;
@@ -381,8 +382,8 @@ fn cms_enveloped_encrypt_decrypt() {
     let decrypted = cms_enveloped_decrypt(&encrypted, &cert, key).expect("decrypt");
     assert_eq!(decrypted, message);
 
-    let aes_key = [7u8; 16];
-    let iv = [9u8; 16];
+    let aes_key: [u8; 16] = test_rng().random();
+    let iv: [u8; 16] = test_rng().random();
     let deterministic =
         cms_enveloped_encrypt_with_key(&mut test_rng(), message, &cert, &aes_key, &iv)
             .expect("encrypt with key");

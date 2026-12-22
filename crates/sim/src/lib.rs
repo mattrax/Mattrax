@@ -9,10 +9,12 @@
 //! See `plans/refactor/13-testing.md`.
 
 pub mod actions;
+mod cli;
+mod idp;
 mod seams;
 pub mod trial;
 pub mod world;
 
-pub use actions::{Action, Actor, Grant, Role};
-pub use trial::{Explored, REPLICAS, Trace, block_on, explore, replay, shrink};
+pub use actions::{Action, Actor, EnrollTwist, Grant, Role};
+pub use trial::{Explored, REPLICAS, Trace, block_on, explore, replay, replay_run, shrink};
 pub use world::{Failure, Outcome, World};

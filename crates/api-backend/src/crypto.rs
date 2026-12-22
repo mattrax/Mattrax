@@ -362,6 +362,10 @@ mod tests {
         SecretCrypto::new(key, Arc::new(SystemEntropy))
     }
 
+    fn random_key() -> [u8; KEY_LEN] {
+        random_bytes(&SystemEntropy)
+    }
+
     fn tenant() -> TenantId {
         new_id::<TenantId>()
     }
@@ -372,7 +376,7 @@ mod tests {
 
     #[test]
     fn secrets_only_decrypt_for_the_same_tenant_name_and_key() {
-        let crypto = test_crypto([1; 32]);
+        let crypto = test_crypto(random_key());
         let acme = tenant();
         let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
         assert_eq!(
@@ -389,14 +393,14 @@ mod tests {
             Err(CryptoError::Decrypt)
         ));
         assert!(matches!(
-            test_crypto([2; 32]).decrypt(&acme, &name("wifi"), &envelope),
+            test_crypto(random_key()).decrypt(&acme, &name("wifi"), &envelope),
             Err(CryptoError::WrongKey { .. })
         ));
     }
 
     #[test]
     fn tampered_envelopes_are_rejected() {
-        let crypto = test_crypto([1; 32]);
+        let crypto = test_crypto(random_key());
         let acme = tenant();
         let envelope = crypto.encrypt(&acme, &name("wifi"), "hunter2").unwrap();
 
@@ -438,7 +442,7 @@ mod tests {
 
     #[test]
     fn encrypted_bytes_are_bound_to_their_purpose() {
-        let crypto = test_crypto([1; 32]);
+        let crypto = test_crypto(random_key());
         let sealed = crypto.encrypt_bytes("pki:root", b"private key").unwrap();
         assert_eq!(
             crypto.decrypt_bytes("pki:root", &sealed).unwrap(),
@@ -446,7 +450,7 @@ mod tests {
         );
         assert!(crypto.decrypt_bytes("pki:other", &sealed).is_err());
         assert!(
-            test_crypto([2; 32])
+            test_crypto(random_key())
                 .decrypt_bytes("pki:root", &sealed)
                 .is_err()
         );
@@ -460,7 +464,7 @@ mod tests {
 
     #[test]
     fn hmac_verify_rejects_other_purposes_and_truncated_macs() {
-        let crypto = test_crypto([1; 32]);
+        let crypto = test_crypto(random_key());
         let mac = crypto.hmac(b"purpose", b"message");
         assert!(crypto.hmac_verify(b"purpose", b"message", &mac));
         assert!(!crypto.hmac_verify(b"other", b"message", &mac));

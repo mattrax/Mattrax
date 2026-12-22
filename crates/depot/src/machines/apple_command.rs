@@ -19,8 +19,14 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Acknowledged { status: String, result: Option<String> },
-    Failed { status: String, result: Option<String> },
+    Acknowledged {
+        status: String,
+        result: Option<String>,
+    },
+    Failed {
+        status: String,
+        result: Option<String>,
+    },
 }
 
 impl State {
@@ -57,7 +63,9 @@ impl State {
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
 pub enum Event {
     Create,
-    Deliver { at: Timestamp },
+    Deliver {
+        at: Timestamp,
+    },
     Complete {
         status: String,
         result: Option<String>,

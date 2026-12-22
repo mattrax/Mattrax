@@ -220,7 +220,7 @@ impl Authenticated {
 /// A tenant's record and compiled access, for a request.
 pub struct TenantContext {
     pub tenant: Tenant,
-    pub access: CompiledAccess,
+    pub access: Arc<CompiledAccess>,
     /// The active configuration and its secrets, if the tenant has a deployment.
     pub config: Option<Arc<CachedConfig>>,
 }
@@ -273,17 +273,15 @@ impl ApiState {
             .map_err(internal)?
         {
             Some((config, _)) => {
-                let access = self
-                    .compile_access(&config.config, &config.secrets)
-                    .map_err(|issues| {
-                        internal_code(
-                            "invalid-config",
-                            format!("{} issue(s) in the active configuration", issues.len()),
-                        )
-                    })?;
+                let access = self.cached_access(&config).await.map_err(|issues| {
+                    internal_code(
+                        "invalid-config",
+                        format!("{} issue(s) in the active configuration", issues.len()),
+                    )
+                })?;
                 (access, Some(config))
             }
-            None => (self.no_access(), None),
+            None => (Arc::new(self.no_access()), None),
         };
         Ok(TenantContext {
             tenant: record,
@@ -402,15 +400,12 @@ impl ruse::Layer for ApprovalLayer {
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("deployment-not-found", "deployment not found"))?;
-        let target_access = self
-            .state
-            .compile_access(&target.config, &target.secrets)
-            .map_err(|_| {
-                internal_code(
-                    "invalid-config",
-                    "the deployment's configuration does not compile",
-                )
-            })?;
+        let target_access = self.state.cached_access(&target).await.map_err(|_| {
+            internal_code(
+                "invalid-config",
+                "the deployment's configuration does not compile",
+            )
+        })?;
         if !target_access.accepts(who, now)
             || !target_access
                 .permissions(who)
@@ -523,15 +518,9 @@ async fn tenant_caller(
     let permissions = context.access.permissions(who);
     if permissions.is_empty() {
         return Err(if who.session.is_some() {
-            forbidden(
-                "no-access",
-                "this sign-in has no access to this tenant",
-            )
+            forbidden("no-access", "this sign-in has no access to this tenant")
         } else {
-            forbidden(
-                "not-allowed",
-                "this token has no access to this tenant",
-            )
+            forbidden("not-allowed", "this token has no access to this tenant")
         });
     }
     let caller = authenticated.caller();

@@ -12,7 +12,6 @@ pub fn install_tls_provider() {
 
 pub mod access;
 pub mod analytics;
-pub mod approval_machine;
 pub mod android_admin;
 pub mod android_deploy;
 pub mod apple_admin;
@@ -20,6 +19,7 @@ pub mod apple_deploy;
 pub mod apple_device;
 pub mod apple_pki;
 pub mod apple_push;
+pub mod approval_machine;
 pub mod approvals;
 pub mod auth;
 pub mod blob_token;

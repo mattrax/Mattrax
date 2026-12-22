@@ -1,7 +1,9 @@
-import { Effect, Layer } from "effect";
-import * as fc from "fast-check";
+import { Effect } from "effect";
+import type { Layer } from "effect";
+import { assert, asyncProperty, boolean, integer, record } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { linkBilling, type BillingResult } from "./billing";
+import { linkBilling } from "./billing";
+import type { BillingResult } from "./billing";
 import type { TenantLink } from "./link-store";
 import { migratedDatabase, testServices } from "./test-d1";
 
@@ -17,11 +19,11 @@ interface Case {
   readonly fresh: boolean;
 }
 
-const cases = fc.record({
-  hosted: fc.boolean(),
-  subscribed: fc.boolean(),
-  devices: fc.integer({ min: 0, max: 12 }),
-  fresh: fc.boolean(),
+const cases = record({
+  hosted: boolean(),
+  subscribed: boolean(),
+  devices: integer({ min: 0, max: 12 }),
+  fresh: boolean(),
 });
 
 /** The table in billing.ts, written out independently of its code. */
@@ -47,7 +49,25 @@ const billingFor = async (state: Case): Promise<BillingResult> => {
     `INSERT INTO tenant_links (id, organization_id, server_origin, tenant_id, tenant_name, public_key, hosted, status, approved_by, approved_at, last_heartbeat_at, active_devices, created_at)
      VALUES ('tl_1', ?1, 'https://pki.example.com', 'contoso', 'Contoso', ?2, ?3, 'active', ?4, 0, ?5, ?6, 0)`,
   ).run(ORG, publicKey, state.hosted ? 1 : 0, USER, state.fresh ? now : 0, state.devices);
-  const link = { id: "tl_1", organizationId: ORG, hosted: state.hosted } as unknown as TenantLink;
+  const link: TenantLink = {
+    id: "tl_1",
+    organizationId: ORG,
+    serverOrigin: "https://pki.example.com",
+    tenantId: "contoso",
+    tenantName: "Contoso",
+    publicKey,
+    hosted: state.hosted,
+    status: "active",
+    approvedBy: USER,
+    approvedAt: 0,
+    lastHeartbeatAt: state.fresh ? now : 0,
+    serverVersion: null,
+    activeDevices: state.devices,
+    apnsExpiresAt: null,
+    warnings: [],
+    apnsNoticeSent: [],
+    createdAt: 0,
+  };
   const services = testServices(db);
   return Effect.runPromise(
     linkBilling(link).pipe(Effect.provide(services as Layer.Layer<never>)) as Effect.Effect<BillingResult, never, never>,
@@ -56,8 +76,8 @@ const billingFor = async (state: Case): Promise<BillingResult> => {
 
 describe("linkBilling", () => {
   it("bills every link by the table, and offers a billing URL only when a subscription is needed", async () => {
-    await fc.assert(
-      fc.asyncProperty(cases, async (state) => {
+    await assert(
+      asyncProperty(cases, async (state) => {
         const result = await billingFor(state);
         expect(result.billing_status).toBe(expectedStatus(state));
         const needsSubscription = result.billing_status === "none" || result.billing_status === "lapsed";

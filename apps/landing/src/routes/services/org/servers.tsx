@@ -6,7 +6,8 @@ import { ServicesShell } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
 import { createMemberships, membershipFor } from "~/lib/memberships";
 import { hostOf } from "~/lib/server-origin";
-import { errorMessage, formatAgo, formatDate, listLinks, type Link } from "~/services/client";
+import { errorMessage, formatAgo, formatDate, listLinks } from "~/services/client";
+import type { Link } from "~/services/client";
 import { serverPagePath } from "~/services/paths";
 
 const row = "group flex items-center gap-4 px-5 py-4 outline-none transition-colors hover:bg-hover focus-visible:bg-hover";

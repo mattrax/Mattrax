@@ -26,6 +26,10 @@ export default function ServerPage() {
     const link = detail.data();
     return link !== undefined && !link.hosted && link.status === "active" && canManage(role());
   };
+  const host = () => {
+    const current = detail.data();
+    return current ? hostOf(current.server_origin) : undefined;
+  };
   const openOrigin = () => {
     const link = detail.data();
     if (!link || !isServerOrigin(link.server_origin)) return null;
@@ -39,8 +43,8 @@ export default function ServerPage() {
       await revokeLink(params.link);
       setConfirming(false);
       detail.reload();
-    } catch (cause) {
-      setError(errorMessage(cause));
+    } catch (error_) {
+      setError(errorMessage(error_));
     } finally {
       setRevoking(false);
     }
@@ -53,7 +57,7 @@ export default function ServerPage() {
         page="Server"
         org={params.org}
         title={detail.data()?.tenant_name ?? "Server"}
-        description={detail.data() ? hostOf(detail.data()!.server_origin) : undefined}
+        description={host()}
         actions={
           <Show when={openOrigin()}>
             {(href) => (
@@ -103,14 +107,20 @@ export default function ServerPage() {
                   </DetailRow>
                   <DetailRow label="Server version">{link().server_version ?? "Not reported yet"}</DetailRow>
                   <DetailRow label="Last heartbeat">
-                    {link().last_heartbeat_at ? `${formatAgo(link().last_heartbeat_at!)} (${formatDateTime(link().last_heartbeat_at!)})` : "None yet"}
+                    <Show when={link().last_heartbeat_at} fallback="None yet">
+                      {(at) => `${formatAgo(at())} (${formatDateTime(at())})`}
+                    </Show>
                   </DetailRow>
                   <DetailRow label="Active devices">{link().active_devices}</DetailRow>
                   <DetailRow label="APNs certificate">
-                    {link().apns_expires_at ? `Expires ${formatDate(link().apns_expires_at!)}` : "Not reported yet"}
+                    <Show when={link().apns_expires_at} fallback="Not reported yet">
+                      {(at) => `Expires ${formatDate(at())}`}
+                    </Show>
                   </DetailRow>
                   <DetailRow label="Approved by">
-                    {link().approver ? `${link().approver!.name} (${link().approver!.email})` : "Unknown"}
+                    <Show when={link().approver} fallback="Unknown">
+                      {(approver) => `${approver().name} (${approver().email})`}
+                    </Show>
                     <span class="block text-xs text-subtle-foreground">on {formatDateTime(link().approved_at)}</span>
                   </DetailRow>
                 </DetailList>
@@ -156,7 +166,7 @@ export default function ServerPage() {
           <DialogHeader>
             <DialogTitle>Revoke {detail.data()?.tenant_name}?</DialogTitle>
             <DialogDescription>
-              {detail.data() ? hostOf(detail.data()!.server_origin) : "This server"} stops getting Mattrax Services signing and email
+              {host() ?? "This server"} stops getting Mattrax Services signing and email
               immediately. The organisation's billing for this link ends with it.
             </DialogDescription>
           </DialogHeader>

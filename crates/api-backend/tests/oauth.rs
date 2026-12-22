@@ -107,9 +107,7 @@ async fn sign_in(
     fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
         .send()
         .await
@@ -388,9 +386,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server
-        .get(format!(
-            "/auth/sso/callback?code=code-1&state={state}"
-        ))
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", binding.split(';').next().unwrap())
         .send()
         .await

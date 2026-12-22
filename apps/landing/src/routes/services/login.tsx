@@ -1,7 +1,7 @@
 import { Button, CodeInput, Input } from "@mattrax/ui";
 import { onCleanup, onSettled, Show, createSignal } from "solid-js";
 import { AuthLabel, AuthShell, ServicesHead } from "~/components/services";
-import { authClient, errorText, refreshSession } from "~/services/auth-client";
+import { authClient, authError, errorText, refreshSession } from "~/services/auth-client";
 import { servicesNextPath } from "~/services/paths";
 
 const CODE_LENGTH = 8;
@@ -64,7 +64,7 @@ export default function ServicesLoginPage() {
 
   const requestCode = async () => {
     const { error: failure } = await authClient.emailOtp.sendVerificationOtp({ email: email().trim(), type: "sign-in" });
-    if (failure) throw failure;
+    if (failure) throw authError(failure);
     setCode("");
     setCodeSent(true);
     startCooldown();
@@ -82,8 +82,8 @@ export default function ServicesLoginPage() {
     setNotice(null);
     try {
       await requestCode();
-    } catch (cause) {
-      setError(errorText(cause, "We could not send a code. Try again."));
+    } catch (error_) {
+      setError(errorText(error_, "We could not send a code. Try again."));
     } finally {
       setBusy(false);
     }
@@ -96,8 +96,8 @@ export default function ServicesLoginPage() {
     try {
       await requestCode();
       setNotice("A new code is on its way. Earlier codes no longer work.");
-    } catch (cause) {
-      setError(errorText(cause, "We could not send a code. Try again."));
+    } catch (error_) {
+      setError(errorText(error_, "We could not send a code. Try again."));
     } finally {
       setBusy(false);
     }

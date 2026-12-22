@@ -104,6 +104,52 @@ pub enum WaitError {
     Finished,
 }
 
+impl<T> Wait<T> {
+    /// Starts a wait embedded in another machine. A new wait always asks to
+    /// poll first, so only its state is returned. The error says why it could
+    /// not start.
+    pub fn start(
+        interval: Duration,
+        deadline: OffsetDateTime,
+        cx: &Cx<'_>,
+    ) -> Result<WaitState, &'static str> {
+        let next =
+            Self::step(None, WaitEvent::Start { interval, deadline }, cx).map_err(|error| {
+                match error {
+                    WaitError::ZeroInterval => "poll interval must be positive",
+                    _ => "polling was not started",
+                }
+            })?;
+        let state = next.state.ok_or("polling did not start")?;
+        match next.effects.into_iter().next() {
+            Some(WaitEffect::Poll) => Ok(state),
+            Some(_) => Err("polling did not ask to poll"),
+            None => Err("polling produced no effect"),
+        }
+    }
+
+    /// Advances a wait embedded in another machine, returning its new state
+    /// and what the shell must do next. The error says why the event did not
+    /// apply.
+    pub fn advance(
+        state: WaitState,
+        event: WaitEvent<T>,
+        cx: &Cx<'_>,
+    ) -> Result<(WaitState, WaitEffect<T>), &'static str> {
+        let next = Self::step(Some(&state), event, cx).map_err(|error| match error {
+            WaitError::TooEarly => "poll timer fired too early",
+            _ => "polling was not waiting",
+        })?;
+        let state = next.state.ok_or("polling ended")?;
+        let effect = next
+            .effects
+            .into_iter()
+            .next()
+            .ok_or("polling produced no effect")?;
+        Ok((state, effect))
+    }
+}
+
 fn failed<T>(reason: WaitFailure) -> Next<Wait<T>> {
     Next::new(Some(WaitState::Failed), vec![WaitEffect::Failed(reason)])
 }

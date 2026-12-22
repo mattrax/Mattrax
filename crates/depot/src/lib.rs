@@ -1078,6 +1078,8 @@ pub struct SessionRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionClaimsUpdate {
     pub claims: String,
+    /// The verified email in the refreshed claims, or none.
+    pub email: Option<Email>,
     pub claims_checked_at: Timestamp,
     /// The rotated refresh token, encrypted, if the IdP issued one.
     pub idp_refresh_token: Option<Vec<u8>>,

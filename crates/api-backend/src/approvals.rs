@@ -6,8 +6,8 @@
 
 use android_dm_policy::ManagementMode;
 use mttx_api::{
-    ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind, ApprovalState as DecisionState,
-    ApprovalTenant, DeviceAuthorization, DeviceUser,
+    ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind,
+    ApprovalState as DecisionState, ApprovalTenant, DeviceAuthorization, DeviceUser,
 };
 use mttx_depot::EnrolledUser;
 use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
@@ -16,10 +16,10 @@ use ruse::{Errors, StatusCode};
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
 use crate::access::{Identity, Who};
+pub use crate::approval_machine::AndroidDevice;
 use crate::approval_machine::{
     self, Approval, ApprovalState, Decision, DeviceUserFact, Event, StoredIdentity,
 };
-pub use crate::approval_machine::AndroidDevice;
 use crate::auth::{bad_request, forbidden, internal, problem, unauthorized_code};
 use crate::crypto::{self, SecretCrypto};
 use crate::sessions;
@@ -140,9 +140,10 @@ async fn apply_transition(
 
 fn map_machine_error(error: approval_machine::Error) -> Errors<()> {
     match error {
-        approval_machine::Error::NotFound => {
-            unauthorized_code("approval-not-found", "this approval has ended or never existed")
-        }
+        approval_machine::Error::NotFound => unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        ),
         approval_machine::Error::Finished => problem(
             StatusCode::CONFLICT,
             "approval-finished",
@@ -186,7 +187,10 @@ pub async fn create_cli(
     .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
     apply_transition(state, &id, transition, None).await?;
     let (approval, _) = load(state, &id).await?.ok_or_else(|| {
-        unauthorized_code("approval-not-found", "this approval has ended or never existed")
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
     })?;
     let base = approval.base();
     Ok(DeviceAuthorization {
@@ -215,7 +219,10 @@ pub async fn context(
     binding: Option<&str>,
 ) -> Result<ApprovalContext, Errors<()>> {
     let (approval, _) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code("approval-not-found", "this approval has ended or never existed")
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
     })?;
     let now = state.now();
     let base = approval.base();
@@ -272,7 +279,10 @@ pub async fn signed_in(
     signed: &SignedIn,
 ) -> Result<String, Errors<()>> {
     let (approval, raw) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code("approval-not-found", "this approval has ended or never existed")
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
     })?;
     if !approval.signable() {
         return Err(problem(
@@ -353,7 +363,10 @@ pub async fn decide(
     device_user: Option<DeviceUser>,
 ) -> Result<DecisionState, Errors<()>> {
     let (approval, raw) = load(state, id).await?.ok_or_else(|| {
-        unauthorized_code("approval-not-found", "this approval has ended or never existed")
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
     })?;
     let binding_hash = binding.map(|secret| hex::encode(crypto::hash_secret(secret)));
     let requested_user = device_user.map(|user| match user {
@@ -532,9 +545,7 @@ async fn authorize_device_user(
             detail: "only people who manage devices can enroll a shared device".to_owned(),
         }),
         Some(DeviceUser::Shared) => Ok(DeviceUserFact::Allowed(Some("shared".to_owned()))),
-        Some(DeviceUser::SelfOwned) | None => {
-            Ok(DeviceUserFact::Allowed(Some("self".to_owned())))
-        }
+        Some(DeviceUser::SelfOwned) | None => Ok(DeviceUserFact::Allowed(Some("self".to_owned()))),
     }
 }
 
@@ -559,7 +570,10 @@ pub async fn create_android(
     .map_err(|error| internal(format!("approval machine refused start: {error:?}")))?;
     apply_transition(state, &id, transition, None).await?;
     let (approval, _) = load(state, &id).await?.ok_or_else(|| {
-        unauthorized_code("approval-not-found", "this approval has ended or never existed")
+        unauthorized_code(
+            "approval-not-found",
+            "this approval has ended or never existed",
+        )
     })?;
     let base = approval.base();
     Ok(AndroidStart {

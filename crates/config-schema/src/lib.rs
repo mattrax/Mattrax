@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use mttx_domain::{Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId};
+use mttx_domain::{
+    Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -91,13 +93,17 @@ pub fn parse_max_session_age(value: &str) -> Option<u64> {
         "d" => 86_400,
         _ => return None,
     };
-    amount.checked_mul(seconds_per_unit).filter(|seconds| *seconds > 0)
+    amount
+        .checked_mul(seconds_per_unit)
+        .filter(|seconds| *seconds > 0)
 }
 
 impl Provider {
     /// Token providers are OIDC providers without a `client_id`. They accept bearer tokens and can't sign people in.
     pub fn is_token_provider(&self) -> bool {
-        self.oidc.as_ref().is_some_and(|oidc| oidc.client_id.is_none())
+        self.oidc
+            .as_ref()
+            .is_some_and(|oidc| oidc.client_id.is_none())
     }
 
     /// The identity key, or `None` when the provider's settings are incomplete.
@@ -159,7 +165,10 @@ impl ResolvedConfig {
                     format!("{pointer}/id"),
                     "provider id must not be empty".to_owned(),
                 );
-            } else if providers[..index].iter().any(|earlier| earlier.id == provider.id) {
+            } else if providers[..index]
+                .iter()
+                .any(|earlier| earlier.id == provider.id)
+            {
                 issue(
                     "provider-duplicate-id",
                     format!("{pointer}/id"),
@@ -170,7 +179,8 @@ impl ResolvedConfig {
                 issue(
                     "provider-invalid-id",
                     format!("{pointer}/id"),
-                    "`server` names the server's own provider and can't be a tenant provider id".to_owned(),
+                    "`server` names the server's own provider and can't be a tenant provider id"
+                        .to_owned(),
                 );
             }
 
@@ -185,7 +195,11 @@ impl ResolvedConfig {
                     }
                 }
                 (None, Some(oidc)) => {
-                    if oidc.issuer.as_plain().is_some_and(|issuer| issuer.trim().is_empty()) {
+                    if oidc
+                        .issuer
+                        .as_plain()
+                        .is_some_and(|issuer| issuer.trim().is_empty())
+                    {
                         issue(
                             "provider-missing-settings",
                             format!("{pointer}/oidc/issuer"),
@@ -213,7 +227,9 @@ impl ResolvedConfig {
                 issue(
                     "provider-invalid-max-session-age",
                     format!("{pointer}/max_session_age"),
-                    format!("`{age}` is not a duration; write a number and s, m, h or d, such as 12h"),
+                    format!(
+                        "`{age}` is not a duration; write a number and s, m, h or d, such as 12h"
+                    ),
                 );
             }
         }
@@ -244,22 +260,34 @@ impl ResolvedConfig {
                 | ServerProviderKind::Oidc { issuer, client_id } => {
                     Some(oidc_identity(issuer, client_id))
                 }
-                ServerProviderKind::Saml { metadata_url } => metadata_url.as_ref().map(|url| format!("saml:{url}")),
+                ServerProviderKind::Saml { metadata_url } => {
+                    metadata_url.as_ref().map(|url| format!("saml:{url}"))
+                }
             };
             for (index, provider) in providers.iter().enumerate() {
                 let pointer = format!("/tenant/providers/{index}");
                 let identity = provider.identity_key(Some(public_url));
-                if identity.is_some() && identity == server_identity && !provider.is_token_provider() {
+                if identity.is_some()
+                    && identity == server_identity
+                    && !provider.is_token_provider()
+                {
                     issue(
                         "provider-is-server",
                         pointer.clone(),
-                        "this is the server's own sign-in provider; use `provider: server` instead".to_owned(),
+                        "this is the server's own sign-in provider; use `provider: server` instead"
+                            .to_owned(),
                     );
                 }
             }
-            if let ServerProviderKind::MattraxSso { issuer, client_id } | ServerProviderKind::Oidc { issuer, client_id } = kind {
+            if let ServerProviderKind::MattraxSso { issuer, client_id }
+            | ServerProviderKind::Oidc { issuer, client_id } = kind
+            {
                 for (index, provider) in providers.iter().enumerate() {
-                    let Some(oidc) = provider.oidc.as_ref().filter(|_| provider.is_token_provider()) else {
+                    let Some(oidc) = provider
+                        .oidc
+                        .as_ref()
+                        .filter(|_| provider.is_token_provider())
+                    else {
                         continue;
                     };
                     let audience = oidc
@@ -317,7 +345,12 @@ impl ResolvedConfig {
         let role_known = |name: &str| {
             mttx_domain::built_in_role(name).is_some() || self.tenant.roles.contains_key(name)
         };
-        let mut used_roles: BTreeMap<&str, bool> = self.tenant.roles.keys().map(|k| (k.as_str(), false)).collect();
+        let mut used_roles: BTreeMap<&str, bool> = self
+            .tenant
+            .roles
+            .keys()
+            .map(|k| (k.as_str(), false))
+            .collect();
         let mut server_admin = false;
 
         // Access.
@@ -343,7 +376,9 @@ impl ResolvedConfig {
                     issue(
                         "unknown-role",
                         role_pointer.clone(),
-                        format!("`{role}` is neither a built-in role nor defined in `tenant.roles`"),
+                        format!(
+                            "`{role}` is neither a built-in role nor defined in `tenant.roles`"
+                        ),
                     );
                     continue;
                 }
@@ -372,15 +407,20 @@ impl ResolvedConfig {
                 }
                 let mattrax_sso = matches!(
                     server,
-                    ServerProvider::Known { kind: ServerProviderKind::MattraxSso { .. }, .. }
+                    ServerProvider::Known {
+                        kind: ServerProviderKind::MattraxSso { .. },
+                        ..
+                    }
                 );
-                let claims_allowed = !mattrax_sso
-                    || entry.claims.keys().all(|claim| claim == MATTRAX_ORGS_CLAIM);
+                let claims_allowed =
+                    !mattrax_sso || entry.claims.keys().all(|claim| claim == MATTRAX_ORGS_CLAIM);
                 if !claims_allowed {
                     issue(
                         "server-claim-not-allowed",
                         format!("{pointer}/claims"),
-                        format!("Mattrax SSO only narrows by `{MATTRAX_ORGS_CLAIM}`; its other claims are the same for every Mattrax account"),
+                        format!(
+                            "Mattrax SSO only narrows by `{MATTRAX_ORGS_CLAIM}`; its other claims are the same for every Mattrax account"
+                        ),
                     );
                 }
                 if narrowed && claims_allowed && mttx_domain::is_administrator(&grants) {
@@ -404,7 +444,8 @@ impl ResolvedConfig {
                     issue(
                         "access-not-narrowed",
                         pointer.clone(),
-                        "name the people with `subject`, `email`, `email_domain` or `claims`".to_owned(),
+                        "name the people with `subject`, `email`, `email_domain` or `claims`"
+                            .to_owned(),
                     );
                 }
             }

@@ -429,12 +429,10 @@ fn step_enrollment(
             },
             Event::Discovered(result),
         ) => {
-            let discovery = match result {
-                Ok(discovery) => discovery,
-                Err(error) => return Ok(abort(None, error)),
-            };
-            let mode = match select_mode(requested, role, &discovery) {
-                Ok(mode) => mode,
+            let (discovery, mode) = match result.and_then(|discovery| {
+                select_mode(requested, role, &discovery).map(|mode| (discovery, mode))
+            }) {
+                Ok(selected) => selected,
                 Err(error) => return Ok(abort(None, error)),
             };
             let plan = Plan {
@@ -484,9 +482,9 @@ fn step_enrollment(
             }
             Err(error) => Ok(abort(Some(&key), error)),
         },
-        (EnrollFlow::Starting { plan, key }, Event::Started(result)) => match result {
-            Ok(response) => match verify_started(&plan, &response) {
-                Ok(()) => {
+        (EnrollFlow::Starting { plan, key }, Event::Started(result)) => {
+            match result.and_then(|response| verify_started(&plan, &response).map(|()| response)) {
+                Ok(response) => {
                     let complete_url = join_mdm(
                         &plan.server_url,
                         &format!("/enroll/sessions/{}/complete", response.session_id),
@@ -506,9 +504,8 @@ fn step_enrollment(
                     enrolling(EnrollFlow::AwaitingApproval(pending), Vec::new())
                 }
                 Err(error) => Ok(abort(Some(&key), error)),
-            },
-            Err(error) => Ok(abort(Some(&key), error)),
-        },
+            }
+        }
         (EnrollFlow::AwaitingApproval(pending), Event::Callback(callback)) => {
             if callback.id != pending.session_id {
                 return Err(EngineError::new(
@@ -524,12 +521,7 @@ fn step_enrollment(
                     EngineError::new("enrollment_expired", "enrollment session has expired"),
                 ));
             }
-            let (public_key, _) =
-                envelope::decode_public_key_spki_b64(&pending.key.public_key_spki_b64)
-                    .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
-            let message =
-                envelope::enrollment_proof_signing_input(pending.session_id.as_str(), &public_key)
-                    .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))?;
+            let message = proof_input(&pending)?;
             let alias = pending.key.alias.clone();
             enrolling(
                 EnrollFlow::Approved(pending),
@@ -541,16 +533,7 @@ fn step_enrollment(
         }
         (EnrollFlow::Approved(pending), Event::Signed(result)) => match result {
             Ok(signature) => {
-                let (public_key, _) =
-                    envelope::decode_public_key_spki_b64(&pending.key.public_key_spki_b64)
-                        .map_err(|error| {
-                            EngineError::new("invalid_device_key", error.to_string())
-                        })?;
-                let input = envelope::enrollment_proof_signing_input(
-                    pending.session_id.as_str(),
-                    &public_key,
-                )
-                .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))?;
+                let input = proof_input(&pending)?;
                 let proof = envelope::assemble_enrollment_proof(&input, &signature)
                     .map_err(|error| EngineError::new("invalid_proof", error.to_string()))?;
                 let request = EnrollmentCompleteRequest {
@@ -565,8 +548,8 @@ fn step_enrollment(
             }
             Err(error) => Ok(abort(Some(&pending.key), error)),
         },
-        (EnrollFlow::Completing(pending), Event::Completed(result)) => match result {
-            Ok(response) => match finish(&pending, response) {
+        (EnrollFlow::Completing(pending), Event::Completed(result)) => {
+            match result.and_then(|response| finish(&pending, response)) {
                 Ok(enrollment) => {
                     let text = format!(
                         "Managed by {}",
@@ -593,9 +576,8 @@ fn step_enrollment(
                     ))
                 }
                 Err(error) => Ok(abort(Some(&pending.key), error)),
-            },
-            Err(error) => Ok(abort(Some(&pending.key), error)),
-        },
+            }
+        }
         (_, Event::Enroll { .. }) => Err(EngineError::new(
             "enrollment_in_progress",
             "an enrollment is already in progress",
@@ -671,18 +653,39 @@ fn select_mode(
     Ok(mode)
 }
 
+/// Checks the server key against the enrollment's key pin, when it has one.
+fn check_pin(plan: &Plan, server_public_key_spki_b64: &str) -> Result<(), EngineError> {
+    let Some(pin) = &plan.key_pin else {
+        return Ok(());
+    };
+    let actual = envelope::spki_pin_b64(server_public_key_spki_b64)
+        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+    if &actual != pin {
+        return Err(EngineError::new(
+            "key_pin_mismatch",
+            "server management key does not match the enrollment pin",
+        ));
+    }
+    Ok(())
+}
+
+fn decode_server_key(server_public_key_spki_b64: &str) -> Result<(), EngineError> {
+    envelope::decode_public_key_spki_b64(server_public_key_spki_b64)
+        .map(drop)
+        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))
+}
+
+/// The input the device key signs to prove it holds the enrolling key.
+fn proof_input(pending: &Pending) -> Result<String, EngineError> {
+    let (public_key, _) = envelope::decode_public_key_spki_b64(&pending.key.public_key_spki_b64)
+        .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))?;
+    envelope::enrollment_proof_signing_input(pending.session_id.as_str(), &public_key)
+        .map_err(|error| EngineError::new("invalid_device_key", error.to_string()))
+}
+
 /// Checks the start response against the key pin and the discovery document.
 fn verify_started(plan: &Plan, response: &EnrollmentStartResponse) -> Result<(), EngineError> {
-    if let Some(pin) = &plan.key_pin {
-        let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
-            .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
-        if &actual != pin {
-            return Err(EngineError::new(
-                "key_pin_mismatch",
-                "server management key does not match the enrollment pin",
-            ));
-        }
-    }
+    check_pin(plan, &response.server_public_key_spki_b64)?;
     if let Some(discovery) = &plan.discovery
         && (discovery.server_key_id != response.server_key_id
             || discovery.server_public_key_spki_b64 != response.server_public_key_spki_b64)
@@ -692,8 +695,7 @@ fn verify_started(plan: &Plan, response: &EnrollmentStartResponse) -> Result<(),
             "enrollment server key does not match discovery",
         ));
     }
-    envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
-        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+    decode_server_key(&response.server_public_key_spki_b64)?;
     Ok(())
 }
 
@@ -703,16 +705,7 @@ fn finish(
     response: EnrollmentCompleteResponse,
 ) -> Result<EnrollmentState, EngineError> {
     let plan = &pending.plan;
-    if let Some(pin) = &plan.key_pin {
-        let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
-            .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
-        if &actual != pin {
-            return Err(EngineError::new(
-                "key_pin_mismatch",
-                "server management key does not match the enrollment pin",
-            ));
-        }
-    }
+    check_pin(plan, &response.server_public_key_spki_b64)?;
     if pending.server_key_id != response.server_key_id
         || pending.server_public_key_spki_b64 != response.server_public_key_spki_b64
     {
@@ -743,8 +736,7 @@ fn finish(
             "server returned a different management mode",
         ));
     }
-    envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
-        .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+    decode_server_key(&response.server_public_key_spki_b64)?;
     Ok(EnrollmentState {
         device_id: response.device_id,
         tenant_id: response.tenant_id,

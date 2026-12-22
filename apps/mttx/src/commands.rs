@@ -144,8 +144,9 @@ pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, 
         .block_on(future)
 }
 
-/// The configuration a tenant-scoped command acts on, resolved.
-fn selected() -> Result<(std::path::PathBuf, Resolved), Error> {
+/// The configuration file the command acts on and its resolved contents.
+/// Diagnostics are rendered on failure.
+pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
     let path = crate::host::config_path()?.ok_or_else(|| {
         crate::error::msg(
             "no mattrax configuration found (expected mattrax.yaml or mattrax.json in this directory or a parent); pass --config <path>".to_owned(),
@@ -155,19 +156,13 @@ fn selected() -> Result<(std::path::PathBuf, Resolved), Error> {
     Ok((path, resolved))
 }
 
-/// The configuration file the command acts on and its resolved contents.
-/// Diagnostics are rendered on failure.
-pub fn selected_config() -> Result<(std::path::PathBuf, Resolved), Error> {
-    selected()
-}
-
 /// Runs `run` with a client for the tenant the configuration names. The
 /// configuration is the only source of the target: `tenant.id` and
 /// `tenant.server`.
 pub fn with_tenant<T>(
     run: impl AsyncFn(&mut Client, &TenantId) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let (path, resolved) = selected()?;
+    let (path, resolved) = selected_config()?;
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
         crate::error::msg(format!(
             "{} does not set `tenant.id`; run `mttx init` or add it",

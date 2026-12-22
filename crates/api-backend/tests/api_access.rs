@@ -62,10 +62,7 @@ async fn routes_for_removed_features_are_not_served() {
     let server = TestServer::builder().build().await;
     for (method, path) in [
         (Method::GET, "/api/v1/me"),
-        (
-            Method::GET,
-            "/auth/sso/providers?email=alice@acme.example",
-        ),
+        (Method::GET, "/auth/sso/providers?email=alice@acme.example"),
         (Method::GET, "/auth/sso/okta/start"),
         (Method::POST, "/auth/email/code"),
         (Method::POST, "/auth/passkey/register/start"),

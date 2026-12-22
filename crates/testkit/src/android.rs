@@ -11,8 +11,7 @@ use android_dm_protocol::envelope;
 use android_dm_protocol::{
     DeviceDescriptor, DeviceId, EncryptedResponse, EnrollmentCompleteRequest,
     EnrollmentCompleteResponse, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
-    SyncRequest,
-    pem_b64,
+    SyncRequest, pem_b64,
 };
 use bytes::Bytes;
 use http::{Method, StatusCode};
@@ -32,7 +31,10 @@ use ruse::test::TestResponse;
 /// The value of query parameter `key` in a response's `Location`.
 fn location_query(response: &TestResponse, key: &str) -> String {
     let location = response.header("location").expect("redirect location");
-    let query = location.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let query = location
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("");
     query
         .split('&')
         .find_map(|pair| {
@@ -104,7 +106,12 @@ impl std::fmt::Debug for DeviceKey {
 
 impl DeviceKey {
     pub fn generate() -> Self {
-        let signing_key = SigningKey::generate_from_rng(&mut EntropyRng::new(&SystemEntropy));
+        Self::generate_from(&SystemEntropy)
+    }
+
+    /// A key drawn from `entropy`, so a seeded world gets the same keys every run.
+    pub fn generate_from(entropy: &dyn mttx_domain::Entropy) -> Self {
+        let signing_key = SigningKey::generate_from_rng(&mut EntropyRng::new(entropy));
         let der = signing_key
             .verifying_key()
             .to_public_key_der()
@@ -130,7 +137,10 @@ impl DeviceKey {
 
     pub fn public_key(&self) -> p256::PublicKey {
         p256::PublicKey::from_sec1_bytes(
-            self.signing_key.verifying_key().to_sec1_point(false).as_bytes(),
+            self.signing_key
+                .verifying_key()
+                .to_sec1_point(false)
+                .as_bytes(),
         )
         .expect("P-256 point")
     }
@@ -459,7 +469,9 @@ impl TestServer {
             .send()
             .await
             .assert_status(StatusCode::SEE_OTHER);
-        let binding = start.cookie(BINDING_COOKIE).expect("sign-in binding cookie");
+        let binding = start
+            .cookie(BINDING_COOKIE)
+            .expect("sign-in binding cookie");
         let nonce = location_query(&start, "nonce");
         let state = location_query(&start, "state");
         fake.set_claims(json!({ "aud": "client-123", "sub": email.as_str(), "name": "Person" }));
@@ -486,18 +498,22 @@ impl TestServer {
         session_id: &str,
         key: &DeviceKey,
     ) -> MdmResponse {
-        let signing_input =
-            envelope::enrollment_proof_signing_input(session_id, &key.public_key())
-                .expect("proof signing input");
-        let proof = envelope::assemble_enrollment_proof(&signing_input, &key.sign_der(signing_input.as_bytes()))
-            .expect("assemble proof");
-        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions/{session_id}/complete"))
-            .json(EnrollmentCompleteRequest {
-                tenant_id: tenant.clone(),
-                proof,
-            })
-            .send()
-            .await
+        let signing_input = envelope::enrollment_proof_signing_input(session_id, &key.public_key())
+            .expect("proof signing input");
+        let proof = envelope::assemble_enrollment_proof(
+            &signing_input,
+            &key.sign_der(signing_input.as_bytes()),
+        )
+        .expect("assemble proof");
+        self.mdm_post(format!(
+            "{MDM_PREFIX}/enroll/sessions/{session_id}/complete"
+        ))
+        .json(EnrollmentCompleteRequest {
+            tenant_id: tenant.clone(),
+            proof,
+        })
+        .send()
+        .await
     }
 
     /// Enroll an Android device in `tenant` with `mode`, through the full flow:

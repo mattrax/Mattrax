@@ -5,7 +5,7 @@ import { AuthShell, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { createLoader } from "~/lib/loader";
-import { authClient, bumpMemberships, refreshSession, session } from "~/services/auth-client";
+import { authClient, authError, bumpMemberships, refreshSession, session } from "~/services/auth-client";
 import { errorMessage } from "~/services/client";
 import { orgPagePath } from "~/services/paths";
 
@@ -16,10 +16,10 @@ export default function InvitationPage() {
   const params = useParams<{ id: string }>();
   const invitation = createLoader(
     () => params.id,
-    async (id) => {
+    async (id): Promise<Invitation> => {
       const { data, error } = await authClient.organization.getInvitation({ query: { id } });
-      if (error) throw error;
-      return data as Invitation;
+      if (error) throw authError(error);
+      return data;
     },
   );
   const { busy, error, run } = createAction();
@@ -28,6 +28,10 @@ export default function InvitationPage() {
   const signedInEmail = () => {
     const state = session();
     return state.status === "signedIn" ? state.user.email : "";
+  };
+  const summary = () => {
+    const current = invitation.data();
+    return current ? `Join ${current.organizationName} as ${current.role}.` : undefined;
   };
   const forThisAddress = () => {
     const current = invitation.data();
@@ -39,7 +43,7 @@ export default function InvitationPage() {
       const current = invitation.data();
       if (!current) return;
       const { error: failure } = await authClient.organization.acceptInvitation({ invitationId: params.id });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       await authClient.organization.setActive({ organizationId: current.organizationId });
       await refreshSession();
       bumpMemberships();
@@ -49,7 +53,7 @@ export default function InvitationPage() {
   const decline = () =>
     run("decline", async () => {
       const { error: failure } = await authClient.organization.rejectInvitation({ invitationId: params.id });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       setDeclined(true);
     });
 
@@ -65,7 +69,7 @@ export default function InvitationPage() {
         <AuthShell
           title={declined() ? "Invitation declined" : "Organisation invitation"}
           description={
-            declined() ? "You are not a member of that organisation." : invitation.data() ? `Join ${invitation.data()!.organizationName} as ${invitation.data()!.role}.` : undefined
+            declined() ? "You are not a member of that organisation." : summary()
           }
         >
           <Show when={!declined()} fallback={<Button as="a" href="/services" variant="outline" size="lg" class="h-10 w-full">Go to your organisations</Button>}>

@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use http::StatusCode;
+use mttx_api_backend::sso::{MetadataError, SamlMetadataCache};
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email, TenantId, Timestamp};
 use mttx_testkit::{PUBLIC_URL, SamlIdp, TestResponse, TestResponseExt, TestServer, unique_email};
@@ -410,4 +411,157 @@ async fn the_acs_the_identity_provider_posts_to_is_served_by_this_server() {
         "{} isn't routed; the identity provider would post to a dead URL",
         action.path()
     );
+}
+
+struct MetadataEndpoint {
+    answer: Mutex<(u16, String)>,
+    fetches: Mutex<usize>,
+}
+
+impl MetadataEndpoint {
+    fn new(body: &str) -> Arc<Self> {
+        Arc::new(Self {
+            answer: Mutex::new((200, body.to_owned())),
+            fetches: Mutex::new(0),
+        })
+    }
+
+    fn answer(&self, status: u16, body: &str) {
+        *self.answer.lock().unwrap() = (status, body.to_owned());
+    }
+
+    fn fetches(&self) -> usize {
+        *self.fetches.lock().unwrap()
+    }
+}
+
+impl mttx_egress::Egress for MetadataEndpoint {
+    fn send(
+        &self,
+        _policy: mttx_egress::Policy,
+        _request: mttx_egress::Request,
+    ) -> mttx_egress::SendFuture<'_> {
+        *self.fetches.lock().unwrap() += 1;
+        let (status, body) = self.answer.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(mttx_egress::Response {
+                status: StatusCode::from_u16(status).unwrap(),
+                headers: http::HeaderMap::new(),
+                body: bytes::Bytes::from(body),
+            })
+        })
+    }
+}
+
+const METADATA_URL: &str = "https://idp.example.test/metadata";
+
+async fn descriptor(
+    cache: &SamlMetadataCache,
+    endpoint: &MetadataEndpoint,
+    at: Timestamp,
+    policy: mttx_egress::Policy,
+    refetch: bool,
+) -> Result<bool, MetadataError> {
+    cache
+        .descriptor(endpoint, at, policy, METADATA_URL, refetch)
+        .await
+        .map(|found| found.is_some())
+}
+
+#[tokio::test]
+async fn metadata_url_documents_are_reused_for_ten_minutes_and_refetched_at_most_once_a_minute() {
+    use mttx_egress::Policy::{Safe, Trusted};
+    let endpoint = MetadataEndpoint::new(&SamlIdp::start().metadata_xml());
+    let cache = SamlMetadataCache::default();
+    let start = mttx_testkit::now();
+
+    assert_eq!(
+        descriptor(&cache, &endpoint, start, Safe, false).await,
+        Ok(true)
+    );
+    assert_eq!(
+        descriptor(&cache, &endpoint, start.add_seconds(599), Safe, false).await,
+        Ok(true)
+    );
+    assert_eq!(endpoint.fetches(), 1);
+
+    assert_eq!(
+        descriptor(&cache, &endpoint, start, Trusted, false).await,
+        Ok(true)
+    );
+    assert_eq!(
+        endpoint.fetches(),
+        2,
+        "the trusted fetch is kept apart from tenants'"
+    );
+
+    assert_eq!(
+        descriptor(&cache, &endpoint, start.add_seconds(59), Safe, true).await,
+        Ok(false),
+        "an unknown certificate refetches at most once a minute"
+    );
+    assert_eq!(endpoint.fetches(), 2);
+    let refetched = start.add_seconds(60);
+    assert_eq!(
+        descriptor(&cache, &endpoint, refetched, Safe, true).await,
+        Ok(true)
+    );
+    assert_eq!(endpoint.fetches(), 3);
+
+    assert_eq!(
+        descriptor(&cache, &endpoint, refetched.add_seconds(599), Safe, false).await,
+        Ok(true)
+    );
+    assert_eq!(endpoint.fetches(), 3);
+    assert_eq!(
+        descriptor(&cache, &endpoint, refetched.add_seconds(600), Safe, false).await,
+        Ok(true)
+    );
+    assert_eq!(endpoint.fetches(), 4);
+}
+
+#[tokio::test]
+async fn cached_metadata_still_expires_and_bad_documents_and_failures_are_not_kept() {
+    use mttx_egress::Policy::Safe;
+    let idp = SamlIdp::start();
+    let start = Timestamp::from_unix_timestamp(mttx_testkit::now().unix_timestamp()).unwrap();
+    let expiring = with_valid_until(&idp.metadata_xml(), &start.add_seconds(100).to_string());
+    let endpoint = MetadataEndpoint::new(&expiring);
+    let cache = SamlMetadataCache::default();
+
+    assert_eq!(
+        descriptor(&cache, &endpoint, start, Safe, false).await,
+        Ok(true)
+    );
+    assert!(matches!(
+        descriptor(&cache, &endpoint, start.add_seconds(100), Safe, false).await,
+        Err(MetadataError::Invalid(_))
+    ));
+    assert_eq!(endpoint.fetches(), 1, "the cached copy was checked again");
+
+    let aggregate = format!(
+        "<EntitiesDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\">{}</EntitiesDescriptor>",
+        without_declaration(&idp.metadata_xml())
+    );
+    let endpoint = MetadataEndpoint::new(&aggregate);
+    let cache = SamlMetadataCache::default();
+    for fetches in 1..=2 {
+        assert!(matches!(
+            descriptor(&cache, &endpoint, start, Safe, false).await,
+            Err(MetadataError::Invalid(_))
+        ));
+        assert_eq!(endpoint.fetches(), fetches);
+    }
+
+    endpoint.answer(500, "");
+    assert!(matches!(
+        descriptor(&cache, &endpoint, start, Safe, false).await,
+        Err(MetadataError::Unreachable(_))
+    ));
+    endpoint.answer(200, &idp.metadata_xml());
+    assert_eq!(
+        descriptor(&cache, &endpoint, start, Safe, false).await,
+        Ok(true)
+    );
+    assert_eq!(endpoint.fetches(), 4);
 }

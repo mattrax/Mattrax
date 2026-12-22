@@ -177,74 +177,51 @@ pub fn verify_ml_dsa_65(
     }
 }
 
-/// The Services' stable error codes that a Mattrax server branches on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ErrorCode {
-    InvalidRequest,
-    SignatureInvalid,
-    Unauthenticated,
-    BillingRequired,
-    LinkRevoked,
-    LinkNotActive,
-    LinkNotFound,
-    CodeInvalid,
-    Forbidden,
-    PublicKeyInUse,
-    KeyMismatch,
-    TooLarge,
-    RateLimited,
-    ServicesUnavailable,
-    AttestationInvalid,
-    ApprovalCompleted,
-    Other(String),
+macro_rules! error_codes {
+    ($($variant:ident => $code:literal),* $(,)?) => {
+        /// The Services' stable error codes that a Mattrax server branches on.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum ErrorCode {
+            $($variant,)*
+            Other(String),
+        }
+
+        impl ErrorCode {
+            pub fn parse(code: &str) -> Self {
+                match code {
+                    $($code => Self::$variant,)*
+                    other => Self::Other(other.to_owned()),
+                }
+            }
+
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $code,)*
+                    Self::Other(code) => code,
+                }
+            }
+        }
+    };
 }
 
-impl ErrorCode {
-    pub fn parse(code: &str) -> Self {
-        match code {
-            "invalid_request" => Self::InvalidRequest,
-            "signature_invalid" => Self::SignatureInvalid,
-            "unauthenticated" => Self::Unauthenticated,
-            "billing_required" => Self::BillingRequired,
-            "link_revoked" => Self::LinkRevoked,
-            "link_not_active" => Self::LinkNotActive,
-            "link_not_found" => Self::LinkNotFound,
-            "code_invalid" => Self::CodeInvalid,
-            "forbidden" => Self::Forbidden,
-            "public_key_in_use" => Self::PublicKeyInUse,
-            "key_mismatch" => Self::KeyMismatch,
-            "too_large" => Self::TooLarge,
-            "rate_limited" => Self::RateLimited,
-            "services_unavailable" => Self::ServicesUnavailable,
-            "attestation_invalid" => Self::AttestationInvalid,
-            "approval_completed" => Self::ApprovalCompleted,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::InvalidRequest => "invalid_request",
-            Self::SignatureInvalid => "signature_invalid",
-            Self::Unauthenticated => "unauthenticated",
-            Self::BillingRequired => "billing_required",
-            Self::LinkRevoked => "link_revoked",
-            Self::LinkNotActive => "link_not_active",
-            Self::LinkNotFound => "link_not_found",
-            Self::CodeInvalid => "code_invalid",
-            Self::Forbidden => "forbidden",
-            Self::PublicKeyInUse => "public_key_in_use",
-            Self::KeyMismatch => "key_mismatch",
-            Self::TooLarge => "too_large",
-            Self::RateLimited => "rate_limited",
-            Self::ServicesUnavailable => "services_unavailable",
-            Self::AttestationInvalid => "attestation_invalid",
-            Self::ApprovalCompleted => "approval_completed",
-            Self::Other(code) => code,
-        }
-    }
+error_codes! {
+    InvalidRequest => "invalid_request",
+    SignatureInvalid => "signature_invalid",
+    Unauthenticated => "unauthenticated",
+    BillingRequired => "billing_required",
+    LinkRevoked => "link_revoked",
+    LinkNotActive => "link_not_active",
+    LinkNotFound => "link_not_found",
+    CodeInvalid => "code_invalid",
+    Forbidden => "forbidden",
+    PublicKeyInUse => "public_key_in_use",
+    KeyMismatch => "key_mismatch",
+    TooLarge => "too_large",
+    RateLimited => "rate_limited",
+    ServicesUnavailable => "services_unavailable",
+    AttestationInvalid => "attestation_invalid",
+    ApprovalCompleted => "approval_completed",
 }
-
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

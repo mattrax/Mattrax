@@ -12,8 +12,8 @@ use super::{
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
-use mttx_client::{CallError, Client};
 use mttx_client::deployment;
+use mttx_client::{CallError, Client};
 
 pub const COMMAND: Command = Command {
     name: "deployment",
@@ -269,7 +269,10 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                 return Ok(());
             }
         }
-        let deployment = match client.approve_deployment_typed(tenant, version, force).await {
+        let deployment = match client
+            .approve_deployment_typed(tenant, version, force)
+            .await
+        {
             Ok(deployment) => deployment,
             Err(CallError::Api(failure)) => match failure.error {
                 mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {

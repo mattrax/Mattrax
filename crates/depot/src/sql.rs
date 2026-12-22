@@ -304,7 +304,6 @@ pub fn opt_u32(value: Option<i64>, operation: &'static str) -> Result<Option<u32
     }
 }
 
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AndroidPlatformState {
     #[serde(default)]

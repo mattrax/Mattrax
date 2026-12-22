@@ -409,7 +409,15 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     }
     with_tenant(async |client, tenant| {
         let page = client
-            .list_devices(tenant, platform, mode, state, search.clone(), limit, cursor.clone())
+            .list_devices(
+                tenant,
+                platform,
+                mode,
+                state,
+                search.clone(),
+                limit,
+                cursor.clone(),
+            )
             .await?;
         if page.items.is_empty() {
             println!("No devices.");

@@ -2,8 +2,8 @@
 //! Services, or unlink it.
 
 use lexopt::prelude::*;
+use mttx_client::Client;
 use mttx_client::machines::{Link, LinkEffect, LinkError, LinkEvent, LinkReport, LinkState};
-use mttx_client::{Client, Context};
 use mttx_domain::TenantId;
 use mttx_machine::{Cx, run};
 
@@ -42,24 +42,22 @@ fn link(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => Err(Usage::unexpected(arg).into()),
         };
     }
-    with_tenant(async |client, tenant| link_tenant(client, tenant).await)
+    with_tenant(async |client, tenant| run_link(client, tenant).await)
 }
 
-async fn link_tenant(client: &Client, tenant: &TenantId) -> Result<(), Error> {
+async fn run_link(client: &Client, tenant: &TenantId) -> Result<(), Error> {
     let context = crate::host::context()?;
-    run_link(client, tenant, &context).await
-}
-
-async fn run_link(client: &Client, tenant: &TenantId, context: &Context) -> Result<(), Error> {
     let mut state: Option<LinkState> = None;
     let mut event = LinkEvent::Begin;
     loop {
         let cx = Cx {
             now: context.clock.now().to_offset_date_time(),
-            entropy: context,
+            entropy: &context,
         };
         let transition = run::<Link>(state.as_ref(), event, &cx).map_err(|error| match error {
-            LinkError::SessionExpired => crate::error::client(mttx_client::Error::session_expired()),
+            LinkError::SessionExpired => {
+                crate::error::client(mttx_client::Error::session_expired())
+            }
             other => crate::error::msg(other.to_string()),
         })?;
         let (_, next) = transition.into_parts();

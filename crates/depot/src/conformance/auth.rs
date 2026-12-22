@@ -54,6 +54,7 @@ async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
     let id = create(depot, new_session(unique_bytes(), "refresh", now)).await;
     let update = |at: Timestamp| SessionClaimsUpdate {
         claims: "{\"refreshed\":true}".to_owned(),
+        email: Email::parse("refreshed@example.test").ok(),
         claims_checked_at: at,
         idp_refresh_token: Some(vec![1, 2, 3]),
     };
@@ -70,6 +71,10 @@ async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
     let stored = some(ok(depot.session_get(&id).await), "session");
     assert_eq!(stored.claims_checked_at, later);
     assert_eq!(stored.claims, "{\"refreshed\":true}");
+    assert_eq!(
+        stored.email.as_ref().map(Email::as_str),
+        Some("refreshed@example.test")
+    );
     assert_eq!(stored.idp_refresh_token, Some(vec![1, 2, 3]));
 }
 
@@ -80,6 +85,7 @@ async fn revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot: &dyn De
     assert!(!ok(depot.session_revoke(&id, now).await));
     let update = SessionClaimsUpdate {
         claims: "{}".to_owned(),
+        email: None,
         claims_checked_at: now.add_minutes(1),
         idp_refresh_token: None,
     };

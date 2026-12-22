@@ -7,7 +7,7 @@ import { liveSubscription, listSubscriptions } from "~/lib/billing";
 import { createAction } from "~/lib/actions";
 import { createLoader } from "~/lib/loader";
 import { createMemberships, membershipFor } from "~/lib/memberships";
-import { authClient, bumpMemberships, refreshSession } from "~/services/auth-client";
+import { authClient, authError, bumpMemberships, refreshSession } from "~/services/auth-client";
 import { errorMessage, listLinks } from "~/services/client";
 
 async function loadState(org: string) {
@@ -32,7 +32,7 @@ export default function SettingsPage() {
     run("name", async () => {
       const value = (name() ?? "").trim();
       const { error: failure } = await authClient.organization.update({ organizationId: params.org, data: { name: value } });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       setName(null);
       bumpMemberships();
       memberships.reload();
@@ -42,7 +42,7 @@ export default function SettingsPage() {
     if (!window.confirm(`Leave ${current()?.organization.name ?? "this organisation"}? You will lose access to its servers.`)) return;
     void run("leave", async () => {
       const { error: failure } = await authClient.organization.leave({ organizationId: params.org });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       bumpMemberships();
       await refreshSession();
       navigate("/services", { replace: true });
@@ -53,7 +53,7 @@ export default function SettingsPage() {
     if (!window.confirm(`Delete ${current()?.organization.name ?? "this organisation"}? This cannot be undone.`)) return;
     void run("delete", async () => {
       const { error: failure } = await authClient.organization.delete({ organizationId: params.org });
-      if (failure) throw failure;
+      if (failure) throw authError(failure);
       bumpMemberships();
       await refreshSession();
       navigate("/services", { replace: true });

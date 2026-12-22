@@ -28,7 +28,7 @@ pub struct StoredCredential {
 
 impl StoredCredential {
     /// What to show for the signed-in person: their email, else their subject.
-    pub fn account(&self) -> &str {
+    pub fn display_name(&self) -> &str {
         self.email.as_deref().unwrap_or(&self.subject)
     }
 }

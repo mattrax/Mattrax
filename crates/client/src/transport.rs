@@ -7,8 +7,8 @@
 use http::header::{AUTHORIZATION, COOKIE};
 use http::{HeaderName, HeaderValue};
 use mttx_egress::{Policy, Request};
-use ruse::client::{Transport, TransportFuture};
 use ruse::Body;
+use ruse::client::{Transport, TransportFuture};
 use url::Url;
 
 use crate::context::Context;
@@ -79,17 +79,15 @@ fn apply_auth(request: &mut Request, auth: &Auth, context: &Context) -> Result<(
     match auth {
         Auth::None => {}
         Auth::Bearer(token) => {
-            request.headers.insert(
-                AUTHORIZATION,
-                header_value(&format!("Bearer {token}"))?,
-            );
+            request
+                .headers
+                .insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
         }
         Auth::Dpop { token, key } => {
             let proof = proof(context, key, &request.method, &request.url, Some(token))?;
-            request.headers.insert(
-                AUTHORIZATION,
-                header_value(&format!("DPoP {token}"))?,
-            );
+            request
+                .headers
+                .insert(AUTHORIZATION, header_value(&format!("DPoP {token}"))?);
             request.headers.insert(DPOP, header_value(&proof)?);
         }
         Auth::ProofOnly { key } => {

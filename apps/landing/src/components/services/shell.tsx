@@ -27,8 +27,9 @@ import {
 import type { JSX } from "@solidjs/web";
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { authClient, bumpMemberships, errorText, refreshSession, session } from "~/services/auth-client";
-import { type Membership, redirectToLogin } from "~/services/client";
+import { authClient, authError, bumpMemberships, errorText, refreshSession, session } from "~/services/auth-client";
+import { redirectToLogin } from "~/services/client";
+import type { Membership } from "~/services/client";
 import {
   ACCOUNT_PAGE_PATH,
   billingPagePath,
@@ -53,8 +54,8 @@ const slugFor = (name: string) => {
     name
       .toLowerCase()
       .normalize("NFKD")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
+      .replaceAll(/[^a-z0-9]+/g, "-")
+      .replaceAll(/^-+|-+$/g, "")
       .slice(0, 40) || "organisation";
   const suffix = Array.from(crypto.getRandomValues(new Uint8Array(3)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${base}-${suffix}`;
@@ -99,15 +100,15 @@ function CreateOrganisationDialog(props: { open: boolean; onOpenChange: (open: b
     setError(null);
     try {
       const created = await authClient.organization.create({ name: value, slug: slugFor(value) });
-      if (created.error || !created.data) throw created.error;
+      if (created.error || !created.data) throw authError(created.error ?? {});
       await authClient.organization.setActive({ organizationId: created.data.id });
       await refreshSession();
       bumpMemberships();
       setName("");
       props.onOpenChange(false);
       navigate(orgPagePath(created.data.id));
-    } catch (cause) {
-      setError(errorText(cause, "We could not create the organisation. Try again."));
+    } catch (error_) {
+      setError(errorText(error_, "We could not create the organisation. Try again."));
     } finally {
       setBusy(false);
     }

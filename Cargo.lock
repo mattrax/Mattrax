@@ -1914,6 +1914,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chacha20poly1305",
+ "chrono",
  "futures-util",
  "hex",
  "hkdf",
@@ -2139,11 +2140,15 @@ dependencies = [
 name = "mttx-sim"
 version = "0.0.0"
 dependencies = [
+ "android-dm-policy",
+ "android-dm-protocol",
  "async-trait",
  "bytes",
  "futures-core",
  "http",
+ "mttx-api",
  "mttx-api-backend",
+ "mttx-client",
  "mttx-depot",
  "mttx-depot-sqlite",
  "mttx-domain",
@@ -2155,6 +2160,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "url",
 ]
 
 [[package]]

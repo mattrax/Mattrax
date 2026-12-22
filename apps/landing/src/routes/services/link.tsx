@@ -9,7 +9,7 @@ import { liveSubscription, listSubscriptions } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
 import { createMemberships } from "~/lib/memberships";
 import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN } from "~/lib/server-origin";
-import { canManage, createLinkApproval, formatDate, type Role } from "~/services/client";
+import { canManage, createLinkApproval, formatDate } from "~/services/client";
 import { ACCOUNT_PAGE_PATH } from "~/services/paths";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
@@ -51,7 +51,7 @@ export default function LinkPage() {
   const hosted = () => request().origin === MATTRAX_CLOUD_ORIGIN;
 
   const memberships = createMemberships();
-  const administered = () => (memberships.data() ?? []).filter((membership) => canManage(membership.role as Role));
+  const administered = () => (memberships.data() ?? []).filter((membership) => canManage(membership.role));
   const [picked, setPicked] = createSignal<string | null>(null);
   const organisationId = createMemo(() => picked() ?? administered()[0]?.organization.id ?? null);
   const organisation = () => administered().find((membership) => membership.organization.id === organisationId())?.organization;
@@ -86,7 +86,7 @@ export default function LinkPage() {
         key_sha256: value.key_sha256,
         requested_by: value.requested_by,
         state: value.state,
-        ...(value.return_to ? { return_to: value.return_to } : {}),
+        ...(value.return_to ? { return_to: value.return_to } : null),
       });
       window.location.assign("checkout_url" in result ? result.checkout_url : result.redirect);
     });

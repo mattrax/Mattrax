@@ -54,7 +54,11 @@ fn tenant_transitions_cover_the_table() {
         },
     ] {
         if let Ok(transition) = run::<Tenant>(state.as_ref(), event, &cx.as_cx()) {
-            assert!(transition.to() != Some(&TenantState::Active) || transition.from().is_none() || matches!(transition.from(), Some(TenantState::Deleted { .. })));
+            assert!(
+                transition.to() != Some(&TenantState::Active)
+                    || transition.from().is_none()
+                    || matches!(transition.from(), Some(TenantState::Deleted { .. }))
+            );
             coverage.record(&transition).expect("row");
             state = transition.into_parts().1.state;
         }
@@ -170,10 +174,7 @@ fn device_action_transitions_cover_every_table_row() {
                 at: at(3),
             },
         ],
-        vec![
-            ActionEvent::Create,
-            ActionEvent::CheckedIn { at: at(1) },
-        ],
+        vec![ActionEvent::Create, ActionEvent::CheckedIn { at: at(1) }],
         vec![
             ActionEvent::Create,
             ActionEvent::Delivered { at: at(1) },
@@ -247,7 +248,10 @@ fn device_action_terminal_states_refuse_moves() {
         })
         .expect("completed");
     let state = completed.to().cloned();
-    assert_eq!(state.as_ref().map(ActionState::status), Some(CommandState::Completed));
+    assert_eq!(
+        state.as_ref().map(ActionState::status),
+        Some(CommandState::Completed)
+    );
     for event in [
         ActionEvent::Cancel { at: at(2) },
         ActionEvent::CheckedIn { at: at(2) },
@@ -291,8 +295,7 @@ fn apple_command_transitions_cover_the_table() {
     ];
     let mut coverage = Coverage::new::<AppleCommand>();
     for script in scripts {
-        drive::<AppleCommand>(script, &cx.as_cx(), &mut coverage, |_| {})
-            .expect("row");
+        drive::<AppleCommand>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
     }
     assert_eq!(coverage.missing(), Vec::new());
     let queued = run::<AppleCommand>(None, AppleEvent::Create, &cx.as_cx()).expect("queue");
@@ -352,11 +355,15 @@ fn device_transitions_cover_the_table() {
         ],
         vec![
             DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::SetBootstrapToken { token: Some(vec![1]) },
+            DeviceEvent::SetBootstrapToken {
+                token: Some(vec![1]),
+            },
         ],
         vec![
             DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::SetBootstrapToken { token: Some(vec![1]) },
+            DeviceEvent::SetBootstrapToken {
+                token: Some(vec![1]),
+            },
         ],
         vec![
             DeviceEvent::AuthenticateApple { apple: apple(None) },
@@ -473,7 +480,9 @@ fn device_transitions_cover_the_table() {
                 unlock_token: None,
             },
             DeviceEvent::ClearPush,
-            DeviceEvent::SetBootstrapToken { token: Some(vec![3]) },
+            DeviceEvent::SetBootstrapToken {
+                token: Some(vec![3]),
+            },
             DeviceEvent::Woken { at: at(3) },
         ],
         vec![
@@ -487,7 +496,9 @@ fn device_transitions_cover_the_table() {
                 unlock_token: None,
             },
             DeviceEvent::ClearPush,
-            DeviceEvent::SetBootstrapToken { token: Some(vec![3]) },
+            DeviceEvent::SetBootstrapToken {
+                token: Some(vec![3]),
+            },
             DeviceEvent::Woken { at: at(3) },
             DeviceEvent::UnenrollCompleted,
         ],
@@ -528,8 +539,7 @@ fn device_transitions_cover_the_table() {
     ];
     let mut coverage = Coverage::new::<Device>();
     for script in scripts {
-        drive::<Device>(script, &cx.as_cx(), &mut coverage, |_| {})
-            .expect("row");
+        drive::<Device>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
     }
     assert_eq!(coverage.missing(), Vec::new());
     let _ = Resume::Enrolled;
@@ -557,9 +567,11 @@ fn migration_check_lists_match_stored_states() {
                 rest = &rest[end..];
             }
         }
-        assert!(crate::AppleDeviceState::STORED
-            .iter()
-            .all(|value| crate::DeviceState::STORED.contains(value)));
+        assert!(
+            crate::AppleDeviceState::STORED
+                .iter()
+                .all(|value| crate::DeviceState::STORED.contains(value))
+        );
         let expected = [
             crate::DeviceState::STORED,
             CommandState::STORED,
@@ -567,7 +579,10 @@ fn migration_check_lists_match_stored_states() {
         ];
         for values in expected {
             let values: BTreeSet<String> = values.iter().map(|value| (*value).to_owned()).collect();
-            assert!(lists.contains(&values), "missing CHECK list {values:?} in {lists:?}");
+            assert!(
+                lists.contains(&values),
+                "missing CHECK list {values:?} in {lists:?}"
+            );
         }
     }
 }

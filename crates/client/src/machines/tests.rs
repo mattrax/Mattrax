@@ -1,9 +1,3 @@
-use mttx_api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, GetTenantError,
-    Health, HealthStatus, Issue, PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem,
-    ServerProviderKind, ServicesMode, SessionInfo, StartTenantLinkResponse, TenantLinkInfo,
-    TenantLinkStatus, TenantView, Version,
-};
 use crate::client::DeviceGrant;
 use crate::error::{ApiFailure, CallError};
 use crate::init::PendingInit;
@@ -11,8 +5,14 @@ use crate::machines::{
     GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState, Link, LinkEffect,
     LinkEvent, LinkReport, LinkState, SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
+use mttx_api::{
+    DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, GetTenantError, Health,
+    HealthStatus, Issue, PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem,
+    ServerProviderKind, ServicesMode, SessionInfo, StartTenantLinkResponse, TenantLinkInfo,
+    TenantLinkStatus, TenantView, Version,
+};
 use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
-use mttx_machine::{Cx, Coverage, Entropy, Kind, Machine, Table, run};
+use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, run};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
@@ -48,7 +48,9 @@ where
     M::Error: std::fmt::Debug,
 {
     let transition = run::<M>(state, event, cx).expect("transition is legal");
-    coverage.record::<M>(&transition).expect("transition is a table row");
+    coverage
+        .record::<M>(&transition)
+        .expect("transition is a table row");
     let (_, next) = transition.into_parts();
     (next.state, next.effects)
 }
@@ -148,12 +150,7 @@ fn authorization() -> DeviceAuthorization {
 }
 
 fn start_signin(cx: &Cx<'_>, coverage: &mut Coverage) -> SignInState {
-    let (state, effects) = step::<SignIn>(
-        None,
-        SignInEvent::Begin { tenant: None },
-        cx,
-        coverage,
-    );
+    let (state, effects) = step::<SignIn>(None, SignInEvent::Begin { tenant: None }, cx, coverage);
     assert!(matches!(
         effects.as_slice(),
         [SignInEffect::RequestAuthorization { tenant: None }]
@@ -182,27 +179,31 @@ fn sign_in_polls_grants_and_saves() {
         &mut coverage,
     );
     assert!(matches!(effects.as_slice(), [SignInEffect::Sleep(_)]));
-    let (state, effects) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Due,
-        &cx_at(1),
-        &mut coverage,
-    );
-    assert!(matches!(effects.as_slice(), [SignInEffect::PollToken { .. }]));
+    let (state, effects) =
+        step::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(1), &mut coverage);
+    assert!(matches!(
+        effects.as_slice(),
+        [SignInEffect::PollToken { .. }]
+    ));
+    assert!(!format!("{effects:?}").contains(&authorization().device_code));
 
     let (state, effects) = step::<SignIn>(
         state.as_ref(),
         SignInEvent::Polled(Ok(DeviceGrant {
-            access_token: "tok".to_owned(),
+            access_token: "secret-access-token".to_owned(),
             token_type: "DPoP".to_owned(),
         })),
         &cx_at(1),
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [SignInEffect::CheckSession { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [SignInEffect::CheckSession { .. }]
+    ));
+    assert!(!format!("{effects:?}").contains("secret-access-token"));
     assert!(matches!(
         state,
-        Some(SignInState::Granted { ref token, session: None, .. }) if token == "tok"
+        Some(SignInState::Granted { ref token, session: None, .. }) if token == "secret-access-token"
     ));
 
     let (state, effects) = step::<SignIn>(
@@ -213,8 +214,9 @@ fn sign_in_polls_grants_and_saves() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [SignInEffect::SaveCredential(credential)] if credential.token == "tok"
+        [SignInEffect::SaveCredential(credential)] if credential.token == "secret-access-token"
     ));
+    assert!(!format!("{effects:?}").contains("secret-access-token"));
     let (state, effects) = step::<SignIn>(
         state.as_ref(),
         SignInEvent::Saved(Ok(())),
@@ -247,7 +249,12 @@ fn sign_in_denial_expiry_and_timeout_end_gone() {
 
     let mut coverage = Coverage::new::<SignIn>();
     let cx = cx_at(0);
-    let (state, _) = step::<SignIn>(None, SignInEvent::Begin { tenant: None }, &cx, &mut coverage);
+    let (state, _) = step::<SignIn>(
+        None,
+        SignInEvent::Begin { tenant: None },
+        &cx,
+        &mut coverage,
+    );
     let mut auth = authorization();
     auth.expires_in = 0;
     let (state, _) = step::<SignIn>(
@@ -282,7 +289,10 @@ fn link_treats_an_active_link_as_success() {
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [LinkEffect::Report(LinkReport::AlreadyLinked)]));
+    assert!(matches!(
+        effects.as_slice(),
+        [LinkEffect::Report(LinkReport::AlreadyLinked)]
+    ));
     assert!(matches!(state, Some(LinkState::Linked)));
 }
 
@@ -306,26 +316,28 @@ fn link_polls_until_active_and_times_out() {
         &cx,
         &mut coverage,
     );
-    assert!(effects.iter().any(|effect| matches!(effect, LinkEffect::PollTenant)));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, LinkEffect::PollTenant))
+    );
     let (state, _) = step::<Link>(
         state.as_ref(),
         LinkEvent::Polled(Ok(tenant_view(false))),
         &cx,
         &mut coverage,
     );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Due,
-        &cx_at(2),
-        &mut coverage,
-    );
+    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(2), &mut coverage);
     let (state, effects) = step::<Link>(
         state.as_ref(),
         LinkEvent::Polled(Ok(tenant_view(true))),
         &cx_at(2),
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [LinkEffect::Report(LinkReport::Linked)]));
+    assert!(matches!(
+        effects.as_slice(),
+        [LinkEffect::Report(LinkReport::Linked)]
+    ));
     assert!(matches!(state, Some(LinkState::Linked)));
 
     let mut coverage = Coverage::new::<Link>();
@@ -351,12 +363,7 @@ fn link_polls_until_active_and_times_out() {
         &cx,
         &mut coverage,
     );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Due,
-        &cx_at(60),
-        &mut coverage,
-    );
+    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(60), &mut coverage);
     assert!(matches!(state, Some(LinkState::TimedOut)));
 }
 
@@ -411,12 +418,7 @@ fn init_fresh_run_creates_waits_and_writes() {
     let mut coverage = Coverage::new::<Init>();
     let cx = cx_at(0);
     let context = init_context(Some("Acme"));
-    let (state, effects) = step::<Init>(
-        None,
-        InitEvent::Begin { context },
-        &cx,
-        &mut coverage,
-    );
+    let (state, effects) = step::<Init>(None, InitEvent::Begin { context }, &cx, &mut coverage);
     assert!(matches!(effects.as_slice(), [InitEffect::CheckPath { .. }]));
     let (state, effects) = step::<Init>(
         state.as_ref(),
@@ -428,14 +430,20 @@ fn init_fresh_run_creates_waits_and_writes() {
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::CheckHealth { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::CheckHealth { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::HealthChecked(Ok(health())),
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::CheckSession { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::CheckSession { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::SessionChecked(Ok(None)),
@@ -444,10 +452,15 @@ fn init_fresh_run_creates_waits_and_writes() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::SignIn(SignInEffect::RequestAuthorization { .. })]
+        [InitEffect::SignIn(
+            SignInEffect::RequestAuthorization { .. }
+        )]
     ));
     let (state, effects) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
-    assert!(matches!(effects.as_slice(), [InitEffect::WritePending { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::WritePending { .. }]
+    ));
     assert!(matches!(state, Some(InitState::Reserving { .. })));
     let (state, effects) = step::<Init>(
         state.as_ref(),
@@ -455,7 +468,10 @@ fn init_fresh_run_creates_waits_and_writes() {
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::CreateTenant { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::CreateTenant { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse::AwaitingApproval {
@@ -466,7 +482,11 @@ fn init_fresh_run_creates_waits_and_writes() {
         &cx,
         &mut coverage,
     );
-    assert!(effects.iter().any(|effect| matches!(effect, InitEffect::PollTenant { .. })));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, InitEffect::PollTenant { .. }))
+    );
     let (state, _) = step::<Init>(
         state.as_ref(),
         InitEvent::Polled(Err(api_failure(GetTenantError::TenantNotFound {
@@ -475,33 +495,37 @@ fn init_fresh_run_creates_waits_and_writes() {
         &cx,
         &mut coverage,
     );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Due,
-        &cx_at(2),
-        &mut coverage,
-    );
+    let (state, _) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(2), &mut coverage);
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::Polled(Ok(tenant_view(false))),
         &cx_at(2),
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::ExportConfig { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::ExportConfig { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
         &cx_at(2),
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::WriteConfig { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::WriteConfig { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::Written(Ok(())),
         &cx_at(2),
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::RemovePending { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::RemovePending { .. }]
+    ));
     assert!(matches!(state, Some(InitState::Done)));
 }
 
@@ -569,13 +593,10 @@ fn init_waits_recreate_after_expiry_and_resume_reuses_the_tenant_id() {
         &cx,
         &mut coverage,
     );
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Due,
-        &cx_at(10),
-        &mut coverage,
+    let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(10), &mut coverage);
+    assert!(
+        matches!(effects.as_slice(), [InitEffect::CreateTenant { tenant_id, .. }] if *tenant_id == pending_id)
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::CreateTenant { tenant_id, .. }] if *tenant_id == pending_id));
     assert!(matches!(state, Some(InitState::Creating { .. })));
 
     let mut coverage = Coverage::new::<Init>();
@@ -599,7 +620,10 @@ fn init_waits_recreate_after_expiry_and_resume_reuses_the_tenant_id() {
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::CheckSession { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::CheckSession { .. }]
+    ));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::SessionChecked(Ok(Some(session("server", "subject-1")))),
@@ -636,7 +660,11 @@ fn init_reports_config_already_done_and_wrong_identity() {
         &cx,
         &mut coverage,
     );
-    assert!(effects.iter().any(|effect| matches!(effect, InitEffect::RemovePending { .. })));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, InitEffect::RemovePending { .. }))
+    );
     assert!(matches!(state, Some(InitState::Done)));
 
     let mut coverage = Coverage::new::<Init>();
@@ -669,15 +697,12 @@ fn init_reports_config_already_done_and_wrong_identity() {
         [InitEffect::ReportWrongIdentity { .. }]
     ));
     assert!(matches!(state, Some(InitState::WrongIdentity { .. })));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Continue,
-        &cx,
-        &mut coverage,
-    );
+    let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Continue, &cx, &mut coverage);
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::SignIn(SignInEffect::RequestAuthorization { .. })]
+        [InitEffect::SignIn(
+            SignInEffect::RequestAuthorization { .. }
+        )]
     ));
     assert!(matches!(state, Some(InitState::SigningIn { .. })));
 }
@@ -732,7 +757,10 @@ fn init_asks_for_a_name_when_not_given() {
         &cx,
         &mut coverage,
     );
-    assert!(matches!(effects.as_slice(), [InitEffect::WritePending { .. }]));
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::WritePending { .. }]
+    ));
     assert!(matches!(state, Some(InitState::Reserving { .. })));
 }
 
@@ -742,12 +770,16 @@ fn unknown_codes_decode_as_unrecognised() {
         r#"{"type":"about:blank#future","title":"Conflict","status":409,"detail":"new","code":"future-code"}"#,
     )
     .expect("unknown code decodes");
-    assert!(matches!(error, mttx_api::ApproveDeploymentError::Unrecognised));
+    assert!(matches!(
+        error,
+        mttx_api::ApproveDeploymentError::Unrecognised
+    ));
 
     let error: mttx_api::ApproveDeploymentError = serde_json::from_str(
         r#"{"type":"about:blank#unacknowledged-warnings","title":"Conflict","status":409,"detail":"warnings","code":"unacknowledged-warnings","issues":[{"code":"stale-base","pointer":"","message":"old"}]}"#,
     )
     .expect("typed warning decodes");
+    assert_eq!(error.issues().len(), 1);
     match error {
         mttx_api::ApproveDeploymentError::UnacknowledgedWarnings { issues, .. } => {
             assert_eq!(issues.len(), 1);
@@ -761,6 +793,21 @@ fn unknown_codes_decode_as_unrecognised() {
     )
     .expect("common error decodes");
     assert!(error.is_session_expired());
+    assert!(error.issues().is_empty());
+
+    for code in [
+        "invalid-secrets",
+        "missing-apns",
+        "missing-files",
+        "invalid-config",
+    ] {
+        let error: mttx_api::CreateDeploymentError = serde_json::from_str(&format!(
+            r#"{{"type":"about:blank#{code}","title":"Unprocessable","status":422,"detail":"bad","code":"{code}","issues":[{{"code":"{code}","pointer":"","message":"m"}}]}}"#
+        ))
+        .expect("issue error decodes");
+        assert_eq!(error.issues().len(), 1, "{code}");
+        assert_eq!(error.issues()[0].code, code);
+    }
     let _: BTreeMap<String, String> = BTreeMap::new();
     let _ = (
         Issue {

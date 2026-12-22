@@ -15,8 +15,8 @@ use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use mttx_domain::Timestamp;
 use mttx_egress::{Egress, Policy, Request};
-use openidconnect::core::CoreProviderMetadata;
-use openidconnect::{AsyncHttpClient, IssuerUrl};
+use openidconnect::AsyncHttpClient;
+use openidconnect::core::{CoreJsonWebKeySet, CoreProviderMetadata};
 use serde_json::Value;
 use tokio::sync::RwLock;
 use url::Url;
@@ -133,7 +133,11 @@ impl Issuers {
         let discovery = fetch_json(egress, policy, &discovery_url(issuer))
             .await
             .map_err(BearerError::Unreachable)?;
-        if discovery.get("issuer").and_then(Value::as_str) != Some(issuer.trim_end_matches('/')) {
+        let named = discovery
+            .get("issuer")
+            .and_then(Value::as_str)
+            .map(|named| named.trim_end_matches('/'));
+        if named != Some(issuer.trim_end_matches('/')) {
             return Err(BearerError::Invalid);
         }
         let jwks_uri = discovery
@@ -248,9 +252,18 @@ pub async fn verify_bearer(
     validation.set_audience(&[audience]);
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.leeway = 0;
-    jsonwebtoken::decode::<Value>(token, &decoding, &validation)
+    validation.validate_exp = false;
+    let claims = jsonwebtoken::decode::<Value>(token, &decoding, &validation)
         .map(|data| data.claims)
-        .map_err(|_| BearerError::Invalid)
+        .map_err(|_| BearerError::Invalid)?;
+    let expires = claims
+        .get("exp")
+        .and_then(Value::as_f64)
+        .ok_or(BearerError::Invalid)?;
+    if expires < now.unix_timestamp() as f64 {
+        return Err(BearerError::Invalid);
+    }
+    Ok(claims)
 }
 
 /// The key a token names, if the JWKS has one of the algorithm's type.
@@ -284,17 +297,47 @@ fn family_matches(parameters: &AlgorithmParameters, alg: Algorithm) -> bool {
     }
 }
 
-/// Discovers an issuer for sign-in, through `openidconnect`, with every
-/// request sent through `egress`.
-pub async fn discover(
-    egress: Arc<dyn Egress>,
+/// An issuer's discovery document and keys for sign-in, from the same
+/// per-issuer cache bearer tokens use.
+pub async fn provider_metadata(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
     policy: Policy,
     issuer: &str,
-) -> Result<CoreProviderMetadata, String> {
-    let issuer = IssuerUrl::new(issuer.to_owned()).map_err(|error| error.to_string())?;
-    CoreProviderMetadata::discover_async(issuer, &SafeHttp { egress, policy })
+) -> Result<CoreProviderMetadata, BearerError> {
+    let documents = issuers.documents(egress, now, issuer, policy).await?;
+    metadata_from(&documents.discovery, &documents.jwks)
+}
+
+/// The issuer's metadata with a refetched JWKS, for an ID token no cached key
+/// verifies. `None` when the keys were fetched less than a minute ago.
+pub async fn rotated_metadata(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    issuer: &str,
+) -> Result<Option<CoreProviderMetadata>, BearerError> {
+    let Some(jwks) = issuers.refresh_jwks(egress, now, issuer, policy).await? else {
+        return Ok(None);
+    };
+    let discovery = issuers
+        .entries
+        .read()
         .await
-        .map_err(|error| error.to_string())
+        .get(&cache_key(issuer, policy))
+        .map(|found| found.discovery.clone())
+        .ok_or(BearerError::Invalid)?;
+    metadata_from(&discovery, &jwks).map(Some)
+}
+
+fn metadata_from(discovery: &Value, jwks: &Value) -> Result<CoreProviderMetadata, BearerError> {
+    let metadata: CoreProviderMetadata =
+        serde_json::from_value(discovery.clone()).map_err(|_| BearerError::Invalid)?;
+    let jwks: CoreJsonWebKeySet =
+        serde_json::from_value(jwks.clone()).map_err(|_| BearerError::Invalid)?;
+    Ok(metadata.set_jwks(jwks))
 }
 
 /// The token endpoint of a provider, which sign-in and refresh need set on the client.

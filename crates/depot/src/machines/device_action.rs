@@ -58,15 +58,24 @@ impl State {
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
 pub enum Event {
     Create,
-    Delivered { at: Timestamp },
+    Delivered {
+        at: Timestamp,
+    },
     Acknowledged {
         outcome: CommandOutcome,
         detail: Option<String>,
         at: Timestamp,
     },
-    Failed { code: String, at: Timestamp },
-    Cancel { at: Timestamp },
-    CheckedIn { at: Timestamp },
+    Failed {
+        code: String,
+        at: Timestamp,
+    },
+    Cancel {
+        at: Timestamp,
+    },
+    CheckedIn {
+        at: Timestamp,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,32 +127,41 @@ impl Machine for DeviceAction {
             (Some(_), Event::Create) => return Err(Error::AlreadyExists),
             (None, _) => return Err(Error::NotFound),
             (Some(State::Queued), Event::Delivered { at }) => State::Delivered { at },
-            (Some(State::Queued), Event::Acknowledged { outcome, detail, at }) => {
-                match outcome {
-                    CommandOutcome::Received => State::Acknowledged {
-                        delivered_at: None,
-                        at,
-                    },
-                    CommandOutcome::Completed => State::Completed {
-                        delivered_at: None,
-                        acknowledged_at: Some(at),
-                        at,
-                    },
-                    CommandOutcome::Failed | CommandOutcome::Unsupported => State::Failed {
-                        code: detail.unwrap_or_else(|| {
-                            if outcome == CommandOutcome::Unsupported {
-                                "unsupported".to_owned()
-                            } else {
-                                "failed".to_owned()
-                            }
-                        }),
-                        at,
-                    },
-                }
-            }
+            (
+                Some(State::Queued),
+                Event::Acknowledged {
+                    outcome,
+                    detail,
+                    at,
+                },
+            ) => match outcome {
+                CommandOutcome::Received => State::Acknowledged {
+                    delivered_at: None,
+                    at,
+                },
+                CommandOutcome::Completed => State::Completed {
+                    delivered_at: None,
+                    acknowledged_at: Some(at),
+                    at,
+                },
+                CommandOutcome::Failed | CommandOutcome::Unsupported => State::Failed {
+                    code: detail.unwrap_or_else(|| {
+                        if outcome == CommandOutcome::Unsupported {
+                            "unsupported".to_owned()
+                        } else {
+                            "failed".to_owned()
+                        }
+                    }),
+                    at,
+                },
+            },
             (
                 Some(State::Delivered { at: delivered_at }),
-                Event::Acknowledged { outcome, detail, at },
+                Event::Acknowledged {
+                    outcome,
+                    detail,
+                    at,
+                },
             ) => match outcome {
                 CommandOutcome::Received => State::Acknowledged {
                     delivered_at: Some(delivered_at),
@@ -170,7 +188,11 @@ impl Machine for DeviceAction {
                     delivered_at,
                     at: acknowledged_at,
                 }),
-                Event::Acknowledged { outcome, detail, at },
+                Event::Acknowledged {
+                    outcome,
+                    detail,
+                    at,
+                },
             ) => match outcome {
                 CommandOutcome::Received => return Err(Error::Stale),
                 CommandOutcome::Completed => State::Completed {
@@ -189,9 +211,10 @@ impl Machine for DeviceAction {
                     at,
                 },
             },
-            (Some(State::Queued | State::Delivered { .. } | State::Acknowledged { .. }), Event::Failed { code, at }) => {
-                State::Failed { code, at }
-            }
+            (
+                Some(State::Queued | State::Delivered { .. } | State::Acknowledged { .. }),
+                Event::Failed { code, at },
+            ) => State::Failed { code, at },
             (Some(State::Queued), Event::Cancel { at }) => State::Cancelled { at },
             (Some(State::Queued), Event::CheckedIn { at }) => State::Completed {
                 delivered_at: Some(at),

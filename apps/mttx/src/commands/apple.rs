@@ -82,11 +82,13 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 active.topic, active.not_after
             );
         }
-        let apple_id =
-            match apple_id_arg.clone().or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
-                Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-                _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
-            };
+        let apple_id = match apple_id_arg
+            .clone()
+            .or_else(|| active.as_ref().map(|active| active.apple_id.clone()))
+        {
+            Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
+        };
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }

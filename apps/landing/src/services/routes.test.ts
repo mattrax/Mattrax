@@ -8,13 +8,15 @@ import { ServicesRoutes } from "./server";
 import type { AppServices } from "./runtime";
 import { migratedDatabase, testServices } from "./test-d1";
 
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
 const build = () => {
   const db = migratedDatabase();
   const services = testServices(db);
   const run = <A, E>(effect: Effect.Effect<A, E, AppServices>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(services)) as Effect.Effect<A, E, never>);
+    Effect.runPromise<A, E>(effect.pipe(Effect.provide(services)));
   const auth = createAuth({
-    db: db as unknown as D1Database,
+    db,
     publicUrl: "https://mattrax.app",
     secret: "0123456789abcdef0123456789abcdef0123",
     stripe: new Stripe("sk_test_unused"),
@@ -30,7 +32,7 @@ const build = () => {
 };
 
 const handle = build();
-const json = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+const json = async (response: Response) => ({ status: response.status, body: await response.json<{ [key: string]: Json }>() });
 
 describe("services routes", () => {
   it("answers health and serves the OpenAPI document", async () => {

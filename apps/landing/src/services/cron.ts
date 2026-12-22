@@ -32,7 +32,7 @@ const reportMeters = (now: number) =>
           identifier: `${row.organization_id}:${meterDate(now)}`,
           payload: { stripe_customer_id: customer, value: String(row.billable) },
         }),
-      ).pipe(Effect.catch((cause) => Effect.logWarning("Could not report hosted device usage", cause)));
+      ).pipe(Effect.catch((error) => Effect.logWarning("Could not report hosted device usage", error)));
     }
   });
 
@@ -56,7 +56,7 @@ const deviceLimitNotices = (now: number) =>
           organization: row.organization_id,
           billingUrl: `${config.publicUrl}/services/o/${row.organization_id}/billing`,
           devices: row.billable + FREE_DEVICES_PER_SERVER,
-        }).pipe(Effect.catch((cause) => Effect.logWarning("Could not send the device limit email", cause)));
+        }).pipe(Effect.catch((error) => Effect.logWarning("Could not send the device limit email", error)));
       }
       yield* links.audit({
         id: `ae_${row.organization_id}_${monthStart}`,
@@ -84,7 +84,7 @@ const apnsNotices = (now: number) =>
             tenantName: link.tenantName,
             expiresOn: new Date(expires * 1000).toISOString().slice(0, 10),
             url: `${config.publicUrl}/services/o/${link.organizationId}/servers/${link.id}`,
-          }).pipe(Effect.catch((cause) => Effect.logWarning("Could not send the APNs expiry email", cause)));
+          }).pipe(Effect.catch((error) => Effect.logWarning("Could not send the APNs expiry email", error)));
         }
         yield* links.setApnsNoticeSent(link.id, [...link.apnsNoticeSent, key]);
       }
@@ -104,7 +104,7 @@ const resync = () =>
     const links = yield* LinkStore;
     for (const organizationId of yield* links.organizationsWithActiveLinks()) {
       yield* syncSelfHostedItem(organizationId).pipe(
-        Effect.catch((cause) => Effect.logWarning("Could not resync the self-hosted item", cause)),
+        Effect.catch((error) => Effect.logWarning("Could not resync the self-hosted item", error)),
       );
     }
   });
@@ -120,8 +120,8 @@ const cleanup = (now: number) =>
 
 export const dailyCron = Effect.fn("cron.daily")(function* () {
   const now = yield* nowSeconds;
-  yield* renewVendorCertificate().pipe(Effect.catch((cause) => Effect.logError("Vendor certificate renewal failed", cause)));
-  yield* checkVendorKeyActivity().pipe(Effect.catch((cause) => Effect.logError("Vendor key check failed", cause)));
+  yield* renewVendorCertificate().pipe(Effect.catch((error) => Effect.logError("Vendor certificate renewal failed", error)));
+  yield* checkVendorKeyActivity().pipe(Effect.catch((error) => Effect.logError("Vendor key check failed", error)));
   yield* resync();
   yield* reportMeters(now);
   yield* deviceLimitNotices(now);

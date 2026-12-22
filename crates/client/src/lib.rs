@@ -22,9 +22,7 @@ mod transport;
 pub mod wait;
 
 pub use auth::{SignOut, Stored, parse_duration, sign_out, store_sign_in};
-pub use client::{
-    CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, normalise_server,
-};
+pub use client::{CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, normalise_server};
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredCredential, StoredKey};
 pub use deployment::ApproveDeploymentError;

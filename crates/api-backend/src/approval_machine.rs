@@ -182,11 +182,7 @@ impl Machine for Approval {
     type Effect = Effect;
     type Error = Error;
 
-    fn step(
-        state: Option<&ApprovalState>,
-        event: Event,
-        cx: &Cx<'_>,
-    ) -> Result<Next<Self>, Error> {
+    fn step(state: Option<&ApprovalState>, event: Event, cx: &Cx<'_>) -> Result<Next<Self>, Error> {
         let now = Timestamp::from_offset_date_time(cx.now);
         let next = match (state, event) {
             (
@@ -209,34 +205,28 @@ impl Machine for Approval {
                     expires_at: now.add_seconds(ttl_seconds),
                 },
             }),
-            (
-                Some(ApprovalState::Pending(pending)),
-                Event::SignIn { binding, identity },
-            ) => ApprovalState::SignedIn(SignedIn {
-                base: pending.base.clone(),
-                binding,
-                identity,
-            }),
-            (
-                Some(ApprovalState::SignedIn(signed)),
-                Event::SignIn { binding, identity },
-            ) => ApprovalState::SignedIn(SignedIn {
-                base: signed.base.clone(),
-                binding,
-                identity,
-            }),
+            (Some(ApprovalState::Pending(pending)), Event::SignIn { binding, identity }) => {
+                ApprovalState::SignedIn(SignedIn {
+                    base: pending.base.clone(),
+                    binding,
+                    identity,
+                })
+            }
+            (Some(ApprovalState::SignedIn(signed)), Event::SignIn { binding, identity }) => {
+                ApprovalState::SignedIn(SignedIn {
+                    base: signed.base.clone(),
+                    binding,
+                    identity,
+                })
+            }
             (None, _) => return Err(Error::NotFound),
             (Some(ApprovalState::Approved(_)), Event::SignIn { .. }) => {
                 return Err(Error::Finished);
             }
-            (
-                Some(ApprovalState::Approved(_)),
-                Event::Decide { .. },
-            ) => return Err(Error::Finished),
-            (
-                Some(ApprovalState::Pending(_)),
-                Event::Decide { binding, .. },
-            ) => {
+            (Some(ApprovalState::Approved(_)), Event::Decide { .. }) => {
+                return Err(Error::Finished);
+            }
+            (Some(ApprovalState::Pending(_)), Event::Decide { binding, .. }) => {
                 let _ = binding;
                 return Err(Error::NotSignedIn);
             }

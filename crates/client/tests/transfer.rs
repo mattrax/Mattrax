@@ -76,9 +76,14 @@ async fn download_writes_content_that_matches_the_hash() {
     let destination = Path::new("/virtual/files/icon.png");
 
     let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&context(files.clone(), egress.clone()), URL, destination, &sha)
-        .await
-        .unwrap();
+    download_file(
+        &context(files.clone(), egress.clone()),
+        URL,
+        destination,
+        &sha,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(files.read(destination).unwrap(), b"icon bytes");
 }
@@ -104,12 +109,19 @@ async fn an_existing_file_with_the_right_hash_is_not_downloaded_again() {
     let egress = Arc::new(Canned::default());
     let files = Arc::new(MemoryFiles::new(clock_at(0)));
     let destination = Path::new("/virtual/files/icon.png");
-    files.write(destination, b"icon bytes", Mode::Shared).unwrap();
+    files
+        .write(destination, b"icon bytes", Mode::Shared)
+        .unwrap();
 
     let sha = Sha256::from_bytes(b"icon bytes");
-    download_file(&context(files.clone(), egress.clone()), URL, destination, &sha)
-        .await
-        .unwrap();
+    download_file(
+        &context(files.clone(), egress.clone()),
+        URL,
+        destination,
+        &sha,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(egress.requests(), 0);
     assert_eq!(files.read(destination).unwrap(), b"icon bytes");

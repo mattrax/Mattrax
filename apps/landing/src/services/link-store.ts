@@ -40,9 +40,9 @@ export interface LinkApproval {
   readonly createdAt: number;
 }
 
-export interface NewLink extends Omit<TenantLink, "lastHeartbeatAt" | "serverVersion" | "activeDevices" | "apnsExpiresAt" | "warnings" | "apnsNoticeSent"> {}
+export type NewLink = Omit<TenantLink, "lastHeartbeatAt" | "serverVersion" | "activeDevices" | "apnsExpiresAt" | "warnings" | "apnsNoticeSent">;
 
-export interface NewApproval extends Omit<LinkApproval, "codeHash" | "linkId"> {}
+export type NewApproval = Omit<LinkApproval, "codeHash" | "linkId">;
 
 export interface Heartbeat {
   readonly serverOrigin: string;

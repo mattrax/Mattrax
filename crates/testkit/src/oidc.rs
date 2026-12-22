@@ -48,8 +48,15 @@ struct Responses {
     refresh_token: Option<String>,
     discovery_status: u16,
     token_status: u16,
+    /// How many of the next token requests fail at the network level.
+    token_disconnects: usize,
     /// Bodies of the token requests the issuer received.
     token_forms: Vec<String>,
+    /// Whether refresh-token grants are answered with an ID token.
+    refresh_id_token: bool,
+    /// The UserInfo response body and status.
+    userinfo: Value,
+    userinfo_status: u16,
 }
 
 /// A fake OpenID Connect issuer. It serves discovery and a JWKS, answers the
@@ -81,7 +88,11 @@ impl OidcIssuer {
             refresh_token: None,
             discovery_status: 200,
             token_status: 200,
+            token_disconnects: 0,
             token_forms: Vec::new(),
+            refresh_id_token: true,
+            userinfo: json!({}),
+            userinfo_status: 200,
         }));
         let shared = Arc::clone(&responses);
         let signer = Arc::clone(&key);
@@ -102,6 +113,7 @@ impl OidcIssuer {
                             "authorization_endpoint": format!("{base}/authorize"),
                             "token_endpoint": format!("{base}/token"),
                             "jwks_uri": format!("{base}/.well-known/jwks"),
+                            "userinfo_endpoint": format!("{base}/userinfo"),
                             "response_types_supported": ["code"],
                             "subject_types_supported": ["public"],
                             "id_token_signing_alg_values_supported": ["RS256"]
@@ -109,10 +121,20 @@ impl OidcIssuer {
                     )
                 }
                 ("GET", "/.well-known/jwks") => json_response(200, &jwks),
+                ("GET", "/userinfo") => {
+                    if request.header("authorization") != Some("Bearer access-token") {
+                        return json_response(401, &json!({ "error": "invalid_token" }));
+                    }
+                    json_response(responses.userinfo_status, &responses.userinfo)
+                }
                 ("POST", "/token") => {
-                    responses
-                        .token_forms
-                        .push(String::from_utf8_lossy(&request.body).into_owned());
+                    let form = String::from_utf8_lossy(&request.body).into_owned();
+                    let refreshing = form.contains("grant_type=refresh_token");
+                    responses.token_forms.push(form);
+                    if responses.token_disconnects > 0 {
+                        responses.token_disconnects -= 1;
+                        return FakeResponse::disconnect();
+                    }
                     if responses.token_status != 200 {
                         return json_response(
                             responses.token_status,
@@ -133,6 +155,11 @@ impl OidcIssuer {
                     });
                     if let Some(refresh_token) = &responses.refresh_token {
                         body["refresh_token"] = json!(refresh_token);
+                    }
+                    if refreshing && !responses.refresh_id_token {
+                        body.as_object_mut()
+                            .expect("token response is an object")
+                            .remove("id_token");
                     }
                     json_response(200, &body)
                 }
@@ -185,8 +212,39 @@ impl OidcIssuer {
             refresh_token.map(str::to_owned);
     }
 
+    /// Close the connection on the next `count` token requests without
+    /// answering, as a network failure. They are still recorded.
+    pub fn disconnect_token_requests(&self, count: usize) {
+        self.responses
+            .lock()
+            .expect("issuer lock")
+            .token_disconnects = count;
+    }
+
     pub fn set_token_status(&self, status: u16) {
         self.responses.lock().expect("issuer lock").token_status = status;
+    }
+
+    /// Whether refresh-token grants are answered with an ID token. Without
+    /// one, the server reads UserInfo.
+    pub fn set_refresh_id_token(&self, issue: bool) {
+        self.responses.lock().expect("issuer lock").refresh_id_token = issue;
+    }
+
+    /// The UserInfo endpoint's answer to the access token it issued.
+    pub fn set_userinfo(&self, status: u16, body: Value) {
+        let mut responses = self.responses.lock().expect("issuer lock");
+        responses.userinfo_status = status;
+        responses.userinfo = body;
+    }
+
+    /// How many requests the issuer received for `path`.
+    pub fn requests_to(&self, path: &str) -> usize {
+        self.http
+            .requests()
+            .iter()
+            .filter(|request| request.path == path)
+            .count()
     }
 
     pub fn set_discovery_status(&self, status: u16) {
@@ -201,6 +259,21 @@ impl OidcIssuer {
             .token_forms
             .clone()
     }
+}
+
+/// The JWKS that verifies [`sign_test_token`], for in-process issuers that
+/// serve it without a socket.
+pub fn test_jwks() -> Value {
+    jwks(&test_key())
+}
+
+/// Sign `claims` as an RS256 JWT with the fixed test key, exactly as given.
+pub fn sign_test_token(claims: &Value) -> String {
+    sign(&test_key(), claims)
+}
+
+fn test_key() -> apple_certs::PrivateKey {
+    apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key")
 }
 
 fn json_response(status: u16, body: &Value) -> FakeResponse {

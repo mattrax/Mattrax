@@ -1,7 +1,6 @@
 //! The seams a world gives the server: a virtual clock, seeded entropy, an
-//! in-memory file store, a background queue the world drains, and an egress
-//! that refuses every call. A call to the network fails the trial, because the
-//! world has no network.
+//! in-memory file store and a background queue the world drains. Outbound
+//! calls go to the fake IdP (`idp.rs`), which refuses every other host.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -14,7 +13,6 @@ use bytes::Bytes;
 use futures_core::stream::BoxStream;
 use mttx_api_backend::state::Spawner;
 use mttx_domain::{Clock, Entropy, Timestamp};
-use mttx_egress::{Egress, Policy, Request, SendFuture};
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
     PresignedRequest, Storage, UploadedPart,
@@ -77,7 +75,11 @@ impl SimEntropy {
 impl Entropy for SimEntropy {
     fn fill_bytes(&self, dst: &mut [u8]) {
         for chunk in dst.chunks_mut(8) {
-            let word = splitmix(self.state.fetch_add(GAMMA, Ordering::Relaxed).wrapping_add(GAMMA));
+            let word = splitmix(
+                self.state
+                    .fetch_add(GAMMA, Ordering::Relaxed)
+                    .wrapping_add(GAMMA),
+            );
             chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
         }
     }
@@ -110,7 +112,8 @@ impl Background {
     /// Runs queued work, and any work it queues, until none is left.
     pub async fn settle(&self) {
         loop {
-            let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner));
+            let tasks =
+                std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner));
             if tasks.is_empty() {
                 return;
             }
@@ -118,22 +121,6 @@ impl Background {
                 task.await;
             }
         }
-    }
-}
-
-/// An egress that answers every call with an error. The world has no network,
-/// so any outbound call from the server fails the step it happens in.
-#[derive(Debug, Default)]
-pub struct RefuseEgress;
-
-impl Egress for RefuseEgress {
-    fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {
-        Box::pin(async move {
-            Err(mttx_egress::Error::new(format!(
-                "the simulation has no network: {} {}",
-                request.method, request.url
-            )))
-        })
     }
 }
 
@@ -145,7 +132,10 @@ pub struct MemStorage {
 }
 
 fn unsupported(operation: &'static str) -> StorageError {
-    StorageError::backend(operation, std::io::Error::other("not used by the simulation"))
+    StorageError::backend(
+        operation,
+        std::io::Error::other("not used by the simulation"),
+    )
 }
 
 #[async_trait]
@@ -163,7 +153,10 @@ impl Storage for MemStorage {
     }
 
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
-        self.files.lock().await.insert(key.to_owned(), bytes.to_vec());
+        self.files
+            .lock()
+            .await
+            .insert(key.to_owned(), bytes.to_vec());
         Ok(())
     }
 
@@ -186,7 +179,12 @@ impl Storage for MemStorage {
     }
 
     async fn head(&self, key: &str) -> Result<Option<u64>, StorageError> {
-        Ok(self.files.lock().await.get(key).map(|bytes| bytes.len() as u64))
+        Ok(self
+            .files
+            .lock()
+            .await
+            .get(key)
+            .map(|bytes| bytes.len() as u64))
     }
 
     async fn put_verified(

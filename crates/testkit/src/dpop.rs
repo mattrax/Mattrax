@@ -57,7 +57,13 @@ impl DpopKey {
     /// A DPoP proof for `method` on `url`. With `access_token`, the proof
     /// carries its hash (`ath`), as a resource request needs.
     pub fn proof(&self, method: &str, url: &str, access_token: Option<&str>) -> String {
-        self.proof_at(method, url, access_token, now().unix_timestamp(), &new_ulid().to_string())
+        self.proof_at(
+            method,
+            url,
+            access_token,
+            now().unix_timestamp(),
+            &new_ulid().to_string(),
+        )
     }
 
     /// A DPoP proof issued at `iat` (Unix seconds) with the given `jti`, so a

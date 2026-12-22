@@ -226,7 +226,12 @@ async fn list_tenants_shows_only_the_callers_tenants_with_their_permissions() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert!(!list["items"][0]["permissions"].as_array().unwrap().is_empty());
+    assert!(
+        !list["items"][0]["permissions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

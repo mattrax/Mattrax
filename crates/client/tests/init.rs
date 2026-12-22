@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used, reason = "tests fail loudly when their setup is wrong")]
+#![allow(
+    clippy::unwrap_used,
+    reason = "tests fail loudly when their setup is wrong"
+)]
 
 //! The state \`mttx init\` keeps on disk: the pending file's place and contents,
 //! and the configuration rendered from the server's export.
@@ -36,7 +39,11 @@ fn context(clock: Arc<dyn Clock>) -> (Context, Arc<MemoryFiles>) {
 struct NoEgress;
 
 impl mttx_egress::Egress for NoEgress {
-    fn send(&self, _policy: mttx_egress::Policy, _request: mttx_egress::Request) -> mttx_egress::SendFuture<'_> {
+    fn send(
+        &self,
+        _policy: mttx_egress::Policy,
+        _request: mttx_egress::Request,
+    ) -> mttx_egress::SendFuture<'_> {
         Box::pin(async { Err(mttx_egress::Error::new("no network in this test")) })
     }
 }
@@ -87,7 +94,10 @@ fn the_exported_configuration_gains_the_tenant_id_and_server_after_its_tenant_bl
 #[test]
 fn mattrax_cloud_configurations_omit_the_server() {
     let text = init::render_config(EXPORT, &tenant(), None).unwrap();
-    assert!(text.starts_with("tenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n"), "{text}");
+    assert!(
+        text.starts_with("tenant:\n  id: tnt_01J0000000000000000000000Z\n  name: Acme\n"),
+        "{text}"
+    );
     assert!(!text.contains("server:"));
 }
 

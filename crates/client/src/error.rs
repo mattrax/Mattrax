@@ -81,7 +81,9 @@ pub enum Error {
     Api(Box<ApiError>),
     Credentials(String),
     /// No credential is available for the server. Run `mttx auth login`.
-    NotSignedIn { server: String },
+    NotSignedIn {
+        server: String,
+    },
     Other(String),
     /// Configuration diagnostics produced before a request was sent.
     Config(Diagnostics),

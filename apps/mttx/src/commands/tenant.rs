@@ -58,7 +58,10 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             println!("Enrollment URL: {}", rotated.url);
             println!("The previous enrollment URL no longer works.");
         }
-        let view = client.get_tenant(tenant).await.map_err(crate::error::client)?;
+        let view = client
+            .get_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
         let server = client.server().to_owned();
         let tenant_record = &view.tenant;
         println!("Tenant: {} ({})", tenant_record.name, tenant_record.id);
@@ -108,7 +111,10 @@ fn print_link(link: Option<&TenantLinkInfo>) {
                 println!("Billing URL: {url}");
             }
             if let Some(error) = &link.last_error {
-                println!("Last Cloud Services error: {} ({})", error.message, error.code);
+                println!(
+                    "Last Cloud Services error: {} ({})",
+                    error.message, error.code
+                );
             }
         }
         None => println!("Cloud Services link: not linked"),
@@ -137,9 +143,7 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             .map_err(crate::error::client)?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
         if let Some(restore_by) = deleted.restore_by {
-            println!(
-                "It can be restored until {restore_by} with `mttx tenant restore`"
-            );
+            println!("It can be restored until {restore_by} with `mttx tenant restore`");
         }
         Ok::<(), Error>(())
     })
@@ -153,7 +157,9 @@ async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
         .map_err(crate::error::client)?
         .tenant
         .name;
-    let typed = prompt::ask(&format!("Type the tenant name '{name}' to confirm deletion: "))?;
+    let typed = prompt::ask(&format!(
+        "Type the tenant name '{name}' to confirm deletion: "
+    ))?;
     if typed != name {
         return Err(crate::error::msg(
             "tenant name did not match; deletion cancelled".to_owned(),
