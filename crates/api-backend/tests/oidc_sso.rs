@@ -281,7 +281,7 @@ async fn callback(app: &TestApp, key: &str, query: &str) -> (StatusCode, http::H
 #[tokio::test]
 async fn oidc_discovery_start_callback_and_principal_flows() {
     let fake = spawn_fake_oidc().await;
-    let (app, tenant, key) = oidc_setup(&fake).await;
+    let (app, _tenant, key) = oidc_setup(&fake).await;
 
     let (status, _, body) = get(&app, "/auth/sso/providers?email=owner%40acme.example").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -292,8 +292,8 @@ async fn oidc_discovery_start_callback_and_principal_flows() {
     assert_eq!(provider["id"], "oidc");
     assert_eq!(provider["name"], "Acme OIDC");
     assert_eq!(provider["protocol"], "oidc");
-    assert_eq!(provider["tenant_id"], tenant.as_str());
-    assert_eq!(provider["tenant_name"], "Acme");
+    assert!(provider.get("tenant_id").is_none(), "{provider}");
+    assert!(provider.get("tenant_name").is_none(), "{provider}");
     let (status, _, body) = get(&app, "/auth/sso/providers?email=outsider%40evil.example").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(json(&body)["providers"].as_array().unwrap().is_empty());

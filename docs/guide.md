@@ -321,6 +321,8 @@ One provider serves both kinds of people:
 
 Use `allowed_domains` to limit which email domains a provider can sign in. When it's empty, the provider can sign in any email address.
 
+The sign-in page offers a provider to anyone who enters an email address from one of its `allowed_domains`. A provider without `allowed_domains` isn't offered there; people start it from `<server>/auth/sso/<tenant>~<id>/start` instead.
+
 ### URLs for your identity provider
 
 Each provider has its own URLs on your Mattrax server. `<server>` is your server's public URL, `<tenant>` is your tenant ID and `<id>` is the provider's `id` in configuration.

@@ -554,6 +554,22 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
+async fn sync_discovery(
+    state: &ApiState,
+    tenant: &TenantId,
+    version: mttx_domain::DeploymentVersion,
+) {
+    let Ok(Some(config)) = state.active_config(tenant, version).await else {
+        return;
+    };
+    if let Err(error) = sync_tenant_domain(state, tenant, &config).await {
+        tracing::error!(%tenant, %error, "could not update tenant domain");
+    }
+    if let Err(error) = crate::sso::sync_sso_domains(state, tenant, &config).await {
+        tracing::error!(%tenant, %error, "could not update tenant SSO domains");
+    }
+}
+
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = TenantScopeLayer::<DeploymentsApprove>::new(&state);
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
@@ -571,11 +587,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?
             {
                 DeploymentApprove::Approved(deployment) => {
-                    if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
-                        && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
-                    {
-                        tracing::error!(%tenant, %error, "could not update tenant domain");
-                    }
+                    sync_discovery(&state, tenant, deployment.version).await;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     tokio::spawn(async move {
@@ -666,11 +678,7 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .or_internal()?
             {
                 DeploymentPromote::Promoted(deployment) => {
-                    if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
-                        && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
-                    {
-                        tracing::error!(%tenant, %error, "could not update tenant domain");
-                    }
+                    sync_discovery(&state, tenant, deployment.version).await;
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     tokio::spawn(async move {

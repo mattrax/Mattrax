@@ -44,7 +44,10 @@ use mttx_domain::{
 };
 use mttx_sql::mysql::{MysqlPool, MysqlTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_tenant_sso_domains.sql")),
+];
 
 use mttx_depot::sql::*;
 

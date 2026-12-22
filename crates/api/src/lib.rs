@@ -1561,9 +1561,6 @@ pub struct SsoProviderInfo {
     pub id: String,
     pub name: String,
     pub protocol: SsoProtocol,
-    /// The tenant that configured the provider. Absent for providers configured on the server.
-    pub tenant_id: Option<TenantId>,
-    pub tenant_name: Option<String>,
 }
 
 /// SSO providers that can sign people in.

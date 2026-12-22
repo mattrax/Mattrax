@@ -105,7 +105,7 @@ fn clear_session_cookie() -> ruse::Cookie {
 }
 
 /// Count a request against `key`, answering `429` once `limit` is reached.
-fn check_rate<L: ruse::ResponseSet>(
+pub(crate) fn check_rate<L: ruse::ResponseSet>(
     state: &ApiState,
     key: &str,
     limit: usize,

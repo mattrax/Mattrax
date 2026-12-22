@@ -1373,6 +1373,7 @@ impl Depot for $depot {
             "DELETE FROM enrollment_sessions WHERE tenant_id = ?",
             "DELETE FROM enrollment_tokens WHERE tenant_id = ?",
             "DELETE FROM tenant_domains WHERE tenant_id = ?",
+            "DELETE FROM tenant_sso_domains WHERE tenant_id = ?",
             "DELETE FROM android_manifests WHERE tenant_id = ?",
             "DELETE FROM android_declarations WHERE tenant_id = ?",
             "DELETE FROM android_policies WHERE tenant_id = ?",
@@ -2733,6 +2734,48 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         row.map(|row| tenant_from_row(row, OP)).transpose()
+    }
+
+        async fn tenant_sso_domains_set(
+        &self,
+        tenant: &TenantId,
+        domains: &[String],
+    ) -> Result<(), Error> {
+        const OP: &str = "set tenant SSO domains";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        mttx_sql::query("DELETE FROM tenant_sso_domains WHERE tenant_id = ?")
+            .bind(tenant.as_str())
+            .execute(&mut *tx)
+            .await
+            .db(OP)?;
+        let unique: std::collections::BTreeSet<&str> =
+            domains.iter().map(String::as_str).collect();
+        for domain in unique {
+            mttx_sql::query("INSERT INTO tenant_sso_domains (tenant_id, domain) VALUES (?, ?)")
+                .bind(tenant.as_str())
+                .bind(domain)
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(())
+    }
+
+        async fn tenant_list_by_sso_domain(&self, domain: &str) -> Result<Vec<TenantId>, Error> {
+        const OP: &str = "list tenants by SSO domain";
+        let ids: Vec<String> = mttx_sql::query_scalar(
+            "SELECT t.id
+             FROM tenants t
+             JOIN tenant_sso_domains sd ON sd.tenant_id = t.id
+             WHERE sd.domain = ? AND t.deleted_at IS NULL
+             ORDER BY t.created_at, t.id",
+        )
+        .bind(domain)
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        ids.iter().map(|id| TenantId::parse(id).db(OP)).collect()
     }
 
         async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {

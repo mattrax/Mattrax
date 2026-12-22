@@ -12,7 +12,7 @@ use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_PROVIDERS, GET_SSO_START, POST_SSO_ACS, Sso, SsoCallbackQuery,
     SsoProviderInfo, SsoProvidersResponse, SsoStartQuery,
 };
-use mttx_config_schema::{SsoProtocol, Text};
+use mttx_config_schema::{ResolvedConfig, SsoProtocol, Text};
 use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::auth_ui::{create_browser_session_with, session_cookie};
+use crate::auth::client_ip;
+use crate::auth_ui::{check_rate, create_browser_session_with, session_cookie};
 use crate::crypto;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{build, env_trimmed};
@@ -70,7 +71,6 @@ struct ResolvedProvider {
     name: String,
     protocol: SsoProtocol,
     tenant_id: Option<TenantId>,
-    tenant_name: Option<String>,
     allowed_domains: Vec<String>,
     saml: Option<ResolvedSaml>,
     oidc: Option<ResolvedOidc>,
@@ -261,7 +261,6 @@ async fn tenant_providers(
             name,
             protocol: provider.protocol,
             tenant_id: Some(tenant.clone()),
-            tenant_name: Some(record.name.clone()),
             allowed_domains: parse_domains(provider.allowed_domains.iter().cloned()),
             saml,
             oidc,
@@ -290,7 +289,6 @@ fn env_providers() -> Vec<ResolvedProvider> {
             name: env_trimmed("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: domains("MATTRAX_OIDC_ALLOWED_DOMAINS"),
             saml: None,
             oidc: Some(ResolvedOidc {
@@ -312,7 +310,6 @@ fn env_providers() -> Vec<ResolvedProvider> {
             name: env_trimmed("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Saml,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: domains("MATTRAX_SAML_ALLOWED_DOMAINS"),
             saml: Some(ResolvedSaml {
                 metadata_xml: env_trimmed("MATTRAX_SAML_METADATA"),
@@ -328,18 +325,39 @@ fn env_providers() -> Vec<ResolvedProvider> {
     providers
 }
 
+fn email_domain(email: &Email) -> Option<String> {
+    email
+        .as_str()
+        .split_once('@')
+        .map(|(_, domain)| domain.to_ascii_lowercase())
+}
+
 fn domain_matches(provider: &ResolvedProvider, email: &Email) -> bool {
     if provider.allowed_domains.is_empty() {
         return true;
     }
-    let Some((_, domain)) = email.as_str().split_once('@') else {
-        return false;
-    };
-    let domain = domain.to_ascii_lowercase();
-    provider
-        .allowed_domains
+    email_domain(email).is_some_and(|domain| provider.allowed_domains.contains(&domain))
+}
+
+/// Record which email domains the tenant's providers are offered for, so
+/// sign-in discovery can find them without loading every tenant.
+pub async fn sync_sso_domains(
+    state: &ApiState,
+    tenant: &TenantId,
+    config: &ResolvedConfig,
+) -> Result<(), String> {
+    let domains = config
+        .tenant
+        .sso
         .iter()
-        .any(|allowed| allowed == &domain)
+        .flat_map(|sso| &sso.providers)
+        .flat_map(|provider| parse_domains(provider.allowed_domains.iter().cloned()))
+        .collect::<Vec<_>>();
+    state
+        .depot
+        .tenant_sso_domains_set(tenant, &domains)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn lookup_provider(state: &ApiState, key: &str) -> Result<Option<ResolvedProvider>, String> {
@@ -381,8 +399,6 @@ fn provider_info(provider: &ResolvedProvider) -> SsoProviderInfo {
         id: provider.id.clone(),
         name: provider.name.clone(),
         protocol: provider.protocol,
-        tenant_id: provider.tenant_id.clone(),
-        tenant_name: provider.tenant_name.clone(),
     }
 }
 
@@ -403,6 +419,13 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
     GET_SSO_PROVIDERS.handle(move |req| {
         let state = Arc::clone(&state);
         async move {
+            let ip = client_ip(&req.raw().headers);
+            check_rate::<()>(
+                &state,
+                &format!("sso-providers:{ip}"),
+                60,
+                "too many sign-in lookups from this address",
+            )?;
             let Some(email) = req
                 .query
                 .email
@@ -413,21 +436,32 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                     providers: Vec::new(),
                 }));
             };
+            let Some(domain) = email_domain(&email) else {
+                return Ok(Responses::new(SsoProvidersResponse {
+                    providers: Vec::new(),
+                }));
+            };
             let tenants = state
                 .depot
-                .tenant_list_for(&email, false)
+                .tenant_list_by_sso_domain(&domain)
                 .await
                 .or_internal()?;
             let mut providers = Vec::new();
             for tenant in tenants {
-                providers.extend(tenant_providers(&state, &tenant.id).await.or_internal()?);
+                providers.extend(
+                    tenant_providers(&state, &tenant)
+                        .await
+                        .or_internal()?
+                        .into_iter()
+                        .filter(|provider| provider.allowed_domains.contains(&domain)),
+                );
             }
-            providers.extend(env_providers());
-            let items = providers
-                .into_iter()
-                .filter(|provider| domain_matches(provider, &email))
-                .map(|provider| provider_info(&provider))
-                .collect();
+            providers.extend(
+                env_providers()
+                    .into_iter()
+                    .filter(|provider| domain_matches(provider, &email)),
+            );
+            let items = providers.iter().map(provider_info).collect();
             Ok::<_, Errors<()>>(Responses::new(SsoProvidersResponse { providers: items }))
         }
     })
@@ -1065,7 +1099,6 @@ mod tests {
             name: "SSO".to_owned(),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
-            tenant_name: None,
             allowed_domains: parse_domains(allowed_domains.iter().map(|d| (*d).to_owned())),
             saml: None,
             oidc: None,

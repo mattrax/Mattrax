@@ -335,6 +335,22 @@ pub trait Depot: Send + Sync {
         Err(unsupported("tenant find by domain"))
     }
 
+    /// Replace the email domains the tenant's SSO providers are offered for.
+    async fn tenant_sso_domains_set(
+        &self,
+        tenant: &TenantId,
+        domains: &[String],
+    ) -> Result<(), Error> {
+        let _ = (tenant, domains);
+        Err(unsupported("tenant SSO domains set"))
+    }
+
+    /// Active tenants with an SSO provider offered for an email domain.
+    async fn tenant_list_by_sso_domain(&self, domain: &str) -> Result<Vec<TenantId>, Error> {
+        let _ = domain;
+        Err(unsupported("tenant list by SSO domain"))
+    }
+
     async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
         let _ = token;
         Err(unsupported("enrollment token create"))
