@@ -9,7 +9,8 @@ use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
-use mttx_domain::{Entropy, Envelope, SecretName, TenantId};
+use mttx_domain::{Entropy, EntropyRng, Envelope, SecretName, TenantId};
+use rand::RngExt;
 use sha2::{Digest, Sha256};
 
 use crate::settings::Settings;
@@ -289,9 +290,7 @@ impl SecretCrypto {
 }
 
 pub(crate) fn random_bytes<const N: usize>(entropy: &dyn Entropy) -> [u8; N] {
-    let mut bytes = [0u8; N];
-    entropy.fill_bytes(&mut bytes);
-    bytes
+    EntropyRng::new(entropy).random()
 }
 
 pub fn generate_secret(entropy: &dyn Entropy) -> String {
