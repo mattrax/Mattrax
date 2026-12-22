@@ -66,14 +66,10 @@
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
-     the end of the page. Colour only <body>: giving <html> a background too
-     leaves a hairline of its colour at the bottom edge while bouncing, and
-     Safari propagates <body>'s background to the canvas. SurfaceEdges sets
-     data-edge-bottom to "light" while the bottom edge is on the light page
-     and "dark" once the dark closing sections reach it (or the page end is
-     reached), so the body always matches the edge being overscrolled. The
-     page content keeps its own opaque surface so the canvas only shows in
-     the overscroll area. */
+     the end of the page, so <body> is always the footer colour. Colour only
+     <body>: giving <html> a background too leaves a hairline of its colour at
+     the bottom edge while bouncing. The header paints the light colour above
+     the page for top overscroll. */
   html {
     /* Always reserve the classic scrollbar so short pages (404, legal) lay
        out at the same width as long ones and the nav does not shift between
@@ -108,13 +104,6 @@
     overflow-x: clip;
   }
 
-  /* Until SurfaceEdges measures the page, keep the canvas the footer colour so
-     bottom overscroll is dark even without JavaScript. At the top of the page
-     it switches to the light canvas colour. */
-  :root[data-edge-bottom="light"] body {
-    background-color: var(--color-canvas);
-  }
-
   main {
     flex: 1 0 auto;
     background-color: var(--color-canvas);
@@ -137,8 +126,7 @@
 
      There is deliberately no bottom strip: once Safari samples one, it fills
      the whole collapsed address bar area with that colour and hides the
-     content behind it. Without one, content shows under the address bar and
-     <body>'s colour covers overscroll at the end of the page. */
+     content behind it. */
   .surface-edge {
     position: fixed;
     right: 0;

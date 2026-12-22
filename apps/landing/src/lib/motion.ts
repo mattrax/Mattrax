@@ -67,10 +67,12 @@ export function inView(
 }
 
 /**
- * Reveal every `.reveal` element when it scrolls into view. Elements above the
- * fold animate immediately; offscreen elements stay hidden until they enter
- * the viewport. Under reduced motion (or without IntersectionObserver) the
- * elements keep their final, visible state. Returns a cleanup.
+ * Reveal every `.reveal` element when it scrolls into view. Setup waits for
+ * the load event, when the browser restores the scroll position on reload, and
+ * elements already on screen then are left as rendered. Offscreen elements
+ * stay hidden until they enter the viewport. Under reduced motion (or without
+ * IntersectionObserver) the elements keep their final, visible state. Returns
+ * a cleanup.
  */
 export function revealOnScroll(): () => void {
   if (
@@ -85,6 +87,8 @@ export function revealOnScroll(): () => void {
   const elements = Array.from(document.querySelectorAll<HTMLElement>(".reveal"));
   if (elements.length === 0) return () => {};
 
+  let frame = 0;
+  let stopMotionPreference: (() => void) | undefined;
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -97,19 +101,32 @@ export function revealOnScroll(): () => void {
     { threshold: 0.15, rootMargin: "0px 0px -8% 0px" },
   );
 
-  for (const element of elements) {
-    element.dataset.reveal = "pending";
-    observer.observe(element);
-  }
+  const start = () => {
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const pending = elements.filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.bottom <= 0 || rect.top >= window.innerHeight;
+      });
+      for (const element of pending) {
+        element.dataset.reveal = "pending";
+        observer.observe(element);
+      }
+      stopMotionPreference = onReducedMotionChange((reduced) => {
+        if (!reduced) return;
+        for (const element of pending) element.dataset.reveal = "visible";
+        observer.disconnect();
+      });
+    });
+  };
 
-  const stopMotionPreference = onReducedMotionChange((reduced) => {
-    if (!reduced) return;
-    for (const element of elements) element.dataset.reveal = "visible";
-    observer.disconnect();
-  });
+  if (document.readyState === "complete") start();
+  else window.addEventListener("load", start, { once: true });
 
   return () => {
-    stopMotionPreference();
+    window.removeEventListener("load", start);
+    if (frame !== 0) cancelAnimationFrame(frame);
+    stopMotionPreference?.();
     observer.disconnect();
   };
 }
