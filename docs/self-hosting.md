@@ -19,13 +19,13 @@ can also do without it and supply them yourself.
 
 ## Choose a setup
 
-|  | With Mattrax Services | Without Mattrax Services |
-| --- | --- | --- |
-| Apple push (APNs) certificate | `mttx apple apns setup` gets the request vendor-signed for you | You need your own Apple MDM vendor certificate and must sign each request yourself |
-| Email sign-in codes and alerts | Sent from `services@mattrax.app`, with no DNS setup | You configure your own SMTP server |
-| APNs expiry reminders | Emailed 30 and 7 days before expiry | Shown as warnings in `mttx apple apns status`, `mttx validate` and the console |
-| Windows and Android management | Unchanged | Unchanged |
-| Cost | $10 per tenant per month, first 30 days free | Free |
+|                                | With Mattrax Services                                          | Without Mattrax Services                                                           |
+| ------------------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Apple push (APNs) certificate  | `mttx apple apns setup` gets the request vendor-signed for you | You need your own Apple MDM vendor certificate and must sign each request yourself |
+| Email sign-in codes and alerts | Sent from `services@mattrax.app`, with no DNS setup            | You configure your own SMTP server                                                 |
+| APNs expiry reminders          | Emailed 30 and 7 days before expiry                            | Shown as warnings in `mttx apple apns status`, `mttx validate` and the console     |
+| Windows and Android management | Unchanged                                                      | Unchanged                                                                          |
+| Cost                           | $10 per tenant per month, first 30 days free                   | Free                                                                               |
 
 Choose **with Mattrax Services** if you manage Apple devices and don't already
 hold an MDM vendor certificate. Getting one from Apple takes an approved Apple
@@ -73,28 +73,28 @@ per tenant once the server is running.
 
 ### Image tags
 
-| Tag | Tracks |
-| --- | --- |
-| `latest` | The newest stable release. |
+| Tag                             | Tracks                                                                                          |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `latest`                        | The newest stable release.                                                                      |
 | `<version>` / `<major>.<minor>` | An immutable release tag. Pre-releases, such as `0.2.0-beta.1`, only get their own version tag. |
-| `sha-<short>` | The release built from a specific commit. |
+| `sha-<short>`                   | The release built from a specific commit.                                                       |
 
 Images are built for `linux/amd64` and `linux/arm64`. The release workflow is
 the only publisher.
 
 ## Configuration
 
-| Setting | Environment variable | Default |
-| --- | --- | --- |
-| Data directory | `MATTRAX_DATA_DIR` | `/opt/mattrax` |
-| Database | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
-| File storage | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage` |
-| Listen address | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
-| Public origin | `MATTRAX_PUBLIC_URL` | — |
-| Encryption key | `MATTRAX_SECRET_KEY` | Required in release builds |
-| Mattrax Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app` |
-| SMTP for email | `MATTRAX_SMTP_URL` | — |
-| Email sender | `MATTRAX_EMAIL_FROM` | Required with `MATTRAX_SMTP_URL` |
+| Setting          | Environment variable                            | Default                          |
+| ---------------- | ----------------------------------------------- | -------------------------------- |
+| Data directory   | `MATTRAX_DATA_DIR`                              | `/opt/mattrax`                   |
+| Database         | `MATTRAX_DATABASE_URL`                          | `sqlite://<data-dir>/mattrax.db` |
+| File storage     | `MATTRAX_STORAGE_URL` (or `MATTRAX_BUCKET_URL`) | `fs://<data-dir>/storage`        |
+| Listen address   | `MATTRAX_LISTEN_ADDR`                           | `0.0.0.0:9005`                   |
+| Public origin    | `MATTRAX_PUBLIC_URL`                            | —                                |
+| Encryption key   | `MATTRAX_SECRET_KEY`                            | Required in release builds       |
+| Mattrax Services | `MATTRAX_SERVICES_URL`                          | `https://mattrax.app`            |
+| SMTP for email   | `MATTRAX_SMTP_URL`                              | —                                |
+| Email sender     | `MATTRAX_EMAIL_FROM`                            | Required with `MATTRAX_SMTP_URL` |
 
 `MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
 `openssl rand -base64 32`. Keep it stable: it encrypts secrets, PKI keys and
@@ -136,17 +136,17 @@ matched route (`http.route`), and the endpoint's operation ID and group.
 
 The server reads the standard OpenTelemetry environment variables:
 
-| Environment variable | Does |
-| --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP endpoint. Setting it turns export on. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Endpoint for traces only. Also turns export on. |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Comma-separated `key=value` headers, usually for authentication. |
-| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | Headers for traces only. |
-| `OTEL_SERVICE_NAME` | The `service.name` resource attribute. Defaults to the binary name. |
-| `OTEL_RESOURCE_ATTRIBUTES` | Extra comma-separated `key=value` resource attributes, such as `deployment.environment=prod`. |
-| `OTEL_SDK_DISABLED` | `true` turns all export off. |
-| `OTEL_TRACES_EXPORTER` | `none` turns trace export off. |
-| `OTEL_BSP_*` | Batch span processor tuning, such as `OTEL_BSP_SCHEDULE_DELAY`. |
+| Environment variable                 | Does                                                                                          |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`        | Base OTLP/HTTP endpoint. Setting it turns export on.                                          |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Endpoint for traces only. Also turns export on.                                               |
+| `OTEL_EXPORTER_OTLP_HEADERS`         | Comma-separated `key=value` headers, usually for authentication.                              |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`  | Headers for traces only.                                                                      |
+| `OTEL_SERVICE_NAME`                  | The `service.name` resource attribute. Defaults to the binary name.                           |
+| `OTEL_RESOURCE_ATTRIBUTES`           | Extra comma-separated `key=value` resource attributes, such as `deployment.environment=prod`. |
+| `OTEL_SDK_DISABLED`                  | `true` turns all export off.                                                                  |
+| `OTEL_TRACES_EXPORTER`               | `none` turns trace export off.                                                                |
+| `OTEL_BSP_*`                         | Batch span processor tuning, such as `OTEL_BSP_SCHEDULE_DELAY`.                               |
 
 `RUST_LOG` filters exported spans as well as the console. Only traces are
 exported; logs and metrics stay local.
@@ -204,11 +204,11 @@ yearly renewal.
 
 ### Day to day
 
-| Command | Does |
-| --- | --- |
+| Command                | Does                                                              |
+| ---------------------- | ----------------------------------------------------------------- |
 | `mttx services status` | Shows the link, billing status, queued requests and any warnings. |
-| `mttx services retry` | Retries queued requests now and refreshes the link. |
-| `mttx services unlink` | Revokes the link and removes it from the server. |
+| `mttx services retry`  | Retries queued requests now and refreshes the link.               |
+| `mttx services unlink` | Revokes the link and removes it from the server.                  |
 
 Signing requests and email wait in the server's service outbox and are retried
 in the background, so a short Services outage only delays them. Sign-in codes
@@ -307,15 +307,17 @@ handlers work unchanged without it. When enabled, the server provisions a hosted
 tenant link when a tenant is created and exposes the Cloud billing endpoints
 (`POST /api/v1/tenants/{tenant}/services/cloud/checkout` and `/portal`).
 Usage is reported hourly to Services, and hosted tenants over 5 active devices
-on the free tier get a `cloud_device_limit` warning and admin email.
+on the free tier get a `cloud_device_limit` warning and admin email. The server
+also proxies the web UI's PostHog analytics at `/ph_4DkU/*`; build the web UI
+with `MATTRAX_CLOUD=1` to include them. Without the feature, neither exists.
 
 Configure the platform key with these environment variables:
 
-| Setting | Environment variable | Required |
-| --- | --- | --- |
-| Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY` | Yes with `cloud` |
-| Platform key ID | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
-| Server origin | `MATTRAX_PUBLIC_URL` | Yes with `cloud` |
+| Setting              | Environment variable            | Required                 |
+| -------------------- | ------------------------------- | ------------------------ |
+| Platform private key | `MATTRAX_CLOUD_PLATFORM_KEY`    | Yes with `cloud`         |
+| Platform key ID      | `MATTRAX_CLOUD_PLATFORM_KEY_ID` | No, default `platform:1` |
+| Server origin        | `MATTRAX_PUBLIC_URL`            | Yes with `cloud`         |
 
 `MATTRAX_CLOUD_PLATFORM_KEY` is the base64 PKCS#8 DER private key of a pure
 ML-DSA-65 key pair. `MATTRAX_PUBLIC_URL` is sent as `server_origin` when a
@@ -333,3 +335,5 @@ If Services cannot be reached while creating a Cloud tenant, tenant creation
 still succeeds and the generated link key is kept encrypted in a pending local
 link row. The server retries provisioning in the background with backoff and
 shows a `services_link_error` warning until the hosted link is created.
+
+TODO: Discuss requirement on access to Apple HTTP services for APNS push. Can we link to Apple's docs on IPs/domains

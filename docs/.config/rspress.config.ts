@@ -150,18 +150,9 @@ export default defineConfig({
           collapsible: true,
           collapsed: false,
           items: [
-            { text: "Documentation", link: "/" },
+            { text: "Overview", link: "/" },
+            { text: "Guide", link: "/guide" },
             { text: "Pricing", link: "/pricing" },
-          ],
-        },
-        {
-          text: "Management",
-          collapsible: true,
-          collapsed: false,
-          items: [
-            { text: "Apple", link: "/management/apple" },
-            { text: "Android", link: "/management/android" },
-            { text: "Windows", link: "/management/windows" },
           ],
         },
         {
@@ -169,9 +160,9 @@ export default defineConfig({
           collapsible: true,
           collapsed: false,
           items: [
-            { text: "Apple MDM", link: "/apple-mdm" },
-            { text: "Android device management", link: "/android-dm" },
-            { text: "Android DM bridge contract", link: "/android-dm-bridge" },
+            { text: "Apple", link: "/management/apple" },
+            { text: "Android", link: "/management/android" },
+            { text: "Windows", link: "/management/windows" },
           ],
         },
         {
