@@ -2,23 +2,48 @@
 # Search title; the page heading below is what readers see.
 title: "Self-hosted MDM with Docker, SQLite or MySQL"
 titleSuffix: "Mattrax Docs"
-description: "Self-host Mattrax, the open-source MDM, from a single Docker image. Runs on SQLite and local storage, or MySQL and S3 for larger fleets."
+description: "Self-host Mattrax, the open-source MDM, from a single Docker image, with or without Mattrax Services for Apple push certificates and email."
 ---
 
 # Self-hosting
 
-Mattrax ships as a single container image published to
-[GitHub Container Registry](https://github.com/mattrax/Mattrax/pkgs/container/mattrax):
+Mattrax is open source under the AGPL-3.0 and runs from a single container
+image. A self-hosted server is a complete MDM: enrollment, policies, software,
+deployments and device actions all run on your own infrastructure, and the
+server never needs Mattrax to be online to manage devices.
 
-```bash
-docker pull ghcr.io/mattrax/mattrax:latest
-```
+A few jobs need something from outside your network. Apple only issues push
+certificates to requests signed by an MDM vendor, and admins need an email
+sign-in code delivered somewhere. Mattrax Services handles both for you. You
+can also do without it and supply them yourself.
 
-The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
-runs without a database or object store. Point it at MySQL and S3 when you need
-shared or durable storage for a larger deployment.
+## Choose a setup
+
+|  | With Mattrax Services | Without Mattrax Services |
+| --- | --- | --- |
+| Apple push (APNs) certificate | `mttx apple apns setup` gets the request vendor-signed for you | You need your own Apple MDM vendor certificate and must sign each request yourself |
+| Email sign-in codes and alerts | Sent from `services@mattrax.app`, with no DNS setup | You configure your own SMTP server |
+| APNs expiry reminders | Emailed 30 and 7 days before expiry | Shown as warnings in `mttx apple apns status`, `mttx validate` and the console |
+| Windows and Android management | Unchanged | Unchanged |
+| Cost | $10 per tenant per month, first 30 days free | Free |
+
+Choose **with Mattrax Services** if you manage Apple devices and don't already
+hold an MDM vendor certificate. Getting one from Apple takes an approved Apple
+Developer account and a yearly renewal. With Services, it's one command and a
+card.
+
+Choose **without Mattrax Services** if you already have a vendor
+certificate and an SMTP relay, only manage Windows and Android, or need a
+server that never contacts mattrax.app.
+
+Services is linked per tenant, so you can switch later in either direction.
+Linking or unlinking doesn't touch enrolled devices. See [Pricing](./pricing.md)
+for what Services and the optional support contract cost.
 
 ## Run the container
+
+The image is published to
+[GitHub Container Registry](https://github.com/mattrax/Mattrax/pkgs/container/mattrax):
 
 ```bash
 docker run -d --name mattrax \
@@ -28,6 +53,10 @@ docker run -d --name mattrax \
   -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
   ghcr.io/mattrax/mattrax:latest
 ```
+
+The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
+runs without a database or object store. Point it at MySQL and S3 when you need
+shared or durable storage for a larger deployment.
 
 Set `MATTRAX_PUBLIC_URL` to the public HTTPS origin that devices and browsers
 use. Enrollment links and passkeys are tied to this origin. Put an HTTPS reverse
@@ -39,7 +68,10 @@ the web UI, API, Apple routes and Android device management — is served on por
 envelopes, so no extra ports or client certificates are needed. See
 [Android device management](./android-dm.md).
 
-## Image tags
+The container is the same with or without Mattrax Services. The choice is made
+per tenant once the server is running.
+
+### Image tags
 
 | Tag | Tracks |
 | --- | --- |
@@ -62,12 +94,13 @@ the only publisher.
 | Public origin | `MATTRAX_PUBLIC_URL` | — |
 | Encryption key | `MATTRAX_SECRET_KEY` | Required in release builds |
 | Mattrax Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app` |
-| SMTP for email | `MATTRAX_SMTP_URL` | — (or `log:` to log codes) |
+| SMTP for email | `MATTRAX_SMTP_URL` | — |
 | Email sender | `MATTRAX_EMAIL_FROM` | Required with `MATTRAX_SMTP_URL` |
 
 `MATTRAX_SECRET_KEY` must be 32 random bytes encoded as base64, for example
-`openssl rand -base64 32`. Keep it stable: it encrypts secrets and PKI keys at
-rest.
+`openssl rand -base64 32`. Keep it stable: it encrypts secrets, PKI keys and
+the Services link key at rest. Losing it means re-keying the Services link and
+re-importing certificates.
 
 Database URLs use `sqlite://<path>` or
 `mysql://<user>:<password>@<host>:<port>/<database>`. Storage URLs use
@@ -79,33 +112,195 @@ Database URLs use `sqlite://<path>` or
 Back up the data directory, or the configured database and storage backend. The
 server creates missing database tables on startup.
 
-## Mattrax Services
+## Observability
 
-A tenant can link to Mattrax Services for APNs certificate signing and email.
-Link it from its configuration directory with `mttx services link` (or answer
-yes when `mttx init` offers it). Linking shows a user code and fingerprint and
-opens <https://mattrax.app> to sign in, enter the code and add billing. The
-server generates an ML-DSA-65 key for the link, keeps its private key encrypted
-at rest, and signs every request to Services. Linking is optional: the server
-works without Services, but you must supply your own Apple MDM vendor
-certificate and SMTP.
+The server logs to standard output. Set `RUST_LOG` to change the level, for
+example `RUST_LOG=info,mattrax=debug,hyper=warn`. The default is `info`.
 
-`mttx services status` shows the link, billing status, outbox count and any
-warnings; `mttx services retry` retries queued Services requests and refreshes
-the link; `mttx services unlink` revokes and removes the link. Queued APNs
-signing requests and email are retried in the background and retained in the
-service outbox. Email uses SMTP when `MATTRAX_SMTP_URL` is configured, and
-otherwise Mattrax Services when the tenant is linked; sign-in codes are sent
-synchronously with one attempt. Linked tenants also receive
-`apns_certificate_expiring` emails 30 and 7 days before their APNs certificate
-expires. Tenant warnings never affect `GET /api/v1/health`: a failing Services
-link or certificate expiry never restarts the container.
+### OpenTelemetry
 
-To re-key a link (for example after moving a tenant to a new server), open the
-tenant's page on mattrax.app, create a one-time re-key code, and run
-`mttx services link --rekey tl_... --code <code>` on the new server.
+The server can also export traces over OTLP/HTTP to any OpenTelemetry backend,
+such as an OpenTelemetry Collector, Grafana, Honeycomb, Axiom or Sentry. Export
+is off until you set an OTLP endpoint:
+
+```bash
+docker run -d --name mattrax \
+  ... \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT="https://otlp.example.com" \
+  -e OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <token>" \
+  -e OTEL_SERVICE_NAME="mattrax" \
+  ghcr.io/mattrax/mattrax:latest
+```
+
+Every HTTP request produces one span with the OpenTelemetry HTTP attributes, the
+matched route (`http.route`), and the endpoint's operation ID and group.
+
+The server reads the standard OpenTelemetry environment variables:
+
+| Environment variable | Does |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP endpoint. Setting it turns export on. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Endpoint for traces only. Also turns export on. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Comma-separated `key=value` headers, usually for authentication. |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | Headers for traces only. |
+| `OTEL_SERVICE_NAME` | The `service.name` resource attribute. Defaults to the binary name. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra comma-separated `key=value` resource attributes, such as `deployment.environment=prod`. |
+| `OTEL_SDK_DISABLED` | `true` turns all export off. |
+| `OTEL_TRACES_EXPORTER` | `none` turns trace export off. |
+| `OTEL_BSP_*` | Batch span processor tuning, such as `OTEL_BSP_SCHEDULE_DELAY`. |
+
+`RUST_LOG` filters exported spans as well as the console. Only traces are
+exported; logs and metrics stay local.
+
+## Set up with Mattrax Services
+
+Mattrax Services is the hosted part of Mattrax at <https://mattrax.app>. A
+linked tenant uses it for two things:
+
+- **APNs vendor signing.** Mattrax holds an Apple MDM vendor key in AWS KMS and
+  signs your tenant's push certificate requests with it. Your APNs private key
+  is generated on your server and never leaves it; Services only sees the
+  certificate request.
+- **Email.** Sign-in codes and alerts, such as APNs certificate expiry, are
+  sent from `services@mattrax.app` as "Self-hosted Mattrax". The email says it
+  comes from your server, which Mattrax doesn't run. You don't need any DNS
+  records.
+
+Pushes still go straight from your server to Apple, and device traffic never
+passes through Services.
+
+### Link a tenant
+
+From the tenant's configuration directory, run:
+
+```bash
+mttx services link
+```
+
+`mttx init` offers the same step when it creates a tenant. The command shows a
+user code and a key fingerprint and opens mattrax.app. There you:
+
+1. Sign in to a Services account with an email code. This account is separate
+   from the tenant's own accounts, and one Services account can own many
+   tenants.
+2. Check that the code and fingerprint match the ones in your terminal, then
+   approve the link.
+3. Add a payment method in Stripe Checkout. The first 30 days are free.
+
+The server generates an ML-DSA-65 key pair for the link, keeps the private key
+encrypted at rest, and signs every request to Services with it. Services only
+stores the public key.
+
+### Create the APNs certificate
+
+```bash
+mttx apple apns setup
+```
+
+The server generates the APNs key and certificate request, and Services
+vendor-signs the request. Upload the signed request at
+<https://identity.apple.com/pushcert>, then import the certificate Apple gives
+you. See [Apple MDM](./apple-mdm.md#apns-certificate) for the full flow and
+yearly renewal.
+
+### Day to day
+
+| Command | Does |
+| --- | --- |
+| `mttx services status` | Shows the link, billing status, queued requests and any warnings. |
+| `mttx services retry` | Retries queued requests now and refreshes the link. |
+| `mttx services unlink` | Revokes the link and removes it from the server. |
+
+Signing requests and email wait in the server's service outbox and are retried
+in the background, so a short Services outage only delays them. Sign-in codes
+are the exception: they're sent straight away with one attempt, and a failure
+is shown to the person signing in. Services problems never affect
+`GET /api/v1/health`, so a failing link or expiring certificate never restarts
+the container.
+
+Manage billing, download invoices and revoke links from the tenant's page on
+mattrax.app. If billing lapses, queued requests wait until it's fixed. Pay on
+mattrax.app, then run `mttx services retry`.
+
+### Move a tenant to a new server
+
+A link belongs to the server that holds its key. To move it, for example after
+restoring onto a new host:
+
+1. Open the tenant's page on mattrax.app and create a one-time re-key code.
+2. On the new server, run `mttx services link --rekey tl_... --code <code>`.
+
+The link keeps its ID, subscription and history. The old server stops working
+with Services as soon as the new one takes over, and the Services account owner
+gets an email naming both servers.
+
+## Set up without Mattrax Services
+
+Don't run `mttx services link`, and the tenant never contacts mattrax.app. You
+take on the two jobs Services would have done.
+
+### Email
+
+Point the server at your own SMTP relay:
+
+```bash
+-e MATTRAX_SMTP_URL="smtps://user:password@smtp.example.com:465" \
+-e MATTRAX_EMAIL_FROM="Mattrax <mdm@example.com>"
+```
+
+`MATTRAX_SMTP_URL` accepts:
+
+- `smtps://` for implicit TLS.
+- `smtp://...?tls=required` for STARTTLS.
+- `smtp://...?tls=opportunistic` to use STARTTLS when offered.
+- `smtp://` with no `tls` parameter for plaintext, for a relay on a trusted
+  network only.
+
+Encode special characters in the password, such as `#` as `%23`. Setting
+`MATTRAX_SMTP_URL=log:` writes sign-in codes to the server log instead, which
+is useful for a first test but not for production.
+
+SMTP takes priority when it's set, so a linked tenant on a server with SMTP
+configured still sends email through SMTP.
+
+Without SMTP or Services, email sign-in is disabled. Accounts sign in with a
+passkey or SSO. The operator's first access comes from the OAuth grant returned
+when the tenant is created with `MATTRAX_ADMIN_TOKEN`, so register a passkey
+then.
+
+### Apple push certificate
+
+Apple only issues an APNs certificate for a request signed by an Apple MDM
+vendor certificate. To get your own:
+
+1. Ask Apple to enable the MDM CSR certificate type on your Apple Developer
+   account. It isn't available by default.
+2. Create an MDM vendor certificate in the Apple Developer portal. It's valid
+   for a year, and you renew it yourself.
+3. For each tenant, generate an APNs key and certificate request and sign the
+   request with your vendor certificate to produce Apple's push certificate
+   request plist.
+4. Upload the plist at <https://identity.apple.com/pushcert> and import the
+   certificate with its key:
+
+   ```bash
+   mttx apple apns import cert.pem --key key.pem --apple-id it@example.com
+   ```
+
+`mttx apple apns setup` returns `503 services-signing-unavailable` on an
+unlinked tenant. That's expected; use `import` instead. Expiry warnings still
+appear in `mttx apple apns status`, `mttx validate`, `mttx deployment create`
+and the console, but no reminder emails are sent, so keep your own reminder.
+Renew the push certificate with the same Apple ID and topic. A topic change
+forces every device to re-enroll.
+
+If you don't manage Apple devices, skip this section. Windows and Android need
+nothing from Services.
 
 ## Mattrax Cloud (hosted image)
+
+This section is only for running Mattrax Cloud, the hosted service. A
+self-hosted server doesn't need it.
 
 Hosted Mattrax Cloud is built with the optional Cargo feature `cloud`
 (`cargo build -p mattrax --features cloud`). It is off by default and core

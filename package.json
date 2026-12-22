@@ -9,9 +9,7 @@
     "build": "pnpm --filter @mattrax/web build",
     "landing:dev": "pnpm --filter @mattrax/landing dev",
     "landing:build": "pnpm --filter @mattrax/landing build",
-    "doc": "rspress dev -c docs/.config/rspress.config.ts --port 9061",
     "doc:build": "rspress build -c docs/.config/rspress.config.ts",
-    "doc:preview": "rspress preview -c docs/.config/rspress.config.ts --port 9061",
     "typecheck": "tsc --noEmit -p packages/ui/tsconfig.json && pnpm --filter @mattrax/web typecheck && pnpm --filter @mattrax/landing typecheck",
     "lint": "vp lint",
     "lint:fix": "vp lint --fix"

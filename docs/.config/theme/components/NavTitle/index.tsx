@@ -1,8 +1,8 @@
 // This component shadows the theme's own `NavTitle`, so the bundler never
 // loads that module and its stylesheet — the only place the light/dark wordmark
 // swap is defined — is dropped from the build. The three rules live in
-// `docs/styles/global.css` instead of a deep import into the package's `dist/`.
-import { normalizeImagePath, useSite } from "@rspress/core/runtime";
+// `docs/.config/global.css` instead of a deep import into the package's `dist/`.
+import { useSite } from "@rspress/core/runtime";
 import type { ComponentProps } from "react";
 
 type LogoPair = { light: string; dark: string; width?: number; height?: number };
@@ -29,6 +29,9 @@ function isLogoPair(value: unknown): value is LogoPair {
  * against `base` (`/docs/`), so the default link can never leave the docs; the
  * wordmark should return to the product home in the same tab.
  *
+ * The logo paths are root assets of the landing Worker, so they are used as-is
+ * rather than prefixed with `base`.
+ *
  * The markup and classes match the default component so the theme's own styles
  * (including the light/dark image swap) keep working.
  */
@@ -45,7 +48,7 @@ export const NavTitle = () => {
       return (
         <>
           <img
-            src={normalizeImagePath(rawLogo.light)}
+            src={rawLogo.light}
             alt={alt}
             id="logo"
             width={rawLogo.width ?? 104}
@@ -53,7 +56,7 @@ export const NavTitle = () => {
             className="rspress-logo rp-nav__title__logo-image rp-nav__title__logo-image--light"
           />
           <img
-            src={normalizeImagePath(rawLogo.dark)}
+            src={rawLogo.dark}
             alt={alt}
             width={rawLogo.width ?? 104}
             height={rawLogo.height ?? 16}
@@ -65,7 +68,7 @@ export const NavTitle = () => {
 
     return (
       <img
-        src={normalizeImagePath(rawLogo)}
+        src={rawLogo}
         alt={alt}
         id="logo"
         width={104}

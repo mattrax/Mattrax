@@ -2,15 +2,70 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { prerender } from "prerender-crawler/vite";
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 // Unit tests run in Node and inject their own bindings.
 const isTest = process.env.VITEST !== undefined;
 
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+/** Asks the OS for a free port; the listener closes before it is reused. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      probe.close(() =>
+        typeof address === "object" && address ? resolve(address.port) : reject(new Error("no port")),
+      );
+    });
+  });
+}
+
+/**
+ * Runs the Rspress docs dev server alongside the landing dev server and
+ * proxies /docs to it, so both preview together on one origin. It runs as a
+ * child process so the Rspress CLI keeps its own restart on config changes.
+ * The port is chosen per run because Rspress silently moves to another port
+ * when its requested one is taken, which would break a fixed proxy target.
+ */
+function docsDevServer(): Plugin {
+  let port: number;
+  return {
+    name: "mattrax:docs-dev-server",
+    apply: "serve",
+    async config() {
+      port = await freePort();
+      return {
+        server: {
+          proxy: { "/docs": { target: `http://127.0.0.1:${port}`, changeOrigin: false, ws: true } },
+        },
+      };
+    },
+    configureServer(server) {
+      const docs = spawn(
+        "node_modules/.bin/rspress",
+        ["dev", "-c", "docs/.config/rspress.config.ts", "--port", String(port)],
+        { cwd: repoRoot, stdio: "inherit" },
+      );
+      const stop = () => docs.kill();
+      process.once("exit", stop);
+      server.httpServer?.once("close", () => {
+        process.off("exit", stop);
+        stop();
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     !isTest && cloudflare({ viteEnvironment: { name: "ssr" } }),
+    !isTest && docsDevServer(),
     solid({ start: { middleware: "./src/middleware.ts" }, ssr: true }),
     tailwindcss(),
     prerender({
@@ -37,14 +92,6 @@ export default defineConfig({
   },
   server: {
     port: 9060,
-    proxy: {
-      // The docs dev server (pnpm doc) listens on 9061 with base /docs/.
-      "/docs": {
-        target: "http://127.0.0.1:9061",
-        changeOrigin: false,
-        ws: true,
-      },
-    },
   },
   build: {
     target: "esnext",

@@ -52,6 +52,9 @@ export default defineConfig({
   description:
     "Documentation for Mattrax, the open-source MDM for Windows, Apple and Android: platform guides, configuration as code and self-hosting.",
   lang: "en",
+  // The docs have no public directory of their own. The wordmarks are the
+  // landing Worker's root assets, which `theme/components/NavTitle` links
+  // without the docs base, and the favicon is emitted from the same file.
   logo: {
     light: "/mattrax.png",
     dark: "/mattrax-white.png",
@@ -63,7 +66,7 @@ export default defineConfig({
   // points at the product home in the same tab; the docs no longer need a
   // separate external "Mattrax" nav item.
   logoHref: "/",
-  icon: "/favicon.ico",
+  icon: new URL("../../apps/landing/public/favicon.ico", import.meta.url).href,
   // Rspress already emits the title, description and og:title/description.
   // These add what link previews and search engines need on top.
   head: [
@@ -78,7 +81,7 @@ export default defineConfig({
     perRoute(() => ["meta", { property: "og:image:width", content: "1200" }]),
     perRoute(() => ["meta", { property: "og:image:height", content: "630" }]),
   ],
-  globalStyles: fileURLToPath(new URL("../styles/global.css", import.meta.url)),
+  globalStyles: fileURLToPath(new URL("./global.css", import.meta.url)),
   llms: false,
   plugins: [pluginLlms()],
   route: {
@@ -111,7 +114,7 @@ export default defineConfig({
       message:
         '<p>Mattrax — open-source MDM for Windows, Apple and Android. <a href="https://mattrax.app">mattrax.app</a> · <a href="/docs/llms.txt">llms.txt</a></p>',
     },
-    nav: [],
+    nav: [{ text: "API reference", link: "https://manage.mattrax.app/api/docs" }],
     socialLinks: [
       {
         icon: "github",
@@ -125,7 +128,21 @@ export default defineConfig({
           text: "Overview",
           collapsible: true,
           collapsed: false,
-          items: [{ text: "Documentation", link: "/" }],
+          items: [
+            { text: "Documentation", link: "/" },
+            { text: "Pricing", link: "/pricing" },
+            { text: "API reference", link: "https://manage.mattrax.app/api/docs" },
+          ],
+        },
+        {
+          text: "Management",
+          collapsible: true,
+          collapsed: false,
+          items: [
+            { text: "Apple", link: "/management/apple" },
+            { text: "Android", link: "/management/android" },
+            { text: "Windows", link: "/management/windows" },
+          ],
         },
         {
           text: "Platforms",
@@ -142,6 +159,12 @@ export default defineConfig({
           collapsible: true,
           collapsed: false,
           items: [{ text: "Self-hosting", link: "/self-hosting" }],
+        },
+        {
+          text: "Policies",
+          collapsible: true,
+          collapsed: false,
+          items: [{ text: "Policies", link: "/policies/" }],
         },
       ],
     },

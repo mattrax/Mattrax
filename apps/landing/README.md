@@ -12,16 +12,15 @@ Run from the repository root:
 
 ```sh
 pnpm install
-pnpm --filter @mattrax/landing dev      # http://localhost:9060 (proxies /docs to :9061)
-pnpm doc                                # docs dev server at http://localhost:9061/docs/
+pnpm --filter @mattrax/landing dev      # landing + docs at http://localhost:9060
 pnpm --filter @mattrax/landing build    # builds docs + landing and copies docs into Worker assets
 pnpm --filter @mattrax/landing typecheck
 pnpm --filter @mattrax/landing preview
 ```
 
-`pnpm doc` and `pnpm --filter @mattrax/landing dev` are separate processes.
-The landing dev server proxies `/docs` to the docs server so
-`http://localhost:9060/docs/` works while both are running.
+The landing dev server starts the Rspress docs dev server on a free port and
+proxies `/docs` to it, so `http://localhost:9060/docs/` serves the docs
+beside the landing page and its root assets.
 
 To deploy (uses the `cf` CLI's login; run `cf auth login` once):
 
