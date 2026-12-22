@@ -69,8 +69,8 @@ reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bc
 # sqlx-sqlite allowing libsqlite3-sys 0.41.
 sqlx-core = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
 sqlx-sqlite = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
-# Upstream main: ring has moved to getrandom 0.4 and windows-link 0.2.1.
-ring = { git = "https://github.com/briansmith/ring", rev = "2fe4f13d6e5139b946982759e9fe29644f0b67ef" }
+# Upstream ring main (getrandom 0.4) with windows-link 0.101.
+ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
 # Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43.
 saml = { git = "https://github.com/oscartbeaumont/saml", rev = "531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8" }
 # Upstream opentelemetry-rust v0.33.1 with rand 0.10.
@@ -94,7 +94,23 @@ curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25
 plist = { git = "https://github.com/oscartbeaumont/rust-plist", rev = "11e859c5daa58c8134d718361e524496a32adbaa" }
 # rusty-s3 v0.12.0 with time instead of jiff for signing timestamps.
 rusty-s3 = { git = "https://github.com/oscartbeaumont/rusty-s3", rev = "2da640a6e3c235de5983a4d0857989a5c50148c1" }
-# Local Ruse main with getrandom 0.4 (ruse-restart), waiting on a crates.io release.
+# Upstream main: errno allows windows-sys 0.101.
+errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
+# Upstream mio v1.2.6 allowing windows-sys 0.101 (as in upstream PR #2061).
+mio = { git = "https://github.com/oscartbeaumont/mio", rev = "8180512d17cb25645be4d304bc7ab01d8cdc7ece" }
+# Upstream PR #74: allow windows-sys 0.101.
+nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830e5c485b8bab473cb370a8b2ff4c0ae054" }
+# Upstream main: rustls-platform-verifier on windows-link 0.101.
+rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
+# Upstream socket2 v0.6.7 allowing windows-sys 0.101.
+socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
+# Upstream parking_lot_core v0.9.12 with windows-link 0.101.
+parking_lot_core = { git = "https://github.com/oscartbeaumont/parking_lot", rev = "11c9eee34168f590fe0e1668b6a3ff4a3e898c04" }
+# Upstream rpassword v7.5.5 with windows-sys 0.101.
+rpassword = { git = "https://github.com/oscartbeaumont/rpassword", rev = "6c65f32228ae79976c6c6b73ca7bd259513818dc" }
+# Upstream rtoolbox v0.0.6 with windows-sys 0.101.
+rtoolbox = { git = "https://github.com/oscartbeaumont/rtoolbox", rev = "e455e522c7bb911cdcd0f9317379ff4373925389" }
+# Local Ruse main with getrandom 0.4 and windows-sys 0.101 (ruse-restart), waiting on a crates.io release.
 ruse = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse" }
 ruse-hyper = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-hyper" }
 ruse-openapi = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse-openapi" }

@@ -45,15 +45,15 @@ dependencies = [
 
 [[package]]
 name = "alloc-no-stdlib"
-version = "2.0.4"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
 
 [[package]]
 name = "alloc-stdlib"
-version = "0.2.4"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
 dependencies = [
  "alloc-no-stdlib",
 ]
@@ -346,9 +346,9 @@ dependencies = [
 
 [[package]]
 name = "brotli"
-version = "8.0.4"
+version = "9.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+checksum = "3f0a0059e8bade81e72d4f7f1c4a13f23b8463f325e2c847b0eb144fd795d8d2"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
@@ -357,9 +357,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "5.0.3"
+version = "6.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
 dependencies = [
  "alloc-no-stdlib",
  "alloc-stdlib",
@@ -786,8 +786,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "errno"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+source = "git+https://github.com/lambda-fairy/rust-errno?rev=909aa99f02cf6edf30002563127485c6add7db31#909aa99f02cf6edf30002563127485c6add7db31"
 dependencies = [
  "libc",
  "windows-sys",
@@ -1543,8 +1542,7 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+source = "git+https://github.com/oscartbeaumont/mio?rev=8180512d17cb25645be4d304bc7ab01d8cdc7ece#8180512d17cb25645be4d304bc7ab01d8cdc7ece"
 dependencies = [
  "libc",
  "wasi",
@@ -1875,8 +1873,7 @@ dependencies = [
 [[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+source = "git+https://github.com/nushell/nu-ansi-term?rev=1881830e5c485b8bab473cb370a8b2ff4c0ae054#1881830e5c485b8bab473cb370a8b2ff4c0ae054"
 dependencies = [
  "windows-sys",
 ]
@@ -2060,8 +2057,7 @@ dependencies = [
 [[package]]
 name = "parking_lot_core"
 version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+source = "git+https://github.com/oscartbeaumont/parking_lot?rev=11c9eee34168f590fe0e1668b6a3ff4a3e898c04#11c9eee34168f590fe0e1668b6a3ff4a3e898c04"
 dependencies = [
  "cfg-if",
  "libc",
@@ -2403,7 +2399,7 @@ dependencies = [
 [[package]]
 name = "ring"
 version = "0.17.16000"
-source = "git+https://github.com/briansmith/ring?rev=2fe4f13d6e5139b946982759e9fe29644f0b67ef#2fe4f13d6e5139b946982759e9fe29644f0b67ef"
+source = "git+https://github.com/oscartbeaumont/ring?rev=231b4c64cb15bf611737bd317d83cf56c1403397#231b4c64cb15bf611737bd317d83cf56c1403397"
 dependencies = [
  "cc",
  "cfg-if",
@@ -2416,8 +2412,7 @@ dependencies = [
 [[package]]
 name = "rpassword"
 version = "7.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+source = "git+https://github.com/oscartbeaumont/rpassword?rev=6c65f32228ae79976c6c6b73ca7bd259513818dc#6c65f32228ae79976c6c6b73ca7bd259513818dc"
 dependencies = [
  "libc",
  "rtoolbox",
@@ -2448,8 +2443,7 @@ dependencies = [
 [[package]]
 name = "rtoolbox"
 version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+source = "git+https://github.com/oscartbeaumont/rtoolbox?rev=e455e522c7bb911cdcd0f9317379ff4373925389#e455e522c7bb911cdcd0f9317379ff4373925389"
 dependencies = [
  "libc",
  "windows-sys",
@@ -2534,10 +2528,6 @@ dependencies = [
 [[package]]
 name = "ruse-static-build"
 version = "0.2.10"
-dependencies = [
- "brotli",
- "sha2",
-]
 
 [[package]]
 name = "ruse-tracing"
@@ -2582,9 +2572,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags",
  "errno",
@@ -2631,14 +2621,13 @@ dependencies = [
 [[package]]
 name = "rustls-platform-verifier"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+source = "git+https://github.com/rustls/rustls-platform-verifier?rev=3394da20674614b1d4b6f9c872e010d9cb3adb14#3394da20674614b1d4b6f9c872e010d9cb3adb14"
 dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "jni",
+ "libc",
  "log",
- "once_cell",
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier-android",
@@ -2646,14 +2635,13 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys",
+ "windows-link",
 ]
 
 [[package]]
 name = "rustls-platform-verifier-android"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
+source = "git+https://github.com/rustls/rustls-platform-verifier?rev=3394da20674614b1d4b6f9c872e010d9cb3adb14#3394da20674614b1d4b6f9c872e010d9cb3adb14"
 
 [[package]]
 name = "rustls-webpki"
@@ -3007,8 +2995,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "socket2"
 version = "0.6.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+source = "git+https://github.com/oscartbeaumont/socket2?rev=3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3#3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3"
 dependencies = [
  "libc",
  "windows-sys",
@@ -3361,9 +3348,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -3372,7 +3359,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys",
+ "windows-link",
 ]
 
 [[package]]
@@ -3791,15 +3778,15 @@ dependencies = [
 
 [[package]]
 name = "windows-link"
-version = "0.2.1"
+version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-sys"
-version = "0.61.2"
+version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link",
 ]
