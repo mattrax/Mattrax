@@ -7,8 +7,11 @@ use std::str::FromStr;
 use lexopt::prelude::*;
 use mttx_domain::{DeploymentDetail, DeploymentStatus, DeploymentVersion, TenantId};
 
-use super::{Action, Command, print_action_help};
-use crate::error::{Error, Reported, Usage};
+use super::{
+    Action, Command, block_on, parse_tenant, print_action_help, print_config_warnings,
+    resolve_config, server_url, with_tenant,
+};
+use crate::error::{Error, Usage};
 use crate::prompt;
 use mttx_client::config as config_file;
 use mttx_client::deployment;
@@ -64,13 +67,6 @@ const EXPORT: Action = Action {
     run: export,
 };
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
 fn default_jobs(value: Option<usize>) -> usize {
     value
         .or_else(|| {
@@ -112,29 +108,17 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     let jobs = default_jobs(jobs);
 
     let path = config_file::load_path().map_err(crate::error::msg)?;
-    let resolved =
-        mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
-    if !resolved.warnings.is_empty() {
-        let warnings = mttx_config::Diagnostics::from_parts(
-            resolved.warnings.clone(),
-            resolved.sources.clone(),
-        );
-        eprintln!("{}", warnings.render());
-    }
+    let resolved = resolve_config(&path)?;
+    print_config_warnings(&resolved);
     let tenant = resolved.config.tenant.id.clone().ok_or_else(|| {
         format!(
             "{} does not set `tenant.id`; run `mttx init` or add it",
             path.display()
         )
     })?;
-    let server = resolved
-        .config
-        .tenant
-        .server
-        .clone()
-        .unwrap_or_else(|| CLOUD_URL.to_owned());
+    let server = server_url(&resolved);
 
-    runtime()?.block_on(async {
+    block_on(async {
         let mut client = Client::new(&server)?;
         if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
@@ -162,21 +146,11 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    if let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+    if !super::no_args(parser, action)? {
+        return Ok(());
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let page = deployment::list(&mut client, &tenant).await?;
+    with_tenant(None, async |client, tenant| {
+        let page = deployment::list(client, tenant).await?;
         let active = page.active;
         let rows = page.items;
         if rows.is_empty() {
@@ -221,12 +195,8 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
     }
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let detail = client.get_deployment(&tenant, version).await?;
+    with_tenant(None, async |client, tenant| {
+        let detail = client.get_deployment(tenant, version).await?;
         print_detail(&detail);
         Ok::<(), Error>(())
     })
@@ -303,18 +273,10 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    let version = match version_arg {
-        Some(text) => Some(DeploymentVersion::from_str(&text).map_err(|e| e.to_string())?),
-        None => None,
-    };
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let version = match version {
-            Some(version) => version,
-            None => deployment::latest_pending(&mut client, &tenant)
+    with_tenant(None, async |client, tenant| {
+        let version = match version_arg {
+            Some(text) => DeploymentVersion::from_str(&text).map_err(|e| e.to_string())?,
+            None => deployment::latest_pending(client, tenant)
                 .await?
                 .ok_or_else(|| crate::error::msg("no pending deployment to approve".to_owned()))?,
         };
@@ -329,7 +291,7 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
                 return Ok(());
             }
         }
-        let deployment = match client.approve_deployment(&tenant, version, force).await {
+        let deployment = match client.approve_deployment(tenant, version, force).await {
             Ok(deployment) => deployment,
             Err(mttx_client::Error::Api(api)) if api.problem.code == "unacknowledged-warnings" => {
                 if let Some(warnings) = &api.problem.issues {
@@ -363,12 +325,8 @@ fn promote(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
     }
     let version_text = version_arg.ok_or_else(|| Usage::new("a deployment version is required"))?;
     let version = DeploymentVersion::from_str(&version_text).map_err(|error| error.to_string())?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let deployment = client.promote_deployment(&tenant, version).await?;
+    with_tenant(None, async |client, tenant| {
+        let deployment = client.promote_deployment(tenant, version).await?;
         println!("Promoted deployment v{}", deployment.version);
         Ok::<(), Error>(())
     })
@@ -384,10 +342,7 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => {
-                let value = parser.value()?.string()?;
-                tenant_arg = Some(TenantId::parse(&value).map_err(|error| error.to_string())?);
-            }
+            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Long("jobs") => {
                 jobs = Some(
                     parser
@@ -425,7 +380,7 @@ fn export(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         .map(|metadata| metadata.server_url())
         .unwrap_or_else(|| CLOUD_URL.to_owned());
 
-    runtime()?.block_on(async {
+    block_on(async {
         let mut client = Client::new(&server)?;
         deployment::export(&mut client, &tenant, version, &directory).await?;
         println!("Exported deployment v{version} to {}", directory.display());

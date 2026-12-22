@@ -2,7 +2,7 @@
 
 use lexopt::prelude::*;
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, block_on, print_action_help};
 use crate::error::{Error, Usage};
 use crate::signin;
 use mttx_client::config as config_file;
@@ -35,14 +35,6 @@ const STATUS: Action = Action {
     usage: "mttx auth status [--server <url>]",
     run: status,
 };
-
-fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}"))?
-        .block_on(future)
-}
 
 fn server_from(args: Option<String>) -> Result<String, Error> {
     if let Some(server) = args {

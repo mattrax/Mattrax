@@ -8,9 +8,14 @@
 //! Leaf actions take the parser plus their own [`Action`] (for `--help`), which
 //! keeps every command's arguments local to its file.
 
-use lexopt::prelude::*;
+use std::path::Path;
 
-use crate::error::{Error, Usage, not_implemented};
+use lexopt::prelude::*;
+use mttx_client::config as config_file;
+use mttx_client::{CLOUD_URL, Client};
+use mttx_domain::TenantId;
+
+use crate::error::{Error, Reported, Usage, not_implemented};
 
 mod apple;
 mod auth;
@@ -128,6 +133,120 @@ pub fn stub(
         Some(arg) => Err(Usage::unexpected(arg).into()),
         None => Err(not_implemented(label)),
     }
+}
+
+/// Run a future to completion on a fresh single-threaded runtime.
+pub fn block_on<T>(future: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not start async runtime: {error}"))?
+        .block_on(future)
+}
+
+/// Run with a client for the server named by the repository's configuration.
+pub fn with_client<T>(run: impl AsyncFnOnce(&mut Client) -> Result<T, Error>) -> Result<T, Error> {
+    let server = config_file::load_metadata()?.server_url();
+    block_on(async {
+        let mut client = Client::new(&server)?;
+        run(&mut client).await
+    })
+}
+
+/// Run with a client for the repository's server and a tenant: the one given
+/// with `--tenant`, or else the one the configuration names.
+pub fn with_tenant<T>(
+    tenant: Option<TenantId>,
+    run: impl AsyncFnOnce(&mut Client, &TenantId) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let metadata = config_file::load_metadata()?;
+    let tenant = match tenant {
+        Some(tenant) => tenant,
+        None => metadata.tenant_id()?,
+    };
+    let server = metadata.server_url();
+    block_on(async {
+        let mut client = Client::new(&server)?;
+        run(&mut client, &tenant).await
+    })
+}
+
+/// Resolve a configuration, rendering its diagnostics on failure.
+pub fn resolve_config(path: &Path) -> Result<mttx_config::Resolved, Error> {
+    mttx_config::resolve(path).map_err(|diagnostics| Reported(diagnostics.render()).into())
+}
+
+/// Print a resolved configuration's warnings to stderr.
+pub fn print_config_warnings(resolved: &mttx_config::Resolved) {
+    if !resolved.warnings.is_empty() {
+        let warnings = mttx_config::Diagnostics::from_parts(
+            resolved.warnings.clone(),
+            resolved.sources.clone(),
+        );
+        eprintln!("{}", warnings.render());
+    }
+}
+
+/// The server a resolved configuration targets, defaulting to Mattrax Cloud.
+pub fn server_url(resolved: &mttx_config::Resolved) -> String {
+    resolved
+        .config
+        .tenant
+        .server
+        .clone()
+        .unwrap_or_else(|| CLOUD_URL.to_owned())
+}
+
+/// Parse a tenant id from `--tenant` or a positional argument.
+pub fn parse_tenant(value: &str) -> Result<TenantId, Error> {
+    TenantId::parse(value).map_err(|error| error.to_string().into())
+}
+
+/// Read the value of a numeric option such as `--limit`.
+pub fn parse_u32(parser: &mut lexopt::Parser, option: &str) -> Result<u32, Error> {
+    parser
+        .value()?
+        .parse::<u32>()
+        .map_err(|error| Usage::new(format!("invalid {option}: {error}")).into())
+}
+
+/// Parse an action that takes no arguments. Returns false after printing
+/// `--help`.
+pub fn no_args(parser: &mut lexopt::Parser, action: &'static Action) -> Result<bool, Error> {
+    match parser.next()? {
+        Some(Short('h') | Long("help")) => {
+            print_action_help(action);
+            Ok(false)
+        }
+        Some(arg) => Err(Usage::unexpected(arg).into()),
+        None => Ok(true),
+    }
+}
+
+/// Parse an action that takes up to `max` positional arguments and no options.
+/// Returns None after printing `--help`.
+pub fn positionals(
+    parser: &mut lexopt::Parser,
+    action: &'static Action,
+    max: usize,
+) -> Result<Option<Vec<String>>, Error> {
+    let mut values = Vec::new();
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Short('h') | Long("help") => {
+                print_action_help(action);
+                return Ok(None);
+            }
+            Value(value) => {
+                if values.len() == max {
+                    return Err(Usage::new("unexpected extra argument").into());
+                }
+                values.push(value.string()?);
+            }
+            arg => return Err(Usage::unexpected(arg).into()),
+        }
+    }
+    Ok(Some(values))
 }
 
 pub fn print_root_help() {

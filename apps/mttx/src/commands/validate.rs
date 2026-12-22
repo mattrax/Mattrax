@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use lexopt::prelude::*;
 
-use super::{Action, Command};
+use super::{Action, Command, block_on, print_config_warnings, resolve_config, server_url};
 use crate::error::{Error, Reported, Usage};
 use mttx_client::config as config_file;
 use mttx_client::deployment;
-use mttx_client::{CLOUD_URL, Client, Credentials};
+use mttx_client::{Client, Credentials};
 
 pub const COMMAND: Command = Command {
     name: "validate",
@@ -57,26 +57,13 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         Some(path) => path,
         None => config_file::load_path().map_err(crate::error::msg)?,
     };
-    let resolved =
-        mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
-
-    if !resolved.warnings.is_empty() {
-        let warnings = mttx_config::Diagnostics::from_parts(
-            resolved.warnings.clone(),
-            resolved.sources.clone(),
-        );
-        eprintln!("{}", warnings.render());
-    }
+    let resolved = resolve_config(&path)?;
+    print_config_warnings(&resolved);
 
     if offline {
         println!("warning: --offline: skipping secret checks");
     } else {
-        let server = resolved
-            .config
-            .tenant
-            .server
-            .clone()
-            .unwrap_or_else(|| CLOUD_URL.to_owned());
+        let server = server_url(&resolved);
         let credentials = Credentials::load().map_err(crate::error::msg)?;
         let has_env = env::var("MTTX_TOKEN")
             .map(|token| !token.trim().is_empty())
@@ -87,27 +74,23 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         if !has_credentials {
             println!("warning: not signed in to {normalised}: skipping secret checks");
         } else if let Some(tenant_id) = resolved.config.tenant.id.clone() {
-            let (diagnostics, status_warnings) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| format!("could not start async runtime: {error}"))?
-                .block_on(async {
-                    let mut client = Client::new(&server)?;
-                    let diagnostics =
-                        deployment::check_secrets(&mut client, &tenant_id, &resolved).await?;
-                    let warnings = if super::apple::uses_apple(&resolved.config) {
-                        match client.get_apple_apns(&tenant_id).await {
+            let (diagnostics, status_warnings) = block_on(async {
+                let mut client = Client::new(&server)?;
+                let diagnostics =
+                    deployment::check_secrets(&mut client, &tenant_id, &resolved).await?;
+                let warnings = if super::apple::uses_apple(&resolved.config) {
+                    match client.get_apple_apns(&tenant_id).await {
                             Ok(status) if status.active.is_none() => vec![
                                 "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                             ],
                             Ok(status) => status.warnings,
                             Err(error) => vec![format!("could not check APNs status: {error}")],
                         }
-                    } else {
-                        Vec::new()
-                    };
-                    Ok::<_, mttx_client::Error>((diagnostics, warnings))
-                })?;
+                } else {
+                    Vec::new()
+                };
+                Ok((diagnostics, warnings))
+            })?;
             if !diagnostics.is_empty() {
                 return Err(Reported(diagnostics.render()).into());
             }

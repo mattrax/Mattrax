@@ -2,12 +2,13 @@
 
 use lexopt::prelude::*;
 use mttx_api::{DeviceMode, DevicePlatform};
-use mttx_client::Client;
 use mttx_client::config as config_file;
 use mttx_config::AndroidEnrollmentMode;
 
-use super::{Action, Command, print_action_help};
-use crate::error::{Error, Reported, Usage};
+use super::{
+    Action, Command, no_args, parse_u32, print_action_help, resolve_config, server_url, with_tenant,
+};
+use crate::error::{Error, Usage};
 
 pub const COMMAND: Command = Command {
     name: "enrollment",
@@ -30,33 +31,13 @@ const CREATE: Action = Action {
     run: create,
 };
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
 fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    if let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+    if !no_args(parser, action)? {
+        return Ok(());
     }
     let metadata = config_file::load_metadata()?;
-    let path = metadata.path.clone();
-    let resolved =
-        mttx_config::resolve(&path).map_err(|diagnostics| Reported(diagnostics.render()))?;
-    let server = resolved
-        .config
-        .tenant
-        .server
-        .clone()
-        .unwrap_or_else(|| mttx_client::CLOUD_URL.to_owned());
+    let resolved = resolve_config(&metadata.path)?;
+    let server = server_url(&resolved);
     println!("Tenant: {}", resolved.config.tenant.name);
     if let Some(id) = &resolved.config.tenant.id {
         println!("Tenant id: {id}");
@@ -192,24 +173,13 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 return Ok(());
             }
             Long("platform") => platform = parser.value()?.string()?.to_ascii_lowercase(),
-            Long("expires") => {
-                expires = Some(
-                    parser
-                        .value()?
-                        .parse::<u32>()
-                        .map_err(|error| Usage::new(format!("invalid --expires: {error}")))?,
-                );
-            }
+            Long("expires") => expires = Some(parse_u32(parser, "--expires")?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
     let platform = parse_platform(&platform)?;
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let created = client.create_enrollment(&tenant, platform, expires).await?;
+    with_tenant(None, async |client, tenant| {
+        let created = client.create_enrollment(tenant, platform, expires).await?;
         println!(
             "Platform: {}",
             match created.platform {

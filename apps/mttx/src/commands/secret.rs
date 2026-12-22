@@ -3,11 +3,9 @@
 use lexopt::prelude::*;
 use mttx_domain::SecretName;
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
-use mttx_client::Client;
-use mttx_client::config as config_file;
 use mttx_client::secret;
 
 pub const COMMAND: Command = Command {
@@ -54,13 +52,6 @@ const RM: Action = Action {
     run: delete,
 };
 
-fn runtime() -> Result<tokio::runtime::Runtime, Error> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}").into())
-}
-
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut include_deleted = false;
     while let Some(arg) = parser.next()? {
@@ -73,12 +64,8 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let secrets = client.list_secrets(&tenant, include_deleted).await?;
+    with_tenant(None, async |client, tenant| {
+        let secrets = client.list_secrets(tenant, include_deleted).await?;
         if secrets.items.is_empty() {
             println!("No secrets.");
         } else {
@@ -141,12 +128,8 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         prompt::ask_hidden(&format!("Value for {name}: "))?
     };
 
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        let info = client.put_secret(&tenant, &name, &value).await?;
+    with_tenant(None, async |client, tenant| {
+        let info = client.put_secret(tenant, &name, &value).await?;
         println!("Created secret {}@{}", info.name, info.version);
         println!(
             "Update your configuration to reference !Secret {}@{}",
@@ -185,12 +168,8 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     };
     let name = SecretName::parse(&name_text).map_err(|error| error.to_string())?;
 
-    let metadata = config_file::load_metadata()?;
-    let tenant = metadata.tenant_id()?;
-    let server = metadata.server_url();
-    runtime()?.block_on(async {
-        let mut client = Client::new(&server)?;
-        if let Some(usage) = secret::active_usage(&mut client, &tenant, &name).await?
+    with_tenant(None, async |client, tenant| {
+        if let Some(usage) = secret::active_usage(client, tenant, &name).await?
             && usage.referenced
         {
             eprintln!(
@@ -198,7 +177,7 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 usage.version
             );
         }
-        client.delete_secret(&tenant, &name).await?;
+        client.delete_secret(tenant, &name).await?;
         println!("Deleted secret {name}");
         Ok::<(), Error>(())
     })

@@ -74,11 +74,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
         }
     }
 
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("could not start async runtime: {error}"))?
-        .block_on(init(directory))
+    super::block_on(init(directory))
 }
 
 async fn init(directory: &Path) -> Result<(), Error> {
