@@ -9,7 +9,9 @@ use mttx_api::{
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{DeploymentApprove, DeploymentCreate, DeploymentPromote, NewDeployment, Page};
-use mttx_domain::{Email, FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use mttx_domain::{
+    Actor, DeploymentStatus, Email, FileInfo, SecretName, SecretRef, Sha256, TenantId,
+};
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
@@ -564,6 +566,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
             let ApproveDeploymentRequest { force } = req.payload;
+            ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Pending, &actor).await?;
             match state
                 .depot
                 .deployment_approve(tenant, *version, force.unwrap_or(false), &actor)
@@ -607,12 +610,62 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     })
 }
 
+/// Refuse to activate a deployment that would remove the account activating it.
+async fn ensure_actor_kept(
+    state: &ApiState,
+    tenant: &TenantId,
+    version: mttx_domain::DeploymentVersion,
+    activates_from: DeploymentStatus,
+    actor: &Actor,
+) -> Result<(), ruse::Errors<()>> {
+    let Actor::Account { email } = actor else {
+        return Ok(());
+    };
+    let status = state
+        .depot
+        .deployment_get(tenant, version)
+        .await
+        .map_err(internal)?
+        .map(|detail| detail.deployment.status);
+    if status != Some(activates_from) {
+        return Ok(());
+    }
+    let Some(config) = state
+        .active_config(tenant, version)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(());
+    };
+    let kept = config.accounts.iter().any(|account| {
+        account
+            .email
+            .as_plain()
+            .and_then(|value| Email::parse(value).ok())
+            .is_some_and(|value| &value == email)
+    });
+    if kept {
+        Ok(())
+    } else {
+        Err(problem(
+            StatusCode::CONFLICT,
+            "approver-removed",
+            format!(
+                "this deployment removes {email} from accounts, so it would remove your own access; add your account back, or ask another administrator to approve it"
+            ),
+        ))
+    }
+}
+
 fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = TenantScopeLayer::<DeploymentsPromote>::new(&state);
     PROMOTE_DEPLOYMENT.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
+            let caller: &TenantCaller<DeploymentsPromote> = req.provided.get();
+            let actor = caller.actor();
             let DeploymentPath { tenant, version } = &req.path;
+            ensure_actor_kept(&state, tenant, *version, DeploymentStatus::Approved, &actor).await?;
             match state
                 .depot
                 .deployment_promote(tenant, *version)

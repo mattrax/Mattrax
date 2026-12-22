@@ -488,12 +488,13 @@ async fn activating_a_deployment_replaces_tenant_accounts() {
         &app,
         &tenant_path(&tenant_text, "/deployments/3/approve"),
         &alice,
-        json!({}),
+        json!({ "force": true }),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json(&body)["code"], "approver-removed");
     let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &alice).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &charlie).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = get_auth(&app, &tenant_path(&tenant_text, ""), &charlie).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

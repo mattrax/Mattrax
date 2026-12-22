@@ -235,9 +235,7 @@ To give someone access, add their email and deploy. Once the deployment is appro
 
 To remove someone, delete their entry and deploy. They lose access when that deployment becomes active.
 
-:::warning
-Every administrator can approve deployments, including ones that remove administrators. Mattrax doesn't stop you removing your own account, so check the `accounts` list before you approve.
-:::
+Every administrator can approve deployments, including ones that remove other administrators. You can't approve or promote a deployment that removes your own account, so you can't lock yourself out by mistake. To leave a tenant, ask another administrator to approve the deployment that removes you.
 
 ## Set up GitHub
 
