@@ -4,7 +4,7 @@ use mttx_api::{
     DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets, SecretsRead,
     SecretsWrite,
 };
-use ruse::{Body, Group, Handled, Responses, StatusCode};
+use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{TenantScopeLayer, internal, problem};
@@ -91,11 +91,7 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
                 .await
                 .map_err(internal)?;
             if deleted {
-                let response = http::Response::builder()
-                    .status(StatusCode::NO_CONTENT)
-                    .body(Body::empty())
-                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                Ok(Responses::raw(response))
+                Ok(Responses::new(()))
             } else {
                 Err(problem(
                     StatusCode::NOT_FOUND,

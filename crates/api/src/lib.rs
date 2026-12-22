@@ -15,7 +15,7 @@ use mttx_domain::{
     Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
 };
 use ruse::{
-    Body, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
+    Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -540,7 +540,7 @@ pub const UPLOAD_BLOB: Endpoint<
     ))
     .responses(Response::new().annotate(OpenAPI::Description("The file was stored.")));
 
-pub const DOWNLOAD_BLOB: Endpoint<Input<BlobPath>, response::Ok<Body>, (), With<Files, (Public,)>> =
+pub const DOWNLOAD_BLOB: Endpoint<Input<BlobPath>, response::Ok<Bytes<Vec<u8>>>, (), With<Files, (Public,)>> =
     Endpoint::get("downloadBlob", "/blobs/:token")
         .annotate(OpenAPI::Exclude(true))
         .annotate(OpenAPI::Summary("Download a file from a signed URL"))
