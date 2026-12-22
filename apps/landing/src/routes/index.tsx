@@ -26,7 +26,7 @@ const STRUCTURED_DATA = {
       name: "Mattrax",
       url: `${SITE_URL}/`,
       logo: `${SITE_URL}/icon-512.png`,
-      sameAs: [GITHUB_URL, DISCORD_URL, X_URL],
+      sameAs: [GITHUB_URL, `${SITE_URL}${DISCORD_URL}`, X_URL],
     },
     {
       "@type": "WebSite",

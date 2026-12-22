@@ -4,8 +4,8 @@ export const SITE_URL = "https://mattrax.app";
 export const GET_STARTED_URL = "https://github.com/mattrax/mattrax";
 
 export const GITHUB_URL = "https://github.com/mattrax/mattrax";
-export const BOOK_CALL_URL = "https://cal.com/mattrax";
-export const DISCORD_URL = "https://discord.gg/WPBHmDSfAn";
+export const BOOK_CALL_URL = "/cal";
+export const DISCORD_URL = "/discord";
 export const X_URL = "https://x.com/mattraxapp";
 export const X_HANDLE = "@mattraxapp";
 export const DOCS_URL = "/docs/";

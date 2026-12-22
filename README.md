@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://mattrax.app"><strong>Website</strong></a> &bull;
   <a href="https://mattrax.app/docs/">Docs</a> &bull;
-  <a href="https://discord.gg/WPBHmDSfAn">Discord</a>
+  <a href="https://mattrax.app/discord">Discord</a>
 </p>
 
 ---
