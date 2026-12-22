@@ -80,31 +80,41 @@ fn csrf_token(headers: &http::HeaderMap) -> String {
         .unwrap_or_else(crypto::generate_secret)
 }
 
-fn csrf_cookie(token: &str) -> ruse::Cookie {
-    ruse::Cookie::new(CSRF_COOKIE, token)
+/// A secure, site-wide, `SameSite=Lax` cookie.
+fn auth_cookie(name: &str, value: &str, http_only: bool, max_age: Duration) -> ruse::Cookie {
+    ruse::Cookie::new(name, value)
         .path("/")
-        .http_only(false)
+        .http_only(http_only)
         .secure(true)
         .same_site(SameSite::Lax)
-        .max_age(Duration::from_secs(30 * 24 * 60 * 60))
+        .max_age(max_age)
+}
+
+const COOKIE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn csrf_cookie(token: &str) -> ruse::Cookie {
+    auth_cookie(CSRF_COOKIE, token, false, COOKIE_MAX_AGE)
 }
 
 pub(crate) fn session_cookie(id: &SessionId) -> ruse::Cookie {
-    ruse::Cookie::new(SESSION_COOKIE, id.as_str())
-        .path("/")
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Lax)
-        .max_age(Duration::from_secs(30 * 24 * 60 * 60))
+    auth_cookie(SESSION_COOKIE, id.as_str(), true, COOKIE_MAX_AGE)
 }
 
 fn clear_session_cookie() -> ruse::Cookie {
-    ruse::Cookie::new(SESSION_COOKIE, "")
-        .path("/")
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Lax)
-        .max_age(Duration::from_secs(0))
+    auth_cookie(SESSION_COOKIE, "", true, Duration::ZERO)
+}
+
+/// Count a request against `key`, answering `429` once `limit` is reached.
+fn check_rate<L: ruse::ResponseSet>(
+    state: &ApiState,
+    key: &str,
+    limit: usize,
+    detail: &str,
+) -> Result<(), Errors<L>> {
+    state
+        .limits
+        .check(key, limit, RATE_WINDOW)
+        .map_err(|retry| rate_limited(detail, &retry.to_string()))
 }
 
 pub(crate) fn verify_csrf<L: ruse::ResponseSet>(
@@ -298,25 +308,19 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
                     "email sign-in is disabled on this server",
                 ));
             };
-            if let Err(retry) =
-                state
-                    .limits
-                    .check(&format!("email:{}", email.as_str()), 5, RATE_WINDOW)
-            {
-                let retry = retry.to_string();
-                return Err(rate_limited(
-                    "too many sign-in emails requested for this address",
-                    &retry,
-                ));
-            }
+            check_rate(
+                &state,
+                &format!("email:{}", email.as_str()),
+                5,
+                "too many sign-in emails requested for this address",
+            )?;
             let ip = client_ip(&headers);
-            if let Err(retry) = state.limits.check(&format!("ip:{ip}"), 20, RATE_WINDOW) {
-                let retry = retry.to_string();
-                return Err(rate_limited(
-                    "too many sign-in requests from this address",
-                    &retry,
-                ));
-            }
+            check_rate(
+                &state,
+                &format!("ip:{ip}"),
+                20,
+                "too many sign-in requests from this address",
+            )?;
             let login_id = LoginId::generate();
             let code = crypto::generate_login_code();
             let now = state.now();
@@ -448,14 +452,12 @@ fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let ip = client_ip(&headers);
-            if let Err(retry) =
-                state
-                    .limits
-                    .check(&format!("passkey-options:{ip}"), 30, RATE_WINDOW)
-            {
-                let retry = retry.to_string();
-                return Err(rate_limited("too many passkey requests", &retry));
-            }
+            check_rate(
+                &state,
+                &format!("passkey-options:{ip}"),
+                30,
+                "too many passkey requests",
+            )?;
             let webauthn = webauthn_for(&state, &headers)?;
             let mode = req.payload.mode;
             let challenge_id = crypto::generate_secret();
@@ -557,13 +559,12 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
             let headers = req.raw().headers.clone();
             verify_csrf::<()>(&headers)?;
             let ip = client_ip(&headers);
-            if let Err(retry) = state
-                .limits
-                .check(&format!("passkey-verify:{ip}"), 30, RATE_WINDOW)
-            {
-                let retry = retry.to_string();
-                return Err(rate_limited("too many passkey attempts", &retry));
-            }
+            check_rate(
+                &state,
+                &format!("passkey-verify:{ip}"),
+                30,
+                "too many passkey attempts",
+            )?;
             let bytes = req
                 .payload
                 .collect()

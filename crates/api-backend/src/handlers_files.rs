@@ -15,7 +15,7 @@ use mttx_api::{
 };
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
-    SingleUpload, UploadTarget,
+    SingleUpload, TenantId, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -66,6 +66,64 @@ fn blob_signature<L: ruse::ResponseSet>(token_error: blob_token::TokenError) -> 
         "invalid-blob-token",
         token_error.detail(),
     )
+}
+
+/// Verify a multipart upload token for `tenant` and the upload it names.
+fn verified_upload<L: ruse::ResponseSet>(
+    state: &ApiState,
+    token: &str,
+    tenant: &TenantId,
+) -> Result<(UploadPayload, MultipartUpload), ruse::Errors<L>> {
+    let payload =
+        blob_token::verify_upload(&state.crypto, token, state.now()).map_err(upload_signature)?;
+    if &payload.tenant != tenant {
+        return Err(upload_signature(blob_token::TokenError::Invalid));
+    }
+    let upload = MultipartUpload {
+        key: payload.key.clone(),
+        upload_id: payload.upload_id.clone(),
+        expected: Expected {
+            size: payload.size,
+            sha256: payload.sha256.as_hex().to_owned(),
+        },
+    };
+    Ok((payload, upload))
+}
+
+/// Verify a blob URL token for `op` and check its tenant still exists.
+async fn verified_blob<L: ruse::ResponseSet>(
+    state: &ApiState,
+    token: &str,
+    op: BlobOp,
+) -> Result<BlobPayload, ruse::Errors<L>> {
+    let payload =
+        blob_token::verify_blob(&state.crypto, token, state.now()).map_err(blob_signature)?;
+    if payload.op != op {
+        return Err(blob_signature(blob_token::TokenError::Invalid));
+    }
+    state
+        .depot
+        .tenant_get(&payload.tenant)
+        .await
+        .or_internal()?
+        .ok_or_else(tenant_not_found)?;
+    Ok(payload)
+}
+
+/// A storage error, where a hash or size mismatch is the client's fault.
+fn storage_failure<L: ruse::ResponseSet>(
+    context: &str,
+) -> impl FnOnce(mttx_storage::Error) -> ruse::Errors<L> {
+    move |error| match error {
+        mttx_storage::Error::HashMismatch { .. } | mttx_storage::Error::SizeMismatch { .. } => {
+            problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "hash-mismatch",
+                "the uploaded file did not match its expected hash or size",
+            )
+        }
+        other => internal(format!("{context}: {other}")),
+    }
 }
 
 fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
@@ -234,13 +292,7 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
     CREATE_FILE_UPLOAD_PARTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
-            let payload =
-                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
-                    .map_err(upload_signature)?;
-            if payload.tenant != tenant {
-                return Err(upload_signature(blob_token::TokenError::Invalid));
-            }
+            let (payload, upload) = verified_upload(&state, &req.path.upload_id, &req.path.tenant)?;
             let request: CreateFileUploadPartsRequest = req.payload;
             if request.parts.len() > MAX_FILES_PER_REQUEST {
                 return Err(problem(
@@ -250,14 +302,6 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
                 ));
             }
             let part_count = payload.size.div_ceil(payload.part_size);
-            let upload = MultipartUpload {
-                key: payload.key.clone(),
-                upload_id: payload.upload_id.clone(),
-                expected: Expected {
-                    size: payload.size,
-                    sha256: payload.sha256.as_hex().to_owned(),
-                },
-            };
             let expires_at = state.now().add_minutes(15);
             let mut parts = Vec::new();
             for part_number in request.parts {
@@ -303,21 +347,8 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
-            let payload =
-                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
-                    .map_err(upload_signature)?;
-            if payload.tenant != tenant {
-                return Err(upload_signature(blob_token::TokenError::Invalid));
-            }
+            let (payload, upload) = verified_upload(&state, &req.path.upload_id, &tenant)?;
             let request: CompleteFileUploadRequest = req.payload;
-            let upload = MultipartUpload {
-                key: payload.key.clone(),
-                upload_id: payload.upload_id.clone(),
-                expected: Expected {
-                    size: payload.size,
-                    sha256: payload.sha256.as_hex().to_owned(),
-                },
-            };
             let parts: Vec<mttx_storage::UploadedPart> = request
                 .parts
                 .into_iter()
@@ -330,15 +361,7 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
                 .storage
                 .multipart_complete(&upload, &parts)
                 .await
-                .map_err(|error| match error {
-                    mttx_storage::Error::HashMismatch { .. }
-                    | mttx_storage::Error::SizeMismatch { .. } => problem(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "hash-mismatch",
-                        "the uploaded file did not match its expected hash or size",
-                    ),
-                    other => internal(format!("complete multipart upload: {other}")),
-                })?;
+                .map_err(storage_failure("complete multipart upload"))?;
             let info = FileInfo {
                 sha256: payload.sha256,
                 size: payload.size,
@@ -358,21 +381,7 @@ fn abort_file_upload(state: Arc<ApiState>) -> Handled<Files> {
     ABORT_FILE_UPLOAD.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let tenant = req.path.tenant.clone();
-            let payload =
-                blob_token::verify_upload(&state.crypto, &req.path.upload_id, state.now())
-                    .map_err(upload_signature)?;
-            if payload.tenant != tenant {
-                return Err(upload_signature(blob_token::TokenError::Invalid));
-            }
-            let upload = MultipartUpload {
-                key: payload.key,
-                upload_id: payload.upload_id,
-                expected: Expected {
-                    size: payload.size,
-                    sha256: payload.sha256.as_hex().to_owned(),
-                },
-            };
+            let (_, upload) = verified_upload(&state, &req.path.upload_id, &req.path.tenant)?;
             let _ = state.storage.multipart_abort(&upload).await;
             Ok(Responses::new(()))
         }
@@ -449,20 +458,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                     "this server does not accept blob uploads directly",
                 ));
             }
-            let payload = blob_token::verify_blob(&state.crypto, &req.path.token, state.now())
-                .map_err(blob_signature)?;
-            if payload.op != BlobOp::Put {
-                return Err(blob_signature(blob_token::TokenError::Invalid));
-            }
-            let Some(tenant) = state
-                .depot
-                .tenant_get(&payload.tenant)
-                .await
-                .or_internal()?
-            else {
-                return Err(tenant_not_found());
-            };
-            let _ = tenant;
+            let payload = verified_blob(&state, &req.path.token, BlobOp::Put).await?;
             let key = file_key(&payload.tenant, &payload.sha256);
             let expect = Expected {
                 size: payload.size,
@@ -479,15 +475,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                 .storage
                 .put_verified(&key, bridge.boxed(), expect)
                 .await
-                .map_err(|error| match error {
-                    mttx_storage::Error::HashMismatch { .. }
-                    | mttx_storage::Error::SizeMismatch { .. } => problem(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "hash-mismatch",
-                        "the uploaded file did not match its expected hash or size",
-                    ),
-                    other => internal(format!("store uploaded file: {other}")),
-                })?;
+                .map_err(storage_failure("store uploaded file"))?;
             state
                 .depot
                 .file_record(
@@ -515,17 +503,7 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
                     "this server does not serve blob downloads directly",
                 ));
             }
-            let payload = blob_token::verify_blob(&state.crypto, &req.path.token, state.now())
-                .map_err(blob_signature)?;
-            if payload.op != BlobOp::Get {
-                return Err(blob_signature(blob_token::TokenError::Invalid));
-            }
-            let _tenant = state
-                .depot
-                .tenant_get(&payload.tenant)
-                .await
-                .or_internal()?
-                .ok_or_else(tenant_not_found)?;
+            let payload = verified_blob(&state, &req.path.token, BlobOp::Get).await?;
             let key = file_key(&payload.tenant, &payload.sha256);
             let Some(bytes) = state.storage.get(&key).await.or_internal()? else {
                 return Err(problem(
