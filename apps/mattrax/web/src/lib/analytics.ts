@@ -10,26 +10,38 @@ const POSTHOG_PROXY_PREFIX = "/ph_4DkU";
 
 /**
  * Initializes PostHog web analytics and exception autocapture when the server
- * runs in Mattrax Cloud mode. Self-hosted servers report `analytics: false`
- * from `/config.json`, so PostHog's chunks are never downloaded.
+ * runs in Mattrax Cloud mode.
+ *
+ * The server embeds its configuration in the document at startup, so this
+ * reads it without a request. Self-hosted servers report analytics as
+ * disabled, so PostHog's chunks are never downloaded.
  */
 export function initAnalytics(): void {
+  if (!analyticsEnabled()) return;
   const whenIdle = () => {
-    if ("requestIdleCallback" in window) requestIdleCallback(loadIfEnabled, { timeout: 3000 });
-    else setTimeout(loadIfEnabled, 1);
+    if ("requestIdleCallback" in window) requestIdleCallback(loadPostHog, { timeout: 3000 });
+    else setTimeout(loadPostHog, 1);
   };
   if (document.readyState === "complete") whenIdle();
   else window.addEventListener("load", whenIdle, { once: true });
 }
 
-function loadIfEnabled(): void {
-  void fetch("/config.json")
-    .then((response) => (response.ok ? response.json() : null))
-    .then((config: { analytics?: unknown } | null) => {
-      if (config?.analytics === true) loadPostHog();
-    })
-    // Analytics must never break the app, so a failed check is ignored.
-    .catch(() => undefined);
+/** Reads the server's configuration from the document it was embedded in. */
+function analyticsEnabled(): boolean {
+  const element = document.getElementById("mattrax-config");
+  if (!element?.textContent) return false;
+  try {
+    const config: unknown = JSON.parse(element.textContent);
+    return (
+      typeof config === "object" &&
+      config !== null &&
+      "analytics" in config &&
+      config.analytics === true
+    );
+  } catch {
+    // A malformed configuration must never break the app.
+    return false;
+  }
 }
 
 function loadPostHog(): void {

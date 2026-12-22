@@ -21,7 +21,6 @@ export default defineConfig({
       "/oauth": { target: serverUrl, changeOrigin: true },
       "/auth": { target: serverUrl, changeOrigin: true },
       "/mdm": { target: serverUrl, changeOrigin: true },
-      "/config.json": { target: serverUrl, changeOrigin: true },
       "/ph_4DkU": { target: serverUrl, changeOrigin: true },
       "^/enroll/[^/]+/context": { target: serverUrl, changeOrigin: true },
     },

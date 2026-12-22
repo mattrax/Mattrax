@@ -331,8 +331,8 @@ billing endpoints (`POST /api/v1/tenants/{tenant}/services/cloud/checkout` and
 `/portal`). Usage is reported hourly to Services, and hosted tenants over 5
 active devices on the free tier get a `cloud_device_limit` warning and admin
 email. The server also proxies the web UI's PostHog analytics at `/ph_4DkU/*`
-and reports `analytics: true` from `/config.json`, which turns them on in the
-browser.
+and embeds `analytics: true` in the web UI's document at startup, which turns
+them on in the browser.
 
 Configure the platform key with these environment variables:
 

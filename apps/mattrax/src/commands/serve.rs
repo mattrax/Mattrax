@@ -18,7 +18,7 @@ use ruse::{
     ServerLayer, ServerRequest, StatusCode, status,
 };
 use ruse_openapi::{ExternalDocs, OpenAPI};
-use ruse_static::StaticAssets;
+use ruse_static::{ConditionalHeaders, EntityHeaders, StaticAssets};
 
 use super::{Command, print_command_help};
 use crate::error::{Error, Usage};
@@ -110,27 +110,125 @@ fn root() -> ErasedEndpoint {
         .handle(|_request| async { Ok(Responses::new(())) })
 }
 
-/// GET /config.json: runtime settings for the web UI.
+/// The web UI's document with its runtime configuration embedded.
+///
+/// It is built once at startup because the configuration only changes when the
+/// server restarts. Embedding it means the UI knows whether analytics are
+/// enabled without a request of its own.
+struct UiDocument {
+    body: Vec<u8>,
+    etag: String,
+}
+
+/// Builds the SPA document with the runtime configuration embedded.
 ///
 /// `analytics` is true only in Mattrax Cloud mode, where the server proxies
-/// PostHog. The web UI loads PostHog only when it is set. Registered after the
-/// document is generated, so it is not part of the API contract.
-fn ui_config(cloud: bool) -> ErasedEndpoint {
-    let body = serde_json::json!({ "analytics": cloud }).to_string();
-    Endpoint::<Input, Response<status::Code<200>, Body>>::get("getUiConfig", "/config.json")
-        .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
-        .handle(move |_request| {
-            let body = body.clone();
-            async move {
-                let response = http::Response::builder()
-                    .status(StatusCode::OK)
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .header(http::header::CACHE_CONTROL, SHARED_REVALIDATE_CACHE)
-                    .body(Body::from(body))
-                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                Ok(Responses::raw(response))
-            }
+/// PostHog. The web UI loads PostHog only when it is set.
+async fn ui_document(assets: &StaticAssets, cloud: bool) -> Result<UiDocument, Error> {
+    let request = http::Request::get("/")
+        .body(Body::empty())
+        .expect("a GET request for / is valid");
+    let response = assets.serve(&request);
+    if response.status() != StatusCode::OK {
+        return Err("the bundled web UI has no index.html".into());
+    }
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|error| format!("could not read the web UI's index.html: {error}"))?;
+    let html = std::str::from_utf8(&bytes).map_err(|_| "the web UI's index.html is not UTF-8")?;
+    let config = serde_json::json!({ "analytics": cloud });
+    let script =
+        format!(r#"<script type="application/json" id="mattrax-config">{config}</script>"#);
+    let Some((head, rest)) = html.split_once("</head>") else {
+        return Err("the web UI's index.html has no </head>".into());
+    };
+    let body = format!("{head}{script}</head>{rest}").into_bytes();
+    let etag = ruse_static::etag(&body);
+    Ok(UiDocument { body, etag })
+}
+
+/// Whether a response is the SPA document, which is the only HTML in the
+/// bundle.
+fn is_ui_document(response: &http::Response<Body>) -> bool {
+    if !matches!(response.status(), StatusCode::OK | StatusCode::NOT_MODIFIED) {
+        return false;
+    }
+    response
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .or_else(|| {
+            response
+                .extensions()
+                .get::<ruse::NotModifiedContentType>()
+                .map(|content_type| &content_type.0)
         })
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"))
+}
+
+/// Serves the SPA document, revalidating it against the `ETag` of the injected
+/// body rather than the one of the file it came from.
+fn ui_document_response(
+    request: &http::Request<Body>,
+    document: &UiDocument,
+) -> http::Response<Body> {
+    let not_modified =
+        EntityHeaders::new(document.etag.clone()).matches(&conditional_headers(request.headers()));
+    let mut response = if not_modified {
+        http::Response::new(Body::empty())
+    } else {
+        let head = request.method() == http::Method::HEAD;
+        let mut response = http::Response::new(if head {
+            Body::empty()
+        } else {
+            Body::from(document.body.clone())
+        });
+        if head {
+            response.headers_mut().insert(
+                http::header::CONTENT_LENGTH,
+                http::HeaderValue::from(document.body.len()),
+            );
+        }
+        response
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static(SHARED_REVALIDATE_CACHE),
+    );
+    headers.insert(
+        http::header::ETAG,
+        http::HeaderValue::from_str(&document.etag).expect("an ETag is a valid header value"),
+    );
+    if not_modified {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response
+            .extensions_mut()
+            .insert(ruse::NotModifiedContentType(
+                http::HeaderValue::from_static("text/html; charset=utf-8"),
+            ));
+    } else {
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+    }
+    response
+}
+
+/// The request's `If-None-Match` values, for revalidating a fixed
+/// representation.
+fn conditional_headers(headers: &http::HeaderMap) -> ConditionalHeaders {
+    let values: Vec<String> = headers
+        .get_all(http::header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(str::to_owned))
+        .collect();
+    ConditionalHeaders {
+        if_none_match: (!values.is_empty()).then_some(values),
+    }
 }
 
 /// GET /.well-known/mattrax-android-enrollment: public tenant discovery.
@@ -429,10 +527,13 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
             mttx_api_backend::analytics::proxy(),
         );
     }
-    router = router.with(ui_config(state.cloud.is_some()));
     let assets = static_assets();
+    let document = ui_document(&assets, state.cloud.is_some()).await?;
     let router = router.fallback(move |request| {
         let mut response = assets.serve(&request);
+        if is_ui_document(&response) {
+            response = ui_document_response(&request, &document);
+        }
         let headers = response.headers_mut();
         if headers.get(http::header::CACHE_CONTROL)
             == Some(&http::HeaderValue::from_static("no-cache"))

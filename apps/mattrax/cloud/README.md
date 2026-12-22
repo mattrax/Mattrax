@@ -45,9 +45,9 @@ instead of handing off. `mattrax.service` is the unit started on boot.
 
 In Cloud mode the web UI sends web analytics, web vitals and exceptions to
 PostHog, in the same project as the landing site. Self-hosted servers send
-nothing: `/config.json` reports `analytics: false`, so the browser never
-downloads PostHog's lazily loaded chunks, and the server only mounts its
-`/ph_4DkU/*` proxy in Cloud mode.
+nothing: the server embeds `analytics: false` in the web UI's document, so
+the browser never downloads PostHog's lazily loaded chunks, and the server
+only mounts its `/ph_4DkU/*` proxy in Cloud mode.
 
 The browser sends each PostHog request to `/ph_4DkU/<base64url path>` on the
 same origin, so it stays within the `connect-src 'self'` CSP and filter lists
