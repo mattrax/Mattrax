@@ -22,11 +22,12 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_device::ensure_device_information_queued;
-use crate::auth::{TenantScopeLayer, internal, problem};
+use crate::auth::{TenantScopeLayer, problem};
 use crate::device_actions::{
     AppleCommandKind, action_parameters, android_capabilities, apple_capabilities,
     available_actions, pin_purpose, record_to_api, unsupported_message,
 };
+use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
 pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
@@ -115,10 +116,10 @@ async fn load_actions<L: ruse::ResponseSet>(
         .depot
         .device_action_list(tenant, device_id)
         .await
-        .map_err(internal)?;
+        .or_internal()?;
     records
         .iter()
-        .map(|record| record_to_api(record, None).map_err(internal))
+        .map(|record| record_to_api(record, None).or_internal())
         .collect()
 }
 
@@ -205,7 +206,7 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
     state: &ApiState,
     tenant: &TenantId,
 ) -> Result<Option<mttx_domain::Sha256>, ruse::Errors<L>> {
-    let Some(tenant_record) = state.depot.tenant_get(tenant).await.map_err(internal)? else {
+    let Some(tenant_record) = state.depot.tenant_get(tenant).await.or_internal()? else {
         return Ok(None);
     };
     let Some(version) = tenant_record.active_deployment else {
@@ -215,7 +216,7 @@ async fn desired_manifest_token<L: ruse::ResponseSet>(
         .depot
         .deployment_manifest_get(tenant, version)
         .await
-        .map_err(internal)
+        .or_internal()
 }
 
 async fn load_detail<L: ruse::ResponseSet>(
@@ -287,7 +288,7 @@ async fn load_apple_detail<L: ruse::ResponseSet>(
             .depot
             .apple_certificate_get(tenant, id)
             .await
-            .map_err(internal)?
+            .or_internal()?
             .map(|cert| mttx_api::DeviceCertificateInfo {
                 certificate_id: cert.id,
                 serial: cert.serial,
@@ -346,7 +347,7 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                         .depot
                         .device_list(&tenant, filter)
                         .await
-                        .map_err(internal)?,
+                        .or_internal()?,
                 )
             } else {
                 None
@@ -363,7 +364,7 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                         .depot
                         .apple_device_list(&tenant, filter)
                         .await
-                        .map_err(internal)?,
+                        .or_internal()?,
                 )
             } else {
                 None
@@ -408,19 +409,14 @@ fn get_device(state: Arc<ApiState>) -> Handled<Devices> {
         async move {
             let tenant = req.path.tenant.clone();
             let id = DeviceId::new(&req.path.device);
-            if let Some(device) = state
-                .depot
-                .device_get(&tenant, &id)
-                .await
-                .map_err(internal)?
-            {
+            if let Some(device) = state.depot.device_get(&tenant, &id).await.or_internal()? {
                 return Ok(Responses::new(load_detail(&state, &tenant, &device).await?));
             }
             let Some(apple) = state
                 .depot
                 .apple_device_get(&tenant, req.path.device.as_str())
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
@@ -460,7 +456,7 @@ async fn device_exists<L: ruse::ResponseSet>(
         .depot
         .device_get(tenant, &DeviceId::new(device_id))
         .await
-        .map_err(internal)?
+        .or_internal()?
         .is_some()
     {
         return Ok(true);
@@ -469,7 +465,7 @@ async fn device_exists<L: ruse::ResponseSet>(
         .depot
         .apple_device_get(tenant, device_id)
         .await
-        .map_err(internal)?
+        .or_internal()?
         .is_some())
 }
 
@@ -502,13 +498,13 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_get(&tenant, &DeviceId::new(&device_id))
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 let existing = state
                     .depot
                     .device_action_list(&tenant, &device_id)
                     .await
-                    .map_err(internal)?;
+                    .or_internal()?;
                 if let Some(pending) = existing.iter().find(|record| {
                     record.action_type == kind.as_str()
                         && record.completed_at.is_none()
@@ -556,11 +552,11 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         requested_by: actor,
                     })
                     .await
-                    .map_err(internal)?;
+                    .or_internal()?;
                 return match outcome {
-                    DeviceActionCreateOutcome::Created(record) => Ok(Responses::new(
-                        record_to_api(&record, None).map_err(internal)?,
-                    )),
+                    DeviceActionCreateOutcome::Created(record) => {
+                        Ok(Responses::new(record_to_api(&record, None).or_internal()?))
+                    }
                     DeviceActionCreateOutcome::AlreadyPending(record) => {
                         Err(action_pending(&record))
                     }
@@ -572,7 +568,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .apple_device_get(&tenant, &device_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(device_not_found());
             };
@@ -580,7 +576,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_action_list(&tenant, &device_id)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             if let Some(pending) = existing.iter().find(|record| {
                 record.action_type == kind.as_str()
                     && record.completed_at.is_none()
@@ -593,7 +589,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             if apple.state == AppleDeviceState::Enrolled && apple.supervised.is_none() {
                 refresh_queued = ensure_device_information_queued(&state, &tenant, &apple.id, now)
                     .await
-                    .map_err(internal)?;
+                    .or_internal()?;
             }
             let caps = apple_capabilities(&apple);
             if !available_actions(&caps).contains(&kind) {
@@ -625,7 +621,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     state
                         .crypto
                         .encrypt_bytes(&pin_purpose(&action_id), pin.as_bytes())
-                        .map_err(internal)?,
+                        .or_internal()?,
                 ),
                 None => None,
             };
@@ -643,7 +639,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     requested_by: actor,
                 })
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let record = match outcome {
                 DeviceActionCreateOutcome::Created(record) => record,
                 DeviceActionCreateOutcome::AlreadyPending(record) => {
@@ -664,12 +660,12 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                         created_at: now,
                     })
                     .await
-                    .map_err(internal)?;
+                    .or_internal()?;
             }
             if kind == DeviceActionKind::Sync {
                 ensure_device_information_queued(&state, &tenant, &apple.id, now)
                     .await
-                    .map_err(internal)?;
+                    .or_internal()?;
             }
             let mut updated = apple.clone();
             if kind == DeviceActionKind::Unenroll
@@ -681,7 +677,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     .depot
                     .apple_device_set_state(&tenant, &apple.id, AppleDeviceState::Unenrolling, now)
                     .await
-                    .map_err(internal)?
+                    .or_internal()?
             {
                 updated = changed;
             }
@@ -705,9 +701,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                     }
                 }
             });
-            Ok(Responses::new(
-                record_to_api(&record, pin).map_err(internal)?,
-            ))
+            Ok(Responses::new(record_to_api(&record, pin).or_internal()?))
         }
     })
 }
@@ -726,7 +720,7 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_action_get(&tenant, &device_id, &req.path.action)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(action_not_found());
             };
@@ -735,14 +729,12 @@ fn get_action(state: Arc<ApiState>) -> Handled<Devices> {
                     let bytes = state
                         .crypto
                         .decrypt_bytes(&pin_purpose(&record.id), secret)
-                        .map_err(internal)?;
-                    Some(String::from_utf8(bytes).map_err(internal)?)
+                        .or_internal()?;
+                    Some(String::from_utf8(bytes).or_internal()?)
                 }
                 None => None,
             };
-            Ok(Responses::new(
-                record_to_api(&record, pin).map_err(internal)?,
-            ))
+            Ok(Responses::new(record_to_api(&record, pin).or_internal()?))
         }
     })
 }
@@ -771,7 +763,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_action_get(&tenant, &device_id, &action_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(action_not_found());
             };
@@ -799,7 +791,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_action_cancel(&tenant, &device_id, &action_id, now)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 DeviceActionCancelOutcome::Cancelled(record) => {
                     if record.platform == DepotDevicePlatform::Apple
@@ -811,7 +803,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                             .depot
                             .apple_device_get(&tenant, &device_id)
                             .await
-                            .map_err(internal)?
+                            .or_internal()?
                         && apple.state == AppleDeviceState::Unenrolling
                     {
                         let next_state = if apple.enrolled_at.is_some() {
@@ -824,9 +816,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                             .apple_device_set_state(&tenant, &apple.id, next_state, now)
                             .await;
                     }
-                    Ok(Responses::new(
-                        record_to_api(&record, None).map_err(internal)?,
-                    ))
+                    Ok(Responses::new(record_to_api(&record, None).or_internal()?))
                 }
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
                 DeviceActionCancelOutcome::InvalidState(record) => {
@@ -859,7 +849,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_get(&tenant, &DeviceId::new(&device_id))
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .is_some()
             {
                 DepotDevicePlatform::Android
@@ -867,7 +857,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .apple_device_get(&tenant, &device_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .is_some()
             {
                 DepotDevicePlatform::Apple
@@ -878,7 +868,7 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
                 .depot
                 .device_delete(&tenant, platform, &device_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 DeviceDeleteOutcome::Deleted => Ok(Responses::new(())),
                 DeviceDeleteOutcome::NotFound => Err(device_not_found()),
@@ -907,7 +897,7 @@ pub async fn discovery_document_for(
         .depot
         .tenant_find_by_domain(&domain)
         .await
-        .map_err(internal)?
+        .or_internal()?
     else {
         return Err(problem(
             StatusCode::NOT_FOUND,
@@ -915,7 +905,7 @@ pub async fn discovery_document_for(
             "no tenant is configured for this domain",
         ));
     };
-    let key = state.management_key.info().await.map_err(internal)?;
+    let key = state.management_key.info().await.or_internal()?;
     Ok(DiscoveryDocument {
         tenant_id: tenant.id.clone(),
         tenant_name: tenant.name,

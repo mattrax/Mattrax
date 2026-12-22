@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use mttx_domain::Email;
+use mttx_domain::{Email, percent_decode};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
@@ -20,6 +20,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use url::Url;
+
+use crate::http_util::env_trimmed;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -98,24 +100,16 @@ impl Mailer for SmtpMailer {
 ///
 /// `MATTRAX_SMTP_URL=log:` logs codes. Returns `None` when email login is disabled.
 pub fn from_env() -> Result<Option<Arc<dyn Mailer>>, MailError> {
-    let url = std::env::var("MATTRAX_SMTP_URL").ok();
-    let Some(url) = url
-        .map(|value| value.trim().to_owned())
-        .filter(|v| !v.is_empty())
-    else {
+    let Some(url) = env_trimmed("MATTRAX_SMTP_URL") else {
         return Ok(None);
     };
     if url == "log:" || url == "log" {
         return Ok(Some(Arc::new(LogMailer)));
     }
 
-    let from = std::env::var("MATTRAX_EMAIL_FROM")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
-        })?;
+    let from = env_trimmed("MATTRAX_EMAIL_FROM").ok_or_else(|| {
+        MailError("MATTRAX_EMAIL_FROM must be set when MATTRAX_SMTP_URL is set".to_owned())
+    })?;
     let from = Mailbox::parse(&from)
         .map_err(|error| MailError(format!("invalid MATTRAX_EMAIL_FROM: {error}")))?;
 
@@ -242,7 +236,10 @@ impl SmtpConfig {
             return Err("hello name contains a line break".to_owned());
         }
         let credentials = match url.password() {
-            Some(password) => Some((percent_decode(url.username())?, percent_decode(password)?)),
+            Some(password) => Some((
+                percent_decode(url.username(), false).map_err(|error| error.to_string())?,
+                percent_decode(password, false).map_err(|error| error.to_string())?,
+            )),
             None => None,
         };
         Ok(Self {
@@ -253,30 +250,6 @@ impl SmtpConfig {
             credentials,
         })
     }
-}
-
-fn percent_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = bytes
-                .get(index + 1)
-                .and_then(|byte| (*byte as char).to_digit(16))
-                .ok_or_else(|| "invalid percent escape".to_owned())?;
-            let low = bytes
-                .get(index + 2)
-                .and_then(|byte| (*byte as char).to_digit(16))
-                .ok_or_else(|| "invalid percent escape".to_owned())?;
-            output.push(((high << 4) | low) as u8);
-            index += 3;
-        } else {
-            output.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(output).map_err(|error| error.to_string())
 }
 
 fn format_message(from: &Mailbox, to: &str, code: &str) -> String {

@@ -20,11 +20,14 @@ use mttx_depot::{
     DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
     NewEnrollmentSession,
 };
+use mttx_domain::percent_decode;
 use ruse::Body;
 use serde::Serialize;
 
+use crate::auth::json_response;
 use crate::crypto;
 use crate::enrollment::{enrollment_code, verify_browser_code};
+use crate::http_util::problem_body;
 use crate::state::ApiState;
 
 pub type RespBody = Body;
@@ -34,19 +37,6 @@ mod enrollment;
 
 use device::*;
 use enrollment::*;
-
-pub(super) fn full_body(bytes: impl Into<Bytes>) -> RespBody {
-    Body::from(bytes.into())
-}
-
-pub(super) fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response<RespBody> {
-    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(full_body(body))
-        .unwrap_or_else(|_| Response::new(full_body(Vec::new())))
-}
 
 pub(super) fn ok<T: Serialize>(value: &T) -> Response<RespBody> {
     json_response(StatusCode::OK, value)
@@ -61,13 +51,7 @@ pub(super) fn problem(
     code: &str,
     detail: impl Into<String>,
 ) -> Response<RespBody> {
-    let body = serde_json::json!({
-        "type": format!("about:blank#{code}"),
-        "title": status.canonical_reason().unwrap_or("Error"),
-        "status": status.as_u16(),
-        "code": code,
-        "detail": detail.into(),
-    });
+    let body = problem_body(status, code, &detail.into());
     json_response(status, &body)
 }
 
@@ -101,41 +85,11 @@ pub(super) fn query_value(uri: &http::Uri, name: &str) -> Option<String> {
     let query = uri.query()?;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(key).as_deref() == Ok(name) {
-            return percent_decode(value).ok();
+        if percent_decode(key, true).ok().as_deref() == Some(name) {
+            return percent_decode(value, true).ok();
         }
     }
     None
-}
-
-pub(super) fn percent_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return Err("bad percent encoding".to_owned());
-                }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
-                    .map_err(|_| "bad percent encoding".to_owned())?;
-                out.push(
-                    u8::from_str_radix(hex, 16).map_err(|_| "bad percent encoding".to_owned())?,
-                );
-                index += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            other => {
-                out.push(other);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(out).map_err(|_| "not UTF-8".to_owned())
 }
 
 pub(super) fn decode_json<T: serde::de::DeserializeOwned>(

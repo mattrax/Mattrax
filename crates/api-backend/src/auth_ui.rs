@@ -30,6 +30,8 @@ use crate::auth::{
     not_found, problem, problem_with, rate_limited, rate_limited_exhausted, unauthorized_code,
 };
 use crate::crypto;
+use crate::http_util::OrInternal as _;
+use crate::http_util::build;
 use crate::oauth::{ClientSnapshot, PasskeyChallenge, display_user_code};
 use crate::state::{ApiState, RATE_WINDOW};
 
@@ -197,7 +199,7 @@ pub(crate) async fn create_browser_session_with(
             access_expires_at: None,
         })
         .await
-        .map_err(internal)?;
+        .or_internal()?;
     Ok(SessionRecord {
         id: session_id,
         email: email.clone(),
@@ -250,7 +252,7 @@ fn get_session(state: Arc<ApiState>) -> Handled<AuthUi> {
             let csrf = csrf_token(&headers);
             let session = current_browser_session(&state, &headers)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let info = BrowserSessionInfo {
                 account: session.as_ref().map(|session| mttx_domain::Account {
                     email: session.email.clone(),
@@ -289,7 +291,7 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
             let email = req.payload.email.clone();
             let Some(route) = crate::mail::route::login_code_route(&state, &email)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(forbidden(
                     "email-login-disabled",
@@ -330,7 +332,7 @@ fn email_start(state: Arc<ApiState>) -> Handled<AuthUi> {
                     expires_at,
                 })
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             crate::mail::route::send_login_code(&state, route, &email, &code)
                 .await
                 .map_err(|error| {
@@ -369,7 +371,7 @@ fn email_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                 .depot
                 .login_verify(&login_id, &hmac)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 LoginVerify::Verified { email } => {
                     let session = create_browser_session_with(
@@ -423,16 +425,20 @@ fn webauthn_for(state: &ApiState, headers: &http::HeaderMap) -> Result<Webauthn,
 
 fn raw_json(status: StatusCode, value: &Value, cookies: &[ruse::Cookie]) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    let mut builder = http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .header(http::header::CACHE_CONTROL, "no-store");
+    let mut response = build(
+        status,
+        &[
+            ("content-type", "application/json"),
+            ("cache-control", "no-store"),
+        ],
+        body,
+    );
     for cookie in cookies {
-        builder = builder.header(http::header::SET_COOKIE, cookie.to_header_value());
+        response
+            .headers_mut()
+            .append(http::header::SET_COOKIE, cookie.to_header_value());
     }
-    builder
-        .body(Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    response
 }
 
 fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
@@ -458,11 +464,7 @@ fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
                     let session = require_session::<()>(&state, &headers).await?;
                     require_global_identity(&session)?;
                     let email = session.email.clone();
-                    let existing = state
-                        .depot
-                        .passkey_list_for(&email)
-                        .await
-                        .map_err(internal)?;
+                    let existing = state.depot.passkey_list_for(&email).await.or_internal()?;
                     let ids: Vec<_> = existing
                         .iter()
                         .filter_map(|passkey| {
@@ -491,11 +493,7 @@ fn passkey_options(state: Arc<ApiState>) -> Handled<AuthUi> {
                             "email is required for passkey sign-in",
                         ));
                     };
-                    let records = state
-                        .depot
-                        .passkey_list_for(&email)
-                        .await
-                        .map_err(internal)?;
+                    let records = state.depot.passkey_list_for(&email).await.or_internal()?;
                     if records.is_empty() {
                         return Err(bad_request("no-passkeys", "this account has no passkeys"));
                     }
@@ -628,7 +626,7 @@ fn passkey_verify(state: Arc<ApiState>) -> Handled<AuthUi> {
                             created_at: state.now(),
                         })
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     Ok(Responses::raw(raw_json(
                         StatusCode::CREATED,
                         &json!({
@@ -713,14 +711,14 @@ async fn find_request(
     id: &str,
 ) -> Result<Option<OAuthRequestRecord>, Errors<()>> {
     if id.starts_with("oar_") {
-        state.depot.oauth_request_get(id).await.map_err(internal)
+        state.depot.oauth_request_get(id).await.or_internal()
     } else {
         let normalized = crate::oauth::normalize_user_code(id);
         state
             .depot
             .oauth_request_find_by_user_code(&normalized)
             .await
-            .map_err(internal)
+            .or_internal()
     }
 }
 
@@ -767,7 +765,7 @@ fn get_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                 .collect();
             let session = current_browser_session(&state, &headers)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let context = AuthRequestContext {
                 id: request.id.clone(),
                 kind: if request.device_code_hash.is_some() {
@@ -816,7 +814,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                     .depot
                     .oauth_request_deny(&request.id, &session.id, now)
                     .await
-                    .map_err(internal)?
+                    .or_internal()?
                 else {
                     return Err(handled());
                 };
@@ -848,7 +846,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                         now,
                     )
                     .await
-                    .map_err(internal)?
+                    .or_internal()?
                 else {
                     return Err(handled());
                 };
@@ -871,7 +869,7 @@ fn decide_request(state: Arc<ApiState>) -> Handled<AuthUi> {
                     now,
                 )
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(handled());
             };

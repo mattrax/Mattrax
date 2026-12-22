@@ -26,9 +26,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::auth::internal;
 use crate::auth_ui::{create_browser_session_with, session_cookie};
 use crate::crypto;
+use crate::http_util::OrInternal as _;
+use crate::http_util::{build, env_trimmed};
 use crate::oauth::{parse_form, redirect_response};
 use crate::state::ApiState;
 
@@ -289,19 +290,14 @@ fn env_providers() -> Vec<ResolvedProvider> {
                 .map(str::to_owned),
         )
     };
-    let env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    };
-    if let (Some(issuer), Some(client_id)) =
-        (env("MATTRAX_OIDC_ISSUER"), env("MATTRAX_OIDC_CLIENT_ID"))
-    {
+    if let (Some(issuer), Some(client_id)) = (
+        env_trimmed("MATTRAX_OIDC_ISSUER"),
+        env_trimmed("MATTRAX_OIDC_CLIENT_ID"),
+    ) {
         providers.push(ResolvedProvider {
             key: "env~oidc".to_owned(),
             id: "oidc".to_owned(),
-            name: env("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: env_trimmed("MATTRAX_OIDC_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Oidc,
             tenant_id: None,
             tenant_name: None,
@@ -310,30 +306,30 @@ fn env_providers() -> Vec<ResolvedProvider> {
             oidc: Some(ResolvedOidc {
                 issuer,
                 client_id,
-                client_secret: env("MATTRAX_OIDC_CLIENT_SECRET"),
+                client_secret: env_trimmed("MATTRAX_OIDC_CLIENT_SECRET"),
                 scopes: default_scopes(),
                 email_claim: "email".to_owned(),
             }),
         });
     }
-    if env("MATTRAX_SAML_METADATA").is_some()
-        || env("MATTRAX_SAML_METADATA_URL").is_some()
-        || env("MATTRAX_SAML_SSO_URL").is_some()
+    if env_trimmed("MATTRAX_SAML_METADATA").is_some()
+        || env_trimmed("MATTRAX_SAML_METADATA_URL").is_some()
+        || env_trimmed("MATTRAX_SAML_SSO_URL").is_some()
     {
         providers.push(ResolvedProvider {
             key: "env~saml".to_owned(),
             id: "saml".to_owned(),
-            name: env("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
+            name: env_trimmed("MATTRAX_SAML_NAME").unwrap_or_else(|| "SSO".to_owned()),
             protocol: SsoProtocol::Saml,
             tenant_id: None,
             tenant_name: None,
             allowed_domains: domains("MATTRAX_SAML_ALLOWED_DOMAINS"),
             saml: Some(ResolvedSaml {
-                metadata_xml: env("MATTRAX_SAML_METADATA"),
-                metadata_url: env("MATTRAX_SAML_METADATA_URL"),
-                issuer: env("MATTRAX_SAML_ISSUER"),
-                sso_url: env("MATTRAX_SAML_SSO_URL"),
-                certificate: env("MATTRAX_SAML_CERTIFICATE"),
+                metadata_xml: env_trimmed("MATTRAX_SAML_METADATA"),
+                metadata_url: env_trimmed("MATTRAX_SAML_METADATA_URL"),
+                issuer: env_trimmed("MATTRAX_SAML_ISSUER"),
+                sso_url: env_trimmed("MATTRAX_SAML_SSO_URL"),
+                certificate: env_trimmed("MATTRAX_SAML_CERTIFICATE"),
                 email_attribute: "email".to_owned(),
             }),
             oidc: None,
@@ -426,14 +422,10 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
                 .depot
                 .tenant_list_for(&email, false)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let mut providers = Vec::new();
             for tenant in tenants {
-                providers.extend(
-                    tenant_providers(&state, &tenant.id)
-                        .await
-                        .map_err(internal)?,
-                );
+                providers.extend(tenant_providers(&state, &tenant.id).await.or_internal()?);
             }
             providers.extend(env_providers());
             let items = providers
@@ -447,12 +439,14 @@ fn providers(state: Arc<ApiState>) -> Handled<Sso> {
 }
 
 fn raw_html(status: StatusCode, html: String) -> http::Response<Body> {
-    http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .body(Body::from(html))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    build(
+        status,
+        &[
+            ("content-type", "text/html; charset=utf-8"),
+            ("cache-control", "no-store"),
+        ],
+        html,
+    )
 }
 
 fn error_page(message: &str) -> http::Response<Body> {
@@ -765,17 +759,16 @@ async fn finish_login(
         Some(id) if !id.contains('/') => format!("/enroll/{}", id.trim_start_matches("/enroll/")),
         _ => sso_state.next.clone(),
     };
-    let response = http::Response::builder()
-        .status(StatusCode::FOUND)
-        .header(http::header::LOCATION, target)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header(
-            http::header::SET_COOKIE,
-            session_cookie(&session.id).to_header_value(),
-        )
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-    Ok(response)
+    let cookie = session_cookie(&session.id).to_string();
+    Ok(build(
+        StatusCode::FOUND,
+        &[
+            ("location", &target),
+            ("cache-control", "no-store"),
+            ("set-cookie", &cookie),
+        ],
+        Body::empty(),
+    ))
 }
 
 async fn acs_inner(

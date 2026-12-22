@@ -21,6 +21,7 @@ use crate::android_deploy::{
 };
 use crate::apple_deploy::{prepare_apple_compilation, store_apple_compilation};
 use crate::auth::{TenantScopeLayer, internal, invalid_config, problem, tenant_not_found};
+use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, config_key, file_key};
 
 pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
@@ -221,7 +222,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
         .depot
         .missing_files(tenant, &hashes)
         .await
-        .map_err(internal)?;
+        .or_internal()?;
     let mut unresolved = Vec::new();
     for file in files {
         if !missing.contains(&file.sha256) {
@@ -234,11 +235,7 @@ async fn ensure_files_present<L: ruse::ResponseSet>(
             .await
             .map_err(|error| internal(format!("check stored file: {error}")))?;
         if head == Some(file.size) {
-            state
-                .depot
-                .file_record(tenant, file)
-                .await
-                .map_err(internal)?;
+            state.depot.file_record(tenant, file).await.or_internal()?;
         } else {
             unresolved.push(file.clone());
         }
@@ -273,7 +270,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .depot
                 .secret_list(&tenant, false)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let mut secret_issues = Vec::new();
             for (reference, pointer) in &collected.secrets {
                 let Some(info) = existing_secrets
@@ -413,16 +410,16 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     &actor,
                 )
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
 
             match result {
                 DeploymentCreate::Created(deployment) => {
                     store_android_compilation(&state, &tenant, deployment.version, &prepared)
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     store_apple_compilation(&state, &tenant, deployment.version, &prepared_apple)
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     Ok(Responses::new(deployment))
                 }
                 DeploymentCreate::TenantNotFound => Err(tenant_not_found()),
@@ -502,7 +499,7 @@ fn list_deployments(state: Arc<ApiState>) -> Handled<Deployments> {
                 .depot
                 .deployment_list(&tenant, Page { limit, cursor })
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(DeploymentList {
                 items: page.items,
                 active: page.active,
@@ -522,7 +519,7 @@ fn get_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .depot
                 .deployment_get(tenant, *version)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
@@ -544,7 +541,7 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
             let config = state
                 .active_config(tenant, *version)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
@@ -571,7 +568,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .depot
                 .deployment_approve(tenant, *version, force.unwrap_or(false), &actor)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 DeploymentApprove::Approved(deployment) => {
                     if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
@@ -625,16 +622,12 @@ async fn ensure_actor_kept(
         .depot
         .deployment_get(tenant, version)
         .await
-        .map_err(internal)?
+        .or_internal()?
         .map(|detail| detail.deployment.status);
     if status != Some(activates_from) {
         return Ok(());
     }
-    let Some(config) = state
-        .active_config(tenant, version)
-        .await
-        .map_err(internal)?
-    else {
+    let Some(config) = state.active_config(tenant, version).await.or_internal()? else {
         return Ok(());
     };
     let kept = config.accounts.iter().any(|account| {
@@ -670,7 +663,7 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .depot
                 .deployment_promote(tenant, *version)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 DeploymentPromote::Promoted(deployment) => {
                     if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await

@@ -11,6 +11,7 @@ use mttx_storage::Storage;
 
 use crate::apple_pki::ApplePki;
 use crate::crypto::SecretCrypto;
+use crate::http_util::env_trimmed;
 use crate::login::RateLimiter;
 use crate::mail::{self, Mailer};
 use crate::management_key::ManagementKey;
@@ -328,11 +329,4 @@ fn cloud_ses() -> Result<mttx_aws::Ses, String> {
         mttx_aws::CredentialsProvider::from_env().map_err(|error| error.to_string())?;
     mttx_aws::Ses::new(&region, credentials)
         .map_err(|error| format!("could not build the SES client: {error}"))
-}
-
-fn env_trimmed(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }

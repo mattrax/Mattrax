@@ -13,16 +13,17 @@ use mttx_api::{
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{NewAppleEnrollment, NewEnrollmentToken};
-use mttx_domain::Account;
+use mttx_domain::{Account, percent_encode};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{
-    TenantScopeLayer, bad_request, conflict, forbidden, gone, internal, not_found, percent_encode,
-    tenant_not_found, unauthorized_code,
+    TenantScopeLayer, bad_request, conflict, forbidden, gone, not_found, tenant_not_found,
+    unauthorized_code,
 };
 use crate::auth_ui::{browser_session_any, verify_csrf};
 use crate::crypto;
+use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
 pub fn enrollment(state: Arc<ApiState>) -> Group<Enroll> {
@@ -50,7 +51,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                 .depot
                 .tenant_get(&tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .is_none()
             {
                 return Err(tenant_not_found());
@@ -58,7 +59,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
             let Some((config, _)) = state
                 .active_config_and_version(&tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(conflict(
                     "enrollment-disabled",
@@ -102,10 +103,10 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                             created_at: now,
                         })
                         .await
-                        .map_err(internal)?;
-                    let key = state.management_key.info().await.map_err(internal)?;
+                        .or_internal()?;
+                    let key = state.management_key.info().await.or_internal()?;
                     let key_pin =
-                        crate::management_key::pin(&key.public_key_spki_b64).map_err(internal)?;
+                        crate::management_key::pin(&key.public_key_spki_b64).or_internal()?;
                     let server_url = state.mdm.server_url.clone();
                     let mode_text = mode.as_str();
                     let enroll_uri = format!(
@@ -163,7 +164,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                             created_at: now,
                         })
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     let base = state.base_url(&req.raw().headers);
                     let enroll_url = format!("{base}/enroll/apple/{token}");
                     let profile_url = format!("{base}/enroll/apple/{token}/profile");
@@ -255,7 +256,7 @@ async fn load_session(
         .depot
         .enrollment_session_get(&id)
         .await
-        .map_err(internal)?
+        .or_internal()?
     else {
         return Err(not_found(
             "session-not-found",
@@ -301,7 +302,7 @@ async fn may_approve<L: ruse::ResponseSet>(
                 .depot
                 .tenant_get_for(&session.email, tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .is_some()
                 && (session.idp.is_none() || idp_allowed)
         }
@@ -324,7 +325,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
             let headers = req.raw().headers.clone();
             let session = browser_session_any(&state, &headers)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
@@ -334,7 +335,7 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                 .depot
                 .tenant_get(&enrollment.tenant_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             Ok::<_, Errors<()>>(Responses::new(EnrollmentContext {
                 tenant_id: enrollment.tenant_id.clone(),
@@ -366,7 +367,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
             verify_csrf::<()>(&headers)?;
             let browser = browser_session_any(&state, &headers)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     unauthorized_code("not-signed-in", "sign in to approve this enrollment")
                 })?;
@@ -385,7 +386,7 @@ fn decide(state: Arc<ApiState>) -> Handled<Enroll> {
                 .depot
                 .enrollment_session_authorize(&enrollment.id, hash, &browser.email, now)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(conflict(
                     "session-handled",

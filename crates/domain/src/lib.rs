@@ -9,6 +9,8 @@ use std::str::FromStr;
 
 pub mod oauth;
 pub use oauth::*;
+mod percent;
+pub use percent::{PercentDecodeError, percent_decode, percent_encode};
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -10,11 +10,12 @@ use mttx_api::{
     TenantsWrite, normalize_granted_scopes,
 };
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Email, SessionId, TenantId, TokenInfo};
+use mttx_domain::{Email, SessionId, TenantId, TokenInfo, percent_encode};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
 use crate::crypto::{self, TokenPrefix};
+use crate::http_util::{OrInternal as _, build};
 use crate::oidc;
 use crate::state::{ApiState, config_key};
 
@@ -27,19 +28,6 @@ pub(crate) fn client_ip(headers: &http::HeaderMap) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or("unknown")
         .to_owned()
-}
-
-pub(crate) fn percent_encode(input: &str) -> String {
-    let mut out = String::new();
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 pub(crate) fn append_query(url: &str, params: &[(&str, &str)]) -> String {
@@ -101,16 +89,8 @@ pub fn rate_limited_exhausted<L: ruse::ResponseSet>(detail: &str, retry: &str) -
 pub fn problem_with<L: ruse::ResponseSet>(problem: Problem, headers: &[(&str, &str)]) -> Errors<L> {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_vec(&problem).unwrap_or_else(|_| b"{}".to_vec());
-    let mut builder = http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/problem+json");
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let response = builder
-        .body(Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-    Errors::raw(response)
+    let headers = [&[("content-type", "application/problem+json")], headers].concat();
+    Errors::raw(build(status, &headers, body))
 }
 
 pub fn problem<L: ruse::ResponseSet>(
@@ -185,11 +165,7 @@ pub fn tenant_not_found<L: ruse::ResponseSet>() -> Errors<L> {
 
 pub fn json_response<T: Serialize>(status: StatusCode, value: &T) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    build(status, &[("content-type", "application/json")], body)
 }
 
 pub fn bearer(headers: &http::HeaderMap) -> Option<String> {
@@ -253,16 +229,16 @@ impl ApiState {
             .depot
             .token_authenticate(&parsed.id, &hash)
             .await
-            .map_err(internal)?
+            .or_internal()?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
         let session = caller.session;
         let info = self
             .depot
             .token_get(&parsed.id)
             .await
-            .map_err(internal)?
+            .or_internal()?
             .ok_or_else(|| unauthorized_protected("invalid or expired token", self, headers))?;
-        let idp = self.session_idp(Some(&session)).await.map_err(internal)?;
+        let idp = self.session_idp(Some(&session)).await.or_internal()?;
         Ok((
             caller.email,
             info,
@@ -313,7 +289,7 @@ impl ApiState {
                 .depot
                 .tenant_get_for(&email, tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(tenant_not_found());
             };
@@ -346,7 +322,7 @@ impl ApiState {
                 .depot
                 .tenant_get(tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let Some(active) = tenant_record.active_deployment else {
                 return Err(forbidden(
@@ -357,7 +333,7 @@ impl ApiState {
             let config = self
                 .active_config(tenant, active)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     forbidden(
                         "github-not-allowed",

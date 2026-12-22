@@ -6,7 +6,8 @@ use mttx_domain::Account;
 use ruse::{Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{AccountScopeLayer, internal};
+use crate::auth::AccountScopeLayer;
+use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
 pub fn me(state: Arc<ApiState>) -> Group<Me> {
@@ -22,7 +23,7 @@ fn get_me(state: Arc<ApiState>) -> Handled<Me> {
         async move {
             let caller: &AccountCaller<AccountRead> = req.provided.get();
             let session = match caller.session() {
-                Some(id) => state.depot.session_get(id).await.map_err(internal)?,
+                Some(id) => state.depot.session_get(id).await.or_internal()?,
                 None => None,
             };
             let scopes = session

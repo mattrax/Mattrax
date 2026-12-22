@@ -30,6 +30,7 @@ use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 use ruse::StatusCode;
 
 use crate::handlers_services::HandlerError;
+use crate::http_util::env_trimmed;
 use crate::services;
 use crate::state::ApiState;
 
@@ -92,18 +93,11 @@ impl Cloud {
     /// Cloud mode from the environment, or `None` when
     /// `MATTRAX_CLOUD_PLATFORM_KEY` is unset (a self-hosted server).
     pub(crate) fn from_env() -> Result<Option<Self>, String> {
-        let Some(encoded) = std::env::var("MATTRAX_CLOUD_PLATFORM_KEY")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-        else {
+        let Some(encoded) = env_trimmed("MATTRAX_CLOUD_PLATFORM_KEY") else {
             return Ok(None);
         };
-        let key_id = std::env::var("MATTRAX_CLOUD_PLATFORM_KEY_ID")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "platform:1".to_owned());
+        let key_id =
+            env_trimmed("MATTRAX_CLOUD_PLATFORM_KEY_ID").unwrap_or_else(|| "platform:1".to_owned());
         Self::from_pkcs8_base64(&encoded, key_id).map(Some)
     }
 

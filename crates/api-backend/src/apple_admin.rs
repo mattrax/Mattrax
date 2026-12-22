@@ -20,6 +20,7 @@ use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
 use crate::auth::{TenantScopeLayer, internal, problem};
+use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::state::ApiState;
 
@@ -60,7 +61,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .depot
                 .tenant_service_link_get(&tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .filter(|link| {
                     link.status == TenantServiceLinkStatus::Active
                         && link.encrypted_private_key.is_some()
@@ -80,7 +81,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .depot
                 .tenant_get(&tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .map(|tenant| tenant.name)
                 .unwrap_or_else(|| tenant.to_string());
             let csr_der = apple_certs::generate_csr(&key, Some(&organization), Some("Mattrax"))
@@ -93,7 +94,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
             let encrypted_key = state
                 .crypto
                 .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
-                .map_err(internal)?;
+                .or_internal()?;
             state
                 .depot
                 .apple_apns_request_create(NewAppleApnsRequest {
@@ -106,11 +107,11 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                     created_at: now,
                 })
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let csr_b64 = base64::engine::general_purpose::STANDARD.encode(&csr_der);
             let outbox = services::enqueue_apns_sign(&state, &tenant, &csr_b64, &id, now)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(StartAppleApnsResponse {
                 id,
                 verification_url: String::new(),
@@ -132,7 +133,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .depot
                 .apple_apns_request_list(&tenant)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
 
             // Either the caller brings the key, or it is the pending request's key.
             let (pending, key) = match req.payload.private_key.as_deref() {
@@ -235,7 +236,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     let encrypted_key = state
                         .crypto
                         .encrypt_bytes(&key_purpose(&tenant, &id), key_pem.as_bytes())
-                        .map_err(internal)?;
+                        .or_internal()?;
                     state
                         .depot
                         .apple_apns_request_create(NewAppleApnsRequest {
@@ -248,7 +249,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                             created_at: now,
                         })
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     id
                 }
             };
@@ -273,12 +274,12 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     },
                 )
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let record = state
                 .depot
                 .apple_apns_request_get(&tenant, &id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| internal("imported APNs certificate disappeared"))?;
             let imported = summary(&record)
                 .ok_or_else(|| internal("imported APNs certificate is incomplete"))?;
@@ -299,7 +300,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .depot
                 .apple_apns_request_list(&tenant)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
 
             let pending_index = records.iter().position(|record| {
                 record.csr_der.is_some()
