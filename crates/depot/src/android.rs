@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceState {
+    Enrolling,
     Enrolled,
     Unenrolling,
     Unenrolled,
@@ -20,6 +21,7 @@ pub enum DeviceState {
 impl DeviceState {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Enrolling => "enrolling",
             Self::Enrolled => "enrolled",
             Self::Unenrolling => "unenrolling",
             Self::Unenrolled => "unenrolled",
@@ -30,6 +32,7 @@ impl DeviceState {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "enrolling" => Some(Self::Enrolling),
             "enrolled" => Some(Self::Enrolled),
             "unenrolling" => Some(Self::Unenrolling),
             "unenrolled" => Some(Self::Unenrolled),
@@ -75,6 +78,7 @@ pub struct DeviceRecord {
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
     pub created_at: Timestamp,
+    pub version: u64,
 }
 
 /// Everything needed to create a device for an approved enrollment.
@@ -121,6 +125,32 @@ pub struct DeviceFilter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevicePage {
     pub items: Vec<DeviceRecord>,
+    pub next_cursor: Option<DeviceId>,
+}
+
+/// A stored device on either platform.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum StoredDevice {
+    Android(DeviceRecord),
+    Apple(Box<crate::apple::AppleDeviceRecord>),
+}
+
+/// Filter and pagination for the merged device table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceListFilter {
+    pub platform: Option<crate::actions::DevicePlatform>,
+    pub mode: Option<ManagementMode>,
+    pub state: Option<DeviceState>,
+    pub search: Option<String>,
+    pub limit: u32,
+    pub cursor: Option<DeviceId>,
+}
+
+/// One page from the merged device table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceListPage {
+    pub items: Vec<StoredDevice>,
     pub next_cursor: Option<DeviceId>,
 }
 

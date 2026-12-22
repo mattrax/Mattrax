@@ -20,6 +20,7 @@ pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
 pub mod services;
+pub use lifecycle::CommandState;
 pub mod sql;
 mod sql_impl;
 
@@ -28,9 +29,9 @@ pub use actions::{
     DevicePlatform, NewDeviceAction,
 };
 pub use android::{
-    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DevicePage, DeviceRecord,
-    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, WakeRow,
+    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
+    DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
+    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
@@ -310,6 +311,26 @@ pub trait Depot: Send + Sync {
     ) -> Result<Option<DeviceRecord>, Error> {
         let _ = (tenant, id);
         Err(unsupported("device get"))
+    }
+
+    /// Any device on either platform from the merged devices table.
+    async fn device_get_any(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+    ) -> Result<Option<StoredDevice>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("device get any"))
+    }
+
+    /// One page across both platforms from the merged devices table.
+    async fn device_list_all(
+        &self,
+        tenant: &TenantId,
+        filter: DeviceListFilter,
+    ) -> Result<DeviceListPage, Error> {
+        let _ = (tenant, filter);
+        Err(unsupported("list all devices"))
     }
 
     async fn device_list(

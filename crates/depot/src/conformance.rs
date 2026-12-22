@@ -2806,10 +2806,15 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(first.push_magic, None);
     assert_eq!(first.unlock_token, None);
     assert_eq!(first.bootstrap_token, None);
-    assert_eq!(first.facts, "{}");
+    let first_facts: serde_json::Value =
+        serde_json::from_str(&first.facts).expect("first Apple device facts");
+    assert_eq!(first_facts["product_name"], "iPad Pro");
+    assert_eq!(first_facts["os_version"], "18.1");
+    assert_eq!(first_facts["model_identifier"], "iPad14,3");
+    assert_eq!(first_facts["build_version"], "22B83");
     assert_eq!(first.manifest_token, None);
     assert_eq!(first.last_check_in_at, Some(now));
-    assert_eq!(first.enrolled_at, None);
+    assert_eq!(first.enrolled_at, Some(now));
     assert_eq!(first.unenrolled_at, None);
     assert_eq!(first.created_at, now);
 
@@ -3068,7 +3073,11 @@ async fn test_apple_devices(depot: &dyn Depot) {
         ok(depot.apple_device_get(&tenant, "apple-dev-1").await),
         "facts device",
     );
-    assert_eq!(updated.facts, "{\"os\":\"18.1\"}");
+    let updated_facts: serde_json::Value =
+        serde_json::from_str(&updated.facts).expect("updated Apple device facts");
+    assert_eq!(updated_facts["os"], "18.1");
+    assert_eq!(updated_facts["product_name"], "iPad Pro");
+    assert_eq!(updated_facts["model_identifier"], "iPad14,3");
     assert_eq!(updated.manifest_token, Some(manifest.clone()));
     assert_eq!(updated.last_check_in_at, Some(now4));
     assert!(!ok(depot
@@ -3202,14 +3211,17 @@ async fn test_apple_devices(depot: &dyn Depot) {
     assert_eq!(reauthenticated.os_version, Some("18.2".to_owned()));
     assert_eq!(reauthenticated.model_identifier, None);
     assert_eq!(reauthenticated.product_name, None);
-    assert_eq!(reauthenticated.facts, "{}");
+    let reauthenticated_facts: serde_json::Value =
+        serde_json::from_str(&reauthenticated.facts).expect("reauthenticated Apple device facts");
+    assert_eq!(reauthenticated_facts["os_version"], "18.2");
+    assert_eq!(reauthenticated_facts["product_name"], serde_json::Value::Null);
     assert_eq!(reauthenticated.manifest_token, None);
     assert_eq!(reauthenticated.topic, None);
     assert_eq!(reauthenticated.push_token, None);
     assert_eq!(reauthenticated.push_magic, None);
     assert_eq!(reauthenticated.unlock_token, None);
     assert_eq!(reauthenticated.bootstrap_token, None);
-    assert_eq!(reauthenticated.enrolled_at, None);
+    assert_eq!(reauthenticated.enrolled_at, Some(now9));
     assert_eq!(reauthenticated.unenrolled_at, None);
     assert_eq!(reauthenticated.last_check_in_at, Some(now9));
     let checked_out1 = some(
@@ -3542,7 +3554,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert_eq!(listed[0].id, "apple-cmd-user");
     assert_eq!(listed[1].id, "apple-cmd-1");
     assert_eq!(listed[2].id, "apple-cmd-2");
-    assert_eq!(listed[1].state, "acknowledged");
+    assert_eq!(listed[1].state, "done");
     assert_eq!(listed[1].acknowledged_at, Some(now3));
     assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
     assert_eq!(listed[2].state, "delivered");

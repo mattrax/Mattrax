@@ -162,29 +162,34 @@ CREATE TABLE deployment_android (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE devices (
-  id                     VARCHAR(128) NOT NULL,
-  tenant_id              VARCHAR(64) NOT NULL,
-  mode                   VARCHAR(32) NOT NULL,
-  state                  VARCHAR(32) NOT NULL,
-  facts                  LONGTEXT NOT NULL,
-  manifest_token         VARCHAR(64) NULL,
-  last_status_token      VARCHAR(64) NULL,
-  statuses               LONGTEXT NOT NULL,
-  last_error             TEXT NULL,
-  device_public_key_spki VARCHAR(512) NOT NULL,
-  approval_id            VARCHAR(128) NOT NULL,
-  request_sequence       BIGINT NOT NULL DEFAULT 0,
-  enrolled_user          TEXT NULL,
-  enrolled_at            VARCHAR(40) NOT NULL,
-  last_check_in_at       VARCHAR(40) NULL,
-  created_at             VARCHAR(40) NOT NULL,
-  PRIMARY KEY (id),
+  tenant_id         VARCHAR(64) NOT NULL,
+  id                VARCHAR(128) NOT NULL,
+  platform          VARCHAR(16) NOT NULL,
+  state             VARCHAR(32) NOT NULL,
+  version           INT NOT NULL DEFAULT 0,
+  request_sequence  BIGINT NULL,
+  manifest_token    VARCHAR(64) NULL,
+  approval_id       VARCHAR(128) NULL,
+  mode              VARCHAR(32) NULL,
+  hardware_id       VARCHAR(128) NULL,
+  public_key_spki   VARBINARY(512) NULL,
+  serial_number     VARCHAR(255) NULL,
+  name              VARCHAR(255) NULL,
+  model             VARCHAR(255) NULL,
+  certificate_id    VARCHAR(128) NULL,
+  enrolled_user     TEXT NULL,
+  enrolled_at       VARCHAR(40) NOT NULL,
+  last_check_in_at  VARCHAR(40) NULL,
+  facts             LONGTEXT NOT NULL,
+  platform_state    LONGTEXT NOT NULL,
+  PRIMARY KEY (tenant_id, id),
   CONSTRAINT fk_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  CONSTRAINT uq_devices_tenant_key UNIQUE (tenant_id, device_public_key_spki),
-  INDEX idx_devices_tenant_mode_state (tenant_id, mode, state),
-  INDEX idx_devices_tenant_id (tenant_id, id),
-  INDEX idx_devices_tenant_manifest_token (tenant_id, manifest_token),
-  INDEX idx_devices_tenant_approval (tenant_id, approval_id)
+  CONSTRAINT uq_devices_tenant_hardware UNIQUE (tenant_id, hardware_id),
+  CONSTRAINT uq_devices_tenant_key UNIQUE (tenant_id, public_key_spki),
+  CONSTRAINT chk_devices_platform CHECK (platform IN ('android','apple')),
+  CONSTRAINT chk_devices_state CHECK (state IN ('enrolling','enrolled','unenrolling','unenroll_unconfirmed','unenrolled','revoked')),
+  INDEX devices_certificate (certificate_id),
+  INDEX devices_state (tenant_id, state, last_check_in_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE wake_rows (
@@ -212,39 +217,6 @@ CREATE TABLE depot_leases (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Apple MDM
-CREATE TABLE apple_devices (
-  id               VARCHAR(128) NOT NULL,
-  tenant_id        VARCHAR(64) NOT NULL,
-  udid             VARCHAR(128) NOT NULL,
-  serial_number    VARCHAR(255) NULL,
-  device_name      VARCHAR(255) NULL,
-  model            VARCHAR(255) NULL,
-  model_identifier VARCHAR(255) NULL,
-  product_name     VARCHAR(255) NULL,
-  os_version       VARCHAR(128) NULL,
-  build_version    VARCHAR(128) NULL,
-  state            VARCHAR(32) NOT NULL,
-  certificate_id   VARCHAR(128) NULL,
-  topic            VARCHAR(512) NULL,
-  push_token       LONGBLOB NULL,
-  push_magic       VARCHAR(255) NULL,
-  unlock_token     LONGBLOB NULL,
-  bootstrap_token  LONGBLOB NULL,
-  facts            LONGTEXT NOT NULL,
-  manifest_token   VARCHAR(64) NULL,
-  last_check_in_at VARCHAR(40) NULL,
-  enrolled_at      VARCHAR(40) NULL,
-  unenrolled_at    VARCHAR(40) NULL,
-  created_at       VARCHAR(40) NOT NULL,
-  supervised       TINYINT NULL,
-  enrolled_user    TEXT NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT uq_apple_devices_tenant_udid UNIQUE (tenant_id, udid),
-  CONSTRAINT fk_apple_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX idx_apple_devices_tenant_id (tenant_id, id),
-  INDEX idx_apple_devices_certificate_id (certificate_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 CREATE TABLE apple_user_channels (
   tenant_id       VARCHAR(64) NOT NULL,
   device_id       VARCHAR(128) NOT NULL,
@@ -291,23 +263,6 @@ CREATE TABLE apple_issued_certificates (
   CONSTRAINT fk_apple_issued_certificates_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-CREATE TABLE apple_commands (
-  id              VARCHAR(128) NOT NULL,
-  tenant_id       VARCHAR(64) NOT NULL,
-  device_id       VARCHAR(128) NOT NULL,
-  user_id         VARCHAR(255) NULL,
-  command_type    VARCHAR(128) NOT NULL,
-  payload         LONGTEXT NOT NULL,
-  state           VARCHAR(32) NOT NULL,
-  created_at      VARCHAR(40) NOT NULL,
-  delivered_at    VARCHAR(40) NULL,
-  acknowledged_at VARCHAR(40) NULL,
-  result          LONGTEXT NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_apple_commands_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX idx_apple_commands_device_state (tenant_id, device_id, state)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 CREATE TABLE apple_apns_requests (
   id                      VARCHAR(128) NOT NULL,
   tenant_id               VARCHAR(64) NOT NULL,
@@ -335,7 +290,6 @@ CREATE TABLE device_actions (
   id               VARCHAR(128) NOT NULL,
   tenant_id        VARCHAR(64) NOT NULL,
   device_id        VARCHAR(128) NOT NULL,
-  platform         VARCHAR(32) NOT NULL,
   action_type      VARCHAR(64) NOT NULL,
   parameters       LONGTEXT NOT NULL,
   encrypted_secret LONGTEXT NULL,
@@ -347,10 +301,38 @@ CREATE TABLE device_actions (
   cancelled_at     VARCHAR(40) NULL,
   failed_at        VARCHAR(40) NULL,
   error            TEXT NULL,
+  state            VARCHAR(32) NOT NULL,
+  state_data       LONGTEXT NOT NULL,
+  version          INT NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
+  CONSTRAINT uq_device_actions_tenant_id UNIQUE (tenant_id, id),
   CONSTRAINT fk_device_actions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
+  CONSTRAINT fk_device_actions_device FOREIGN KEY (tenant_id, device_id) REFERENCES devices (tenant_id, id),
+  CONSTRAINT chk_device_actions_state CHECK (state IN ('queued','delivered','acknowledged','completed','failed','cancelled')),
   INDEX idx_device_actions_device (tenant_id, device_id, requested_at),
   INDEX idx_device_actions_type (tenant_id, device_id, action_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE apple_commands (
+  id               VARCHAR(128) NOT NULL,
+  tenant_id        VARCHAR(64) NOT NULL,
+  device_id        VARCHAR(128) NOT NULL,
+  user_id          VARCHAR(255) NULL,
+  command_type     VARCHAR(128) NOT NULL,
+  payload          LONGTEXT NOT NULL,
+  state            VARCHAR(32) NOT NULL,
+  state_data       LONGTEXT NOT NULL,
+  version          INT NOT NULL DEFAULT 0,
+  device_action_id VARCHAR(128) NULL,
+  created_at       VARCHAR(40) NOT NULL,
+  delivered_at     VARCHAR(40) NULL,
+  acknowledged_at  VARCHAR(40) NULL,
+  result           LONGTEXT NULL,
+  PRIMARY KEY (id),
+  CONSTRAINT fk_apple_commands_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
+  CONSTRAINT fk_apple_commands_device_action FOREIGN KEY (tenant_id, device_action_id) REFERENCES device_actions (tenant_id, id),
+  CONSTRAINT chk_apple_commands_state CHECK (state IN ('queued','delivered','done')),
+  INDEX idx_apple_commands_device_state (tenant_id, device_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE tenant_service_links (

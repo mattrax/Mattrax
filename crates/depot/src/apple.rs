@@ -109,6 +109,8 @@ pub struct AppleDeviceRecord {
     pub enrolled_at: Option<Timestamp>,
     pub unenrolled_at: Option<Timestamp>,
     pub created_at: Timestamp,
+    pub last_woken_at: Option<Timestamp>,
+    pub version: u64,
 }
 
 /// Details for creating an Apple device row directly.
@@ -272,6 +274,9 @@ pub struct AppleCommandRecord {
     pub command_type: String,
     pub payload: String,
     pub state: String,
+    pub state_data: String,
+    pub version: u64,
+    pub device_action_id: Option<String>,
     pub created_at: Timestamp,
     pub delivered_at: Option<Timestamp>,
     pub acknowledged_at: Option<Timestamp>,

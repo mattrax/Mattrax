@@ -1,6 +1,6 @@
 //! MySQL implementation of the Mattrax metadata depot.
 
-use android_dm_policy::DeviceFacts;
+use android_dm_policy::{DeviceFacts, ManagementMode};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -8,8 +8,9 @@ use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
 use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use async_trait::async_trait;
 use mttx_depot::android::{
-    CleanupCounts, DeviceEnrollOutcome, NewDeviceEnrollment, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
-    DeviceSyncUpdate, PkiStateRecord, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, NewDeviceEnrollment, DeviceFilter, DeviceListFilter,
+    DeviceListPage, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
+    EnrolledUser, PkiStateRecord, StoredDevice, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
@@ -18,7 +19,7 @@ use mttx_depot::apple::{
     AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
     NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use mttx_depot::lifecycle::apply_sync_metadata;
+use mttx_depot::lifecycle::{apply_sync_metadata, CommandState};
 use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::{
     DeploymentApprove, DeploymentCreate, DeploymentPage, ActivationPlan, Depot,
@@ -282,8 +283,8 @@ async fn backend_apple_command_next(
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
     let mut tx = pool.begin().await.db(OP)?;
-    let row: Option<(String,)> = mttx_sql::query_as(
-        "SELECT id FROM apple_commands
+    let row: Option<(String, Option<String>)> = mttx_sql::query_as(
+        "SELECT id, device_action_id FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
          ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE",
     )
@@ -292,13 +293,13 @@ async fn backend_apple_command_next(
     .fetch_optional(&mut *tx)
     .await
     .db(OP)?;
-    let Some((command_id,)) = row else {
+    let Some((command_id, device_action_id)) = row else {
         tx.rollback().await.db(OP)?;
         return Ok(None);
     };
     let now_text = encode_ts(now);
     let result = mttx_sql::query(
-        "UPDATE apple_commands SET state = 'delivered', delivered_at = ?
+        "UPDATE apple_commands SET state = 'delivered', delivered_at = ?, version = version + 1
          WHERE tenant_id = ? AND id = ? AND state = 'queued'",
     )
     .bind(&now_text)
@@ -311,17 +312,21 @@ async fn backend_apple_command_next(
         tx.rollback().await.db(OP)?;
         return Ok(None);
     }
+    let action_id = device_action_id.as_deref().unwrap_or(command_id.as_str());
     mttx_sql::query(
-        "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
-         WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
+        "UPDATE device_actions
+         SET version = version + CASE WHEN state = 'queued' THEN 1 ELSE 0 END,
+             delivered_at = COALESCE(delivered_at, ?),
+             state = CASE WHEN state = 'queued' THEN 'delivered' ELSE state END
+         WHERE tenant_id = ? AND id = ? AND state NOT IN ('completed', 'failed', 'cancelled')",
     )
     .bind(&now_text)
     .bind(tenant.as_str())
-    .bind(command_id.as_str())
+    .bind(action_id)
     .execute(&mut *tx)
     .await
     .db(OP)?;
-    let record = load_apple_command(&mut *tx, tenant, command_id.as_str(), OP).await?;
+    let record = load_apple_command(&mut *tx, tenant, &command_id, OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
 }

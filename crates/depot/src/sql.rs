@@ -3,7 +3,7 @@
 use std::error::Error as StdError;
 use std::fmt::Write as _;
 
-use android_dm_declarations::PolicyId;
+use android_dm_declarations::{DeclarationStatus, PolicyId};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::WakeReason;
 use mttx_domain::{Actor, DeploymentVersion, Email, Issue, SecretName, Sha256, Timestamp};
@@ -111,9 +111,9 @@ pub fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
-pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, device_public_key_spki, approval_id, request_sequence, enrolled_user, enrolled_at, last_check_in_at, created_at";
+pub const DEVICE_COLUMNS: &str = "tenant_id, id, platform, state, version, request_sequence, manifest_token, approval_id, mode, hardware_id, public_key_spki, serial_number, name, model, certificate_id, enrolled_user, enrolled_at, last_check_in_at, facts, platform_state";
 
-pub const DEVICE_ACTION_COLUMNS: &str = "id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret, requested_at, requested_by, delivered_at, acknowledged_at, completed_at, cancelled_at, failed_at, error";
+pub const DEVICE_ACTION_COLUMNS: &str = "id, tenant_id, device_id, (SELECT d.platform FROM devices d WHERE d.tenant_id = device_actions.tenant_id AND d.id = device_actions.device_id) AS platform, action_type, parameters, encrypted_secret, requested_at, requested_by, delivered_at, acknowledged_at, completed_at, cancelled_at, failed_at, error, state, state_data, version";
 
 pub fn bool_int(value: bool) -> i64 {
     if value { 1 } else { 0 }
@@ -227,7 +227,7 @@ pub fn row_placeholders(rows: usize, columns: usize) -> String {
     out
 }
 
-pub const APPLE_DEVICE_COLUMNS: &str = "id, tenant_id, udid, serial_number, device_name, model, model_identifier, product_name, os_version, build_version, state, certificate_id, topic, push_token, push_magic, unlock_token, bootstrap_token, facts, manifest_token, last_check_in_at, enrolled_at, unenrolled_at, created_at, supervised, enrolled_user";
+pub const APPLE_DEVICE_COLUMNS: &str = DEVICE_COLUMNS;
 
 pub const APPLE_USER_CHANNEL_COLUMNS: &str = "tenant_id, device_id, user_id, user_short_name, user_long_name, topic, push_token, push_magic, configured, updated_at, created_at";
 
@@ -235,7 +235,7 @@ pub const APPLE_CA_COLUMNS: &str = "tenant_id, issuer_id, generation, cert_pem, 
 
 pub const APPLE_CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, certificate_chain_pem, issued_at, expires_at, revoked_at, udid, serial_number, enrolled_user";
 
-pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, created_at, delivered_at, acknowledged_at, result";
+pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, command_type, payload, state, state_data, version, device_action_id, created_at, delivered_at, acknowledged_at, result";
 
 pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
 
@@ -301,5 +301,58 @@ pub fn opt_u32(value: Option<i64>, operation: &'static str) -> Result<Option<u32
     match value {
         Some(value) => Ok(Some(decode_u32(value, operation)?)),
         None => Ok(None),
+    }
+}
+
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct AndroidPlatformState {
+    #[serde(default)]
+    pub created_at: Option<Timestamp>,
+    #[serde(default)]
+    pub last_status_token: Option<Sha256>,
+    #[serde(default)]
+    pub statuses: Vec<DeclarationStatus>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+impl AndroidPlatformState {
+    pub fn decode(raw: &str, operation: &'static str) -> Result<Self, Error> {
+        serde_json::from_str(raw).db(operation)
+    }
+
+    pub fn encode(&self, operation: &'static str) -> Result<String, Error> {
+        serde_json::to_string(self).db(operation)
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ApplePlatformState {
+    #[serde(default)]
+    pub created_at: Option<Timestamp>,
+    #[serde(default)]
+    pub topic: Option<String>,
+    #[serde(default)]
+    pub push_token: Option<Vec<u8>>,
+    #[serde(default)]
+    pub push_magic: Option<String>,
+    #[serde(default)]
+    pub unlock_token: Option<Vec<u8>>,
+    #[serde(default)]
+    pub bootstrap_token: Option<Vec<u8>>,
+    #[serde(default)]
+    pub unenrolled_at: Option<Timestamp>,
+    #[serde(default)]
+    pub last_woken_at: Option<Timestamp>,
+}
+
+impl ApplePlatformState {
+    pub fn decode(raw: &str, operation: &'static str) -> Result<Self, Error> {
+        serde_json::from_str(raw).db(operation)
+    }
+
+    pub fn encode(&self, operation: &'static str) -> Result<String, Error> {
+        serde_json::to_string(self).db(operation)
     }
 }
