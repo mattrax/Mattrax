@@ -196,11 +196,11 @@ To show a profile as verified, sign it yourself with a certificate devices alrea
 
 ### What Mattrax checks
 
-`mttx validate` checks that each profile:
+`mttx validate` checks every policy in your configuration, and `mttx policies validate <file>` checks one file. Add `--kind declaration` or `--kind certificate` for files whose extension doesn't say what they are. Each profile must:
 
-- is a valid property list, signed or unsigned;
-- is smaller than 1 MiB; and
-- doesn't contain an MDM payload (`com.apple.mdm`), because Mattrax manages that itself.
+- be a valid property list, signed or unsigned;
+- be smaller than 1 MiB; and
+- not contain an MDM payload (`com.apple.mdm`), because Mattrax manages that itself.
 
 It doesn't yet check the settings inside each payload. A profile with a misspelled key passes validation, and the device either ignores the key or refuses the profile. Try new profiles on a test device first, and use [conditions](../policies/#conditions) to limit a profile to the OS versions that support it.
 

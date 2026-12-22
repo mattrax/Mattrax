@@ -67,7 +67,7 @@ Conditions only choose which settings a device gets. They're never used to decid
 
 ## Validation
 
-`mttx validate` checks every policy before you deploy, and the server checks again when a deployment is created. A policy that fails stops the deployment, so a broken file never reaches devices.
+`mttx validate` checks every policy before you deploy, and the server checks again when a deployment is created. To check a single file while you write it, run `mttx policies validate <file>`, adding `--kind` for Apple declarations and certificates. A policy that fails stops the deployment, so a broken file never reaches devices.
 
 What's checked depends on the type:
 
