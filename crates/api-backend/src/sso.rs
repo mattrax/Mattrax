@@ -683,7 +683,6 @@ pub async fn start(
                         move || Nonce::new(nonce.clone())
                     },
                 )
-                .add_scope(Scope::new("openid".to_owned()))
                 .add_scope(Scope::new("email".to_owned()))
                 .add_scope(Scope::new("profile".to_owned()))
                 .add_scope(Scope::new("offline_access".to_owned()))

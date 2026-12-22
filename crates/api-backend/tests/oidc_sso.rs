@@ -143,9 +143,13 @@ async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
     assert!(!query(location, "nonce").is_empty());
     assert!(!query(location, "state").is_empty());
     let scope = query(location, "scope");
-    for requested in ["openid", "email", "profile", "offline_access"] {
-        assert!(scope.split(' ').any(|item| item == requested), "{scope}");
-    }
+    let mut scopes: Vec<&str> = scope.split(' ').collect();
+    scopes.sort_unstable();
+    assert_eq!(
+        scopes,
+        ["email", "offline_access", "openid", "profile"],
+        "{scope}"
+    );
     let binding = set_cookie(&started, SIGNIN_COOKIE).expect("binding cookie");
     for attribute in ["HttpOnly", "Secure", "SameSite=None"] {
         assert!(binding.contains(attribute), "{binding}");
