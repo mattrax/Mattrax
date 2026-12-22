@@ -115,9 +115,10 @@ pub async fn prepare_apple_compilation(
                 }
             };
             if !signed {
-                eprintln!(
-                    "warning: tenant {tenant} profile '{}' is unsigned and will be signed by the tenant CA; devices will show it as unverified unless raw: true is set",
-                    policy.source
+                tracing::warn!(
+                    %tenant,
+                    profile = %policy.source,
+                    "profile is unsigned and will be signed by the tenant CA; devices will show it as unverified unless raw: true is set"
                 );
                 match state.apple_pki.current_ca(tenant).await {
                     Ok((_, ca_cert, ca_key)) => {
@@ -147,9 +148,10 @@ pub async fn prepare_apple_compilation(
                     .as_ref()
                     .is_some_and(|signer| signer.verify_signed_by(&ca_cert).is_ok())
             {
-                eprintln!(
-                    "warning: tenant {tenant} profile '{}' is signed by the tenant CA and will show as unverified on devices unless raw: true is set",
-                    policy.source
+                tracing::warn!(
+                    %tenant,
+                    profile = %policy.source,
+                    "profile is signed by the tenant CA and will show as unverified on devices unless raw: true is set"
                 );
             }
         }

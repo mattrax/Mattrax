@@ -313,10 +313,7 @@ pub async fn retry_provisioning(state: &ApiState) -> Result<(), String> {
         }
         .await;
         if let Err(error) = result {
-            eprintln!(
-                "cloud: hosted link provisioning retry failed for {}: {error}",
-                link.tenant_id
-            );
+            tracing::error!(tenant = %link.tenant_id, %error, "cloud: hosted link provisioning retry failed");
         }
     }
     Ok(())
@@ -329,7 +326,7 @@ pub async fn tick(state: &ApiState) {
         return;
     };
     if let Err(error) = retry_provisioning(state).await {
-        eprintln!("cloud provisioning: {error}");
+        tracing::error!(%error, "cloud: provisioning retry failed");
     }
     let now_sec = state.now().unix_timestamp();
     let due = {
@@ -346,7 +343,7 @@ pub async fn tick(state: &ApiState) {
         state.last_cycle_at = Some(now_sec);
     }
     if let Err(error) = run_cycle(state).await {
-        eprintln!("cloud cycle: {error}");
+        tracing::error!(%error, "cloud: cycle failed");
     }
 }
 
@@ -391,7 +388,7 @@ pub async fn run_cycle(state: &ApiState) -> Result<(), String> {
             continue;
         }
         if let Err(error) = report_usage(state, &cloud, link, now).await {
-            eprintln!("cloud: usage report for {}: {error}", link.tenant_id);
+            tracing::error!(tenant = %link.tenant_id, %error, "cloud: usage report failed");
         }
     }
     for link in &links {
@@ -403,7 +400,7 @@ pub async fn run_cycle(state: &ApiState) -> Result<(), String> {
             continue;
         }
         if let Err(error) = maybe_queue_device_limit_email(state, &cloud, link, now).await {
-            eprintln!("cloud: device limit email for {}: {error}", link.tenant_id);
+            tracing::error!(tenant = %link.tenant_id, %error, "cloud: device limit email failed");
         }
     }
     Ok(())

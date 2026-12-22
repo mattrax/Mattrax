@@ -141,7 +141,7 @@ example `RUST_LOG=info,mattrax=debug,hyper=warn`. The default is `info`.
 
 ### OpenTelemetry
 
-The server can also export traces over OTLP/HTTP to any OpenTelemetry backend,
+The server can also export traces and logs over OTLP/HTTP to any OpenTelemetry backend,
 such as an OpenTelemetry Collector, Grafana, Honeycomb, Axiom or Sentry. Export
 is off until you set an OTLP endpoint:
 
@@ -162,17 +162,22 @@ The server reads the standard OpenTelemetry environment variables:
 | Environment variable                 | Does                                                                                          |
 | ------------------------------------ | --------------------------------------------------------------------------------------------- |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`        | Base OTLP/HTTP endpoint. Setting it turns export on.                                          |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Endpoint for traces only. Also turns export on.                                               |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Endpoint for traces only. Also turns trace export on.                                         |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`   | Endpoint for logs only. Also turns log export on.                                             |
 | `OTEL_EXPORTER_OTLP_HEADERS`         | Comma-separated `key=value` headers, usually for authentication.                              |
-| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`  | Headers for traces only.                                                                      |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`  | Headers for traces only. Replaces `OTEL_EXPORTER_OTLP_HEADERS`.                               |
+| `OTEL_EXPORTER_OTLP_LOGS_HEADERS`    | Headers for logs only. Replaces `OTEL_EXPORTER_OTLP_HEADERS`.                                 |
 | `OTEL_SERVICE_NAME`                  | The `service.name` resource attribute. Defaults to the binary name.                           |
 | `OTEL_RESOURCE_ATTRIBUTES`           | Extra comma-separated `key=value` resource attributes, such as `deployment.environment=prod`. |
 | `OTEL_SDK_DISABLED`                  | `true` turns all export off.                                                                  |
 | `OTEL_TRACES_EXPORTER`               | `none` turns trace export off.                                                                |
+| `OTEL_LOGS_EXPORTER`                 | `none` turns log export off.                                                                  |
 | `OTEL_BSP_*`                         | Batch span processor tuning, such as `OTEL_BSP_SCHEDULE_DELAY`.                               |
+| `OTEL_BLRP_*`                        | Batch log processor tuning, such as `OTEL_BLRP_SCHEDULE_DELAY`.                               |
 
-`RUST_LOG` filters exported spans as well as the console. Only traces are
-exported; logs and metrics stay local.
+`RUST_LOG` filters exported spans and logs as well as the console. Exported
+logs carry the trace and span ID of the request that wrote them. Metrics are
+not exported.
 
 ## Set up with Mattrax Services
 

@@ -89,19 +89,28 @@ incomplete multipart uploads after a day. The server's
 `MATTRAX_STORAGE_URL=s3://mattrax-cloud-storage-101829795063-us-east-1` and
 `AWS_REGION=us-east-1`; its credentials come from instance metadata.
 
-Traces are exported over OTLP to Axiom's `mattrax-production-traces` dataset
-(linked with the `mattrax-production-logs` and `mattrax-production-metrics`
-datasets in the `mattrax-production` correlation group) when
-`/etc/mattrax/mattrax.env` sets:
+Traces and logs are exported over OTLP to Axiom's `mattrax-production-traces`
+and `mattrax-production-logs` datasets (linked with
+`mattrax-production-metrics` in the `mattrax-production` correlation group)
+when `/etc/mattrax/mattrax.env` sets:
 
 ```sh
 OTEL_EXPORTER_OTLP_ENDPOINT=https://us-east-1.aws.edge.axiom.co
 OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>,x-axiom-dataset=mattrax-production-traces
+OTEL_EXPORTER_OTLP_LOGS_HEADERS=Authorization=Bearer <ingest token>,x-axiom-dataset=mattrax-production-logs
 OTEL_SERVICE_NAME=mattrax
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
 ```
 
-The ingest token only needs permission to ingest into the traces dataset.
+The logs headers replace the base headers rather than adding to them, so they
+repeat the token. The ingest token only needs permission to ingest into the
+traces and logs datasets.
+
+## Server logs
+
+Logs are read in the `mattrax-production-logs` dataset. The systemd journal
+on the instance is only a fallback for when export to Axiom fails, so
+`deploy.sh` installs `journald.conf` to cap it at 100 MB and 14 days.
 
 ## CloudFront
 

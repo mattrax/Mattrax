@@ -22,14 +22,17 @@ mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
 mttx-storage-s3.workspace = true
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-appender-tracing = { version = "0.33", default-features = false }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = [
     "http-proto",
     "internal-logs",
+    "logs",
     "reqwest-blocking-client",
     "trace",
 ] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = [
     "internal-logs",
+    "logs",
     "trace",
 ] }
 ruse = { workspace = true, features = ["compression"] }

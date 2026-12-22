@@ -19,7 +19,7 @@ pub async fn run(state: Arc<ApiState>) {
 /// Ensure the management key exists and clean expired enrollment material.
 pub async fn worker_once(state: &ApiState) {
     if let Err(error) = state.management_key.info().await {
-        eprintln!("android management key: could not ensure key: {error}");
+        tracing::error!(%error, "android management key: could not ensure key");
     }
     // The cleanup below bounds expired enrollments and old manifests and
     // finishes unconfirmed unenrolls.
@@ -34,15 +34,15 @@ pub async fn worker_once(state: &ApiState) {
     {
         Ok(counts) => {
             if counts != mttx_depot::CleanupCounts::default() {
-                eprintln!(
-                    "android cleanup: {} sessions, {} tokens, {} pending certificates, {} manifests",
-                    counts.enrollment_sessions,
-                    counts.enrollment_tokens,
-                    counts.pending_certificates,
-                    counts.manifests
+                tracing::info!(
+                    sessions = counts.enrollment_sessions,
+                    tokens = counts.enrollment_tokens,
+                    pending_certificates = counts.pending_certificates,
+                    manifests = counts.manifests,
+                    "android cleanup"
                 );
             }
         }
-        Err(error) => eprintln!("android cleanup failed: {error}"),
+        Err(error) => tracing::error!(%error, "android cleanup failed"),
     }
 }

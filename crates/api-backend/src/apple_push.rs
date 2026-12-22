@@ -190,35 +190,29 @@ pub async fn push_device(
     let credentials = match active_credentials(state, tenant).await {
         Ok(Some(credentials)) => credentials,
         Ok(None) => {
-            eprintln!("apple push: tenant {tenant} has no active APNs certificate");
+            tracing::warn!(%tenant, "apple push: tenant has no active APNs certificate");
             return Err("the tenant has no active APNs certificate".to_owned());
         }
         Err(error) => {
-            eprintln!("apple push: tenant {tenant} APNs certificate error: {error}");
+            tracing::error!(%tenant, %error, "apple push: APNs certificate is unusable");
             return Err(format!("the tenant APNs certificate is unusable: {error}"));
         }
     };
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => Ok(()),
         Err(error @ PushError::Rejected(_)) => {
-            eprintln!(
-                "apple push: clearing rejected token for device {}: {error}",
-                device.id
-            );
+            tracing::warn!(%tenant, device = %device.id, %error, "apple push: clearing rejected token");
             if let Err(error) = state
                 .depot
                 .apple_device_clear_push(tenant, &device.id)
                 .await
             {
-                eprintln!("apple push: could not clear push token: {error}");
+                tracing::error!(%tenant, device = %device.id, %error, "apple push: could not clear push token");
             }
             Err("APNs rejected the device push token".to_owned())
         }
         Err(error) => {
-            eprintln!(
-                "apple push: could not push to device {}: {error}",
-                device.id
-            );
+            tracing::error!(%tenant, device = %device.id, %error, "apple push: could not push to device");
             Err(error.to_string())
         }
     }
@@ -255,7 +249,7 @@ pub async fn push_sync(
         }
     };
     if let Err(error) = recorded {
-        eprintln!("apple push: could not record sync delivery for {action_id}: {error}");
+        tracing::error!(action = %action_id, %error, "apple push: could not record sync delivery");
     }
     if result.is_err() {
         return;
@@ -299,16 +293,14 @@ pub async fn push_user_channel(
     match send_with_retries(state, &credentials, token, push_magic).await {
         Ok(()) => {}
         Err(error @ PushError::Rejected(_)) => {
-            eprintln!(
-                "apple push: clearing rejected user token for device {device_id} user {user_id}: {error}"
-            );
+            tracing::warn!(%tenant, device = %device_id, user = %user_id, %error, "apple push: clearing rejected user token");
             let _ = state
                 .depot
                 .apple_user_channel_clear_push(tenant, device_id, user_id)
                 .await;
         }
         Err(error) => {
-            eprintln!("apple push: could not push to device {device_id} user {user_id}: {error}")
+            tracing::error!(%tenant, device = %device_id, user = %user_id, %error, "apple push: could not push to user channel")
         }
     }
 }
@@ -326,7 +318,7 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
         let page = match state.depot.apple_device_list(&tenant, filter).await {
             Ok(page) => page,
             Err(error) => {
-                eprintln!("apple push: could not list devices for {tenant}: {error}");
+                tracing::error!(%tenant, %error, "apple push: could not list devices");
                 return;
             }
         };

@@ -57,7 +57,7 @@ BINARY="target/${TARGET}/release/mattrax"
 
 step "Deploying ${INSTANCE} to ${HOST}"
 REMOTE_DIR="$(ssh "${SSH_OPTS[@]}" "${HOST}" 'mktemp -d /tmp/mattrax-deploy.XXXXXX')"
-scp -q "${SSH_OPTS[@]}" "${BINARY}" "${CLOUD}/mattrax@.service" "${HOST}:${REMOTE_DIR}/"
+scp -q "${SSH_OPTS[@]}" "${BINARY}" "${CLOUD}/mattrax@.service" "${CLOUD}/journald.conf" "${HOST}:${REMOTE_DIR}/"
 ssh "${SSH_OPTS[@]}" "${HOST}" bash -s -- "${REMOTE_DIR}" "${INSTANCE}" <<'REMOTE'
 set -euo pipefail
 SRC="$1"
@@ -67,6 +67,10 @@ trap 'rm -rf "${SRC}"' EXIT
 sha256sum "${SRC}/mattrax"
 sudo -n install -o root -g root -m 0644 "${SRC}/mattrax@.service" /etc/systemd/system/mattrax@.service
 sudo -n systemctl daemon-reload
+if ! sudo -n cmp -s "${SRC}/journald.conf" /etc/systemd/journald.conf.d/mattrax.conf; then
+  sudo -n install -D -o root -g root -m 0644 "${SRC}/journald.conf" /etc/systemd/journald.conf.d/mattrax.conf
+  sudo -n systemctl restart systemd-journald
+fi
 sudo -n install -d -o mattrax -g mattrax -m 0700 /opt/mattrax/run
 if sudo -n test -f /usr/local/bin/mattrax; then
   sudo -n cp -p /usr/local/bin/mattrax /usr/local/bin/mattrax.prev

@@ -429,10 +429,10 @@ pub async fn poll_pending_links(state: &ApiState) -> Result<(), String> {
         }
         match poll_pending_link(state, link).await {
             Ok(PendingPoll::Failed(message)) => {
-                eprintln!("services pending link poll failed: {message}");
+                tracing::warn!(error = %message, "services: pending link poll failed");
             }
             Ok(_) => {}
-            Err(error) => eprintln!("services pending link poll failed: {error}"),
+            Err(error) => tracing::error!(%error, "services: pending link poll failed"),
         }
     }
     Ok(())
@@ -539,7 +539,7 @@ pub async fn process_outbox_due(state: &ApiState) -> Result<(), String> {
         }
         for row in claimed {
             if let Err(error) = process_outbox_row(state, row).await {
-                eprintln!("services outbox row failed unexpectedly: {error}");
+                tracing::error!(%error, "services: outbox row failed unexpectedly");
             }
         }
     }
@@ -902,7 +902,7 @@ pub async fn check_apns_expiry_notices(state: &ApiState) -> Result<(), String> {
                 }
             }
             if let Some(error) = failed {
-                eprintln!("services: could not send APNs expiry email: {error}");
+                tracing::error!(%error, "services: could not send APNs expiry email");
                 continue;
             }
         } else {
@@ -1045,13 +1045,13 @@ pub async fn run(state: Arc<ApiState>) {
 
 pub async fn tick(state: &ApiState) {
     if let Err(error) = poll_pending_links(state).await {
-        eprintln!("services pending link poll: {error}");
+        tracing::error!(%error, "services: pending link poll failed");
     }
     if let Err(error) = process_outbox_due(state).await {
-        eprintln!("services outbox: {error}");
+        tracing::error!(%error, "services: outbox processing failed");
     }
     if let Err(error) = check_apns_expiry_notices(state).await {
-        eprintln!("services expiry notices: {error}");
+        tracing::error!(%error, "services: APNs expiry notices failed");
     }
     crate::cloud::tick(state).await;
 }

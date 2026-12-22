@@ -574,7 +574,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
                         && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
                     {
-                        eprintln!("could not update tenant domain: {error}");
+                        tracing::error!(%tenant, %error, "could not update tenant domain");
                     }
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
@@ -669,7 +669,7 @@ fn promote_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     if let Ok(Some(config)) = state.active_config(tenant, deployment.version).await
                         && let Err(error) = sync_tenant_domain(&state, tenant, &config).await
                     {
-                        eprintln!("could not update tenant domain: {error}");
+                        tracing::error!(%tenant, %error, "could not update tenant domain");
                     }
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();

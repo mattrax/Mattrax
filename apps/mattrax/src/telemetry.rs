@@ -1,61 +1,76 @@
 //! Tracing setup: console logs plus optional OpenTelemetry export.
 //!
 //! Every span and event goes through `tracing`. When an OTLP endpoint is
-//! configured through the standard OpenTelemetry environment variables, the
-//! same spans are also exported over OTLP/HTTP:
+//! configured through the standard OpenTelemetry environment variables, spans
+//! are exported as traces and events as logs over OTLP/HTTP:
 //!
 //! | Variable | Meaning |
 //! | --- | --- |
 //! | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP endpoint. Enables export. |
-//! | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Trace-specific endpoint override. |
+//! | `OTEL_EXPORTER_OTLP_{TRACES,LOGS}_ENDPOINT` | Per-signal endpoint override. |
 //! | `OTEL_EXPORTER_OTLP_HEADERS` | Auth headers, e.g. `Authorization=Bearer ...` |
-//! | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | Trace-specific headers override. |
+//! | `OTEL_EXPORTER_OTLP_{TRACES,LOGS}_HEADERS` | Per-signal headers, replacing the base ones. |
 //! | `OTEL_SERVICE_NAME` | `service.name`; defaults to the binary name. |
 //! | `OTEL_RESOURCE_ATTRIBUTES` | Extra `key=value` resource attributes. |
 //! | `OTEL_SDK_DISABLED` | `true` disables all export. |
-//! | `OTEL_TRACES_EXPORTER` | `none` disables trace export. |
-//! | `OTEL_BSP_*` | Batch span processor tuning. |
+//! | `OTEL_{TRACES,LOGS}_EXPORTER` | `none` disables that signal. |
+//! | `OTEL_BSP_*`, `OTEL_BLRP_*` | Batch span and log processor tuning. |
 //! | `RUST_LOG` | Console (and export) filter. |
 //!
 //! There is nothing provider-specific here: any backend that accepts OTLP/HTTP
 //! works, including a Collector, Axiom, Honeycomb, Grafana, or Sentry.
 //!
-//! Export is opt-in: without an endpoint variable, traces stay local.
+//! Export is opt-in: without an endpoint variable, traces and logs stay local.
 
 use std::env;
+use std::io::IsTerminal as _;
 
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::{LevelFilter, Targets, filter_fn};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::error::Error;
 
-/// Installs the global subscriber, with an OTLP exporter when configured.
+/// Installs the global subscriber, with OTLP exporters when configured.
 ///
-/// Dropping the returned value flushes and shuts the exporter down.
+/// Dropping the returned value flushes and shuts the exporters down.
 pub fn init() -> Result<Telemetry, Error> {
     mttx_api_backend::install_tls_provider();
-    let filter = console_filter();
 
-    let registry = tracing_subscriber::registry()
-        .with(filter)
-        .with(tracing_subscriber::fmt::layer());
+    // `Resource::builder` already applies `OTEL_SERVICE_NAME` and
+    // `OTEL_RESOURCE_ATTRIBUTES`, and falls back to the binary name.
+    let resource = Resource::builder().build();
+    let tracer_provider = tracer_provider(&resource)?;
+    let logger_provider = logger_provider(&resource)?;
 
-    let provider = otlp_provider()?;
+    let trace_layer = tracer_provider.as_ref().map(|provider| {
+        opentelemetry::global::set_tracer_provider(provider.clone());
+        tracing_opentelemetry::layer().with_tracer(provider.tracer("mattrax"))
+    });
+    // The SDK's own events would otherwise be exported through itself.
+    let log_layer = logger_provider.as_ref().map(|provider| {
+        OpenTelemetryTracingBridge::new(provider).with_filter(filter_fn(|metadata| {
+            !metadata.target().starts_with("opentelemetry")
+        }))
+    });
 
-    match &provider {
-        Some(provider) => {
-            opentelemetry::global::set_tracer_provider(provider.clone());
-            registry
-                .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("mattrax")))
-                .init();
-        }
-        None => registry.init(),
-    }
+    tracing_subscriber::registry()
+        .with(console_filter())
+        .with(tracing_subscriber::fmt::layer().with_ansi(std::io::stdout().is_terminal()))
+        .with(trace_layer)
+        .with(log_layer)
+        .init();
 
-    Ok(Telemetry { provider })
+    Ok(Telemetry {
+        tracer_provider,
+        logger_provider,
+    })
 }
 
 /// Builds a target-level filter from `RUST_LOG`.
@@ -102,59 +117,81 @@ fn parse_filter(raw: &str) -> Option<Targets> {
     saw_directive.then_some(targets)
 }
 
-/// The OpenTelemetry exporter, kept alive for the process and flushed on drop.
+/// The OpenTelemetry exporters, kept alive for the process and flushed on drop.
 #[derive(Debug)]
 pub struct Telemetry {
-    provider: Option<SdkTracerProvider>,
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
 }
 
 impl Drop for Telemetry {
     fn drop(&mut self) {
-        if let Some(provider) = &self.provider
+        if let Some(provider) = &self.tracer_provider
             && let Err(error) = provider.shutdown()
         {
             eprintln!("error: could not flush OpenTelemetry spans: {error}");
         }
+        if let Some(provider) = &self.logger_provider
+            && let Err(error) = provider.shutdown()
+        {
+            eprintln!("error: could not flush OpenTelemetry logs: {error}");
+        }
     }
 }
 
-fn otlp_provider() -> Result<Option<SdkTracerProvider>, Error> {
-    if !otlp_enabled() {
+// The exporters read their endpoint, headers, protocol, timeout and
+// compression from the `OTEL_EXPORTER_OTLP_*` variables.
+
+fn tracer_provider(resource: &Resource) -> Result<Option<SdkTracerProvider>, Error> {
+    if !export_enabled("TRACES") {
         return Ok(None);
     }
 
-    // The exporter reads its endpoint, headers, protocol, timeout and
-    // compression from the `OTEL_EXPORTER_OTLP_*` variables.
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
         .build()
-        .map_err(|error| format!("could not build the OTLP exporter: {error}"))?;
+        .map_err(|error| format!("could not build the OTLP span exporter: {error}"))?;
 
-    let provider = SdkTracerProvider::builder()
-        // `Resource::builder` already applies `OTEL_SERVICE_NAME` and
-        // `OTEL_RESOURCE_ATTRIBUTES`, and falls back to the binary name.
-        .with_resource(opentelemetry_sdk::Resource::builder().build())
-        .with_batch_exporter(exporter)
-        .build();
-
-    Ok(Some(provider))
+    Ok(Some(
+        SdkTracerProvider::builder()
+            .with_resource(resource.clone())
+            .with_batch_exporter(exporter)
+            .build(),
+    ))
 }
 
-fn otlp_enabled() -> bool {
+fn logger_provider(resource: &Resource) -> Result<Option<SdkLoggerProvider>, Error> {
+    if !export_enabled("LOGS") {
+        return Ok(None);
+    }
+
+    let exporter = opentelemetry_otlp::LogExporter::builder()
+        .with_http()
+        .build()
+        .map_err(|error| format!("could not build the OTLP log exporter: {error}"))?;
+
+    Ok(Some(
+        SdkLoggerProvider::builder()
+            .with_resource(resource.clone())
+            .with_batch_exporter(exporter)
+            .build(),
+    ))
+}
+
+/// Whether `signal` (`TRACES` or `LOGS`) should be exported.
+fn export_enabled(signal: &str) -> bool {
     if env_value("OTEL_SDK_DISABLED").is_some_and(|value| is_true(&value)) {
         return false;
     }
 
-    if env_value("OTEL_TRACES_EXPORTER").is_some_and(|value| value.eq_ignore_ascii_case("none")) {
+    if env_value(&format!("OTEL_{signal}_EXPORTER"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("none"))
+    {
         return false;
     }
 
-    [
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-    ]
-    .iter()
-    .any(|name| env_value(name).is_some())
+    env_value(&format!("OTEL_EXPORTER_OTLP_{signal}_ENDPOINT")).is_some()
+        || env_value("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
 }
 
 fn env_value(name: &str) -> Option<String> {

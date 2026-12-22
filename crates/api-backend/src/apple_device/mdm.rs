@@ -264,7 +264,7 @@ pub(super) async fn handle_checkin(
                             ensure_device_information_queued(&state, &tenant, &updated.id, now)
                                 .await
                         {
-                            eprintln!("apple device information queue: {error}");
+                            tracing::error!(%error, "apple device information queue failed");
                         }
                         let state = Arc::clone(&state);
                         let tenant = tenant.clone();

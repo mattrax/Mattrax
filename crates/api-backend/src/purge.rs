@@ -29,7 +29,7 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     let tenants = match state.depot.tenant_claim_purge(now, CLAIM_LIMIT).await {
         Ok(tenants) => tenants,
         Err(error) => {
-            eprintln!("purge: could not claim tenants: {error}");
+            tracing::error!(%error, "purge: could not claim tenants");
             return;
         }
     };
@@ -37,11 +37,11 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     for tenant in tenants {
         let prefix = format!("tenants/{tenant}/");
         if let Err(error) = state.storage.delete_prefix(&prefix).await {
-            eprintln!("purge: could not delete storage for {tenant}: {error}");
+            tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
         if let Err(error) = state.depot.tenant_purge_finish(&tenant).await {
-            eprintln!("purge: could not delete depot rows for {tenant}: {error}");
+            tracing::error!(%tenant, %error, "purge: could not delete depot rows");
         }
     }
 }

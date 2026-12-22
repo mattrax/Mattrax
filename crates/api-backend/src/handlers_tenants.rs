@@ -129,10 +129,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     if let Err(error) =
                         crate::cloud::provision_tenant(&state, &tenant, server_origin).await
                     {
-                        eprintln!(
-                            "cloud: could not provision hosted link for tenant {}: {error}",
-                            tenant.id
-                        );
+                        tracing::error!(tenant = %tenant.id, %error, "cloud: could not provision hosted link");
                     }
                     let owner_grant = if issue_grant {
                         Some(
