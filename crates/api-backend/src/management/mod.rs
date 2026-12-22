@@ -6,13 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use android_dm_declarations::{Declaration, Manifest, ManifestSync, StatusReport, diff_manifest};
+use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
     DeviceId, EncryptedRequest, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
     EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
-    ManifestChange, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
-    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
+    SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse,
+    UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};

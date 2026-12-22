@@ -267,16 +267,7 @@ async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> Api
         available.insert((reference.id.clone(), reference.token.clone()), declaration);
     }
 
-    let manifest_change = match diff_manifest(old_manifest.as_ref(), &desired, &available) {
-        ManifestSync::Unchanged { token } => ManifestChange::Unchanged { token },
-        ManifestSync::Changed {
-            manifest,
-            declarations,
-        } => ManifestChange::Changed {
-            manifest,
-            declarations,
-        },
-    };
+    let manifest_change = diff_manifest(old_manifest.as_ref(), &desired, &available);
 
     let status_token = request
         .statuses

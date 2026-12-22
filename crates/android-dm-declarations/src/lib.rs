@@ -117,7 +117,7 @@ pub enum Declaration {
 
 impl Declaration {
     pub fn configuration(id: DeclarationId, settings: BTreeMap<String, SettingValue>) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
+        let token = hash_json(&serde_json::json!({
             "kind": "configuration",
             "id": id,
             "settings": settings,
@@ -134,7 +134,7 @@ impl Declaration {
         conditions: Option<Conditions>,
         targets: Vec<DeclarationId>,
     ) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
+        let token = hash_json(&serde_json::json!({
             "kind": "activation",
             "id": id,
             "conditions": conditions,
@@ -153,7 +153,7 @@ impl Declaration {
         conditions: Option<Conditions>,
         settings: BTreeMap<String, SettingValue>,
     ) -> Self {
-        let token = hash_declaration_content(&serde_json::json!({
+        let token = hash_json(&serde_json::json!({
             "kind": "management",
             "id": id,
             "conditions": conditions,
@@ -191,8 +191,9 @@ impl Declaration {
     }
 }
 
-fn hash_declaration_content(content: &serde_json::Value) -> ContentToken {
-    let bytes = serde_json::to_vec(content).unwrap_or_default();
+/// Hash the JSON encoding of a value into a content token.
+fn hash_json<T: Serialize + ?Sized>(value: &T) -> ContentToken {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
     Sha256::from_bytes(&bytes)
 }
 
@@ -383,7 +384,7 @@ impl Manifest {
     pub fn new(mut declarations: Vec<DeclarationRef>) -> Self {
         declarations.sort();
         declarations.dedup_by(|a, b| a.id == b.id && a.token == b.token);
-        let token = hash_manifest(&declarations);
+        let token = hash_json(&declarations);
         Self {
             token,
             declarations,
@@ -399,15 +400,10 @@ impl Manifest {
     }
 }
 
-fn hash_manifest(declarations: &[DeclarationRef]) -> ContentToken {
-    let mut sorted = declarations.to_vec();
-    sorted.sort();
-    let bytes = serde_json::to_vec(&sorted).unwrap_or_default();
-    Sha256::from_bytes(&bytes)
-}
-
 /// The result of comparing a device's manifest token with the desired one.
-#[derive(Clone, Debug, PartialEq)]
+/// The protocol sends it to devices as `ManifestChange`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ManifestSync {
     Unchanged {
         token: ContentToken,
@@ -482,20 +478,13 @@ pub struct StatusReport {
 impl StatusReport {
     pub fn new(mut statuses: Vec<DeclarationStatus>) -> Self {
         statuses.sort_by(|a, b| a.id.cmp(&b.id));
-        let token = hash_statuses(&statuses);
+        let token = hash_json(&statuses);
         Self { token, statuses }
     }
 
     pub fn empty() -> Self {
         Self::new(Vec::new())
     }
-}
-
-fn hash_statuses(statuses: &[DeclarationStatus]) -> ContentToken {
-    let mut sorted = statuses.to_vec();
-    sorted.sort_by(|a, b| a.id.cmp(&b.id));
-    let bytes = serde_json::to_vec(&sorted).unwrap_or_default();
-    Sha256::from_bytes(&bytes)
 }
 
 /// A setting combination conflict encountered while evaluating declarations.
