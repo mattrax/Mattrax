@@ -24,6 +24,30 @@ use specta::Type;
 pub mod access;
 pub use access::*;
 
+/// Build an endpoint with its OpenAPI summary, description and success response description.
+const fn described<In, S, B, H, Err, G>(
+    endpoint: Endpoint<In, Response<S, B, H>, Err, G>,
+    summary: &'static str,
+    description: &'static str,
+    response: &'static str,
+) -> Endpoint<In, Response<S, B, H>, Err, G>
+where
+    In: ruse::InputType,
+    Response<S, B, H>: ruse::ResponseSet,
+    Err: ruse::ResponseSet,
+    G: ruse::Stack,
+{
+    endpoint
+        .annotate(OpenAPI::Summary(summary))
+        .annotate(OpenAPI::Description(description))
+        .responses(Response::new().annotate(OpenAPI::Description(response)))
+}
+
+type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
+type CreatedRoute<In, T, G> = Endpoint<In, response::Created<T>, (), G>;
+type AcceptedRoute<In, T, G> = Endpoint<In, response::Accepted<T>, (), G>;
+type NoContentRoute<In, G> = Endpoint<In, response::NoContent<()>, (), G>;
+
 pub use mttx_domain::Issue;
 
 /// An error response in the RFC 9457 problem details format.
@@ -262,15 +286,12 @@ pub struct MeInfo {
     pub client_id: Option<String>,
 }
 
-pub const GET_ME: Endpoint<Input, response::Ok<MeInfo>, (), With<Me, (AccountScope<AccountRead>,)>> =
-    Endpoint::get("getMe", "/me")
-        .annotate(OpenAPI::Summary("Get the current account"))
-        .annotate(OpenAPI::Description(
-            "Returns the signed-in account, the access token used for the request and the scopes it grants.",
-        ))
-        .responses(Response::new().annotate(OpenAPI::Description(
-            "The signed-in account and token.",
-        )));
+pub const GET_ME: OkRoute<Input, MeInfo, With<Me, (AccountScope<AccountRead>,)>> = described(
+    Endpoint::get("getMe", "/me"),
+    "Get the current account",
+    "Returns the signed-in account, the access token used for the request and the scopes it grants.",
+    "The signed-in account and token.",
+);
 
 /// Path addressing one tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -323,61 +344,60 @@ pub struct CreateTenantResponse {
     pub owner_grant: Option<OAuthTokenGrant>,
 }
 
-pub const LIST_TENANTS: Endpoint<
+pub const LIST_TENANTS: OkRoute<
     Input<(), ListTenantsQuery>,
-    response::Ok<TenantList>,
-    (),
+    TenantList,
     With<Tenants, (AccountScope<TenantsRead>,)>,
-> = Endpoint::get("listTenants", "/tenants").annotate(OpenAPI::Summary("List tenants"))
-    .annotate(OpenAPI::Description(
-        "Lists the tenants the signed-in account can administer. Deleted tenants are left out unless `include_deleted` is set.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The tenants.")));
+> = described(
+    Endpoint::get("listTenants", "/tenants"),
+    "List tenants",
+    "Lists the tenants the signed-in account can administer. Deleted tenants are left out unless `include_deleted` is set.",
+    "The tenants.",
+);
 
-pub const CREATE_TENANT: Endpoint<
+pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
-    response::Created<CreateTenantResponse>,
-    (),
+    CreateTenantResponse,
     With<Tenants, (AdminOrScope<TenantsWrite>,)>,
-> = Endpoint::post("createTenant", "/tenants").annotate(OpenAPI::Summary("Create a tenant"))
-    .annotate(OpenAPI::Description(
-        "Creates an empty tenant. With the server admin token, `owner_email` is required and the response includes OAuth tokens for the owner. With an account token, the caller becomes the owner. Which callers may create tenants depends on the server's registration setting.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The new tenant.")));
+> = described(
+    Endpoint::post("createTenant", "/tenants"),
+    "Create a tenant",
+    "Creates an empty tenant. With the server admin token, `owner_email` is required and the response includes OAuth tokens for the owner. With an account token, the caller becomes the owner. Which callers may create tenants depends on the server's registration setting.",
+    "The new tenant.",
+);
 
-pub const GET_TENANT: Endpoint<
+pub const GET_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (TenantScope<TenantsRead>,)>,
-> = Endpoint::get("getTenant", "/tenants/:tenant")
-    .annotate(OpenAPI::Summary("Get a tenant"))
-    .annotate(OpenAPI::Description("Returns one tenant."))
-    .responses(Response::new().annotate(OpenAPI::Description("The tenant.")));
+> = described(
+    Endpoint::get("getTenant", "/tenants/:tenant"),
+    "Get a tenant",
+    "Returns one tenant.",
+    "The tenant.",
+);
 
-pub const DELETE_TENANT: Endpoint<
+pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::delete("deleteTenant", "/tenants/:tenant")
-    .annotate(OpenAPI::Summary("Delete a tenant"))
-    .annotate(OpenAPI::Description(
-        "Marks a tenant as deleted. It can be restored until `restore_by`, after which it is removed permanently.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The deleted tenant.")));
+> = described(
+    Endpoint::delete("deleteTenant", "/tenants/:tenant"),
+    "Delete a tenant",
+    "Marks a tenant as deleted. It can be restored until `restore_by`, after which it is removed permanently.",
+    "The deleted tenant.",
+);
 
-pub const RESTORE_TENANT: Endpoint<
+pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
-    response::Ok<Tenant>,
-    (),
+    Tenant,
     With<Tenants, (AccountScope<TenantsWrite>,)>,
-> = Endpoint::post("restoreTenant", "/tenants/:tenant/restore")
-    .annotate(OpenAPI::Summary("Restore a tenant"))
-    .annotate(OpenAPI::Description(
-        "Restores a deleted tenant before its `restore_by` time.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The restored tenant.")));
+> = described(
+    Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
+    "Restore a tenant",
+    "Restores a deleted tenant before its `restore_by` time.",
+    "The restored tenant.",
+);
 
 /// A file the client wants to upload.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -458,96 +478,84 @@ pub struct BlobPath {
     pub token: String,
 }
 
-pub const CREATE_FILE_UPLOADS: Endpoint<
+pub const CREATE_FILE_UPLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
-    response::Ok<CreateFileUploadsResponse>,
-    (),
+    CreateFileUploadsResponse,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads")
-    .annotate(OpenAPI::Summary("Start file uploads"))
-    .annotate(OpenAPI::Description(
-        "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("Upload targets for the missing files.")));
+> = described(
+    Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
+    "Start file uploads",
+    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload.",
+    "Upload targets for the missing files.",
+);
 
-pub const CREATE_FILE_UPLOAD_PARTS: Endpoint<
+pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
     Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
-    response::Ok<CreateFileUploadPartsResponse>,
-    (),
+    CreateFileUploadPartsResponse,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::post(
-    "createFileUploadParts",
-    "/tenants/:tenant/files/uploads/:upload_id/parts",
-)
-.annotate(OpenAPI::Summary("Get multipart upload URLs"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "createFileUploadParts",
+        "/tenants/:tenant/files/uploads/:upload_id/parts",
+    ),
+    "Get multipart upload URLs",
     "Returns presigned URLs for parts of a multipart upload. Call again to replace URLs that have expired.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("Upload URLs for the parts.")));
+    "Upload URLs for the parts.",
+);
 
-pub const COMPLETE_FILE_UPLOAD: Endpoint<
+pub const COMPLETE_FILE_UPLOAD: OkRoute<
     Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
-    response::Ok<FileInfo>,
-    (),
+    FileInfo,
     With<Files, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::post(
-    "completeFileUpload",
-    "/tenants/:tenant/files/uploads/:upload_id/complete",
-)
-.annotate(OpenAPI::Summary("Complete a multipart upload"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "completeFileUpload",
+        "/tenants/:tenant/files/uploads/:upload_id/complete",
+    ),
+    "Complete a multipart upload",
     "Assembles the uploaded parts into the file and checks its hash and size.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The stored file.")));
+    "The stored file.",
+);
 
-pub const ABORT_FILE_UPLOAD: Endpoint<
+pub const ABORT_FILE_UPLOAD: NoContentRoute<
     Input<UploadPath>,
-    response::NoContent<()>,
-    (),
     With<Files, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::delete(
-    "abortFileUpload",
-    "/tenants/:tenant/files/uploads/:upload_id",
-)
-.annotate(OpenAPI::Summary("Abort a multipart upload"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::delete(
+        "abortFileUpload",
+        "/tenants/:tenant/files/uploads/:upload_id",
+    ),
+    "Abort a multipart upload",
     "Cancels a multipart upload and discards any parts already uploaded.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The upload was aborted.")));
+    "The upload was aborted.",
+);
 
-pub const CREATE_FILE_DOWNLOADS: Endpoint<
+pub const CREATE_FILE_DOWNLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
-    response::Ok<CreateFileDownloadsResponse>,
-    (),
+    CreateFileDownloadsResponse,
     With<Files, (TenantScope<DeploymentsRead>,)>,
-> = Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads")
-    .annotate(OpenAPI::Summary("Get file download URLs"))
-    .annotate(OpenAPI::Description(
-        "Returns a presigned download URL for each requested file.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("Download URLs for the files.")));
+> = described(
+    Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
+    "Get file download URLs",
+    "Returns a presigned download URL for each requested file.",
+    "Download URLs for the files.",
+);
 
-pub const UPLOAD_BLOB: Endpoint<
-    Input<BlobPath, (), (), Body>,
-    response::NoContent<()>,
-    (),
-    With<Files, (Public,)>,
-> = Endpoint::put("uploadBlob", "/blobs/:token")
-    .annotate(OpenAPI::Exclude(true))
-    .annotate(OpenAPI::Summary("Upload a file to a signed URL"))
-    .annotate(OpenAPI::Description(
+pub const UPLOAD_BLOB: NoContentRoute<Input<BlobPath, (), (), Body>, With<Files, (Public,)>> =
+    described(
+        Endpoint::put("uploadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
+        "Upload a file to a signed URL",
         "Receives a file or part uploaded to a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The file was stored.")));
+        "The file was stored.",
+    );
 
-pub const DOWNLOAD_BLOB: Endpoint<Input<BlobPath>, response::Ok<Bytes<Vec<u8>>>, (), With<Files, (Public,)>> =
-    Endpoint::get("downloadBlob", "/blobs/:token")
-        .annotate(OpenAPI::Exclude(true))
-        .annotate(OpenAPI::Summary("Download a file from a signed URL"))
-        .annotate(OpenAPI::Description(
-            "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
-        ))
-        .responses(Response::new().annotate(OpenAPI::Description("The file's contents.")));
+pub const DOWNLOAD_BLOB: OkRoute<Input<BlobPath>, Bytes<Vec<u8>>, With<Files, (Public,)>> =
+    described(
+        Endpoint::get("downloadBlob", "/blobs/:token").annotate(OpenAPI::Exclude(true)),
+        "Download a file from a signed URL",
+        "Serves a file from a presigned URL. Only used when the server stores files on its local filesystem. The token in the path authorises the request.",
+        "The file's contents.",
+    );
 
 /// HTTP headers to send with a presigned request.
 pub type Headers = BTreeMap<String, String>;
@@ -594,86 +602,80 @@ pub struct ApproveDeploymentRequest {
     pub force: Option<bool>,
 }
 
-pub const CREATE_DEPLOYMENT: Endpoint<
+pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
-    response::Created<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsWrite>,)>,
-> = Endpoint::post("createDeployment", "/tenants/:tenant/deployments")
-    .annotate(OpenAPI::Summary("Create a deployment"))
-    .annotate(OpenAPI::Description(
-        "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Risky changes are recorded as warnings on the deployment rather than rejected. The deployment must be approved and promoted before it reaches devices.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The new pending deployment.")));
+> = described(
+    Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
+    "Create a deployment",
+    "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Risky changes are recorded as warnings on the deployment rather than rejected. The deployment must be approved and promoted before it reaches devices.",
+    "The new pending deployment.",
+);
 
-pub const LIST_DEPLOYMENTS: Endpoint<
+pub const LIST_DEPLOYMENTS: OkRoute<
     Input<TenantPath, ListDeploymentsQuery>,
-    response::Ok<DeploymentList>,
-    (),
+    DeploymentList,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
-> = Endpoint::get("listDeployments", "/tenants/:tenant/deployments")
-    .annotate(OpenAPI::Summary("List deployments"))
-    .annotate(OpenAPI::Description(
-        "Lists the tenant's deployments, newest first.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("A page of deployments.")));
+> = described(
+    Endpoint::get("listDeployments", "/tenants/:tenant/deployments"),
+    "List deployments",
+    "Lists the tenant's deployments, newest first.",
+    "A page of deployments.",
+);
 
-pub const GET_DEPLOYMENT: Endpoint<
+pub const GET_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<DeploymentDetail>,
-    (),
+    DeploymentDetail,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
-> = Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version")
-    .annotate(OpenAPI::Summary("Get a deployment"))
-    .annotate(OpenAPI::Description(
-        "Returns one deployment, including the names of its secrets and the files it references.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The deployment.")));
+> = described(
+    Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
+    "Get a deployment",
+    "Returns one deployment, including the names of its secrets and the files it references.",
+    "The deployment.",
+);
 
-pub const GET_DEPLOYMENT_CONFIG: Endpoint<
+pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<ResolvedConfig>,
-    (),
+    ResolvedConfig,
     With<Deployments, (TenantScope<DeploymentsRead>,)>,
-> = Endpoint::get(
-    "getDeploymentConfig",
-    "/tenants/:tenant/deployments/:version/config",
-)
-.annotate(OpenAPI::Summary("Get a deployment's configuration"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::get(
+        "getDeploymentConfig",
+        "/tenants/:tenant/deployments/:version/config",
+    ),
+    "Get a deployment's configuration",
     "Returns the resolved configuration stored in a deployment.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The resolved configuration.")));
+    "The resolved configuration.",
+);
 
-pub const APPROVE_DEPLOYMENT: Endpoint<
+pub const APPROVE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
-    response::Ok<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsApprove>,)>,
-> = Endpoint::post(
-    "approveDeployment",
-    "/tenants/:tenant/deployments/:version/approve",
-)
-.annotate(OpenAPI::Summary("Approve a deployment"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "approveDeployment",
+        "/tenants/:tenant/deployments/:version/approve",
+    ),
+    "Approve a deployment",
     "Approves a pending deployment so it can be promoted. Fails if the deployment has warnings, such as a stale base, unless `force` is set to acknowledge them.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The approved deployment.")));
+    "The approved deployment.",
+);
 
-pub const PROMOTE_DEPLOYMENT: Endpoint<
+pub const PROMOTE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
-    response::Ok<Deployment>,
-    (),
+    Deployment,
     With<Deployments, (TenantScope<DeploymentsPromote>,)>,
-> = Endpoint::post(
-    "promoteDeployment",
-    "/tenants/:tenant/deployments/:version/promote",
-)
-.annotate(OpenAPI::Summary("Promote a deployment"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "promoteDeployment",
+        "/tenants/:tenant/deployments/:version/promote",
+    ),
+    "Promote a deployment",
     "Makes an approved deployment the active one, so it rolls out to devices. Promoting an earlier deployment rolls back to it.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The promoted deployment.")));
+    "The promoted deployment.",
+);
 
 /// Path addressing one secret.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -702,41 +704,37 @@ pub struct PutSecretRequest {
     pub value: String,
 }
 
-pub const LIST_SECRETS: Endpoint<
+pub const LIST_SECRETS: OkRoute<
     Input<TenantPath, ListSecretsQuery>,
-    response::Ok<SecretList>,
-    (),
+    SecretList,
     With<Secrets, (TenantScope<SecretsRead>,)>,
-> = Endpoint::get("listSecrets", "/tenants/:tenant/secrets")
-    .annotate(OpenAPI::Summary("List secrets"))
-    .annotate(OpenAPI::Description(
-        "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `include_deleted` is set. Values are never returned.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The secrets.")));
+> = described(
+    Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
+    "List secrets",
+    "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `include_deleted` is set. Values are never returned.",
+    "The secrets.",
+);
 
-pub const PUT_SECRET: Endpoint<
+pub const PUT_SECRET: CreatedRoute<
     Input<SecretPath, (), (), Json<PutSecretRequest>>,
-    response::Created<SecretVersionInfo>,
-    (),
+    SecretVersionInfo,
     With<Secrets, (TenantScope<SecretsWrite>,)>,
-> = Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name")
-    .annotate(OpenAPI::Summary("Create a secret version"))
-    .annotate(OpenAPI::Description(
-        "Appends a new immutable version to a secret. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The new secret version.")));
+> = described(
+    Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name"),
+    "Create a secret version",
+    "Appends a new immutable version to a secret. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
+    "The new secret version.",
+);
 
-pub const DELETE_SECRET: Endpoint<
+pub const DELETE_SECRET: NoContentRoute<
     Input<SecretPath>,
-    response::NoContent<()>,
-    (),
     With<Secrets, (TenantScope<SecretsWrite>,)>,
-> = Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name")
-    .annotate(OpenAPI::Summary("Delete a secret"))
-    .annotate(OpenAPI::Description(
-        "Soft-deletes a secret so new deployments cannot reference it. Versions that existing deployments reference are kept until no deployment uses them.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The secret was deleted.")));
+> = described(
+    Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name"),
+    "Delete a secret",
+    "Soft-deletes a secret so new deployments cannot reference it. Versions that existing deployments reference are kept until no deployment uses them.",
+    "The secret was deleted.",
+);
 
 public_group!(Devices, "Devices", V1);
 
@@ -1097,100 +1095,90 @@ pub struct AppleEnrollmentDetails {
     pub max_devices: Option<u32>,
 }
 
-pub const LIST_DEVICES: Endpoint<
+pub const LIST_DEVICES: OkRoute<
     Input<TenantPath, ListDevicesQuery>,
-    response::Ok<DeviceList>,
-    (),
+    DeviceList,
     With<Devices, (TenantScope<DevicesRead>,)>,
-> = Endpoint::get("listDevices", "/tenants/:tenant/devices")
-    .annotate(OpenAPI::Summary("List devices"))
-    .annotate(OpenAPI::Description(
-        "Lists the tenant's managed devices, optionally filtered by mode, state or search text.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("A page of devices.")));
+> = described(
+    Endpoint::get("listDevices", "/tenants/:tenant/devices"),
+    "List devices",
+    "Lists the tenant's managed devices, optionally filtered by mode, state or search text.",
+    "A page of devices.",
+);
 
-pub const GET_DEVICE: Endpoint<
+pub const GET_DEVICE: OkRoute<
     Input<DevicePath>,
-    response::Ok<DeviceDetail>,
-    (),
+    DeviceDetail,
     With<Devices, (TenantScope<DevicesRead>,)>,
-> = Endpoint::get("getDevice", "/tenants/:tenant/devices/:device")
-    .annotate(OpenAPI::Summary("Get a device"))
-    .annotate(OpenAPI::Description(
-        "Returns a device's management state, reported facts, declaration states and certificate.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The device.")));
+> = described(
+    Endpoint::get("getDevice", "/tenants/:tenant/devices/:device"),
+    "Get a device",
+    "Returns a device's management state, reported facts, declaration states and certificate.",
+    "The device.",
+);
 
-pub const CREATE_DEVICE_ACTION: Endpoint<
+pub const CREATE_DEVICE_ACTION: CreatedRoute<
     Input<DevicePath, (), (), Json<DeviceActionType>>,
-    response::Created<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::post(
-    "createDeviceAction",
-    "/tenants/:tenant/devices/:device/actions",
-)
-.annotate(OpenAPI::Summary("Create a device action"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "createDeviceAction",
+        "/tenants/:tenant/devices/:device/actions",
+    ),
+    "Create a device action",
     "Queues an action for the device's next check-in. The device must support the action and have no other pending action of the same type.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The created action.")));
+    "The created action.",
+);
 
-pub const GET_DEVICE_ACTION: Endpoint<
+pub const GET_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
-    response::Ok<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::get(
-    "getDeviceAction",
-    "/tenants/:tenant/devices/:device/actions/:action",
-)
-.annotate(OpenAPI::Summary("Get a device action"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::get(
+        "getDeviceAction",
+        "/tenants/:tenant/devices/:device/actions/:action",
+    ),
+    "Get a device action",
     "Returns one device action. For macOS lock and wipe actions the response includes the device's PIN.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The device action.")));
+    "The device action.",
+);
 
-pub const CANCEL_DEVICE_ACTION: Endpoint<
+pub const CANCEL_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
-    response::Ok<DeviceAction>,
-    (),
+    DeviceAction,
     With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::delete(
-    "cancelDeviceAction",
-    "/tenants/:tenant/devices/:device/actions/:action",
-)
-.annotate(OpenAPI::Summary("Cancel a device action"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::delete(
+        "cancelDeviceAction",
+        "/tenants/:tenant/devices/:device/actions/:action",
+    ),
+    "Cancel a device action",
     "Cancels a queued action before it is delivered to the device.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The cancelled action.")));
+    "The cancelled action.",
+);
 
-pub const DELETE_DEVICE: Endpoint<
+pub const DELETE_DEVICE: NoContentRoute<
     Input<DevicePath>,
-    response::NoContent<()>,
-    (),
     With<Devices, (TenantScope<DevicesManage>,)>,
-> = Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device")
-    .annotate(OpenAPI::Summary("Remove a device"))
-    .annotate(OpenAPI::Description(
-        "Deletes a device record that is no longer managed, along with its actions, certificates and platform data.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The device was removed.")));
+> = described(
+    Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device"),
+    "Remove a device",
+    "Deletes a device record that is no longer managed, along with its actions, certificates and platform data.",
+    "The device was removed.",
+);
 
-pub const CREATE_ENROLLMENT: Endpoint<
+pub const CREATE_ENROLLMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateEnrollmentRequest>>,
-    response::Created<EnrollmentCreated>,
-    (),
+    EnrollmentCreated,
     With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
-> = Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments")
-    .annotate(OpenAPI::Summary("Create an enrollment token or link"))
-    .annotate(OpenAPI::Description(
-        "Creates a single-use enrollment token or link for the requested platform. The platform's enrollment settings come from the active deployment's configuration. The token is only returned once.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description(
-        "The enrollment token, link and platform-specific details.",
-    )));
+> = described(
+    Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments"),
+    "Create an enrollment token or link",
+    "Creates a single-use enrollment token or link for the requested platform. The platform's enrollment settings come from the active deployment's configuration. The token is only returned once.",
+    "The enrollment token, link and platform-specific details.",
+);
 
 public_group!(OAuth, "OAuth", ());
 
@@ -1217,82 +1205,73 @@ pub struct OAuthAuthorizeQuery {
     pub prompt: Option<String>,
 }
 
-pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: Endpoint<
-    Input,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = Endpoint::get(
-    "getOAuthAuthorizationServerMetadata",
-    "/.well-known/oauth-authorization-server",
-)
-.annotate(OpenAPI::Summary("Get authorization server metadata"))
-.annotate(OpenAPI::Description(
-    "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The authorization server metadata.")));
+pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::get(
+            "getOAuthAuthorizationServerMetadata",
+            "/.well-known/oauth-authorization-server",
+        ),
+        "Get authorization server metadata",
+        "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
+        "The authorization server metadata.",
+    );
 
-pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: Endpoint<
-    Input,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = Endpoint::get(
-    "getOAuthProtectedResourceMetadata",
-    "/.well-known/oauth-protected-resource",
-)
-.annotate(OpenAPI::Summary("Get protected resource metadata"))
-.annotate(OpenAPI::Description("Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server."))
-.responses(Response::new().annotate(OpenAPI::Description("The protected resource metadata.")));
+pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::get(
+            "getOAuthProtectedResourceMetadata",
+            "/.well-known/oauth-protected-resource",
+        ),
+        "Get protected resource metadata",
+        "Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server.",
+        "The protected resource metadata.",
+    );
 
-pub const GET_OAUTH_AUTHORIZE: Endpoint<
+pub const GET_OAUTH_AUTHORIZE: OkRoute<
     Input<(), OAuthAuthorizeQuery>,
-    response::Ok<Body>,
-    (),
+    Body,
     With<OAuth, (Public,)>,
-> = Endpoint::get("oauthAuthorize", "/oauth/authorize")
-    .annotate(OpenAPI::Summary("Start authorization"))
-.annotate(OpenAPI::Description("Starts an OAuth authorization code request with PKCE. The browser is sent to the sign-in and consent screens, then back to the client's redirect URI."))
-.responses(Response::new().annotate(OpenAPI::Description("The sign-in or consent screen, or a redirect.")));
+> = described(
+    Endpoint::get("oauthAuthorize", "/oauth/authorize"),
+    "Start authorization",
+    "Starts an OAuth authorization code request with PKCE. The browser is sent to the sign-in and consent screens, then back to the client's redirect URI.",
+    "The sign-in or consent screen, or a redirect.",
+);
 
-pub const POST_OAUTH_TOKEN: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), With<OAuth, (Public,)>> =
-    Endpoint::post("oauthToken", "/oauth/token")
-        .annotate(OpenAPI::Summary("Get tokens"))
-.annotate(OpenAPI::Description("Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749."))
-.responses(Response::new().annotate(OpenAPI::Description("The issued tokens.")));
+pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthToken", "/oauth/token"),
+        "Get tokens",
+        "Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749.",
+        "The issued tokens.",
+    );
 
-pub const POST_OAUTH_REVOKE: Endpoint<
-    Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
-    With<OAuth, (Public,)>,
-> = Endpoint::post("oauthRevoke", "/oauth/revoke")
-    .annotate(OpenAPI::Summary("Revoke a token"))
-    .annotate(OpenAPI::Description(
+pub const POST_OAUTH_REVOKE: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthRevoke", "/oauth/revoke"),
+        "Revoke a token",
         "Revokes an access or refresh token, as defined by RFC 7009.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description(
         "The token was revoked, or was not valid.",
-    )));
+    );
 
-pub const POST_OAUTH_DEVICE_AUTHORIZATION: Endpoint<
+pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
     Input<(), (), (), Body>,
-    response::Ok<Body>,
-    (),
+    Body,
     With<OAuth, (Public,)>,
-> = Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization").annotate(OpenAPI::Summary("Start device authorization"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
+    "Start device authorization",
     "Starts the OAuth device authorization grant defined by RFC 8628, for clients such as the CLI that cannot open a browser themselves. Returns a code for the person to enter in a browser.",
-))
-.responses(Response::new().annotate(OpenAPI::Description(
     "The device code, user code and verification URL.",
-)));
+);
 
-pub const POST_OAUTH_REGISTER: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), With<OAuth, (Public,)>> =
-    Endpoint::post("oauthRegister", "/oauth/register")
-        .annotate(OpenAPI::Summary("Register a client"))
-.annotate(OpenAPI::Description("Registers a public OAuth client using dynamic client registration, as defined by RFC 7591."))
-.responses(Response::new().annotate(OpenAPI::Description("The registered client.")));
+pub const POST_OAUTH_REGISTER: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthRegister", "/oauth/register"),
+        "Register a client",
+        "Registers a public OAuth client using dynamic client registration, as defined by RFC 7591.",
+        "The registered client.",
+    );
 
 public_group!(AuthUi, "Sign-in", ());
 
@@ -1419,77 +1398,78 @@ pub struct AuthRequestDecisionResponse {
     pub status: DecisionStatus,
 }
 
-pub const GET_AUTH_UI_SESSION: Endpoint<Input, response::Ok<BrowserSessionInfo>, (), AuthUi> =
-    Endpoint::get("getAuthUiSession", "/auth/session")
-        .annotate(OpenAPI::Summary("Get the browser session"))
-.annotate(OpenAPI::Description("Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens."))
-.responses(Response::new().annotate(OpenAPI::Description("The browser session.")));
+pub const GET_AUTH_UI_SESSION: OkRoute<Input, BrowserSessionInfo, AuthUi> = described(
+    Endpoint::get("getAuthUiSession", "/auth/session"),
+    "Get the browser session",
+    "Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens.",
+    "The browser session.",
+);
 
-pub const DELETE_AUTH_UI_SESSION: Endpoint<Input, response::NoContent<()>, (), AuthUi> =
-    Endpoint::delete("deleteAuthUiSession", "/auth/session")
-        .annotate(OpenAPI::Summary("Sign out"))
-        .annotate(OpenAPI::Description("Ends the browser's sign-in session."))
-        .responses(Response::new().annotate(OpenAPI::Description("The session has ended.")));
+pub const DELETE_AUTH_UI_SESSION: NoContentRoute<Input, AuthUi> = described(
+    Endpoint::delete("deleteAuthUiSession", "/auth/session"),
+    "Sign out",
+    "Ends the browser's sign-in session.",
+    "The session has ended.",
+);
 
-pub const START_AUTH_UI_EMAIL: Endpoint<
+pub const START_AUTH_UI_EMAIL: AcceptedRoute<
     Input<(), (), (), Json<StartLoginRequest>>,
-    response::Accepted<StartLoginResponse>,
-    (),
+    StartLoginResponse,
     AuthUi,
-> = Endpoint::post("startAuthUiEmail", "/auth/email/start")
-    .annotate(OpenAPI::Summary("Send a sign-in code"))
-.annotate(OpenAPI::Description("Emails a sign-in code to the address. The response is the same whether or not the address has an account."))
-.responses(Response::new().annotate(OpenAPI::Description("The code was sent if the address has an account.")));
+> = described(
+    Endpoint::post("startAuthUiEmail", "/auth/email/start"),
+    "Send a sign-in code",
+    "Emails a sign-in code to the address. The response is the same whether or not the address has an account.",
+    "The code was sent if the address has an account.",
+);
 
-pub const VERIFY_AUTH_UI_EMAIL: Endpoint<
+pub const VERIFY_AUTH_UI_EMAIL: OkRoute<
     Input<(), (), (), Json<EmailVerifyRequest>>,
-    response::Ok<BrowserSessionInfo>,
-    (),
+    BrowserSessionInfo,
     AuthUi,
-> = Endpoint::post("verifyAuthUiEmail", "/auth/email/verify")
-    .annotate(OpenAPI::Summary("Verify a sign-in code"))
-.annotate(OpenAPI::Description("Checks the emailed code and starts a browser session. A wrong code returns the number of attempts left."))
-.responses(Response::new().annotate(OpenAPI::Description("The new browser session.")));
+> = described(
+    Endpoint::post("verifyAuthUiEmail", "/auth/email/verify"),
+    "Verify a sign-in code",
+    "Checks the emailed code and starts a browser session. A wrong code returns the number of attempts left.",
+    "The new browser session.",
+);
 
-pub const PASSKEY_UI_OPTIONS: Endpoint<
+pub const PASSKEY_UI_OPTIONS: OkRoute<
     Input<(), (), (), Json<PasskeyOptionsRequest>>,
-    response::Ok<Body>,
-    (),
+    Body,
     AuthUi,
-> = Endpoint::post("passkeyUiOptions", "/auth/passkey/options")
-    .annotate(OpenAPI::Summary("Start passkey sign-in or registration"))
-.annotate(OpenAPI::Description("Returns WebAuthn options for signing in with a passkey or adding one to the signed-in account."))
-.responses(Response::new().annotate(OpenAPI::Description("WebAuthn options to pass to the browser.")));
+> = described(
+    Endpoint::post("passkeyUiOptions", "/auth/passkey/options"),
+    "Start passkey sign-in or registration",
+    "Returns WebAuthn options for signing in with a passkey or adding one to the signed-in account.",
+    "WebAuthn options to pass to the browser.",
+);
 
-pub const PASSKEY_UI_VERIFY: Endpoint<Input<(), (), (), Body>, response::Ok<Body>, (), AuthUi> =
-    Endpoint::post("passkeyUiVerify", "/auth/passkey/verify")
-        .annotate(OpenAPI::Summary("Finish passkey sign-in or registration"))
-        .annotate(OpenAPI::Description(
-            "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
-        ))
-        .responses(Response::new().annotate(OpenAPI::Description("The result of the ceremony.")));
+pub const PASSKEY_UI_VERIFY: OkRoute<Input<(), (), (), Body>, Body, AuthUi> = described(
+    Endpoint::post("passkeyUiVerify", "/auth/passkey/verify"),
+    "Finish passkey sign-in or registration",
+    "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
+    "The result of the ceremony.",
+);
 
-pub const GET_AUTH_UI_REQUEST: Endpoint<
-    Input<AuthRequestPath>,
-    response::Ok<AuthRequestContext>,
-    (),
-    AuthUi,
-> = Endpoint::get("getAuthUiRequest", "/auth/requests/:id")
-    .annotate(OpenAPI::Summary("Get an authorization request"))
-.annotate(OpenAPI::Description("Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account."))
-.responses(Response::new().annotate(OpenAPI::Description("The authorization request.")));
+pub const GET_AUTH_UI_REQUEST: OkRoute<Input<AuthRequestPath>, AuthRequestContext, AuthUi> =
+    described(
+        Endpoint::get("getAuthUiRequest", "/auth/requests/:id"),
+        "Get an authorization request",
+        "Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account.",
+        "The authorization request.",
+    );
 
-pub const DECIDE_AUTH_UI_REQUEST: Endpoint<
+pub const DECIDE_AUTH_UI_REQUEST: OkRoute<
     Input<AuthRequestPath, (), (), Json<AuthRequestDecision>>,
-    response::Ok<AuthRequestDecisionResponse>,
-    (),
+    AuthRequestDecisionResponse,
     AuthUi,
-> = Endpoint::post("decideAuthUiRequest", "/auth/requests/:id")
-    .annotate(OpenAPI::Summary("Decide an authorization request"))
-    .annotate(OpenAPI::Description(
-        "Approves or denies a pending OAuth authorization request as the signed-in account.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("Where to send the browser next.")));
+> = described(
+    Endpoint::post("decideAuthUiRequest", "/auth/requests/:id"),
+    "Decide an authorization request",
+    "Approves or denies a pending OAuth authorization request as the signed-in account.",
+    "Where to send the browser next.",
+);
 
 // Shares the `Enrollment` tag with the tenant enrollment endpoints, but has no
 // API access policy because the screen authenticates with a browser session.
@@ -1544,26 +1524,24 @@ pub struct EnrollmentDecisionResponse {
     pub status: DecisionStatus,
 }
 
-pub const GET_ENROLL_CONTEXT: Endpoint<
-    Input<EnrollmentSessionPath>,
-    response::Ok<EnrollmentContext>,
-    (),
-    Enroll,
-> = Endpoint::get("getEnrollContext", "/enroll/:session/context").annotate(OpenAPI::Summary("Get an enrollment session"))
-.annotate(OpenAPI::Description(
-    "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The enrollment session.")));
+pub const GET_ENROLL_CONTEXT: OkRoute<Input<EnrollmentSessionPath>, EnrollmentContext, Enroll> =
+    described(
+        Endpoint::get("getEnrollContext", "/enroll/:session/context"),
+        "Get an enrollment session",
+        "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
+        "The enrollment session.",
+    );
 
-pub const DECIDE_ENROLL: Endpoint<
+pub const DECIDE_ENROLL: OkRoute<
     Input<EnrollmentSessionPath, (), (), Json<EnrollmentDecision>>,
-    response::Ok<EnrollmentDecisionResponse>,
-    (),
+    EnrollmentDecisionResponse,
     Enroll,
-> = Endpoint::post("decideEnroll", "/enroll/:session")
-    .annotate(OpenAPI::Summary("Decide an enrollment"))
-.annotate(OpenAPI::Description("Approves or denies a device enrollment as the signed-in account, optionally assigning the device to a user."))
-.responses(Response::new().annotate(OpenAPI::Description("Where to send the browser next.")));
+> = described(
+    Endpoint::post("decideEnroll", "/enroll/:session"),
+    "Decide an enrollment",
+    "Approves or denies a device enrollment as the signed-in account, optionally assigning the device to a user.",
+    "Where to send the browser next.",
+);
 
 public_group!(Sso, "SSO", ());
 
@@ -1623,45 +1601,35 @@ pub struct SsoCallbackQuery {
     pub error_description: Option<String>,
 }
 
-pub const GET_SSO_PROVIDERS: Endpoint<
-    Input<(), SsoProvidersQuery>,
-    response::Ok<SsoProvidersResponse>,
-    (),
-    Sso,
-> = Endpoint::get("getSsoProviders", "/auth/sso/providers")
-    .annotate(OpenAPI::Summary("List SSO providers"))
-.annotate(OpenAPI::Description("Lists the identity providers that can sign in the given email address, based on each provider's allowed domains."))
-.responses(Response::new().annotate(OpenAPI::Description("The matching providers.")));
-
-pub const GET_SSO_START: Endpoint<
-    Input<SsoProviderPath, SsoStartQuery>,
-    response::Ok<Body>,
-    (),
-    Sso,
-> = Endpoint::get("getSsoStart", "/auth/sso/:provider/start")
-    .annotate(OpenAPI::Summary("Start SSO sign-in"))
-    .annotate(OpenAPI::Description(
-        "Redirects the browser to the identity provider to sign in.",
-    ))
-    .responses(
-        Response::new().annotate(OpenAPI::Description("A redirect to the identity provider.")),
+pub const GET_SSO_PROVIDERS: OkRoute<Input<(), SsoProvidersQuery>, SsoProvidersResponse, Sso> =
+    described(
+        Endpoint::get("getSsoProviders", "/auth/sso/providers"),
+        "List SSO providers",
+        "Lists the identity providers that can sign in the given email address, based on each provider's allowed domains.",
+        "The matching providers.",
     );
 
-pub const POST_SSO_ACS: Endpoint<Input<SsoProviderPath, (), (), Body>, response::Ok<Body>, (), Sso> =
-    Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs")
-        .annotate(OpenAPI::Summary("Receive a SAML response"))
-.annotate(OpenAPI::Description("SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards."))
-.responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
+pub const GET_SSO_START: OkRoute<Input<SsoProviderPath, SsoStartQuery>, Body, Sso> = described(
+    Endpoint::get("getSsoStart", "/auth/sso/:provider/start"),
+    "Start SSO sign-in",
+    "Redirects the browser to the identity provider to sign in.",
+    "A redirect to the identity provider.",
+);
 
-pub const GET_SSO_CALLBACK: Endpoint<
-    Input<SsoProviderPath, SsoCallbackQuery>,
-    response::Ok<Body>,
-    (),
-    Sso,
-> = Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback")
-    .annotate(OpenAPI::Summary("Receive an OpenID Connect response"))
-.annotate(OpenAPI::Description("OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards."))
-.responses(Response::new().annotate(OpenAPI::Description("A redirect after signing in.")));
+pub const POST_SSO_ACS: OkRoute<Input<SsoProviderPath, (), (), Body>, Body, Sso> = described(
+    Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs"),
+    "Receive a SAML response",
+    "SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards.",
+    "A redirect after signing in.",
+);
+
+pub const GET_SSO_CALLBACK: OkRoute<Input<SsoProviderPath, SsoCallbackQuery>, Body, Sso> =
+    described(
+        Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback"),
+        "Receive an OpenID Connect response",
+        "OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards.",
+        "A redirect after signing in.",
+    );
 
 public_group!(Services, "Services", V1);
 
@@ -1758,17 +1726,16 @@ pub struct TenantServices {
     pub warnings: Vec<TenantWarning>,
 }
 
-pub const GET_TENANT_SERVICES: Endpoint<
+pub const GET_TENANT_SERVICES: OkRoute<
     Input<TenantPath>,
-    response::Ok<TenantServices>,
-    (),
+    TenantServices,
     With<Services, (TenantScope<TenantsRead>,)>,
-> = Endpoint::get("getTenantServices", "/tenants/:tenant/services")
-    .annotate(OpenAPI::Summary("Get a tenant's Services status"))
-    .annotate(OpenAPI::Description(
-        "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The tenant's Services status.")));
+> = described(
+    Endpoint::get("getTenantServices", "/tenants/:tenant/services"),
+    "Get a tenant's Services status",
+    "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
+    "The tenant's Services status.",
+);
 
 /// Request to start linking a tenant or re-key an existing link.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
@@ -1800,17 +1767,16 @@ pub struct StartTenantLinkResponse {
     pub expires_at: Option<Timestamp>,
 }
 
-pub const START_TENANT_SERVICES_LINK: Endpoint<
+pub const START_TENANT_SERVICES_LINK: OkRoute<
     Input<TenantPath, (), (), Json<StartTenantLinkRequest>>,
-    response::Ok<StartTenantLinkResponse>,
-    (),
+    StartTenantLinkResponse,
     With<Services, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link")
-    .annotate(OpenAPI::Summary("Link or re-key a tenant's Mattrax Services connection"))
-    .annotate(OpenAPI::Description(
-        "Starts linking the tenant to Mattrax Services and returns the authorize link, user code and key fingerprint. With `rekey_of` and `code` it re-keys an existing link instead and returns once the link is active.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The link or re-key result.")));
+> = described(
+    Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link"),
+    "Link or re-key a tenant's Mattrax Services connection",
+    "Starts linking the tenant to Mattrax Services and returns the authorize link, user code and key fingerprint. With `rekey_of` and `code` it re-keys an existing link instead and returns once the link is active.",
+    "The link or re-key result.",
+);
 
 /// Path addressing one service outbox row.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -1848,44 +1814,41 @@ pub struct ServiceOutboxItem {
     pub last_error: Option<String>,
 }
 
-pub const GET_TENANT_SERVICES_OUTBOX: Endpoint<
+pub const GET_TENANT_SERVICES_OUTBOX: OkRoute<
     Input<ServiceOutboxPath>,
-    response::Ok<ServiceOutboxItem>,
-    (),
+    ServiceOutboxItem,
     With<Services, (TenantScope<TenantsRead>,)>,
-> = Endpoint::get(
-    "getTenantServicesOutbox",
-    "/tenants/:tenant/services/outbox/:id",
-)
-.annotate(OpenAPI::Summary("Get a queued Services request"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::get(
+        "getTenantServicesOutbox",
+        "/tenants/:tenant/services/outbox/:id",
+    ),
+    "Get a queued Services request",
     "Returns one service outbox row's state and result.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The outbox row.")));
+    "The outbox row.",
+);
 
-pub const RETRY_TENANT_SERVICES: Endpoint<
+pub const RETRY_TENANT_SERVICES: OkRoute<
     Input<TenantPath>,
-    response::Ok<TenantServices>,
-    (),
+    TenantServices,
     With<Services, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::post("retryTenantServices", "/tenants/:tenant/services/retry")
-    .annotate(OpenAPI::Summary("Retry Services requests now"))
-    .annotate(OpenAPI::Description(
-        "Drains due service outbox rows now and makes a signed Services request to refresh the link's billing status and clear stale errors.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The refreshed Services status.")));
+> = described(
+    Endpoint::post("retryTenantServices", "/tenants/:tenant/services/retry"),
+    "Retry Services requests now",
+    "Drains due service outbox rows now and makes a signed Services request to refresh the link's billing status and clear stale errors.",
+    "The refreshed Services status.",
+);
 
-pub const UNLINK_TENANT_SERVICES: Endpoint<
+pub const UNLINK_TENANT_SERVICES: OkRoute<
     Input<TenantPath>,
-    response::Ok<TenantServices>,
-    (),
+    TenantServices,
     With<Services, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services")
-    .annotate(OpenAPI::Summary("Unlink a tenant from Mattrax Services"))
-    .annotate(OpenAPI::Description(
-        "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The Services status after unlinking.")));
+> = described(
+    Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services"),
+    "Unlink a tenant from Mattrax Services",
+    "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
+    "The Services status after unlinking.",
+);
 
 /// A redirect URL for a hosted Mattrax Cloud tenant's Stripe flow.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -1894,29 +1857,33 @@ pub struct CloudRedirectResponse {
     pub url: String,
 }
 
-pub const START_TENANT_CLOUD_CHECKOUT: Endpoint<
+pub const START_TENANT_CLOUD_CHECKOUT: OkRoute<
     Input<TenantPath>,
-    response::Ok<CloudRedirectResponse>,
-    (),
+    CloudRedirectResponse,
     With<Services, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::post("startTenantCloudCheckout", "/tenants/:tenant/services/cloud/checkout")
-    .annotate(OpenAPI::Summary("Start a Mattrax Cloud billing Checkout"))
-    .annotate(OpenAPI::Description(
-        "Returns a Stripe Checkout URL for adding billing to a hosted Mattrax Cloud tenant. Requires the server's cloud feature.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The Stripe Checkout URL.")));
+> = described(
+    Endpoint::post(
+        "startTenantCloudCheckout",
+        "/tenants/:tenant/services/cloud/checkout",
+    ),
+    "Start a Mattrax Cloud billing Checkout",
+    "Returns a Stripe Checkout URL for adding billing to a hosted Mattrax Cloud tenant. Requires the server's cloud feature.",
+    "The Stripe Checkout URL.",
+);
 
-pub const START_TENANT_CLOUD_PORTAL: Endpoint<
+pub const START_TENANT_CLOUD_PORTAL: OkRoute<
     Input<TenantPath>,
-    response::Ok<CloudRedirectResponse>,
-    (),
+    CloudRedirectResponse,
     With<Services, (TenantScope<TenantsWrite>,)>,
-> = Endpoint::post("startTenantCloudPortal", "/tenants/:tenant/services/cloud/portal")
-    .annotate(OpenAPI::Summary("Open the Mattrax Cloud billing portal"))
-    .annotate(OpenAPI::Description(
-        "Returns a Stripe Customer Portal URL for managing a hosted Mattrax Cloud tenant's billing. Requires the server's cloud feature.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The Stripe Customer Portal URL.")));
+> = described(
+    Endpoint::post(
+        "startTenantCloudPortal",
+        "/tenants/:tenant/services/cloud/portal",
+    ),
+    "Open the Mattrax Cloud billing portal",
+    "Returns a Stripe Customer Portal URL for managing a hosted Mattrax Cloud tenant's billing. Requires the server's cloud feature.",
+    "The Stripe Customer Portal URL.",
+);
 public_group!(Apple, "Apple", V1);
 
 /// Request to start an Apple APNs CSR signing request.
@@ -2051,41 +2018,38 @@ pub struct AppleApnsStatus {
     pub warnings: Vec<String>,
 }
 
-pub const START_APPLE_APNS_REQUEST: Endpoint<
+pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
-    response::Created<StartAppleApnsResponse>,
-    (),
+    StartAppleApnsResponse,
     With<Apple, (TenantScope<ApnsWrite>,)>,
-> = Endpoint::post(
-    "startAppleApnsRequest",
-    "/tenants/:tenant/apple/apns/requests",
-)
-.annotate(OpenAPI::Summary("Start an Apple APNs signing request"))
-.annotate(OpenAPI::Description(
+> = described(
+    Endpoint::post(
+        "startAppleApnsRequest",
+        "/tenants/:tenant/apple/apns/requests",
+    ),
+    "Start an Apple APNs signing request",
     "Generates a tenant RSA key and CSR and starts a verification link with the Mattrax hosted services.",
-))
-.responses(Response::new().annotate(OpenAPI::Description("The signing request.")));
+    "The signing request.",
+);
 
-pub const IMPORT_APPLE_APNS: Endpoint<
+pub const IMPORT_APPLE_APNS: OkRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
-    response::Ok<AppleApnsCertificateSummary>,
-    (),
+    AppleApnsCertificateSummary,
     With<Apple, (TenantScope<ApnsWrite>,)>,
-> = Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import")
-    .annotate(OpenAPI::Summary("Import an Apple APNs certificate"))
-    .annotate(OpenAPI::Description(
-        "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The imported certificate.")));
+> = described(
+    Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import"),
+    "Import an Apple APNs certificate",
+    "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
+    "The imported certificate.",
+);
 
-pub const GET_APPLE_APNS: Endpoint<
+pub const GET_APPLE_APNS: OkRoute<
     Input<TenantPath>,
-    response::Ok<AppleApnsStatus>,
-    (),
+    AppleApnsStatus,
     With<Apple, (TenantScope<ApnsRead>,)>,
-> = Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns")
-    .annotate(OpenAPI::Summary("Get Apple APNs status"))
-    .annotate(OpenAPI::Description(
-        "Returns the active APNs certificate, any pending signing request and every imported certificate. Polls the signing service on demand for the pending request and includes its signed plist once available.",
-    ))
-    .responses(Response::new().annotate(OpenAPI::Description("The APNs status.")));
+> = described(
+    Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
+    "Get Apple APNs status",
+    "Returns the active APNs certificate, any pending signing request and every imported certificate. Polls the signing service on demand for the pending request and includes its signed plist once available.",
+    "The APNs status.",
+);
