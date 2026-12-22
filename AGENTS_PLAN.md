@@ -71,9 +71,9 @@ Open-source device management for Windows, Apple and Android, using each platfor
 
 - **Tenant**: one organisation's managed environment: configuration, devices, deployments. One repo per tenant (`tenant.id`, `tenant.server` in `mattrax.yaml`). Created with a genesis configuration (first active deployment) by `mttx init` or the setup page: setup key or admin token when self-hosted; Cloud Services approval on Mattrax Cloud.
 - **Configuration**: files in the tenant repo; desired state: settings, identity providers, roles and access, policies, software, groups.
-- **Permission**: one fine-grained capability (`deployments:approve`, `devices:manage`, `devices:self-enroll`…). Same names as OAuth scopes; a token's scopes are intersected with its caller's permissions.
+- **Permission**: one fine-grained capability (`deployments:approve`, `devices:manage`, `devices:self-enroll`…). Granted only by roles; no per-token scopes.
 - **Role**: named set of permissions. Built in: `administrator` (all), `self-enrollment` (`devices:self-enroll`). Custom roles in `tenant.roles`. `tenant.access` grants roles to people (by `provider` + optional claims/email/email domain) and workloads (by OIDC `issuer` + required claims); permissions are the union of matching entries.
-- **Administrator**: person whose roles grant any permission besides `devices:self-enroll`; signs in to web UI and CLI limited to those permissions. Session belongs to one tenant, lives as long as the IdP grant; claims rechecked with the IdP every 5 min. Server stores no credentials.
+- **Administrator**: person whose roles grant any permission besides `devices:self-enroll`; signs in to web UI and CLI limited to those permissions. Session = one sign-in through one IdP on a server; works in every tenant that configures that IdP lives as long as the IdP grant; claims rechecked with the IdP every 5 min. Server stores no credentials.
 - **User**: person whose only permission is `devices:self-enroll`; can enroll their own devices, nothing else. No permissions → no sign-in or enrollment.
 - **Device**: managed endpoint.
 - **Device action**: server-initiated operation on one device (sync, restart, lock, wipe, unenroll). Queued → delivered → acknowledged → completed/failed; cancellable before delivery.
@@ -84,8 +84,8 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Software**: application to install.
 - **File**: binary asset referenced by configuration (installer, icon, certificate); stored by content hash.
 - **Secret**: sensitive value referenced as `!Secret name@version`; never in the repo; stored encrypted. Versions immutable; new deployments may only use the latest. Delete is soft; referenced versions kept until unused.
-- **Deployment**: immutable snapshot of configuration, files and secrets. Planned → approved → rolled out. Risky changes record warnings; approval needs `force` to acknowledge. Rollback = roll out an earlier deployment.
-- **API token**: short-lived scoped credential from the server's OAuth (web, CLI, third-party clients); All DPoP-bound; live as long as their session. Only hashes stored; no long-lived personal tokens. Workloads (CI) instead present an OIDC token matching a `tenant.access` issuer entry and get that entry's roles (examples grant only `deployments:write`).
+- **Deployment**: immutable snapshot of configuration, files and secrets. Planned → approved, which rolls it out. Risky changes record warnings; approval needs `force` to acknowledge. Rollback = approve an earlier deployment.
+- **API token**: the CLI's credential from the server's OAuth device flow; DPoP-bound; is its session (web UI uses a cookie session). No third-party clients. Only hashes stored; no long-lived personal tokens. Workloads (CI) instead present an OIDC token matching a `tenant.access` issuer entry and get that entry's roles (examples grant only `deployments:write`).
 - **Mattrax account**: a person's identity on Cloud Services (passkey or email code). Signs in to any server whose tenant lists Mattrax SSO.
 - **Organisation**: group of Mattrax accounts (owner, admin, member). Stripe customer; owns tenant links. Members get tenant roles via a `tenant.access` entry on the `https://mattrax.app/orgs` claim.
 - **Tenant link**: connects a tenant to an organisation. ID `tl_...`; server calls signed with the link's ML-DSA-65 key, held only by the server. Needs the organisation's subscription; Mattrax Cloud links are hosted and metered.

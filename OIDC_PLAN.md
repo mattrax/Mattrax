@@ -63,7 +63,7 @@ mattrax.app becomes a standard OIDC provider at issuer `https://mattrax.app`, bu
 
 **Kept:**
 
-- **The server's own OAuth authorization server, sessions and API tokens.** Signing in sends the browser to one of the tenant's providers, and the server then creates its own session and tokens. The web UI, the CLI (loopback and device flows, DPoP from `CLI_AUTH_DPOP_PLAN.md`) and third-party clients don't change.
+- **The server's own OAuth authorization server, sessions and API tokens.** Signing in sends the browser to one of the tenant's providers, and the server then creates its own session and tokens. Only first-party clients: the web UI (cookie) and the CLI (device flow with DPoP). Third-party clients are dropped for now (`SERVER_SIMPLIFICATION_PLAN.md`).
   *Why:* providers differ by tenant, and accepting their tokens directly at the API would mean per-provider audiences, no DPoP and no immediate revocation.
 - **SAML and OIDC providers in `tenant.sso.providers`.** Mattrax SSO is listed like any other OIDC provider:
 
@@ -110,14 +110,14 @@ tenant:
 
 **Permissions** are the existing fine-grained scopes:
 
-- `deployments:read/write/approve/promote`
+- `deployments:read/write/approve` (approving activates the deployment; there is no separate promote)
 - `secrets:read/write`
 - `devices:read/manage`
 - `apns:read/write`
 - `tenants:write`, which covers deleting and restoring this tenant
 - a new `devices:self-enroll`
 
-There is one list. An OAuth token's scopes are intersected with the caller's permissions, so a token can narrow what its session may do but never widen it.
+There is one list, and there are no per-token scopes: a session can do whatever its person's roles allow.
 
 **Built-in roles:**
 
@@ -144,7 +144,7 @@ Custom roles are defined in `tenant.roles`. `mttx init` writes `viewer`, `helpde
 **Workloads** get exactly the permissions their entries grant. The system is generic and left to the tenant's administrator. Guidance is in examples and validation, not hard rules:
 
 - The examples and `mttx init` give CI only `deployments:write`.
-- `mttx validate` warns when a workload entry grants `deployments:approve`, `deployments:promote`, `secrets:write` or `tenants:write` ("a workload can then change devices without a person approving").
+- `mttx validate` warns when a workload entry grants `deployments:approve`, `secrets:write` or `tenants:write` ("a workload can then change devices without a person approving").
 
 **Validation:** role names are unique and mustn't shadow built-ins, permissions must be known, every entry's provider must exist, and issuers must use `https`. `mttx validate` also warns when a provider that signs in anyone (Mattrax SSO, or Google set to External) has an entry with no narrowing.
 
@@ -172,8 +172,8 @@ Custom roles are defined in `tenant.roles`. `mttx init` writes `viewer`, `helpde
 
 Self-enrollment needs `devices:self-enroll`. The one-time enrollment links and the Apple enrollment code are removed.
 
-- **Android:** the work-email flow stays (the app discovers the server from the email domain, the person signs in through the tenant's IdP and approves). Device-owner provisioning (QR/NFC) carries only the server and tenant in its extras, and then runs the same sign-in on the device. Enrollment tokens aren't needed.
-- **Apple:** the profile download page (`/enroll/apple?tenant=…`, or found from the tenant domain) asks the person to sign in, checks `devices:self-enroll` and serves a profile with a single-use SCEP challenge tied to that person.
+- **Android:** the work-email flow stays (the app discovers the server from the email domain, the person signs in through the tenant's IdP and approves). Device-owner provisioning (QR/NFC) carries only the server and tenant in its extras, and then runs the same sign-in on the device. Enrollment tokens aren't needed. The approval uses the same `/approvals/:id` page as CLI sign-in.
+- **Apple:** the profile download page (a web UI route, `/enroll/apple?tenant=…`) asks the person to sign in, checks `devices:self-enroll` and serves a profile with a single-use SCEP challenge tied to that person.
 - **Shared or kiosk devices:** an administrator (who has every permission) signs in on the device and enrolls it.
 - **The enrolled device records the person** (provider, `sub`, email) as its user.
 - **Removed:**
@@ -182,7 +182,7 @@ Self-enrollment needs `devices:self-enroll`. The one-time enrollment links and t
   - `tenant.apple.enrollment.code` and `token_ttl_minutes`.
   - The "enroll with a link" sections of the docs.
 
-### 2a-ii. Sessions: one tenant, lifetime tied to the IdP
+### 2a-ii. Sessions: one per identity provider, lifetime tied to the IdP
 
 The API can't accept IdP tokens directly:
 
@@ -194,10 +194,19 @@ The API can't accept IdP tokens directly:
 
 So the server keeps a thin session that the IdP controls.
 
-- **A session is a small row:** `tenant_id`, `provider_id`, `sub`, verified email, a claims snapshot, `claims_checked_at`, and the encrypted IdP refresh token (if any). Web sessions and API tokens (DPoP for the CLI) all belong to a session.
-- **One tenant per session.** A person signs in to a specific tenant through one of its providers, and the session only works there. To reach a tenant, use its URL or tenant domain, `mttx` (which knows `tenant.id` from `mattrax.yaml`), or the Cloud Services dashboard. Switching tenants means signing in again, which takes one click if the IdP session is still alive.
+- **A session is a small row** identified by its identity: `issuer` and `client_id` (for SAML, the IdP entity ID), plus `sub`. It also holds the verified email, a claims snapshot, the granted scopes, `claims_checked_at`, the encrypted IdP refresh token (if any), and the **origin** (`origin_tenant_id`, `origin_provider_id`): the tenant provider it was created through. Web sessions and API tokens (DPoP) all belong to a session.
+- **A session works in every tenant on the server that trusts the same identity provider.** A tenant accepts a session when one of its providers has the same issuer and `client_id`. Its `tenant.access` then decides what the person can do there, on every request. Nothing about the session is tenant-specific.
+  - *Mattrax Cloud:* every tenant uses Mattrax SSO with the same issuer and `client_id`, so one sign-in covers all of a person's tenants, in the browser and in `mttx`.
+  - Different Entra or Google app registrations are different identities, and need their own sign-in.
+  - A tenant that copies another tenant's provider entry gains nothing: it can't get tokens from that IdP, and a session only reaches a tenant when the person's own client sends it there.
+- **Only the origin refreshes the session.** The claims recheck uses the origin tenant's provider config (secret, `authorization_params`). Another tenant's provider entry, perhaps with a wrong secret, never refreshes or revokes it. If the origin tenant removes that provider or is deleted, the session ends, and the next sign-in is one click while the IdP session is alive.
+- **Scope mismatch.** If a tenant's provider asks for scopes the session wasn't granted, its access entries that need the missing claims don't match, and the client signs in again through that tenant, creating a second session. Mattrax SSO always asks for the same scopes, so this doesn't happen on Cloud.
+- **Finding a tenant.** The server doesn't list a session's tenants, because that would evaluate every tenant's access rules (on Cloud, every tenant uses Mattrax SSO). A tenant is reached through its URL, `mttx` (`tenant.id` in `mattrax.yaml`) or the Cloud Services dashboard, which knows the organisation's tenant links.
+- **A session is its own credential.** It holds the one secret the client presents: a cookie for the browser, or a DPoP-bound token for `mttx`. There are no third-party OAuth clients for now. There is no separate token table (`SERVER_SIMPLIFICATION_PLAN.md`).
 - **The session lasts as long as the IdP grant.** The server has no idle or absolute expiry of its own. The claims recheck (section 2a) refreshes every 5 minutes, and if the refresh fails or the rules stop matching, the session and all its tokens are revoked. Signing out or being disabled at the IdP takes effect within 5 minutes. `max_session_age` (default 12 hours) applies only to SAML and to IdPs that issue no refresh token.
-- **Signing out** of the server revokes the session and its tokens. It doesn't sign the person out of the IdP.
+- **Signing out** revokes the session and its tokens, which ends access to every tenant that uses that identity provider. It doesn't sign the person out of the IdP.
+- **CLI credentials** are stored machine-wide in `credentials.json` as a list per server, never by directory or repository. `mttx` tries each stored credential for the server, usually just one, and moves on when the tenant answers `401 no-matching-provider`. If none works, it signs in. The client never needs to understand providers. `mttx auth logout` lists the server's sign-ins.
+- **The browser holds one session per server.** Signing in through a different identity provider replaces the cookie. On Cloud, everyone uses Mattrax SSO, so the dashboard switches tenants without signing in.
 - **`authorization_params`** on each OIDC provider is a generic map added to the authorize request. For example, Google needs `access_type: offline` and `prompt: consent` to issue a refresh token, because it ignores `offline_access`. This keeps the server provider-agnostic.
 
 **Removed:**
@@ -208,7 +217,7 @@ So the server keeps a thin session that the IdP controls.
 - the per-deployment account list that `activate` writes;
 - the test `activating_a_deployment_replaces_tenant_accounts`.
 
-The lockout check evaluates the new configuration's rules against the approver's session. Listing tenants (`GET /tenants`) returns only the session's own tenant. Admin-token callers can still list them all.
+The lockout check evaluates the new configuration's rules against the approver's session. Listing tenants (`GET /tenants`) is only for admin-token callers.
 
 **Common providers** (all handled by generic configuration; the guide documents each):
 
@@ -306,7 +315,7 @@ There is one creation endpoint, which always takes or builds a genesis configura
 
 - If `MATTRAX_ADMIN_TOKEN` is set, it authorises creation.
 - If it isn't set and the server has no tenants, the server generates a one-time setup key on start and prints it to the console. It is consumed when the first tenant is created.
-- `mttx init --setup-key …` sends a genesis configuration that the operator chose, usually their own SSO provider or Mattrax SSO. The response includes a CLI grant for the new tenant, so the operator can deploy straight away.
+- `mttx init --setup-key …` sends a genesis configuration that the operator chose, usually their own SSO provider or Mattrax SSO. Then `mttx init` signs in through the genesis provider like any other sign-in. There's no special owner grant in the response. If the person already has a session for that provider on the server (always the case on Cloud), it is reused and no sign-in is needed.
 
 **Linked tenants and Mattrax Cloud.** When the server's Cloud Services mode isn't `off`, a tenant is created through the "connect to Cloud Services" flow in `TENANT_FLOWS.md`. The person approves on mattrax.app and picks an organisation. The server then creates the tenant with genesis = Mattrax SSO plus an `administrator` entry for the organisation claim, and the link becomes active. On self-hosted servers the setup key or admin token is still needed to start. On Mattrax Cloud (`cloud` mode), a completed approval from Cloud Services, trusted through the platform key, authorises creation, and Cloud Services enforces per-account and per-organisation limits. `MATTRAX_REGISTRATION_ISSUER`, the registration-only session and the server's per-creator limit are removed.
 
@@ -314,8 +323,8 @@ There is one creation endpoint, which always takes or builds a genesis configura
 
 ### 4. Recovery
 
-- **Preventing lockout:** approving or promoting a deployment is refused if the approver's own session would lose `deployments:approve` (or `deployments:promote`) under the new configuration. This extends today's "can't remove your own account" rule.
-- **Break-glass:** `MATTRAX_ADMIN_TOKEN` can mint a short-lived OAuth grant for one tenant, recorded as a break-glass administrator. This is audited. It works the same on self-hosted servers and Mattrax Cloud, where Mattrax operates the server and holds the token. The operator can then roll out a fixed configuration. Grants are limited to that one tenant. Today's admin grant isn't, because a grant with no provider works on every tenant that lists the email.
+- **Preventing lockout:** approving a deployment is refused if the approver's own session would lose `deployments:approve` under the new configuration. This extends today's "can't remove your own account" rule.
+- **Break-glass:** the admin token authorises the normal deployment create and approve endpoints for any tenant, recorded as `Actor::Operator`. This is audited. The lockout check is skipped, because the operator is the one fixing a lockout. There are no grants, synthetic sessions or extra routes. It works the same on self-hosted servers and Mattrax Cloud, where Mattrax operates the server and holds the token.
 
 ### 5. Shared OIDC verifier
 
@@ -359,7 +368,7 @@ See `AGENTS_PLAN.md`. In summary:
 2. **RBAC and workload OIDC:** `tenant.roles`, `tenant.access`, the shared matcher, permission checks on every endpoint, `Actor::Person` and `Actor::Workload`, CLI token sources, and tests with a local issuer.
 3. **Mattrax SSO in `apps/landing`:** rename Services account to Mattrax account.
 4. **Genesis tenant creation:** genesis deployments, the setup key, creation through the Cloud Services flow (`TENANT_FLOWS.md`), remove the registration modes and `tenant_accounts`, and remove `accounts:`.
-5. **Sessions and recovery:** tenant-scoped sessions tied to the IdP grant, removal of `tenant_accounts` and `deployment_accounts`, the lockout check on approval, and scoped break-glass grants.
+5. **Sessions and recovery:** per-identity sessions tied to the IdP grant, origin-only refresh, sessions as their own credential (`api_tokens` merged in), removal of `tenant_accounts` and `deployment_accounts`, the lockout check on approval, and admin-token break-glass.
 0. **Client IP** (2c step 1) can land first: it needs the `ruse-hyper` release and the CloudFront change first.
 6. **Outbox and state:** synchronous APNs signing and outbox removal (2b), then the depot rate limiter, `ephemeral_values` for SAML, and leases (2c steps 2–5).
 7. **Enrollment through roles** (section 2d): self-enrollment checks, and removal of enrollment links, tokens and the Apple code.

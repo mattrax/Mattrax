@@ -1,7 +1,7 @@
 # CLI Authentication Plan
 
 Status: ready for implementation
-Note: parts are superseded by `SERVER_SIMPLIFICATION_PLAN.md` and `OIDC_PLAN.md`: DPoP for every client, tokens that live as long as their session rather than a 30-day sliding expiry, polling-only CLI sign-in, and generic workload OIDC.
+Note: parts are superseded by `SERVER_SIMPLIFICATION_PLAN.md` and `OIDC_PLAN.md`: DPoP for every client, tokens that live as long as their session rather than a 30-day sliding expiry, polling-only CLI sign-in, generic workload OIDC, `api_tokens` merged into `sessions` (the thumbprint goes in `sessions.jkt`), no owner grant from `POST /tenants`, `DELETE /session` instead of `/oauth/revoke`, and no third-party OAuth clients or token scopes.
 Date: 2026-12-22
 
 ## Goals
@@ -32,6 +32,8 @@ This is a greenfield project with no users. Every change is a hard break with no
 
 **Credentials stay keyed by server URL, with one account per server.**
 *Why:* environments on different servers already get separate logins. Two environments on the same server share a login, which is fine because one account can be listed in both tenants.
+
+**Superseded (`OIDC_PLAN.md` §2a-ii):** each server holds a list of logins, machine-wide. `mttx` tries them in turn, and each is reused by every tenant that trusts its identity provider. The `POST /tenants` owner grant is removed: `init` signs in normally.
 
 ### Token binding (DPoP, RFC 9449)
 
