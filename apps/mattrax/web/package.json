@@ -15,6 +15,7 @@
     "@solidjs/router": "catalog:",
     "@solidjs/web": "catalog:",
     "@tailwindcss/vite": "catalog:",
+    "posthog-js": "catalog:",
     "solid-js": "catalog:",
     "tailwindcss": "catalog:",
     "tw-animate-css": "catalog:"

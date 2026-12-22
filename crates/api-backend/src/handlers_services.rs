@@ -283,7 +283,6 @@ async fn tenant_services_state(
                 days_remaining: None,
             });
         }
-        #[cfg(feature = "cloud")]
         if let Some(warning) = crate::cloud::device_limit_warning(state, tenant, link)
             .await
             .map_err(|error| {
@@ -937,21 +936,9 @@ async fn cloud_redirect(
     tenant: &TenantId,
     endpoint: CloudEndpoint,
 ) -> Result<String, HandlerError> {
-    #[cfg(feature = "cloud")]
-    {
-        match endpoint {
-            CloudEndpoint::Checkout => crate::cloud::checkout_url(state, tenant).await,
-            CloudEndpoint::Portal => crate::cloud::portal_url(state, tenant).await,
-        }
-    }
-    #[cfg(not(feature = "cloud"))]
-    {
-        let _ = (state, tenant, endpoint);
-        Err(HandlerError::new(
-            StatusCode::NOT_IMPLEMENTED,
-            "cloud-not-enabled",
-            "Mattrax Cloud is not enabled on this server",
-        ))
+    match endpoint {
+        CloudEndpoint::Checkout => crate::cloud::checkout_url(state, tenant).await,
+        CloudEndpoint::Portal => crate::cloud::portal_url(state, tenant).await,
     }
 }
 

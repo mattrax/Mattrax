@@ -1,8 +1,8 @@
 //! Hosted Mattrax Cloud support: provisioning, billing status refresh, usage
 //! metering and the free-tier device-limit warning/email.
 //!
-//! Everything here is behind the `cloud` feature, which the hosted image
-//! enables. Core Mattrax only knows about tenant service links, the outbox and
+//! Everything here is inactive unless `MATTRAX_CLOUD_PLATFORM_KEY` is set, which
+//! only the hosted deployment does. Core Mattrax only knows about tenant service links, the outbox and
 //! warnings; this module adds a platform-signed client for `/internal/cloud/*`.
 //!
 //! Decisions:
@@ -90,21 +90,22 @@ struct UsageState {
 }
 
 impl Cloud {
-    pub(crate) fn from_env() -> Result<Self, String> {
-        let encoded = std::env::var("MATTRAX_CLOUD_PLATFORM_KEY")
+    /// Cloud mode from the environment, or `None` when
+    /// `MATTRAX_CLOUD_PLATFORM_KEY` is unset (a self-hosted server).
+    pub(crate) fn from_env() -> Result<Option<Self>, String> {
+        let Some(encoded) = std::env::var("MATTRAX_CLOUD_PLATFORM_KEY")
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                "MATTRAX_CLOUD_PLATFORM_KEY is required when built with the cloud feature"
-                    .to_owned()
-            })?;
+        else {
+            return Ok(None);
+        };
         let key_id = std::env::var("MATTRAX_CLOUD_PLATFORM_KEY_ID")
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "platform:1".to_owned());
-        Self::from_pkcs8_base64(&encoded, key_id)
+        Self::from_pkcs8_base64(&encoded, key_id).map(Some)
     }
 
     pub fn from_pkcs8_base64(encoded: &str, key_id: impl Into<String>) -> Result<Self, String> {

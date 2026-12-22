@@ -10,6 +10,7 @@ pub fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+pub mod analytics;
 pub mod android_admin;
 pub mod android_deploy;
 pub mod apple_admin;
@@ -20,7 +21,6 @@ pub mod apple_push;
 pub mod auth;
 pub mod auth_ui;
 pub mod blob_token;
-#[cfg(feature = "cloud")]
 pub mod cloud;
 pub mod crypto;
 pub mod deployment_secrets;

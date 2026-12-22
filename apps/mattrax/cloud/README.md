@@ -17,7 +17,8 @@ partway because of access:
 - the local tools (`cargo`, `cargo-zigbuild`, `zig`, `pnpm`, `aws`, `ssh`) and
   the `aarch64-unknown-linux-musl` Rust target
 - SSH to the server with passwordless `sudo`, the `mattrax` user and
-  `/etc/mattrax/mattrax.env`
+  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_CLOUD_PLATFORM_KEY`
+  (see the Cloud section of `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
   and read access to the distribution
 
@@ -39,6 +40,21 @@ The previous binary is kept at `/usr/local/bin/mattrax.prev`.
 
 If no server is running, the script restarts the persistent `mattrax.service`
 instead of handing off. `mattrax.service` is the unit started on boot.
+
+## Analytics
+
+In Cloud mode the web UI sends web analytics, web vitals and exceptions to
+PostHog, in the same project as the landing site. Self-hosted servers send
+nothing: `/config.json` reports `analytics: false`, so the browser never
+downloads PostHog's lazily loaded chunks, and the server only mounts its
+`/ph_4DkU/*` proxy in Cloud mode.
+
+The browser sends each PostHog request to `/ph_4DkU/<base64url path>` on the
+same origin, so it stays within the `connect-src 'self'` CSP and filter lists
+don't block it. The server forwards only `Content-Type`, `Content-Encoding`,
+`User-Agent` and `X-Forwarded-For`, so cookies and `Authorization` never
+reach PostHog. Autocapture, session replay and heatmaps are off, query strings
+are dropped from captured URLs and enrollment sessions are redacted from paths.
 
 ## CloudFront
 

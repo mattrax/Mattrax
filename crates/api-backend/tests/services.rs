@@ -914,9 +914,8 @@ async fn rekey_swaps_in_place_and_code_invalid_keeps_the_old_key() {
     );
 }
 
-#[cfg(not(feature = "cloud"))]
 #[tokio::test]
-async fn cloud_billing_endpoints_are_not_enabled_without_the_feature() {
+async fn cloud_billing_endpoints_are_not_enabled_without_a_platform_key() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     for path in ["checkout", "portal"] {

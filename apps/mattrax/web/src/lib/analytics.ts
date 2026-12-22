@@ -1,0 +1,103 @@
+import type { Properties } from "posthog-js";
+
+// Public write-only token for the PostHog project the landing site also uses.
+const POSTHOG_PROJECT_TOKEN = "phc_km6c3xJE1jZA0IgkhIwUAM9TQwpE1leC170mCehQG6v";
+const POSTHOG_UI_HOST = "https://us.posthog.com";
+// Served by the server's `analytics` proxy, which only exists in Cloud mode.
+// Paths are sent base64url-encoded because filter lists block PostHog's
+// endpoint paths on any domain.
+const POSTHOG_PROXY_PREFIX = "/ph_4DkU";
+
+/**
+ * Initializes PostHog web analytics and exception autocapture when the server
+ * runs in Mattrax Cloud mode. Self-hosted servers report `analytics: false`
+ * from `/config.json`, so PostHog's chunks are never downloaded.
+ */
+export function initAnalytics(): void {
+  const whenIdle = () => {
+    if ("requestIdleCallback" in window) requestIdleCallback(loadIfEnabled, { timeout: 3000 });
+    else setTimeout(loadIfEnabled, 1);
+  };
+  if (document.readyState === "complete") whenIdle();
+  else window.addEventListener("load", whenIdle, { once: true });
+}
+
+function loadIfEnabled(): void {
+  void fetch("/config.json")
+    .then((response) => (response.ok ? response.json() : null))
+    .then((config: { analytics?: unknown } | null) => {
+      if (config?.analytics === true) loadPostHog();
+    })
+    // Analytics must never break the app, so a failed check is ignored.
+    .catch(() => undefined);
+}
+
+function loadPostHog(): void {
+  void Promise.all([
+    import("posthog-js/dist/module.no-external"),
+    import("posthog-js/dist/exception-autocapture"),
+    import("posthog-js/dist/web-vitals-with-attribution"),
+  ])
+    .then(([{ default: posthog }]) => {
+      posthog.init(POSTHOG_PROJECT_TOKEN, {
+        api_host: POSTHOG_PROXY_PREFIX,
+        rewriteRequestPath: (url) => {
+          if (url.origin !== window.location.origin) return url;
+          if (!url.pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`)) return url;
+          const path = url.pathname.slice(POSTHOG_PROXY_PREFIX.length);
+          url.pathname = `${POSTHOG_PROXY_PREFIX}/${encodePath(path)}`;
+          return url;
+        },
+        ui_host: POSTHOG_UI_HOST,
+        defaults: "2026-08-30",
+        disable_external_dependency_loading: true,
+        person_profiles: "identified_only",
+        disable_surveys: true,
+        advanced_disable_flags: true,
+        disable_session_recording: true,
+        // Pages show account emails and tenant names, so clicks and their
+        // element text are not captured. Pageviews are enough for web analytics.
+        autocapture: false,
+        capture_dead_clicks: false,
+        enable_heatmaps: false,
+        capture_exceptions: true,
+        capture_performance: { web_vitals: true },
+        before_send: (event) => {
+          if (!event) return null;
+          event.properties = redact(event.properties);
+          if (event.$set) event.$set = redact(event.$set);
+          if (event.$set_once) event.$set_once = redact(event.$set_once);
+          return event;
+        },
+      });
+    })
+    // Analytics must never break the app, so a failed load is ignored.
+    .catch(() => undefined);
+}
+
+function encodePath(path: string): string {
+  return btoa(path).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+/**
+ * Query strings carry OAuth state, login hints and device codes, and enroll
+ * paths carry an enrollment session, so URLs on this origin are reduced to a
+ * redacted path before an event leaves the browser.
+ */
+function redact(properties: Properties): Properties {
+  const result: Properties = { ...properties };
+  for (const [key, value] of Object.entries(result)) {
+    if (typeof value !== "string") continue;
+    if (value.startsWith(window.location.origin)) {
+      const url = new URL(value);
+      result[key] = `${url.origin}${redactPath(url.pathname)}`;
+    } else if (key.endsWith("pathname")) {
+      result[key] = redactPath(value);
+    }
+  }
+  return result;
+}
+
+function redactPath(path: string): string {
+  return path.replace(/^\/enroll\/[^/]+/, "/enroll/:session");
+}

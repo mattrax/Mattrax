@@ -110,6 +110,29 @@ fn root() -> ErasedEndpoint {
         .handle(|_request| async { Ok(Responses::new(())) })
 }
 
+/// GET /config.json: runtime settings for the web UI.
+///
+/// `analytics` is true only in Mattrax Cloud mode, where the server proxies
+/// PostHog. The web UI loads PostHog only when it is set. Registered after the
+/// document is generated, so it is not part of the API contract.
+fn ui_config(cloud: bool) -> ErasedEndpoint {
+    let body = serde_json::json!({ "analytics": cloud }).to_string();
+    Endpoint::<Input, Response<status::Code<200>, Body>>::get("getUiConfig", "/config.json")
+        .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
+        .handle(move |_request| {
+            let body = body.clone();
+            async move {
+                let response = http::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .header(http::header::CACHE_CONTROL, SHARED_REVALIDATE_CACHE)
+                    .body(Body::from(body))
+                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
+                Ok(Responses::raw(response))
+            }
+        })
+}
+
 /// GET /.well-known/mattrax-android-enrollment: public tenant discovery.
 ///
 /// Registered after the document is generated, so it is not part of the admin
@@ -400,6 +423,13 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         }
     });
     router = router.nest("/mdm/v1", android);
+    if state.cloud.is_some() {
+        router = router.nest(
+            mttx_api_backend::analytics::PROXY_PREFIX,
+            mttx_api_backend::analytics::proxy(),
+        );
+    }
+    router = router.with(ui_config(state.cloud.is_some()));
     let assets = static_assets();
     let router = router.fallback(move |request| {
         let mut response = assets.serve(&request);
@@ -428,9 +458,7 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         state.storage.kind(),
         state.depot.kind(),
     );
-    println!("restart state: {}", restart_state_dir.display());
     println!("listening on http://{listen}");
-    println!("login: http://{listen}/login");
     println!("docs: http://{listen}/api/docs");
 
     ruse_hyper::serve(

@@ -1071,6 +1071,5 @@ pub async fn tick(state: &ApiState) {
     if let Err(error) = check_apns_expiry_notices(state).await {
         eprintln!("services expiry notices: {error}");
     }
-    #[cfg(feature = "cloud")]
     crate::cloud::tick(state).await;
 }

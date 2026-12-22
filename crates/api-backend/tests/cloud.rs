@@ -1,6 +1,5 @@
 //! Hosted Cloud provisioning, redirects, metering and the free-tier device limit.
 
-#![cfg(feature = "cloud")]
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Mutex;

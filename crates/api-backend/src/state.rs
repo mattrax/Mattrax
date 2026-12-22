@@ -34,7 +34,7 @@ pub struct ApiState {
     pub services_url: String,
     pub apns_url: String,
     pub mdm: MdmConfig,
-    #[cfg(feature = "cloud")]
+    /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
 }
 
@@ -127,15 +127,12 @@ impl ApiState {
             .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
             .trim_end_matches('/')
             .to_owned();
-        #[cfg(feature = "cloud")]
-        let cloud = {
-            if public_url.is_none() {
-                return Err(
-                    "MATTRAX_PUBLIC_URL is required when built with the cloud feature".to_owned(),
-                );
-            }
-            Some(Arc::new(crate::cloud::Cloud::from_env()?))
-        };
+        let cloud = crate::cloud::Cloud::from_env()?.map(Arc::new);
+        if cloud.is_some() && public_url.is_none() {
+            return Err(
+                "MATTRAX_PUBLIC_URL is required with MATTRAX_CLOUD_PLATFORM_KEY".to_owned(),
+            );
+        }
         Ok(Arc::new(Self {
             storage,
             depot,
@@ -153,13 +150,11 @@ impl ApiState {
             services_url,
             apns_url,
             mdm: MdmConfig::from_env(public_url_ref_for_mdm.as_deref()),
-            #[cfg(feature = "cloud")]
             cloud,
         }))
     }
 
     /// Enable the Cloud platform key on a fresh state (for tests and embedding).
-    #[cfg(feature = "cloud")]
     pub fn configure_cloud(
         state: &mut Arc<Self>,
         key_base64: &str,
@@ -169,16 +164,6 @@ impl ApiState {
         let inner =
             Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
         inner.cloud = Some(Arc::new(cloud));
-        Ok(())
-    }
-
-    /// No-op when the cloud feature is off.
-    #[cfg(not(feature = "cloud"))]
-    pub fn configure_cloud(
-        _state: &mut Arc<Self>,
-        _key_base64: &str,
-        _key_id: &str,
-    ) -> Result<(), String> {
         Ok(())
     }
 
@@ -271,7 +256,6 @@ impl ApiState {
             services_url: services_url.trim_end_matches('/').to_owned(),
             apns_url: apns_url.trim_end_matches('/').to_owned(),
             mdm: MdmConfig::default_for_tests(public_url_ref_for_mdm.as_deref()),
-            #[cfg(feature = "cloud")]
             cloud: None,
         })
     }

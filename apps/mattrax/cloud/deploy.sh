@@ -37,9 +37,10 @@ ssh "${SSH_OPTS[@]}" "${HOST}" '
   sudo -n true
   id mattrax >/dev/null
   sudo -n test -f /etc/mattrax/mattrax.env
+  sudo -n grep -q "^MATTRAX_CLOUD_PLATFORM_KEY=." /etc/mattrax/mattrax.env
   command -v curl systemctl journalctl >/dev/null
   test "$(uname -m)" = aarch64
-' || fail "SSH or sudo to ${HOST} failed (needs key-based SSH, passwordless sudo, the mattrax user and /etc/mattrax/mattrax.env on aarch64)"
+' || fail "SSH or sudo to ${HOST} failed (needs key-based SSH, passwordless sudo, the mattrax user and /etc/mattrax/mattrax.env with MATTRAX_CLOUD_PLATFORM_KEY on aarch64)"
 
 step "Checking AWS access (profile ${AWS_PROFILE})"
 aws sts get-caller-identity --query Arn --output text || fail "AWS credentials are missing or expired (aws sso login --profile ${AWS_PROFILE})"
