@@ -46,7 +46,6 @@
          its translucent bars. Keep the edge strips only for touch WebKit;
          elsewhere they would paint a visible band over scrolling content. */
       --edge-top-height: max(12px, env(safe-area-inset-top, 0px));
-      --toolbar-clearance: 3rem;
     }
   }
 }
@@ -59,7 +58,6 @@
     --safe-bottom: env(safe-area-inset-bottom);
     --safe-left: env(safe-area-inset-left);
     --edge-top-height: 0px;
-    --toolbar-clearance: 0px;
   }
 
   /* The document canvas is what iOS Safari reveals when rubber-banding past
@@ -113,7 +111,7 @@
   footer {
     display: flex;
     flex-direction: column;
-    padding-bottom: calc(max(12px, var(--safe-bottom)) + var(--toolbar-clearance));
+    padding-bottom: max(12px, var(--safe-bottom));
   }
 
   /* A sticky light strip at the top viewport edge for iOS Safari 26 to tint
