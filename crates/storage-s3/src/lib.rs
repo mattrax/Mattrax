@@ -19,6 +19,7 @@ use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_core::stream::BoxStream;
 use futures_util::{SinkExt, StreamExt};
+use jiff::Timestamp;
 use mttx_storage::{
     Error as StorageError, Expected, FileInfo, MultipartUpload, PartSpec, Presign,
     PresignedRequest, Storage, UploadedPart, validate_expected, validate_expires_in, validate_key,
@@ -32,7 +33,6 @@ use rusty_s3::actions::AbortMultipartUpload;
 use rusty_s3::signing::sign;
 use rusty_s3::{Bucket as S3Bucket, Credentials, Method, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
 use url::Url;
 
 /// How long a signed server-to-server request stays valid.
@@ -196,7 +196,7 @@ impl S3Storage {
         sign_request(
             &self.bucket,
             &self.credentials,
-            &OffsetDateTime::now_utc(),
+            &Timestamp::now(),
             method,
             url,
             query,
@@ -1150,7 +1150,7 @@ impl Storage for S3Storage {
 fn sign_request(
     bucket: &S3Bucket,
     credentials: &Credentials,
-    time: &OffsetDateTime,
+    time: &Timestamp,
     method: Method,
     url: Url,
     query: &[(&str, String)],
@@ -1694,7 +1694,7 @@ mod tests {
             "AKIAIOSFODNN7EXAMPLE",
             "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
         );
-        let time = OffsetDateTime::from_unix_timestamp(1_369_353_600).unwrap();
+        let time = Timestamp::from_second(1_369_353_600).unwrap();
         let query = [
             ("list-type", "2".to_owned()),
             ("encoding-type", "url".to_owned()),

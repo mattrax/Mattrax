@@ -190,7 +190,6 @@ dependencies = [
  "sha2",
  "spki",
  "x509-cert",
- "x509-parser",
 ]
 
 [[package]]
@@ -239,22 +238,24 @@ dependencies = [
 [[package]]
 name = "asn1-rs-derive"
 version = "0.6.0"
-source = "git+https://github.com/oscartbeaumont/asn1-rs?rev=ef54cf631854eb40ef08e4b93511e07efb34d73d#ef54cf631854eb40ef08e4b93511e07efb34d73d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
- "synstructure",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
 ]
 
 [[package]]
 name = "asn1-rs-impl"
 version = "0.2.0"
-source = "git+https://github.com/oscartbeaumont/asn1-rs?rev=ef54cf631854eb40ef08e4b93511e07efb34d73d#ef54cf631854eb40ef08e4b93511e07efb34d73d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1337,6 +1338,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.5"
 source = "git+https://github.com/oscartbeaumont/jni-rs?rev=719e4fae758b8befbedce3f0aa409acbe39a8446#719e4fae758b8befbedce3f0aa409acbe39a8446"
@@ -1644,6 +1680,7 @@ dependencies = [
  "mttx-version",
  "p256",
  "passkey-auth",
+ "pkcs1",
  "plist",
  "rand",
  "reqwest",
@@ -1656,13 +1693,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "specta",
+ "spki",
  "time",
  "tokio",
  "tokio-rustls",
  "ulid",
  "url",
  "webpki-roots",
- "x509-parser",
 ]
 
 [[package]]
@@ -1814,6 +1851,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "hex",
+ "jiff",
  "mttx-storage",
  "percent-encoding",
  "quick-xml",
@@ -1821,7 +1859,6 @@ dependencies = [
  "rustls",
  "rusty-s3",
  "sha2",
- "time",
  "url",
 ]
 
@@ -1936,7 +1973,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 [[package]]
 name = "opentelemetry"
 version = "0.33.1"
-source = "git+https://github.com/oscartbeaumont/opentelemetry-rust?rev=488a37c58e364489454ca058b782d69d57dd0e9e#488a37c58e364489454ca058b782d69d57dd0e9e"
+source = "git+https://github.com/scottgerring/opentelemetry-rust?rev=531005c4094cfbda27aa3749a20e487b660b5281#531005c4094cfbda27aa3749a20e487b660b5281"
 dependencies = [
  "futures-core",
  "futures-sink",
@@ -1990,7 +2027,7 @@ dependencies = [
 [[package]]
 name = "opentelemetry_sdk"
 version = "0.33.1"
-source = "git+https://github.com/oscartbeaumont/opentelemetry-rust?rev=488a37c58e364489454ca058b782d69d57dd0e9e#488a37c58e364489454ca058b782d69d57dd0e9e"
+source = "git+https://github.com/scottgerring/opentelemetry-rust?rev=531005c4094cfbda27aa3749a20e487b660b5281#531005c4094cfbda27aa3749a20e487b660b5281"
 dependencies = [
  "futures-channel",
  "futures-executor",
@@ -2181,6 +2218,15 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "postcard"
@@ -2663,12 +2709,13 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rusty-s3"
 version = "0.12.0"
-source = "git+https://github.com/oscartbeaumont/rusty-s3?rev=2da640a6e3c235de5983a4d0857989a5c50148c1#2da640a6e3c235de5983a4d0857989a5c50148c1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
 dependencies = [
  "hmac",
+ "jiff",
  "percent-encoding",
  "sha2",
- "time",
  "url",
  "zeroize",
 ]
@@ -2743,8 +2790,9 @@ version = "0.0.0"
 dependencies = [
  "apple-certs",
  "base64",
+ "der",
  "rand",
- "x509-parser",
+ "x509-cert",
 ]
 
 [[package]]
@@ -3243,6 +3291,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 dependencies = [
  "futures-core",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3869,7 +3928,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -3890,7 +3949,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]

@@ -29,4 +29,4 @@ webpki-roots = "1"
 
 [dev-dependencies]
 futures-executor = "0.3"
-rcgen = { version = "0.14", features = ["x509-parser"] }
+rcgen = "0.14"

@@ -65,50 +65,45 @@ ruse-tracing = "0.2.10"
 specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).
 reqwest = { git = "https://github.com/seanmonstar/reqwest", rev = "685dc6bf994bca285066518c7216e3ffbd3832e9" }
-# Upstream PR #4580 (base64 0.23, hashlink 0.12 / hashbrown 0.17) with
-# sqlx-sqlite allowing libsqlite3-sys 0.41.
+# Upstream PR #4580 (base64 0.23, hashlink 0.12 / hashbrown 0.17) plus sqlx-sqlite
+# allowing libsqlite3-sys 0.41 for rusqlite 0.44; no upstream PR for the latter yet.
 sqlx-core = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
 sqlx-sqlite = { git = "https://github.com/oscartbeaumont/sqlx", rev = "c9729fbecb58e557e2a05f56f7044e92071b0386" }
-# Upstream ring main (getrandom 0.4) with windows-link 0.101.
+# Upstream ring main 2fe4f13 (getrandom 0.4) with windows-link 0.101; no upstream PR yet.
 ring = { git = "https://github.com/oscartbeaumont/ring", rev = "231b4c64cb15bf611737bd317d83cf56c1403397" }
-# Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43.
+# Upstream saml v0.1.0-alpha.6 with base64 0.23 and quick-xml 0.43; no upstream PR yet.
 saml = { git = "https://github.com/oscartbeaumont/saml", rev = "531adbc3b9c4fd979073fb5a0ff3bf3bd4f7aaa8" }
-# Upstream opentelemetry-rust v0.33.1 with rand 0.10.
-opentelemetry = { git = "https://github.com/oscartbeaumont/opentelemetry-rust", rev = "488a37c58e364489454ca058b782d69d57dd0e9e" }
-opentelemetry_sdk = { git = "https://github.com/oscartbeaumont/opentelemetry-rust", rev = "488a37c58e364489454ca058b782d69d57dd0e9e" }
-# Upstream jni v0.22.5 without the windows-link 0.100 dependency.
+# Upstream PR #3808: opentelemetry_sdk on rand 0.10.
+opentelemetry = { git = "https://github.com/scottgerring/opentelemetry-rust", rev = "531005c4094cfbda27aa3749a20e487b660b5281" }
+opentelemetry_sdk = { git = "https://github.com/scottgerring/opentelemetry-rust", rev = "531005c4094cfbda27aa3749a20e487b660b5281" }
+# Upstream jni v0.22.5 using raw-dylib externs instead of windows-link 0.100; no upstream PR yet.
 jni = { git = "https://github.com/oscartbeaumont/jni-rs", rev = "719e4fae758b8befbedce3f0aa409acbe39a8446" }
-# Upstream asn1-rs v0.7.2 macros with syn 3 / synstructure 0.14.
-asn1-rs-derive = { git = "https://github.com/oscartbeaumont/asn1-rs", rev = "ef54cf631854eb40ef08e4b93511e07efb34d73d" }
-asn1-rs-impl = { git = "https://github.com/oscartbeaumont/asn1-rs", rev = "ef54cf631854eb40ef08e4b93511e07efb34d73d" }
-# Upstream der_derive v0.8.0 with syn 3.
+# Upstream der_derive v0.8.0 with syn 3; no upstream PR yet.
 der_derive = { git = "https://github.com/oscartbeaumont/formats", rev = "a8f3da4de8725e31db50f04255f1b2bf7609c3e8" }
 # Upstream PR #56: jni-sys-macros with syn 3.
 jni-sys-macros = { git = "https://github.com/jni-rs/jni-sys", rev = "733f7ab59b8a298e17a40c1ab64d03c4f0fab5fd" }
-# prost v0.14.6 with prost-derive on syn 3 and without itertools.
+# Upstream prost-derive v0.14.6 with syn 3 (and without itertools); upstream PR #1446 is based on 0.14.4.
 prost-derive = { git = "https://github.com/oscartbeaumont/prost", rev = "f42641f11e9966f9f9ef13c3cb5ef246eedbf45c" }
 # Upstream main: zeroize_derive and curve25519-dalek-derive on syn 3.
 zeroize_derive = { git = "https://github.com/RustCrypto/utils", rev = "5d39a06558fec48de10b0bf5b82bccbd5ef3357f" }
 curve25519-dalek-derive = { git = "https://github.com/dalek-cryptography/curve25519-dalek", rev = "0040d7b05578ea801be17184cf0017e4bc365f54" }
-# Upstream plist v1.11.0 with quick-xml 0.43.
+# Upstream plist v1.11.0 with quick-xml 0.43; no upstream PR yet.
 plist = { git = "https://github.com/oscartbeaumont/rust-plist", rev = "11e859c5daa58c8134d718361e524496a32adbaa" }
-# rusty-s3 v0.12.0 with time instead of jiff for signing timestamps.
-rusty-s3 = { git = "https://github.com/oscartbeaumont/rusty-s3", rev = "2da640a6e3c235de5983a4d0857989a5c50148c1" }
 # Upstream main: errno allows windows-sys 0.101.
 errno = { git = "https://github.com/lambda-fairy/rust-errno", rev = "909aa99f02cf6edf30002563127485c6add7db31" }
-# Upstream mio v1.2.6 allowing windows-sys 0.101 (as in upstream PR #2061).
+# Upstream mio v1.2.6 allowing windows-sys 0.101; upstream PR #2061 does the same but is based on 1.2.5.
 mio = { git = "https://github.com/oscartbeaumont/mio", rev = "8180512d17cb25645be4d304bc7ab01d8cdc7ece" }
 # Upstream PR #74: allow windows-sys 0.101.
 nu-ansi-term = { git = "https://github.com/nushell/nu-ansi-term", rev = "1881830e5c485b8bab473cb370a8b2ff4c0ae054" }
 # Upstream main: rustls-platform-verifier on windows-link 0.101.
 rustls-platform-verifier = { git = "https://github.com/rustls/rustls-platform-verifier", rev = "3394da20674614b1d4b6f9c872e010d9cb3adb14" }
-# Upstream socket2 v0.6.7 allowing windows-sys 0.101.
+# Upstream socket2 v0.6.7 allowing windows-sys 0.101; upstream PR #696 is based on 0.6.5 and #715 uses windows-link 0.2.
 socket2 = { git = "https://github.com/oscartbeaumont/socket2", rev = "3c60f3b363cce0c8a12cb9eea21ac117adc5c1f3" }
-# Upstream parking_lot_core v0.9.12 with windows-link 0.101.
+# Upstream parking_lot_core v0.9.12 with windows-link 0.101; upstream PR #553 only landed in 0.10, which parking_lot 0.12 can't use.
 parking_lot_core = { git = "https://github.com/oscartbeaumont/parking_lot", rev = "11c9eee34168f590fe0e1668b6a3ff4a3e898c04" }
-# Upstream rpassword v7.5.5 with windows-sys 0.101.
+# Upstream rpassword v7.5.5 with windows-sys 0.101; no upstream PR yet.
 rpassword = { git = "https://github.com/oscartbeaumont/rpassword", rev = "6c65f32228ae79976c6c6b73ca7bd259513818dc" }
-# Upstream rtoolbox v0.0.6 with windows-sys 0.101.
+# Upstream rtoolbox v0.0.6 with windows-sys 0.101; no upstream PR yet.
 rtoolbox = { git = "https://github.com/oscartbeaumont/rtoolbox", rev = "e455e522c7bb911cdcd0f9317379ff4373925389" }
 # Local Ruse main with getrandom 0.4 and windows-sys 0.101 (ruse-restart), waiting on a crates.io release.
 ruse = { path = "/Users/oscar/gh/specta-rs/ruse/crates/ruse" }

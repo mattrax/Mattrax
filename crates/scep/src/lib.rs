@@ -4,7 +4,10 @@
 use std::fmt;
 
 use apple_certs::{Certificate, PrivateKey};
-use x509_parser::prelude::FromDer;
+use der::asn1::{ObjectIdentifier, PrintableStringRef};
+use der::{Any, Decode as _, SliceReader, Tag, Tagged as _};
+use x509_cert::ext::Extensions;
+use x509_cert::request::CertReq;
 
 pub const OID_SCEP_MESSAGE_TYPE: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 2];
 pub const OID_SCEP_PKI_STATUS: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 3];
@@ -12,6 +15,9 @@ pub const OID_SCEP_FAIL_INFO: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 4];
 pub const OID_SCEP_SENDER_NONCE: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 5];
 pub const OID_SCEP_RECIPIENT_NONCE: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 6];
 pub const OID_SCEP_TRANSACTION_ID: [u64; 8] = [2, 16, 840, 1, 113733, 1, 9, 7];
+
+const CHALLENGE_PASSWORD: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.7");
+const EXTENSION_REQUEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.14");
 
 #[derive(Debug)]
 pub struct ScepError(String);
@@ -239,7 +245,7 @@ pub fn decrypt_csr(
         .map_err(|error| ScepError::new(format!("could not decrypt SCEP request: {error}")))?;
     // Some clients wrap the CSR in a degenerate PKCS#7 SignedData. Try to
     // unwrap that when the plaintext is not directly a CSR.
-    if x509_parser::certification_request::X509CertificationRequest::from_der(&csr).is_ok() {
+    if parse_csr(&csr).is_some() {
         return Ok(csr);
     }
     if let Ok(parsed) = apple_certs::cms_parse_signed_data(&csr)
@@ -252,16 +258,46 @@ pub fn decrypt_csr(
 
 /// Extract the challengePassword attribute from a PKCS#10 CSR.
 pub fn csr_challenge_password(csr_der: &[u8]) -> Option<String> {
-    let (_, csr) =
-        x509_parser::certification_request::X509CertificationRequest::from_der(csr_der).ok()?;
-    csr.certification_request_info
-        .iter_attributes()
-        .find_map(|attribute| match attribute.parsed_attribute() {
-            x509_parser::cri_attributes::ParsedCriAttribute::ChallengePassword(password) => {
-                Some(password.0.clone())
-            }
-            _ => None,
-        })
+    parse_csr(csr_der).flatten()
+}
+
+/// Parse a PKCS#10 CSR and return its first challengePassword. Bytes after the
+/// CSR are ignored. A challengePassword or extensionRequest attribute whose
+/// first value is malformed makes the whole CSR invalid.
+fn parse_csr(csr_der: &[u8]) -> Option<Option<String>> {
+    let mut reader = SliceReader::new(csr_der).ok()?;
+    let csr = CertReq::decode(&mut reader).ok()?;
+    let mut challenge = None;
+    for attribute in csr.info.attributes.iter() {
+        if attribute.oid == CHALLENGE_PASSWORD {
+            let password = challenge_password(attribute.values.iter().next()?)?;
+            challenge.get_or_insert(password);
+        } else if attribute.oid == EXTENSION_REQUEST {
+            attribute
+                .values
+                .iter()
+                .next()?
+                .decode_as::<Extensions>()
+                .ok()?;
+        }
+    }
+    Some(challenge)
+}
+
+/// A challengePassword must be a UTF8String, PrintableString or TeletexString
+/// (printable ASCII); BMPString and UniversalString are rejected.
+fn challenge_password(value: &Any) -> Option<String> {
+    let bytes = value.value();
+    let valid = match value.tag() {
+        Tag::Utf8String => true,
+        Tag::PrintableString => PrintableStringRef::new(bytes).is_ok(),
+        Tag::TeletexString => bytes.iter().all(|byte| (0x20..=0x7f).contains(byte)),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 fn der_utf8(value: &str) -> Vec<u8> {
@@ -375,6 +411,34 @@ pub fn build_cert_rep_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn challenge_password_types() {
+        let key = PrivateKey::generate_rsa_2048().expect("key");
+        let mut csr =
+            apple_certs::generate_csr_with_challenge(&key, Some("Acme"), None, Some("s3cret"))
+                .expect("csr");
+        assert_eq!(csr_challenge_password(&csr).as_deref(), Some("s3cret"));
+        csr.extend_from_slice(&[0, 0]);
+        assert_eq!(csr_challenge_password(&csr).as_deref(), Some("s3cret"));
+
+        let any = |tag, value: &[u8]| Any::new(tag, value).expect("any");
+        assert_eq!(
+            challenge_password(&any(Tag::Utf8String, "pässword".as_bytes())).as_deref(),
+            Some("pässword")
+        );
+        assert_eq!(
+            challenge_password(&any(Tag::PrintableString, b"abc 123")).as_deref(),
+            Some("abc 123")
+        );
+        assert!(challenge_password(&any(Tag::PrintableString, b"a*b")).is_none());
+        assert_eq!(
+            challenge_password(&any(Tag::TeletexString, b"t61")).as_deref(),
+            Some("t61")
+        );
+        assert!(challenge_password(&any(Tag::BmpString, &[0, 0x61])).is_none());
+        assert!(challenge_password(&any(Tag::Ia5String, b"ia5")).is_none());
+    }
 
     #[test]
     fn operations_and_caps() {

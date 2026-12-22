@@ -395,20 +395,6 @@ fn normalize_int(bytes: &[u8]) -> &[u8] {
     out
 }
 
-fn cert_ski(cert: &Certificate) -> Option<Vec<u8>> {
-    let (rest, parsed) = x509_parser::parse_x509_certificate(cert.to_der()).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    for ext in parsed.tbs_certificate.extensions() {
-        if ext.oid.to_id_string() == "2.5.29.14" {
-            let tlv = ber::parse_exact_tlv(ext.value).ok()?;
-            return ber::octet_string_content(&tlv).ok();
-        }
-    }
-    None
-}
-
 fn cert_matches_sid(cert: &Certificate, sid: &SignerId) -> bool {
     match sid {
         SignerId::IssuerAndSerial { issuer, serial } => {
@@ -422,9 +408,10 @@ fn cert_matches_sid(cert: &Certificate, sid: &SignerId) -> bool {
                 .unwrap_or(false);
             issuer_ok && serial_ok
         }
-        SignerId::SubjectKeyIdentifier(keyid) => {
-            cert_ski(cert).map(|value| value == *keyid).unwrap_or(false)
-        }
+        SignerId::SubjectKeyIdentifier(keyid) => cert
+            .subject_key_identifier()
+            .map(|value| value == *keyid)
+            .unwrap_or(false),
     }
 }
 

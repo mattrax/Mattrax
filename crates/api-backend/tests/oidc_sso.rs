@@ -13,11 +13,9 @@ use mttx_api::Registration;
 use mttx_config_schema::{ConfigAccount, OidcConfig, SsoConfig, SsoProtocol, SsoProvider, Text};
 use mttx_depot::NewSession;
 use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, TokenId};
+use pkcs1::der::Decode as _;
 use serde_json::{Value, json};
 use url::Url;
-use x509_parser::prelude::FromDer as _;
-use x509_parser::public_key::PublicKey;
-use x509_parser::x509::SubjectPublicKeyInfo;
 
 use common::*;
 
@@ -80,25 +78,17 @@ async fn spawn_fake_oidc() -> FakeOidc {
     let key_pem = String::from_utf8_lossy(IDP_KEY_PEM).into_owned();
     let key = apple_certs::PrivateKey::from_pem(&key_pem).expect("oidc signing key");
     let spki_der = key.public_key_spki_der().expect("public key");
-    let (_, spki) = SubjectPublicKeyInfo::from_der(&spki_der).expect("parse SPKI");
-    let PublicKey::RSA(rsa) = spki.parsed().expect("parse RSA public key") else {
-        panic!("test OIDC key must be RSA");
-    };
-    fn unsigned(bytes: &[u8]) -> &[u8] {
-        let mut bytes = bytes;
-        while bytes.len() > 1 && bytes[0] == 0 {
-            bytes = &bytes[1..];
-        }
-        bytes
-    }
+    let spki = spki::SubjectPublicKeyInfoRef::from_der(&spki_der).expect("parse SPKI");
+    let rsa = pkcs1::RsaPublicKeyRef::from_der(spki.subject_public_key.raw_bytes())
+        .expect("parse RSA public key");
     let jwks = json!({
         "keys": [{
             "kty": "RSA",
             "use": "sig",
             "alg": "RS256",
             "kid": "test-key",
-            "n": URL_SAFE_NO_PAD.encode(unsigned(rsa.modulus)),
-            "e": URL_SAFE_NO_PAD.encode(unsigned(rsa.exponent))
+            "n": URL_SAFE_NO_PAD.encode(rsa.modulus.as_bytes()),
+            "e": URL_SAFE_NO_PAD.encode(rsa.public_exponent.as_bytes())
         }]
     })
     .to_string();

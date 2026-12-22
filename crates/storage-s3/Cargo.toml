@@ -16,6 +16,7 @@ futures-channel = { version = "0.3", features = ["sink", "std"] }
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 mttx-storage.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 percent-encoding = "2"
@@ -23,5 +24,4 @@ quick-xml = "0.43"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
 sha2 = "0.11"
-time = "0.3"
 url = "2"

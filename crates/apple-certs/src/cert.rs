@@ -1,10 +1,8 @@
 use std::fmt;
 
-use der::Decode as _;
+use der::asn1::ObjectIdentifier;
+use der::{Decode as _, SliceReader};
 use spki::DecodePublicKey;
-use x509_parser::certificate::X509Certificate;
-use x509_parser::parse_x509_certificate;
-use x509_parser::x509::{AttributeTypeAndValue, X509Name};
 
 use crate::ber;
 use crate::crypto::{self, DigestAlg};
@@ -22,6 +20,10 @@ const OID_EXT_KEY_USAGE: &str = "2.5.29.37";
 const OID_SUBJECT_KEY_IDENTIFIER: &str = "2.5.29.14";
 
 const OID_SHA256_WITH_RSA: &str = "1.2.840.113549.1.1.11";
+
+const BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap(OID_BASIC_CONSTRAINTS);
+const SUBJECT_KEY_IDENTIFIER: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap(OID_SUBJECT_KEY_IDENTIFIER);
 
 /// Common name and related attributes extracted from an X.509 name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,22 +52,91 @@ fn parsed_error(err: impl fmt::Display) -> Error {
     Error::Certificate(format!("invalid X.509 certificate: {err}"))
 }
 
-fn parse_cert_der(der: &[u8]) -> Result<X509Certificate<'_>> {
-    let tlv = ber::parse_exact_tlv(der)?;
-    ber::expect_universal(&tlv, true, 16)?;
-    let (rest, cert) = parse_x509_certificate(der).map_err(parsed_error)?;
-    if !rest.is_empty() {
-        return Err(Error::Certificate("trailing data after certificate".into()));
-    }
-    Ok(cert)
+/// A certificate decoded by `x509-cert`, plus the raw DER of the fields that
+/// are compared or verified byte for byte.
+struct ParsedCert<'a> {
+    cert: x509_cert::Certificate,
+    tbs: &'a [u8],
+    serial: &'a [u8],
+    issuer: &'a [u8],
+    subject: &'a [u8],
+    spki: &'a [u8],
+    signature_algorithm: Vec<u64>,
+    signature_unused_bits: u8,
+    signature: &'a [u8],
 }
 
-fn decode_name(name: &X509Name<'_>) -> CertificateName {
+fn parse_cert_der(der: &[u8]) -> Result<ParsedCert<'_>> {
+    let tlv = ber::parse_exact_tlv(der)?;
+    ber::expect_universal(&tlv, true, 16)?;
+    let cert = x509_cert::Certificate::from_der(der).map_err(parsed_error)?;
+    let [tbs, algorithm, signature]: [ber::Tlv<'_>; 3] = ber::parse_children(&tlv)?
+        .try_into()
+        .map_err(|_| Error::Certificate("invalid X.509 certificate structure".into()))?;
+    let fields = ber::parse_children(&tbs)?;
+    let first = usize::from(fields.first().is_some_and(|field| field.is_context(0)));
+    let field = |index: usize| {
+        fields
+            .get(first + index)
+            .ok_or_else(|| Error::Certificate("truncated TBSCertificate".into()))
+    };
+    let algorithm_oid = ber::parse_children(&algorithm)?
+        .first()
+        .ok_or_else(|| Error::Certificate("missing signature algorithm".into()))
+        .and_then(ber::decode_oid)?;
+    let (signature_unused_bits, signature) = ber::bit_string_content(&signature)?;
+    Ok(ParsedCert {
+        tbs: tbs.raw,
+        serial: ber::integer_content(field(0)?)?,
+        issuer: field(2)?.raw,
+        subject: field(4)?.raw,
+        spki: field(5)?.raw,
+        signature_algorithm: algorithm_oid,
+        signature_unused_bits,
+        signature,
+        cert,
+    })
+}
+
+fn unix_seconds(time: x509_cert::time::Time) -> Result<i64> {
+    i64::try_from(time.to_unix_duration().as_secs())
+        .map_err(|_| Error::Certificate("certificate time out of range".into()))
+}
+
+/// Whether a basicConstraints value marks a CA. A `pathLenConstraint` of up
+/// to `u32::MAX` is accepted, and anything after the SEQUENCE is ignored.
+fn basic_constraints_ca(value: &[u8]) -> bool {
+    let Ok(mut reader) = SliceReader::new(value) else {
+        return false;
+    };
+    let Ok(items) = Vec::<der::Any>::decode(&mut reader) else {
+        return false;
+    };
+    match items.as_slice() {
+        [ca] => ca.decode_as::<bool>().unwrap_or(false),
+        [ca, path_len] => {
+            path_len.decode_as::<u32>().is_ok() && ca.decode_as::<bool>().unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+fn decode_name(raw: &[u8]) -> CertificateName {
     let mut out = CertificateName::default();
-    for atav in name.iter_attributes() {
-        let oid = atav.attr_type().to_id_string();
-        let value = atav_string(atav);
-        let Some(value) = value else {
+    let Ok(name) = ber::parse_exact_tlv(raw) else {
+        return out;
+    };
+    let Ok(rdns) = ber::parse_children(&name) else {
+        return out;
+    };
+    let atavs = rdns
+        .iter()
+        .filter_map(|rdn| ber::parse_children(rdn).ok())
+        .flatten()
+        .filter_map(|atav| parse_attr(&atav).ok());
+    for atav in atavs {
+        let oid = ber::oid_string(&atav.oid);
+        let Some(value) = atav_string(atav.value_tlv) else {
             continue;
         };
         match oid.as_str() {
@@ -93,24 +164,25 @@ fn decode_name(name: &X509Name<'_>) -> CertificateName {
     out
 }
 
-fn atav_string(atav: &AttributeTypeAndValue<'_>) -> Option<String> {
-    if let Ok(value) = atav.as_str() {
-        return Some(value.to_string());
+/// Decode a name attribute value. NumericString, PrintableString, UTF8String
+/// and IA5String must be UTF-8 and BMPString must be valid UTF-16; the tag
+/// number alone selects the type.
+fn atav_string(value: &[u8]) -> Option<String> {
+    let value = ber::parse_exact_tlv(value).ok()?;
+    let bytes = value.content;
+    match value.tag.number {
+        12 | 18 | 19 | 22 => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        30 if bytes.len() >= 2 && bytes.len().is_multiple_of(2) => {
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16(&units).ok()
+        }
+        _ => None,
     }
-    let bytes = atav.as_slice();
-    if bytes.len() >= 2
-        && bytes.len().is_multiple_of(2)
-        && atav.attr_value().tag() == x509_parser::asn1_rs::Tag::BmpString
-    {
-        let units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-            .collect();
-        return String::from_utf16(&units).ok();
-    }
-    None
 }
 
 impl Certificate {
@@ -119,9 +191,6 @@ impl Certificate {
             return Err(Error::Certificate("empty certificate".into()));
         }
         parse_cert_der(der)?;
-        // Keep a second RFC 5280 parser as a strict structural check.
-        x509_cert::Certificate::from_der(der)
-            .map_err(|err| Error::Certificate(format!("invalid X.509 certificate: {err}")))?;
         Ok(Self { der: der.to_vec() })
     }
 
@@ -163,22 +232,23 @@ impl Certificate {
         crypto::sha256_hex(&self.der)
     }
 
-    fn parsed(&self) -> Result<X509Certificate<'_>> {
+    fn parsed(&self) -> Result<ParsedCert<'_>> {
         parse_cert_der(&self.der)
     }
 
     pub fn serial(&self) -> String {
         match self.parsed() {
-            Ok(cert) => crypto::hex_lower(cert.raw_serial()),
+            Ok(cert) => crypto::hex_lower(cert.serial),
             Err(_) => String::new(),
         }
     }
 
     fn validity(&self) -> Result<(i64, i64)> {
         let cert = self.parsed()?;
+        let validity = cert.cert.tbs_certificate().validity();
         Ok((
-            cert.validity().not_before.timestamp(),
-            cert.validity().not_after.timestamp(),
+            unix_seconds(validity.not_before)?,
+            unix_seconds(validity.not_after)?,
         ))
     }
 
@@ -192,21 +262,21 @@ impl Certificate {
 
     pub fn subject(&self) -> CertificateName {
         match self.parsed() {
-            Ok(cert) => decode_name(cert.subject()),
+            Ok(cert) => decode_name(cert.subject),
             Err(_) => CertificateName::default(),
         }
     }
 
     pub fn issuer(&self) -> CertificateName {
         match self.parsed() {
-            Ok(cert) => decode_name(cert.issuer()),
+            Ok(cert) => decode_name(cert.issuer),
             Err(_) => CertificateName::default(),
         }
     }
 
     pub fn subject_public_key_info(&self) -> &[u8] {
-        match parse_x509_certificate(&self.der) {
-            Ok((_, cert)) => cert.tbs_certificate.subject_pki.raw,
+        match parse_cert_der(&self.der) {
+            Ok(cert) => cert.spki,
             Err(_) => &[],
         }
     }
@@ -231,32 +301,51 @@ impl Certificate {
         let Ok(cert) = self.parsed() else {
             return false;
         };
-        match cert.basic_constraints() {
-            Ok(Some(ext)) => ext.value.ca,
+        let mut basic_constraints = cert
+            .cert
+            .tbs_certificate()
+            .extensions()
+            .into_iter()
+            .flatten()
+            .filter(|ext| ext.extn_id == BASIC_CONSTRAINTS);
+        match (basic_constraints.next(), basic_constraints.next()) {
+            (Some(ext), None) => basic_constraints_ca(ext.extn_value.as_bytes()),
             _ => false,
         }
+    }
+
+    /// The first subjectKeyIdentifier extension's key identifier.
+    pub(crate) fn subject_key_identifier(&self) -> Option<Vec<u8>> {
+        let cert = self.parsed().ok()?;
+        let ext = cert
+            .cert
+            .tbs_certificate()
+            .extensions()?
+            .iter()
+            .find(|ext| ext.extn_id == SUBJECT_KEY_IDENTIFIER)?;
+        let tlv = ber::parse_exact_tlv(ext.extn_value.as_bytes()).ok()?;
+        ber::octet_string_content(&tlv).ok()
     }
 
     pub fn verify_signed_by(&self, issuer: &Certificate) -> Result<()> {
         let cert = self.parsed()?;
         let ca = issuer.parsed()?;
-        if cert.issuer().as_raw() != ca.subject().as_raw() {
+        if cert.issuer != ca.subject {
             return Err(Error::Certificate(
                 "certificate issuer does not match issuer subject".into(),
             ));
         }
-        let alg_oid = cert.signature_algorithm.algorithm.to_id_string();
-        let alg_arcs = ber::parse_oid_str(&alg_oid)?;
-        let digest = DigestAlg::from_signature_oid(&alg_arcs).ok_or_else(|| {
-            Error::Certificate(format!("unsupported signature algorithm {alg_oid}"))
+        let digest = DigestAlg::from_signature_oid(&cert.signature_algorithm).ok_or_else(|| {
+            Error::Certificate(format!(
+                "unsupported signature algorithm {}",
+                ber::oid_string(&cert.signature_algorithm)
+            ))
         })?;
-        if cert.signature_value.unused_bits != 0 {
+        if cert.signature_unused_bits != 0 {
             return Err(Error::Certificate("invalid signature BIT STRING".into()));
         }
-        let tbs: &[u8] = cert.tbs_certificate.as_ref();
-        let signature: &[u8] = cert.signature_value.data.as_ref();
         let public = issuer.rsa_public_key()?;
-        digest.verify_rsa(&public, tbs, signature)
+        digest.verify_rsa(&public, cert.tbs, cert.signature)
     }
 
     pub fn is_issued_by(&self, ca: &Certificate) -> bool {
@@ -332,15 +421,15 @@ impl Certificate {
     }
 
     pub(crate) fn issuer_raw_der(&self) -> Result<Vec<u8>> {
-        Ok(self.parsed()?.issuer().as_raw().to_vec())
+        Ok(self.parsed()?.issuer.to_vec())
     }
 
     pub(crate) fn subject_raw_der(&self) -> Result<Vec<u8>> {
-        Ok(self.parsed()?.subject().as_raw().to_vec())
+        Ok(self.parsed()?.subject.to_vec())
     }
 
     pub(crate) fn serial_raw_content(&self) -> Result<Vec<u8>> {
-        Ok(self.parsed()?.raw_serial().to_vec())
+        Ok(self.parsed()?.serial.to_vec())
     }
 
     pub fn self_signed_ca(
@@ -677,4 +766,34 @@ fn rewrite_subject(
         out_rdns.push(ber::set_sorted(vec![attr]));
     }
     Ok(ber::sequence(&out_rdns))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{atav_string, basic_constraints_ca};
+
+    #[test]
+    fn name_attribute_strings() {
+        assert_eq!(atav_string(b"\x0c\x02hi").as_deref(), Some("hi"));
+        assert_eq!(atav_string(b"\x13\x02hi").as_deref(), Some("hi"));
+        assert_eq!(atav_string(b"\x16\x02hi").as_deref(), Some("hi"));
+        assert_eq!(atav_string(b"\x1e\x04\x00A\x00b").as_deref(), Some("Ab"));
+        assert_eq!(atav_string(b"\x1e\x03\x00A\x00"), None);
+        assert_eq!(atav_string(b"\x0c\x01\xff"), None);
+        assert_eq!(atav_string(b"\x14\x02hi"), None);
+    }
+
+    #[test]
+    fn basic_constraints_values() {
+        assert!(!basic_constraints_ca(b"\x30\x00"));
+        assert!(basic_constraints_ca(b"\x30\x03\x01\x01\xff"));
+        assert!(!basic_constraints_ca(b"\x30\x03\x01\x01\x00"));
+        assert!(!basic_constraints_ca(b"\x30\x03\x01\x01\x01"));
+        assert!(!basic_constraints_ca(b"\x30\x03\x02\x01\x05"));
+        assert!(basic_constraints_ca(
+            b"\x30\x07\x01\x01\xff\x02\x02\x03\xe8"
+        ));
+        assert!(!basic_constraints_ca(b"\x30\x06\x01\x01\xff\x02\x01\xff"));
+        assert!(basic_constraints_ca(b"\x30\x03\x01\x01\xff\x00"));
+    }
 }
