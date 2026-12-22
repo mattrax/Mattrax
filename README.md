@@ -31,24 +31,6 @@ reviewed first.
 
 Find out more at [mattrax.app](https://mattrax.app).
 
-## Codebase
-
-| Path                           | What it is                                      |
-| ------------------------------ | ----------------------------------------------- |
-| [`apps/mattrax`](apps/mattrax) | The server: API, dashboard and device protocols |
-| [`apps/mttx`](apps/mttx)       | The `mttx` CLI                                  |
-| [`apps/android`](apps/android) | Android device management app                   |
-| [`apps/landing`](apps/landing) | mattrax.app and the docs site                   |
-| [`crates`](crates)             | Shared Rust libraries                           |
-| [`docs`](docs)                 | Documentation                                   |
-
 ## Contributing
 
-You need a recent stable Rust toolchain, Node.js 22.12+ and pnpm.
-
-```sh
-pnpm install
-cargo run -p mattrax -- serve   # server on http://localhost:9005
-pnpm dev                        # dashboard on http://localhost:9050
-cargo run -p mttx -- --help     # CLI
-```
+See the [developer docs](https://mattrax.app/docs/developer/) for the codebase layout and how to run Mattrax locally.

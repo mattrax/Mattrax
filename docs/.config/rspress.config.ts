@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from '@rspress/core';
-import type { RouteMeta } from '@rspress/core';
+import type { RspressPlugin, RouteMeta } from '@rspress/core';
 import { pluginLlms } from "@rspress/plugin-llms";
 
 /**
@@ -23,6 +23,21 @@ const docsRoot = fileURLToPath(new URL("..", import.meta.url));
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 const base = "/docs/";
+
+/**
+ * AGENTS.md stays at the repository root because coding agents read it there.
+ * Publishing it through a plugin's `addPages` hook gives the docs site the same
+ * file instead of a copy under `docs/` that would drift from it.
+ */
+const agentsPage: RspressPlugin = {
+  name: "mattrax-agents-page",
+  addPages: () => [
+    {
+      routePath: "/developer/guide",
+      filepath: path.join(repoRoot, "AGENTS.md"),
+    },
+  ],
+};
 
 /** The public URL of a docs route, matching the URLs in `sitemap.xml`. */
 const pageUrl = (route: RouteMeta) => `${origin}${base.replace(/\/$/, "")}${route.routePath}`;
@@ -83,7 +98,7 @@ export default defineConfig({
   ],
   globalStyles: fileURLToPath(new URL("./global.css", import.meta.url)),
   llms: false,
-  plugins: [pluginLlms()],
+  plugins: [pluginLlms(), agentsPage],
   // In development the docs are proxied through the landing dev server, which
   // runs its own HMR socket on the same origin. The Rsbuild client connects
   // straight to the docs server's port instead of the page's.
@@ -137,7 +152,6 @@ export default defineConfig({
           items: [
             { text: "Documentation", link: "/" },
             { text: "Pricing", link: "/pricing" },
-            { text: "API reference", link: "https://manage.mattrax.app/api/docs" },
           ],
         },
         {
@@ -171,6 +185,16 @@ export default defineConfig({
           collapsible: true,
           collapsed: false,
           items: [{ text: "Policies", link: "/policies/" }],
+        },
+        {
+          text: "Developer",
+          collapsible: true,
+          collapsed: true,
+          items: [
+            { text: "Overview", link: "/developer/" },
+            { text: "Project guide", link: "/developer/guide" },
+            { text: "API reference", link: "https://manage.mattrax.app/api/docs" },
+          ],
         },
       ],
     },
