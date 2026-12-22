@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use android_dm_declarations::{Declaration, DeclarationStatus, Manifest, StatusReport};
+use android_dm_declarations::{DeclarationStatus, StatusReport};
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -138,25 +138,25 @@ impl std::error::Error for EnrollUriError {}
 const MAX_URI_LEN: usize = 8192;
 const MAX_PARAM_LEN: usize = 4096;
 
-struct ParsedUri {
-    path: String,
+struct ParsedUri<'a> {
+    path: &'a str,
     params: BTreeMap<String, String>,
 }
 
-fn parse_uri(raw: &str) -> Result<ParsedUri, EnrollUriError> {
+fn parse_uri(raw: &str) -> Result<ParsedUri<'_>, EnrollUriError> {
     if raw.len() > MAX_URI_LEN {
         return Err(EnrollUriError::TooLong);
     }
     let Some(rest) = raw.strip_prefix("mattrax://") else {
         return Err(EnrollUriError::NotEnrollUri);
     };
-    let (before_fragment, _fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let before_fragment = rest.split_once('#').map_or(rest, |(left, _)| left);
     let (authority_and_path, query) = before_fragment
         .split_once('?')
-        .map_or((before_fragment, ""), |(left, right)| (left, right));
+        .unwrap_or((before_fragment, ""));
     let (authority, path) = authority_and_path
         .split_once('/')
-        .map_or((authority_and_path, ""), |(host, path)| (host, path));
+        .unwrap_or((authority_and_path, ""));
     if !authority.eq_ignore_ascii_case(ENROLL_HOST) {
         return Err(EnrollUriError::NotEnrollUri);
     }
@@ -195,47 +195,20 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, EnrollUriError> {
             }
         }
     }
-    let _ = authority.to_ascii_lowercase();
     Ok(ParsedUri {
-        path: path.trim_matches('/').to_owned(),
+        path: path.trim_matches('/'),
         params,
     })
 }
 
 fn percent_decode(input: &str) -> Result<String, EnrollUriError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return Err(EnrollUriError::InvalidParameter(
-                        "uri".into(),
-                        "bad percent encoding".into(),
-                    ));
-                }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).map_err(|_| {
-                    EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into())
-                })?;
-                let value = u8::from_str_radix(hex, 16).map_err(|_| {
-                    EnrollUriError::InvalidParameter("uri".into(), "bad percent encoding".into())
-                })?;
-                out.push(value);
-                index += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            other => {
-                out.push(other);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(out)
-        .map_err(|_| EnrollUriError::InvalidParameter("uri".into(), "not UTF-8".into()))
+    mttx_domain::percent_decode(input, true).map_err(|error| {
+        let message = match error {
+            mttx_domain::PercentDecodeError::InvalidEscape => "bad percent encoding",
+            mttx_domain::PercentDecodeError::NotUtf8(_) => "not UTF-8",
+        };
+        EnrollUriError::InvalidParameter("uri".into(), message.into())
+    })
 }
 
 fn check_version(params: &BTreeMap<String, String>) -> Result<(), EnrollUriError> {
@@ -251,7 +224,7 @@ fn check_version(params: &BTreeMap<String, String>) -> Result<(), EnrollUriError
 /// Parse a `mattrax://enroll` link. Every parameter is treated as untrusted.
 pub fn parse_enroll_uri(raw: &str) -> Result<EnrollLink, EnrollUriError> {
     let parsed = parse_uri(raw)?;
-    match parsed.path.as_str() {
+    match parsed.path {
         "" => parse_enroll_start(&parsed.params),
         "callback" => Err(EnrollUriError::NotEnrollUri),
         _ => Err(EnrollUriError::NotEnrollUri),
@@ -263,10 +236,9 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
         return Ok(EnrollLink::Setup);
     }
     check_version(params)?;
-    if params.contains_key("session")
-        || params.contains_key("state")
-        || params.contains_key("code")
-        || params.contains_key("error")
+    if ["session", "state", "code", "error"]
+        .iter()
+        .any(|name| params.contains_key(*name))
     {
         return Err(EnrollUriError::InvalidParameter(
             "uri".into(),
@@ -280,48 +252,37 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             "email and token are mutually exclusive".into(),
         ));
     }
-    let mode = match params.get("mode") {
-        Some(text) => Some(parse_mode(text)?),
-        None => None,
-    };
-    match (email, token) {
-        (None, None) => Err(EnrollUriError::MissingParameter("email or token")),
-        (Some(email), None) => {
-            if params.contains_key("server") || params.contains_key("key") {
-                return Err(EnrollUriError::ConflictingParameters(
-                    "server and key are only valid with a token".into(),
-                ));
-            }
-            let email =
-                mttx_domain::Email::parse(percent_decode_value(email)?).map_err(|error| {
-                    EnrollUriError::InvalidParameter("email".into(), error.to_string())
-                })?;
-            Ok(EnrollLink::Email { email, mode })
-        }
-        (None, Some(token)) => {
-            let mode = mode.ok_or(EnrollUriError::MissingParameter("mode"))?;
-            let server = params
-                .get("server")
-                .ok_or(EnrollUriError::MissingParameter("server"))?;
-            let key = params
-                .get("key")
-                .ok_or(EnrollUriError::MissingParameter("key"))?;
-            validate_server_origin(server)?;
-            validate_key_pin(key)?;
-            validate_token(token)?;
-            Ok(EnrollLink::Token {
-                server: server.clone(),
-                key_pin: key.clone(),
-                token: token.clone(),
-                mode,
-            })
-        }
-        (Some(_), Some(_)) => unreachable!(),
+    let mode = params
+        .get("mode")
+        .map(|text| parse_mode(text))
+        .transpose()?;
+    if let Some(token) = token {
+        let mode = mode.ok_or(EnrollUriError::MissingParameter("mode"))?;
+        let server = params
+            .get("server")
+            .ok_or(EnrollUriError::MissingParameter("server"))?;
+        let key = params
+            .get("key")
+            .ok_or(EnrollUriError::MissingParameter("key"))?;
+        validate_server_origin(server)?;
+        validate_key_pin(key)?;
+        validate_token(token)?;
+        return Ok(EnrollLink::Token {
+            server: server.clone(),
+            key_pin: key.clone(),
+            token: token.clone(),
+            mode,
+        });
     }
-}
-
-fn percent_decode_value(value: &str) -> Result<String, EnrollUriError> {
-    Ok(value.to_owned())
+    let email = email.ok_or(EnrollUriError::MissingParameter("email or token"))?;
+    if params.contains_key("server") || params.contains_key("key") {
+        return Err(EnrollUriError::ConflictingParameters(
+            "server and key are only valid with a token".into(),
+        ));
+    }
+    let email = mttx_domain::Email::parse(email.clone())
+        .map_err(|error| EnrollUriError::InvalidParameter("email".into(), error.to_string()))?;
+    Ok(EnrollLink::Email { email, mode })
 }
 
 fn parse_mode(text: &str) -> Result<ManagementMode, EnrollUriError> {
@@ -428,13 +389,16 @@ pub fn parse_enroll_callback(raw: &str) -> Result<EnrollCallback, EnrollUriError
 
 /// Identifiers used by enrollment sessions, devices and commands.
 macro_rules! wire_id {
-    ($name:ident) => {
+    ($name:ident, $prefix:literal) => {
         #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         pub struct $name(String);
 
         impl $name {
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
+            }
+            pub fn generate() -> Self {
+                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
             }
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -459,25 +423,10 @@ macro_rules! wire_id {
     };
 }
 
-wire_id!(EnrollmentSessionId);
-wire_id!(DeviceId);
-wire_id!(CommandId);
-wire_id!(CertificateId);
-
-macro_rules! prefixed_id {
-    ($name:ident, $prefix:literal) => {
-        impl $name {
-            pub fn generate() -> Self {
-                Self(format!("{}{}", $prefix, ulid::Ulid::generate()))
-            }
-        }
-    };
-}
-
-prefixed_id!(EnrollmentSessionId, "ens_");
-prefixed_id!(DeviceId, "dev_");
-prefixed_id!(CommandId, "cmd_");
-prefixed_id!(CertificateId, "crt_");
+wire_id!(EnrollmentSessionId, "ens_");
+wire_id!(DeviceId, "dev_");
+wire_id!(CommandId, "cmd_");
+wire_id!(CertificateId, "crt_");
 
 /// Start an enrollment session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,17 +523,7 @@ pub struct EnrollmentSessionStatus {
 }
 
 /// The result of a manifest check-in.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ManifestChange {
-    Unchanged {
-        token: Sha256,
-    },
-    Changed {
-        manifest: Manifest,
-        declarations: Vec<Declaration>,
-    },
-}
+pub use android_dm_declarations::ManifestSync as ManifestChange;
 
 /// A durable server-initiated command.
 ///
