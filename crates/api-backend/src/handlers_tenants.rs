@@ -11,9 +11,10 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::auth::{
-    AccountScopeLayer, AdminOrScopeLayer, TenantScopeLayer, account_required, internal, problem,
+    AccountScopeLayer, AdminOrScopeLayer, TenantScopeLayer, account_required, problem,
     problem_with, tenant_not_found, unauthorized,
 };
+use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
@@ -39,7 +40,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
                 .depot
                 .tenant_list_for(caller.email(), include_deleted)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(TenantList { items }))
         }
     })
@@ -120,7 +121,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     &owner,
                 )
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
 
             match result {
                 TenantCreate::Created { tenant } => {
@@ -137,7 +138,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                         Some(
                             crate::oauth::issue_cli_grant(&state, &owner)
                                 .await
-                                .map_err(internal)?,
+                                .or_internal()?,
                         )
                     } else {
                         None
@@ -168,7 +169,7 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .depot
                 .tenant_get(tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             Ok(Responses::new(found))
         }
@@ -189,7 +190,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .depot
                 .tenant_delete(&tenant, email)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 TenantDelete::Deleted(tenant) => Ok(Responses::new(tenant)),
                 TenantDelete::NotFound => Err(tenant_not_found()),
@@ -208,7 +209,7 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .depot
                 .tenant_restore(&req.path.tenant, caller.email())
                 .await
-                .map_err(internal)?
+                .or_internal()?
             {
                 TenantRestore::Restored(tenant) => Ok(Responses::new(tenant)),
                 TenantRestore::NotFound => Err(tenant_not_found()),

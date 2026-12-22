@@ -7,7 +7,8 @@ use mttx_api::{
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
-use crate::auth::{TenantScopeLayer, internal, problem};
+use crate::auth::{TenantScopeLayer, problem};
+use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
 
 const MAX_SECRET_BYTES: usize = 64 * 1024;
@@ -34,7 +35,7 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
                 .depot
                 .secret_list(tenant, include_deleted)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(SecretList { items }))
         }
     })
@@ -63,15 +64,12 @@ fn put_secret(state: Arc<ApiState>) -> Handled<Secrets> {
                     "secret values must be valid UTF-8 text without NUL bytes",
                 ));
             }
-            let envelope = state
-                .crypto
-                .encrypt(&tenant, &name, &value)
-                .map_err(internal)?;
+            let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
                 .depot
                 .secret_create(&tenant, &name, &envelope)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(info))
         }
     })
@@ -89,7 +87,7 @@ fn delete_secret(state: Arc<ApiState>) -> Handled<Secrets> {
                 .depot
                 .secret_delete(&tenant, &name)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             if deleted {
                 Ok(Responses::new(()))
             } else {

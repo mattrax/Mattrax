@@ -17,6 +17,7 @@ use mttx_depot::{NewSession, NextSessionTokens, RefreshProof, SessionRefresh};
 use mttx_domain::{
     NewOAuthClient, NewOAuthRequest, OAuthClientRecord, OAuthClientSource, OAuthRequestRecord,
     OAuthRequestStatus, SessionId, SessionKind, SessionPrincipal, Timestamp, TokenId,
+    percent_encode,
 };
 use ruse::{Body, Group, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -25,9 +26,10 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-use crate::auth::{PublicLayer, append_query, client_ip, percent_encode};
+use crate::auth::{PublicLayer, append_query, client_ip};
 use crate::crypto::{self, TokenPrefix};
 use crate::expiring::ExpiringMap;
+use crate::http_util::{build, problem_body};
 use crate::state::{ApiState, RATE_WINDOW};
 
 const CLIENT_WEB: &str = "mttx-web";
@@ -590,13 +592,15 @@ fn form_decode(input: &str) -> Result<String, String> {
 
 fn json_response(status: StatusCode, value: &Value) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
-    http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header(http::header::PRAGMA, "no-cache")
-        .body(Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    build(
+        status,
+        &[
+            ("content-type", "application/json"),
+            ("cache-control", "no-store"),
+            ("pragma", "no-cache"),
+        ],
+        body,
+    )
 }
 
 fn oauth_error(status: StatusCode, error: &str, description: &str) -> http::Response<Body> {
@@ -615,12 +619,11 @@ fn server_error(message: &str) -> http::Response<Body> {
 }
 
 pub(crate) fn redirect_response(location: &str) -> http::Response<Body> {
-    http::Response::builder()
-        .status(StatusCode::FOUND)
-        .header(http::header::LOCATION, location)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    build(
+        StatusCode::FOUND,
+        &[("location", location), ("cache-control", "no-store")],
+        Body::empty(),
+    )
 }
 
 fn normalize_scopes(scope: &str) -> Result<Vec<String>, String> {
@@ -1272,11 +1275,11 @@ async fn revoke_token(state: &ApiState, form: &HashMap<String, String>) -> http:
 }
 
 fn empty_no_store() -> http::Response<Body> {
-    http::Response::builder()
-        .status(StatusCode::OK)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .body(Body::empty())
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    build(
+        StatusCode::OK,
+        &[("cache-control", "no-store")],
+        Body::empty(),
+    )
 }
 
 fn device_authorization(state: Arc<ApiState>) -> ruse::Handled<OAuth> {
@@ -1389,20 +1392,15 @@ fn problem_response_with_retry(
     detail: &str,
     retry: &str,
 ) -> http::Response<Body> {
-    let body = serde_json::to_vec(&json!({
-        "type": format!("about:blank#{code}"),
-        "title": status.canonical_reason().unwrap_or("Error"),
-        "status": status.as_u16(),
-        "code": code,
-        "detail": detail,
-    }))
-    .unwrap_or_default();
-    http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/problem+json")
-        .header(http::header::RETRY_AFTER, retry)
-        .body(Body::from(body))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    let body = serde_json::to_vec(&problem_body(status, code, detail)).unwrap_or_default();
+    build(
+        status,
+        &[
+            ("content-type", "application/problem+json"),
+            ("retry-after", retry),
+        ],
+        body,
+    )
 }
 
 async fn register_client(state: &ApiState, body: &[u8], ip: &str) -> http::Response<Body> {

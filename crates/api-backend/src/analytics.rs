@@ -14,6 +14,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::{BodyExt, Limited};
 use ruse::{Body, Router, StatusCode};
 
+use crate::http_util::build;
+
 pub const PROXY_PREFIX: &str = "/ph_4DkU";
 
 const INGESTION_HOST: &str = "us.i.posthog.com";
@@ -105,13 +107,7 @@ fn decode_path(path: &str) -> Option<String> {
 }
 
 fn empty(status: StatusCode) -> http::Response<Body> {
-    let mut response = http::Response::new(Body::empty());
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        http::header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
-    );
-    response
+    build(status, &[("cache-control", "no-store")], Body::empty())
 }
 
 #[cfg(test)]

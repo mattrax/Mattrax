@@ -14,7 +14,7 @@ use mttx_depot::{
     AppleAuthenticateInput, AppleCommandRecord, AppleDeviceRecord, AppleDeviceState,
     AppleTokenUpdateInput, NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
 };
-use mttx_domain::{SecretRef, TenantId, Timestamp};
+use mttx_domain::{SecretRef, TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
 use serde::Deserialize;
 
@@ -23,9 +23,9 @@ use crate::apple_deploy::{
     facts_from_record, facts_from_status_items, supervised_from_status_items,
 };
 use crate::apple_push;
-use crate::auth::percent_encode;
 use crate::crypto;
 use crate::device_actions::{AppleCommandKind, action_from_record, pin_purpose};
+use crate::http_util::{build, problem_body};
 use crate::state::ApiState;
 
 mod enrollment;
@@ -45,12 +45,14 @@ pub(super) struct AssetPath {
 }
 
 pub(super) fn response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, content_type)
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .body(Body::from(bytes))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    build(
+        status,
+        &[
+            ("content-type", content_type),
+            ("cache-control", "no-store"),
+        ],
+        bytes,
+    )
 }
 
 pub(super) fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) -> Response<Body> {
@@ -59,13 +61,7 @@ pub(super) fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) 
 }
 
 pub(super) fn problem(status: StatusCode, code: &str, detail: impl Into<String>) -> Response<Body> {
-    let body = serde_json::json!({
-        "type": format!("about:blank#{code}"),
-        "title": status.canonical_reason().unwrap_or("Error"),
-        "status": status.as_u16(),
-        "code": code,
-        "detail": detail.into(),
-    });
+    let body = problem_body(status, code, &detail.into());
     json_response(status, &body)
 }
 
@@ -78,10 +74,7 @@ pub(super) fn internal_error(error: impl std::fmt::Display) -> Response<Body> {
 }
 
 pub(super) fn ok() -> Response<Body> {
-    Response::builder()
-        .status(StatusCode::OK)
-        .body(Body::empty())
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    build(StatusCode::OK, &[], Body::empty())
 }
 
 const DEVICE_INFORMATION_QUERIES: &[&str] = &[

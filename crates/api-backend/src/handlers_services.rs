@@ -22,7 +22,8 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::active_record;
-use crate::auth::{TenantScopeLayer, internal, problem, problem_with, tenant_not_found};
+use crate::auth::{TenantScopeLayer, problem, problem_with, tenant_not_found};
+use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::state::ApiState;
 
@@ -335,7 +336,7 @@ fn get_outbox(state: Arc<ApiState>) -> Handled<Services> {
                 .depot
                 .service_outbox_get(tenant, id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(|| {
                     problem(
                         StatusCode::NOT_FOUND,
@@ -372,7 +373,7 @@ fn start_link(state: Arc<ApiState>) -> Handled<Services> {
                 .depot
                 .tenant_get(&tenant_id)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let StartTenantLinkRequest { rekey_of, code } = req.payload;
             let response = match (rekey_of, code) {
@@ -774,7 +775,7 @@ fn retry(state: Arc<ApiState>) -> Handled<Services> {
                 .depot
                 .tenant_service_link_get(&tenant)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let Some(link) = link.filter(|link| {
                 link.status == TenantServiceLinkStatus::Active
                     && link.encrypted_private_key.is_some()
@@ -787,16 +788,14 @@ fn retry(state: Arc<ApiState>) -> Handled<Services> {
             };
             let _ = services::refresh_active_link(&state, link)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let now = state.now();
             state
                 .depot
                 .service_outbox_make_due(&tenant, now)
                 .await
-                .map_err(internal)?;
-            services::process_outbox_due(&state)
-                .await
-                .map_err(internal)?;
+                .or_internal()?;
+            services::process_outbox_due(&state).await.or_internal()?;
             Ok::<_, Errors<()>>(Responses::new(
                 tenant_services_state(&state, &tenant)
                     .await
@@ -817,7 +816,7 @@ fn unlink(state: Arc<ApiState>) -> Handled<Services> {
                 .depot
                 .tenant_service_link_get(&tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Ok::<_, Errors<()>>(Responses::new(
                     tenant_services_state(&state, &tenant)
@@ -884,7 +883,7 @@ fn unlink(state: Arc<ApiState>) -> Handled<Services> {
                 .depot
                 .tenant_service_link_save(&link)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let _ = state
                 .depot
                 .service_outbox_fail_pending(&tenant, "tenant unlinked", now)

@@ -23,6 +23,7 @@ use ruse_openapi::OpenAPI;
 
 use crate::auth::{PublicLayer, TenantScopeLayer, internal, problem, tenant_not_found};
 use crate::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
+use crate::http_util::OrInternal as _;
 use crate::state::{ApiState, file_key};
 
 const MAX_FILES_PER_REQUEST: usize = 1000;
@@ -101,7 +102,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                 .depot
                 .missing_files(&tenant, &hashes)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             let missing_set: std::collections::BTreeSet<Sha256> = missing.into_iter().collect();
 
             let now = state.now();
@@ -130,7 +131,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                             },
                         )
                         .await
-                        .map_err(internal)?;
+                        .or_internal()?;
                     continue;
                 }
                 upload_checks.push((sha256, size, key));
@@ -346,7 +347,7 @@ fn complete_file_upload(state: Arc<ApiState>) -> Handled<Files> {
                 .depot
                 .file_record(&tenant, &info)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(info))
         }
     })
@@ -390,7 +391,7 @@ fn create_file_downloads(state: Arc<ApiState>) -> Handled<Files> {
                 .depot
                 .missing_files(&tenant, &request.sha256)
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             if let Some(first) = missing.first() {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
@@ -457,7 +458,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                 .depot
                 .tenant_get(&payload.tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
             else {
                 return Err(tenant_not_found());
             };
@@ -497,7 +498,7 @@ fn upload_blob(state: Arc<ApiState>) -> Handled<Files> {
                     },
                 )
                 .await
-                .map_err(internal)?;
+                .or_internal()?;
             Ok(Responses::new(()))
         }
     })
@@ -523,10 +524,10 @@ fn download_blob(state: Arc<ApiState>) -> Handled<Files> {
                 .depot
                 .tenant_get(&payload.tenant)
                 .await
-                .map_err(internal)?
+                .or_internal()?
                 .ok_or_else(tenant_not_found)?;
             let key = file_key(&payload.tenant, &payload.sha256);
-            let Some(bytes) = state.storage.get(&key).await.map_err(internal)? else {
+            let Some(bytes) = state.storage.get(&key).await.or_internal()? else {
                 return Err(problem(
                     StatusCode::NOT_FOUND,
                     "file-not-found",
