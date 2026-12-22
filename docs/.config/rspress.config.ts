@@ -135,7 +135,8 @@ export default defineConfig({
       message:
         '<p>Mattrax — open-source MDM for Windows, Apple and Android. <a href="https://mattrax.app">mattrax.app</a> · <a href="/docs/llms.txt">llms.txt</a></p>',
     },
-    nav: [{ text: "API reference", link: "https://manage.mattrax.app/api/docs" }],
+    // The llms plugin reads `nav` and fails when it is undefined.
+    nav: [],
     socialLinks: [
       {
         icon: "github",
