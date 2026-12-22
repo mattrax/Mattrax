@@ -14,7 +14,7 @@ use mttx_api::{
 };
 use mttx_config_schema::{ResolvedConfig, SsoProtocol, Text};
 use mttx_domain::{Email, SecretRef, SessionPrincipal, TenantId, Timestamp};
-use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
+use ruse::{Body, Errors, Group, Handled, Responses, SameSite, StatusCode};
 use ruse_openapi::OpenAPI;
 use saml::{
     Binding, ConsumeResponse, DigestAlgorithm, Dispatch, Endpoint, IdpDescriptor, LoginTracker,
@@ -27,7 +27,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::auth::client_ip;
-use crate::auth_ui::{check_rate, create_browser_session_with, session_cookie};
+use crate::auth_ui::{check_rate, cookie_value, create_browser_session_with, session_cookie};
 use crate::crypto;
 use crate::http_util::OrInternal as _;
 use crate::http_util::{build, env_trimmed};
@@ -86,6 +86,50 @@ struct SsoState {
     exp: i64,
     #[serde(default)]
     saml_tracker: Option<String>,
+    browser: String,
+}
+
+const BROWSER_COOKIE: &str = "mttx_sso";
+const BROWSER_COOKIE_PATH: &str = "/auth/sso/";
+
+/// A cookie that ties an SSO sign-in to the browser that started it. A SAML
+/// response arrives in a cross-site POST, which only carries a
+/// `SameSite=None` cookie.
+fn browser_cookie(value: &str, protocol: SsoProtocol, max_age: Duration) -> ruse::Cookie {
+    ruse::Cookie::new(BROWSER_COOKIE, value)
+        .path(BROWSER_COOKIE_PATH)
+        .http_only(true)
+        .secure(true)
+        .same_site(match protocol {
+            SsoProtocol::Saml => SameSite::None,
+            SsoProtocol::Oidc => SameSite::Lax,
+        })
+        .max_age(max_age)
+}
+
+fn browser_hash(value: &str) -> String {
+    hex::encode(crypto::hash_secret(value))
+}
+
+fn verify_browser(headers: &http::HeaderMap, sso_state: &SsoState) -> Result<(), String> {
+    let matches = cookie_value(headers, BROWSER_COOKIE).is_some_and(|value| {
+        crypto::constant_time_eq(
+            browser_hash(&value).as_bytes(),
+            sso_state.browser.as_bytes(),
+        )
+    });
+    if matches {
+        Ok(())
+    } else {
+        Err("this sign-in was started in a different browser; start again".to_owned())
+    }
+}
+
+fn with_cookie(mut response: http::Response<Body>, cookie: &ruse::Cookie) -> http::Response<Body> {
+    response
+        .headers_mut()
+        .append(http::header::SET_COOKIE, cookie.to_header_value());
+    response
 }
 
 const SAML_TRACKER_KEY_INFO: &[u8] = b"mattrax saml login tracker v1";
@@ -622,7 +666,14 @@ async fn start_inner(
     let pkce_verifier = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<32>());
     let nonce = URL_SAFE_NO_PAD.encode(crypto::random_bytes::<16>());
     let exp = state.now().unix_timestamp() + STATE_TTL_SECONDS;
-    match provider.protocol {
+    let browser = crypto::generate_secret();
+    let cookie = browser_cookie(
+        &browser,
+        provider.protocol,
+        Duration::from_secs(STATE_TTL_SECONDS as u64),
+    );
+    let browser = browser_hash(&browser);
+    let response = match provider.protocol {
         SsoProtocol::Saml => {
             let saml = provider
                 .saml
@@ -659,10 +710,11 @@ async fn start_inner(
                 enrollment,
                 exp,
                 saml_tracker: Some(tracker),
+                browser,
             };
             let signed = sign_state(state, &sso_state)?;
             let dispatch = attach_relay_state(result.dispatch, &signed)?;
-            Ok(match dispatch {
+            match dispatch {
                 Dispatch::Redirect(url) => redirect_response(url.as_str()),
                 Dispatch::Post(form) => {
                     let input = hidden_input("SAMLRequest", form.saml_request);
@@ -675,7 +727,7 @@ async fn start_inner(
                         ),
                     )
                 }
-            })
+            }
         }
         SsoProtocol::Oidc => {
             let oidc = provider
@@ -697,6 +749,7 @@ async fn start_inner(
                 enrollment,
                 exp,
                 saml_tracker: None,
+                browser,
             };
             let signed = sign_state(state, &sso_state)?;
             let url = crate::auth::append_query(
@@ -712,9 +765,10 @@ async fn start_inner(
                     ("code_challenge_method", "S256"),
                 ],
             );
-            Ok(redirect_response(&url))
+            redirect_response(&url)
         }
-    }
+    };
+    Ok(with_cookie(response, &cookie))
 }
 
 fn start(state: Arc<ApiState>) -> Handled<Sso> {
@@ -789,7 +843,7 @@ async fn finish_login(
         _ => sso_state.next.clone(),
     };
     let cookie = session_cookie(&session.id).to_string();
-    Ok(build(
+    let response = build(
         StatusCode::FOUND,
         &[
             ("location", &target),
@@ -797,6 +851,10 @@ async fn finish_login(
             ("set-cookie", &cookie),
         ],
         Body::empty(),
+    );
+    Ok(with_cookie(
+        response,
+        &browser_cookie("", provider.protocol, Duration::ZERO),
     ))
 }
 
@@ -804,6 +862,7 @@ async fn acs_inner(
     state: &ApiState,
     key: &str,
     form: &HashMap<String, String>,
+    headers: &http::HeaderMap,
     base: &str,
 ) -> Result<http::Response<Body>, String> {
     let relay_state = form
@@ -814,6 +873,7 @@ async fn acs_inner(
     if sso_state.provider != key {
         return Err("SSO state does not match provider".to_owned());
     }
+    verify_browser(headers, &sso_state)?;
     let saml_response_b64 = form
         .get("SAMLResponse")
         .ok_or_else(|| "missing SAMLResponse".to_owned())?;
@@ -905,10 +965,8 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
         let state = Arc::clone(&state);
         async move {
             let key = req.path.provider.clone();
-            let base = state
-                .base_url(&req.raw().headers)
-                .trim_end_matches('/')
-                .to_owned();
+            let headers = req.raw().headers.clone();
+            let base = state.base_url(&headers).trim_end_matches('/').to_owned();
             let bytes = match req.payload.collect().await {
                 Ok(bytes) => bytes,
                 Err(_) => {
@@ -916,7 +974,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Sso> {
                 }
             };
             let response = match parse_form(&bytes) {
-                Ok(form) => match acs_inner(&state, &key, &form, &base).await {
+                Ok(form) => match acs_inner(&state, &key, &form, &headers, &base).await {
                     Ok(response) => response,
                     Err(message) => error_page(&message),
                 },
@@ -931,6 +989,7 @@ async fn callback_inner(
     state: &ApiState,
     key: &str,
     query: &SsoCallbackQuery,
+    headers: &http::HeaderMap,
     base: &str,
 ) -> Result<http::Response<Body>, String> {
     if let Some(error) = query.error.as_deref() {
@@ -945,6 +1004,7 @@ async fn callback_inner(
     if sso_state.provider != key {
         return Err("SSO state does not match provider".to_owned());
     }
+    verify_browser(headers, &sso_state)?;
     let code = query
         .code
         .as_deref()
@@ -1043,10 +1103,11 @@ fn callback(state: Arc<ApiState>) -> Handled<Sso> {
                 .base_url(&req.raw().headers)
                 .trim_end_matches('/')
                 .to_owned();
-            let response = match callback_inner(&state, &key, &req.query, &base).await {
-                Ok(response) => response,
-                Err(message) => error_page(&message),
-            };
+            let response =
+                match callback_inner(&state, &key, &req.query, &req.raw().headers, &base).await {
+                    Ok(response) => response,
+                    Err(message) => error_page(&message),
+                };
             Ok::<_, Errors<()>>(Responses::raw(response))
         }
     })
@@ -1089,6 +1150,7 @@ mod tests {
             enrollment: None,
             exp,
             saml_tracker: None,
+            browser: browser_hash("browser"),
         }
     }
 

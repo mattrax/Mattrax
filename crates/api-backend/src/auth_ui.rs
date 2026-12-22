@@ -57,7 +57,7 @@ pub fn auth_ui(state: Arc<ApiState>) -> Group<AuthUi> {
         .with(decide_request(state))
 }
 
-fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(headers: &http::HeaderMap, name: &str) -> Option<String> {
     for header in headers.get_all(http::header::COOKIE) {
         let Ok(text) = header.to_str() else {
             continue;
