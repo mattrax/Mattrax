@@ -33,7 +33,7 @@ object ProvisioningAdapter {
             val values = ProvisioningExtras.extract(mapOf(
                 "server" to firstString(request, "server", "server_url"),
                 "token" to firstString(request, "token"),
-                "ca" to firstString(request, "ca", "ca_pin"),
+                "key" to firstString(request, "key", "key_pin"),
                 "mode" to mode,
             ))
             if (values.isNotEmpty()) {

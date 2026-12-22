@@ -2,166 +2,96 @@
 
 use super::*;
 
-/// The authenticated identity of a device request.
-pub(super) struct DeviceAuth {
+/// An authenticated, decrypted device request.
+pub(super) struct AuthenticatedRequest {
     device: DeviceRecord,
-    certificate: IssuedCertificateRecord,
+    payload: Vec<u8>,
+    opened: envelope::OpenedRequest,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct AuthOptions {
-    allow_pending: bool,
-    allow_expired_grace: bool,
-    allow_unenrolling: bool,
-}
-
-impl AuthOptions {
-    fn active() -> Self {
-        Self {
-            allow_pending: false,
-            allow_expired_grace: false,
-            allow_unenrolling: true,
-        }
-    }
-
-    fn renew() -> Self {
-        Self {
-            allow_pending: false,
-            allow_expired_grace: true,
-            allow_unenrolling: false,
-        }
-    }
-
-    fn confirm() -> Self {
-        Self {
-            allow_pending: true,
-            allow_expired_grace: false,
-            allow_unenrolling: false,
-        }
-    }
-}
-
-pub(super) async fn authenticate_device(
+pub(super) async fn authenticate_envelope(
     state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
-    options: AuthOptions,
-) -> Result<DeviceAuth, Response<RespBody>> {
-    let Some(leaf) = peer_certs.and_then(|certs| certs.first()) else {
+    method: &str,
+    path: &str,
+    request: &EncryptedRequest,
+) -> Result<AuthenticatedRequest, Response<RespBody>> {
+    if request.v != envelope::ENVELOPE_VERSION {
+        return Err(bad_request(
+            "unsupported-envelope",
+            "unsupported envelope version",
+        ));
+    }
+    let now = state.now();
+    let window = 15 * 60;
+    if request.issued_at > now.add_seconds(window) || request.issued_at < now.add_seconds(-window) {
         return Err(unauthorized(
-            "client-certificate-required",
-            "a client certificate is required",
+            "stale-request",
+            "the request timestamp is outside the allowed window",
         ));
-    };
-    let identity = certificate_identity(leaf)
-        .map_err(|error| unauthorized("invalid-certificate", error.to_string()))?;
-    let record = match state
-        .depot
-        .certificate_lookup(&identity.issuer_cn, &identity.serial)
+    }
+    let secret = state
+        .management_key
+        .secret(&request.server_key_id)
         .await
-        .map_err(internal_error)?
-    {
-        mttx_depot::CertificateLookup::Found(record) => record,
-        mttx_depot::CertificateLookup::NotFound => {
-            return Err(forbidden(
-                "certificate-not-issued",
-                "the client certificate is not in the issuance record",
-            ));
-        }
-    };
-    let issued_leaf = crate::pki::certificate_chain_leaf_der(&record.certificate_chain_pem)
-        .map_err(|error| unauthorized("invalid-certificate", error.to_string()))?;
-    if !crypto::constant_time_eq(leaf, &issued_leaf) {
-        return Err(forbidden(
-            "certificate-not-issued",
-            "the client certificate does not match its issuance record",
-        ));
-    }
-    if let Some(revoked) = record.revoked_at {
-        let _ = revoked;
-        return Err(forbidden(
-            "certificate-revoked",
-            "the client certificate is revoked",
-        ));
-    }
-    let Some(device_id) = record.device_id.clone() else {
-        return Err(forbidden(
-            "certificate-not-device",
-            "the certificate is not a device certificate",
-        ));
-    };
+        .map_err(|error| unauthorized("unknown-server-key", error))?;
     let Some(device) = state
         .depot
-        .device_get(&record.tenant_id, &device_id)
+        .device_get(&request.tenant_id, &request.device_id)
         .await
         .map_err(internal_error)?
     else {
         return Err(forbidden("device-not-found", "the device does not exist"));
     };
-    if device.state == DeviceState::Revoked || device.state == DeviceState::Unenrolled {
+    if matches!(device.state, DeviceState::Revoked | DeviceState::Unenrolled) {
         return Err(forbidden(
             "device-not-active",
             "the device is no longer enrolled",
         ));
     }
-    if !options.allow_unenrolling && device.state != DeviceState::Enrolled {
+    let Some(public_key) = device.device_public_key_spki.clone() else {
         return Err(forbidden(
-            "device-not-active",
-            "the device is not actively enrolled",
+            "device-key-missing",
+            "the device has no registered public key",
+        ));
+    };
+    let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
+        .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
+    let fresh = state
+        .depot
+        .device_advance_request_sequence(&request.tenant_id, &device.id, request.sequence)
+        .await
+        .map_err(internal_error)?;
+    if !fresh {
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "replayed-request",
+            "the request sequence is stale",
         ));
     }
-
-    let now = state.now();
-    let expired = now > record.expires_at;
-    let pending_match = record.kind == mttx_depot::CertificateKind::PendingDevice
-        && device.pending_certificate_id.as_ref() == Some(&record.id);
-    let active_match = record.kind == mttx_depot::CertificateKind::Device
-        && record.retired_at.is_none()
-        && device.current_certificate_id.as_ref() == Some(&record.id);
-
-    if pending_match && options.allow_pending {
-        // Pending certificates are only accepted for the confirm exchange;
-        // they must also be unexpired.
-        if expired {
-            return Err(forbidden(
-                "certificate-expired",
-                "the pending certificate has expired",
-            ));
-        }
-    } else if active_match {
-        if expired {
-            if options.allow_expired_grace && now <= record.expires_at.add_days(EXPIRED_GRACE_DAYS)
-            {
-                // Allowed on the renewal listener only.
-            } else {
-                return Err(forbidden(
-                    "certificate-expired",
-                    "the device certificate has expired",
-                ));
-            }
-        }
-    } else if options.allow_pending
-        && record.kind == mttx_depot::CertificateKind::Device
-        && device.current_certificate_id.as_ref() == Some(&record.id)
-        && record.retired_at.is_none()
-    {
-        // Idempotent confirm using the now-active certificate.
-        if expired {
-            return Err(forbidden(
-                "certificate-expired",
-                "the device certificate has expired",
-            ));
-        }
-    } else {
-        return Err(forbidden(
-            "certificate-superseded",
-            "this certificate is not the device's active or pending certificate",
-        ));
-    }
-
-    Ok(DeviceAuth {
+    Ok(AuthenticatedRequest {
         device,
-        certificate: record,
+        payload: opened.payload.clone(),
+        opened,
     })
+}
+
+fn parse_envelope_body(body: &[u8]) -> Result<EncryptedRequest, Response<RespBody>> {
+    decode_json(body)
+}
+
+async fn seal_http_response(
+    opened: &envelope::OpenedRequest,
+    response: ApiResult,
+) -> Response<RespBody> {
+    let response = match response {
+        Ok(response) | Err(response) => response,
+    };
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap_or_default();
+    match envelope::seal_response(&opened.response_key, &opened.context_hash, &bytes) {
+        Ok(sealed) => json_response(status, &sealed),
+        Err(error) => internal_error(error),
+    }
 }
 
 pub(super) async fn load_manifest(
@@ -277,15 +207,14 @@ pub(super) async fn local_discovery_document(
             "no tenant is configured for this domain",
         ));
     };
-    let root = state.pki.ensure_root().await.map_err(internal_error)?;
+    let key = state.management_key.info().await.map_err(internal_error)?;
     Ok(android_dm_protocol::DiscoveryDocument {
         tenant_id: tenant.id.clone(),
         tenant_name: tenant.name,
         domain,
         server_url: state.mdm.server_url.clone(),
-        renewal_url: state.mdm.renewal_url.clone(),
-        root_ca_pem: root.cert_pem,
-        root_ca_spki_sha256: root.spki_pin,
+        server_key_id: key.key_id,
+        server_public_key_spki_b64: key.public_key_spki_b64,
         supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
         enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.mdm.server_url),
     })
@@ -293,12 +222,25 @@ pub(super) async fn local_discovery_document(
 
 pub(super) async fn sync_device(
     state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
+    method: &str,
+    path: &str,
     body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::active()).await?;
+) -> Response<RespBody> {
+    let request = match parse_envelope_body(body) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+        Ok(authenticated) => authenticated,
+        Err(response) => return response,
+    };
+    let result = sync_inner(state, &authenticated.device, &authenticated.payload).await;
+    seal_http_response(&authenticated.opened, result).await
+}
+
+async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> ApiResult {
     let request: SyncRequest = decode_json(body)?;
-    let tenant = auth.device.tenant_id.clone();
+    let tenant = device.tenant_id.clone();
     let desired = desired_manifest(state, &tenant)
         .await
         .map_err(internal_error)?;
@@ -343,7 +285,7 @@ pub(super) async fn sync_device(
     let now = state.now();
     let update = DeviceSyncUpdate {
         tenant_id: tenant.clone(),
-        device_id: auth.device.id.clone(),
+        device_id: device.id.clone(),
         manifest_token: request.manifest_token.clone(),
         status_token: status_token.clone(),
         statuses: request.statuses.clone(),
@@ -382,244 +324,204 @@ pub(super) async fn sync_device(
     }))
 }
 
-pub(super) async fn renew_certificate(
-    state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
-    body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::renew()).await?;
-    if let Err(retry) = state.limits.check(
-        &format!("cert-renew:{}", auth.device.id),
-        5,
-        crate::state::RATE_WINDOW,
-    ) {
-        let mut response = problem(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too-many-requests",
-            "renewal is rate limited; retry later",
-        );
-        if let Ok(value) = retry.to_string().parse() {
-            response
-                .headers_mut()
-                .insert(http::header::RETRY_AFTER, value);
-        }
-        return Err(response);
-    }
-    let request: RenewCertificateRequest = decode_json(body)?;
-    let csr_der =
-        pem_b64::decode(&request.csr_der_b64).map_err(|error| bad_request("invalid-csr", error))?;
-    let Some(csr_pin) = verify_csr(&csr_der)? else {
-        return Err(bad_request("invalid-csr", "the CSR could not be parsed"));
-    };
-    if !crypto::constant_time_eq(csr_pin.as_bytes(), request.csr_public_key_sha256.as_bytes()) {
-        return Err(bad_request(
-            "csr-key-mismatch",
-            "the CSR public key does not match the declared hash",
-        ));
-    }
-    let now = state.now();
-    let certificate = state
-        .pki
-        .issue_device_certificate(&auth.device.tenant_id, &auth.device.id, &csr_der, true)
-        .await
-        .map_err(internal_error)?;
-    let certificate_id = certificate.id.clone();
-    let outcome = state
-        .depot
-        .certificate_set_pending(&auth.device.tenant_id, &auth.device.id, certificate, now)
-        .await
-        .map_err(internal_error)?;
-    match outcome {
-        mttx_depot::CertificatePending::Set(certificate) => Ok(ok(&RenewCertificateResponse {
-            certificate_id,
-            certificate_chain_pem: certificate.certificate_chain_pem,
-            issued_at: certificate.issued_at,
-            expires_at: certificate.expires_at,
-        })),
-        mttx_depot::CertificatePending::NotFound => Err(problem(
-            StatusCode::NOT_FOUND,
-            "device-not-found",
-            "device not found",
-        )),
-        mttx_depot::CertificatePending::InvalidState => Err(problem(
-            StatusCode::CONFLICT,
-            "invalid-device-state",
-            "the device cannot renew a certificate in its current state",
-        )),
-    }
-}
-
-pub(super) async fn confirm_certificate(
-    state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
-    body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::confirm()).await?;
-    let request: ConfirmCertificateRequest = decode_json(body)?;
-    if request.certificate_id != auth.certificate.id {
-        return Err(bad_request(
-            "certificate-mismatch",
-            "the confirmed certificate does not match the presented certificate",
-        ));
-    }
-    let now = state.now();
-    let outcome = state
-        .depot
-        .certificate_activate(
-            &auth.device.tenant_id,
-            &auth.device.id,
-            &request.certificate_id,
-            now,
-        )
-        .await
-        .map_err(internal_error)?;
-    match outcome {
-        mttx_depot::CertificateActivate::Activated(certificate)
-        | mttx_depot::CertificateActivate::AlreadyActive(certificate) => {
-            Ok(ok(&ConfirmCertificateResponse {
-                certificate_id: certificate.id,
-                activated_at: certificate.activated_at.unwrap_or(now),
-            }))
-        }
-        mttx_depot::CertificateActivate::NotFound => Err(problem(
-            StatusCode::NOT_FOUND,
-            "certificate-not-found",
-            "certificate not found",
-        )),
-        mttx_depot::CertificateActivate::InvalidState => Err(problem(
-            StatusCode::CONFLICT,
-            "invalid-certificate-state",
-            "the certificate cannot be activated",
-        )),
-    }
-}
-
 pub(super) async fn user_unenroll_request(
     state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
+    method: &str,
+    path: &str,
     body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::active()).await?;
-    let request: UserUnenrollRequest = if body.is_empty() {
-        UserUnenrollRequest { reason: None }
-    } else {
-        decode_json(body)?
+) -> Response<RespBody> {
+    let request = match parse_envelope_body(body) {
+        Ok(request) => request,
+        Err(response) => return response,
     };
-    let now = state.now();
-    let Some(device) = state
-        .depot
-        .device_user_unenroll(
-            &auth.device.tenant_id,
-            &auth.device.id,
-            request.reason.as_deref(),
-            now,
-        )
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "device-not-found",
-            "device not found",
-        ));
+    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+        Ok(authenticated) => authenticated,
+        Err(response) => return response,
     };
-    Ok(ok(&UnenrollResponse {
-        state: device.state.as_str().to_owned(),
-    }))
+    let result = (|| async {
+        let request: UserUnenrollRequest = if authenticated.payload.is_empty() {
+            UserUnenrollRequest { reason: None }
+        } else {
+            decode_json(&authenticated.payload)?
+        };
+        let now = state.now();
+        let Some(device) = state
+            .depot
+            .device_user_unenroll(
+                &authenticated.device.tenant_id,
+                &authenticated.device.id,
+                request.reason.as_deref(),
+                now,
+            )
+            .await
+            .map_err(internal_error)?
+        else {
+            return Err(problem(
+                StatusCode::NOT_FOUND,
+                "device-not-found",
+                "device not found",
+            ));
+        };
+        Ok::<_, Response<RespBody>>(ok(&UnenrollResponse {
+            state: device.state.as_str().to_owned(),
+        }))
+    })()
+    .await;
+    seal_http_response(&authenticated.opened, result).await
 }
 
 pub(super) async fn unenroll_report(
     state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
+    method: &str,
+    path: &str,
     body: &[u8],
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::active()).await?;
-    let request: UnenrollReportRequest = if body.is_empty() {
-        UnenrollReportRequest { reason: None }
-    } else {
-        decode_json(body)?
+) -> Response<RespBody> {
+    let request = match parse_envelope_body(body) {
+        Ok(request) => request,
+        Err(response) => return response,
     };
-    let now = state.now();
-    let Some(device) = state
-        .depot
-        .device_report_unenrolled(
-            &auth.device.tenant_id,
-            &auth.device.id,
-            request.reason.as_deref(),
-            now,
-        )
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "device-not-found",
-            "device not found",
-        ));
+    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+        Ok(authenticated) => authenticated,
+        Err(response) => return response,
     };
-    Ok(ok(&UnenrollResponse {
-        state: device.state.as_str().to_owned(),
-    }))
+    let result = (|| async {
+        let request: UnenrollReportRequest = if authenticated.payload.is_empty() {
+            UnenrollReportRequest { reason: None }
+        } else {
+            decode_json(&authenticated.payload)?
+        };
+        let now = state.now();
+        let Some(device) = state
+            .depot
+            .device_report_unenrolled(
+                &authenticated.device.tenant_id,
+                &authenticated.device.id,
+                request.reason.as_deref(),
+                now,
+            )
+            .await
+            .map_err(internal_error)?
+        else {
+            return Err(problem(
+                StatusCode::NOT_FOUND,
+                "device-not-found",
+                "device not found",
+            ));
+        };
+        Ok::<_, Response<RespBody>>(ok(&UnenrollResponse {
+            state: device.state.as_str().to_owned(),
+        }))
+    })()
+    .await;
+    seal_http_response(&authenticated.opened, result).await
 }
 
 pub(super) async fn events(
     state: &ApiState,
-    peer_certs: Option<&[Vec<u8>]>,
-    _headers: &http::HeaderMap,
-) -> ApiResult {
-    let auth = authenticate_device(state, peer_certs, AuthOptions::active()).await?;
-    let state = Arc::new(SharedState {
-        depot: Arc::clone(&state.depot),
-    });
-    let device = auth.device.id.clone();
-    let initial = state.depot.wake_latest_id().await.map_err(internal_error)?;
-    let stream_state = (state, device, initial, tokio::time::Instant::now());
-    let stream = futures_util::stream::unfold(
-        stream_state,
-        |(state, device, last_id, heartbeat)| async move {
-            loop {
-                let rows = match state.depot.wake_list_after(&device, last_id, 50).await {
-                    Ok(rows) => rows,
-                    Err(error) => {
+    method: &str,
+    path: &str,
+    headers: &http::HeaderMap,
+) -> Response<RespBody> {
+    let Some(header) = headers.get("x-mattrax-envelope") else {
+        return unauthorized(
+            "envelope-required",
+            "the X-Mattrax-Envelope header is required",
+        );
+    };
+    let Ok(encoded) = header.to_str() else {
+        return bad_request("invalid-envelope", "invalid envelope header");
+    };
+    let Ok(bytes) = pem_b64::decode(encoded.trim()) else {
+        return bad_request("invalid-envelope", "invalid envelope encoding");
+    };
+    let Ok(request) = serde_json::from_slice::<EncryptedRequest>(&bytes) else {
+        return bad_request("invalid-envelope", "invalid envelope JSON");
+    };
+    let authenticated = match authenticate_envelope(state, method, path, &request).await {
+        Ok(authenticated) => authenticated,
+        Err(response) => return response,
+    };
+    let depot = Arc::clone(&state.depot);
+    let device = authenticated.device.id.clone();
+    let response_key = authenticated.opened.response_key;
+    let context_hash = authenticated.opened.context_hash;
+    let initial = match depot.wake_latest_id().await {
+        Ok(id) => id,
+        Err(error) => return internal_error(error),
+    };
+    let stream_state = (depot, device, initial, tokio::time::Instant::now());
+    let stream =
+        futures_util::stream::unfold(stream_state, move |(depot, device, last_id, heartbeat)| {
+            let response_key = response_key;
+            let context_hash = context_hash;
+            async move {
+                loop {
+                    let rows = match depot.wake_list_after(&device, last_id, 50).await {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            return Some((
+                                Err(std::io::Error::other(error.to_string())),
+                                (depot, device, last_id, heartbeat),
+                            ));
+                        }
+                    };
+                    if !rows.is_empty() {
+                        let mut frames = String::new();
+                        let mut next_id = last_id;
+                        let mut failed = None;
+                        for row in rows {
+                            next_id = row.id;
+                            let event = WakeEvent {
+                                id: row.id.to_string(),
+                                reason: row.reason,
+                                occurred_at: row.created_at,
+                            };
+                            let plaintext = match serde_json::to_vec(&event) {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    failed = Some(error.to_string());
+                                    break;
+                                }
+                            };
+                            match envelope::seal_response(&response_key, &context_hash, &plaintext)
+                            {
+                                Ok(sealed) => {
+                                    if let Ok(json) = serde_json::to_string(&sealed) {
+                                        frames.push_str(&format!("event: wake\ndata: {json}\n\n"));
+                                    }
+                                }
+                                Err(error) => {
+                                    failed = Some(error.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(error) = failed {
+                            return Some((
+                                Err(std::io::Error::other(error)),
+                                (depot, device, last_id, heartbeat),
+                            ));
+                        }
                         return Some((
-                            Err(std::io::Error::other(error.to_string())),
-                            (state, device, last_id, heartbeat),
+                            Ok::<_, std::io::Error>(Bytes::from(frames)),
+                            (depot, device, next_id, tokio::time::Instant::now()),
                         ));
                     }
-                };
-                if !rows.is_empty() {
-                    let mut frames = Vec::new();
-                    let mut next_id = last_id;
-                    for row in rows {
-                        next_id = row.id;
-                        let event = WakeEvent {
-                            id: row.id.to_string(),
-                            reason: row.reason,
-                            occurred_at: row.created_at,
-                        };
-                        frames.push(event.to_sse_frame());
+                    if heartbeat.elapsed() >= Duration::from_secs(15) {
+                        return Some((
+                            Ok(Bytes::from_static(SSE_HEARTBEAT.as_bytes())),
+                            (depot, device, last_id, tokio::time::Instant::now()),
+                        ));
                     }
-                    return Some((
-                        Ok::<_, std::io::Error>(Frame::data(Bytes::from(frames.concat()))),
-                        (state, device, next_id, tokio::time::Instant::now()),
-                    ));
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                if heartbeat.elapsed() >= Duration::from_secs(15) {
-                    return Some((
-                        Ok(Frame::data(Bytes::from_static(SSE_HEARTBEAT.as_bytes()))),
-                        (state, device, last_id, tokio::time::Instant::now()),
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-        },
-    );
-    let body = StreamBody::new(stream).boxed_unsync();
-    Ok(Response::builder()
+        });
+    let body = Body::from_stream(stream);
+    Response::builder()
         .status(StatusCode::OK)
         .header(http::header::CONTENT_TYPE, "text/event-stream")
         .header(http::header::CACHE_CONTROL, "no-cache")
-        .header(http::header::CONNECTION, "keep-alive")
         .body(body)
-        .unwrap_or_else(|_| Response::new(full_body(Vec::new()))))
+        .unwrap_or_else(|_| internal_error("could not build event stream"))
 }

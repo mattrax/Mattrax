@@ -1,8 +1,8 @@
 //! Android device management runtime.
 //!
-//! Rust owns enrollment, mTLS, sync, manifest and declaration caching, policy
-//! evaluation, setting reconciliation, certificate renewal, SSE wake ups and
-//! SQLite persistence. Kotlin implements [`Platform`] and renders [`Snapshot`].
+//! Rust owns enrollment, application-layer encryption, sync, manifest and
+//! declaration caching, policy evaluation, setting reconciliation, SSE wake ups
+//! and SQLite persistence. Kotlin implements [`Platform`] and renders [`Snapshot`].
 
 mod crypto;
 mod engine;
@@ -15,7 +15,7 @@ mod store;
 pub use engine::Engine;
 pub use error::EngineError;
 pub use model::{
-    CertificateSnapshot, DeclarationSnapshot, DeclarationStatusSnapshot, DiscoverySnapshot,
+    DeclarationSnapshot, DeclarationStatusSnapshot, DeviceKeySnapshot, DiscoverySnapshot,
     EnrollmentProgress, Intent, OsEvent, ProvisioningExtras, Snapshot,
 };
 pub use platform::{

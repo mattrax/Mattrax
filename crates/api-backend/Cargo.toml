@@ -57,6 +57,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 ulid = "3"
 passkey-auth = "0.3.2"
+p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8"] }
 saml = { version = "0.1.0-alpha.5", default-features = false, features = [
     "ecdsa-sha",
     "rsa-sha",

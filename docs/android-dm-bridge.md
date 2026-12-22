@@ -38,7 +38,7 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 {"kind":"sync_now"}
 {"kind":"unenroll"}
 {"kind":"enroll_uri","uri":"mattrax://enroll?..."}
-{"kind":"enroll_provisioning","extras":{"server":"...","token":"...","ca":"...","mode":"device_owner"}}
+{"kind":"enroll_provisioning","extras":{"server":"...","token":"...","key":"...","mode":"device_owner"}}
 {"kind":"enroll_email","email":"alice@example.com","mode":"work_profile"}
 {"kind":"enroll_callback","uri":"mattrax://enroll/callback?..."}
 {"kind":"screen_opened"}
@@ -54,7 +54,6 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
 {"kind":"package_changed","package":"com.example"}
 {"kind":"profile_changed"}
 {"kind":"periodic_tick"}
-{"kind":"certificate_tick"}
 ```
 
 ### Snapshot (Rust -> Kotlin UI)
@@ -78,10 +77,9 @@ All JSON is UTF-8. Returning `-1` / throwing a Java exception reports failure.
   "declarations": [
     {"id": "pol_...:activation", "token": "...", "state": "applied", "error": null}
   ],
-  "certificate": {
+  "device_key": {
     "alias": "dev-key-1",
-    "backing": "strongbox",
-    "expires_at": "2026-04-01T00:00:00Z"
+    "backing": "strongbox"
   },
   "discovery": null,
   "enrollment_in_progress": null
@@ -169,7 +167,6 @@ never calls back into the engine.
 
 ```json
 {"kind":"periodic_sync","interval_minutes":60}
-{"kind":"certificate_renewal","at":"2026-01-01T00:00:00Z"}
 ```
 
 `notify` JSON:

@@ -23,9 +23,10 @@ object UserErrors {
             "invalid_email" ->
                 "Check your work email" to
                     "Enter your full work email address, like name@company.com, and try again."
-            "discovery_domain_mismatch", "invalid_discovery", "invalid_host", "invalid_root_ca",
-            "root_not_self_signed", "root_signature_invalid", "ca_pin_mismatch",
-            "invalid_certificate", "invalid_certificate_pem", "tls_config", "tls_handshake" ->
+            "discovery_domain_mismatch", "invalid_discovery", "invalid_host",
+            "key_pin_mismatch", "server_key_mismatch", "invalid_server_key",
+            "invalid_envelope", "invalid_proof", "invalid_device_key", "tls_config",
+            "tls_handshake" ->
                 "We couldn't verify your organisation's Mattrax server" to
                     "Try again in a moment."
             "offline" ->

@@ -103,19 +103,21 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                         })
                         .await
                         .map_err(internal)?;
-                    let root = state.pki.ensure_root().await.map_err(internal)?;
+                    let key = state.management_key.info().await.map_err(internal)?;
+                    let key_pin =
+                        crate::management_key::pin(&key.public_key_spki_b64).map_err(internal)?;
                     let server_url = state.mdm.server_url.clone();
                     let mode_text = mode.as_str();
                     let enroll_uri = format!(
-                        "mattrax://enroll?v=1&server={}&ca={}&token={}&mode={}",
+                        "mattrax://enroll?v=2&server={}&key={}&token={}&mode={}",
                         percent_encode(&server_url),
-                        percent_encode(&root.spki_pin),
+                        percent_encode(&key_pin),
                         percent_encode(&token),
                         mode_text,
                     );
                     let mut provisioning_extras = BTreeMap::new();
                     provisioning_extras.insert("server".to_owned(), server_url.clone());
-                    provisioning_extras.insert("ca".to_owned(), root.spki_pin.clone());
+                    provisioning_extras.insert("key".to_owned(), key_pin.clone());
                     provisioning_extras.insert("token".to_owned(), token.clone());
                     provisioning_extras.insert("mode".to_owned(), mode_text.to_owned());
                     EnrollmentCreated {
@@ -126,7 +128,7 @@ fn create_enrollment(state: Arc<ApiState>) -> Handled<Enrollment> {
                         android: Some(AndroidEnrollmentDetails {
                             mode: crate::android_admin::mode_to_wire(mode),
                             server_url,
-                            ca_pin: root.spki_pin,
+                            key_pin,
                             provisioning_extras,
                         }),
                         apple: None,
@@ -229,7 +231,7 @@ fn list_to_redirect(
     denied: bool,
 ) -> String {
     let mut url = format!(
-        "mattrax://enroll/callback?v=1&session={}&state={}",
+        "mattrax://enroll/callback?v=2&session={}&state={}",
         percent_encode(session.id.as_str()),
         percent_encode(&session.state)
     );
@@ -339,7 +341,10 @@ fn get_context(state: Arc<ApiState>) -> Handled<Enroll> {
                 tenant_name: tenant.name,
                 platform: DevicePlatform::Android,
                 mode: crate::android_admin::mode_to_wire(enrollment.mode),
-                key_fingerprint: enrollment.csr_public_key_sha256.clone(),
+                key_fingerprint: android_dm_protocol::envelope::spki_pin_b64(
+                    &enrollment.device_public_key_spki,
+                )
+                .unwrap_or_default(),
                 expires_at: enrollment.expires_at,
                 signed_in: Account {
                     email: session.email.clone(),

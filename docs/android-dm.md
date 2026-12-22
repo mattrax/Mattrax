@@ -2,15 +2,15 @@
 # Search title; the page heading below is what readers see.
 title: "Open-source Android device management"
 titleSuffix: "Mattrax Docs"
-description: "How Mattrax manages Android devices: an open-source device policy controller, a Rust policy engine and a dedicated mTLS management channel."
+description: "How Mattrax manages Android devices: an open-source device policy controller, a Rust policy engine and application-layer encrypted management transport."
 ---
 
 # Android device management
 
 Mattrax manages Android devices with a device policy controller (DPC) in
 `apps/android`, a Rust runtime in `crates/android-dm-engine`, shared policy and
-declaration crates, a dedicated mTLS management listener on the server and
-admin API/CLI routes.
+declaration crates, application-layer encrypted device routes on the main
+server port and admin API/CLI routes.
 
 ## Crates
 
@@ -19,7 +19,7 @@ admin API/CLI routes.
 | `crates/android-dm-policy` | Policy documents, setting registry, merge rules, versioned condition predicates and conflict audit. |
 | `crates/android-dm-declarations` | Immutable configuration, activation and management declarations; manifests and tokens; status reports; compilation. |
 | `crates/android-dm-protocol` | Versioned wire types, discovery document, `mattrax://enroll` URI parser and SSE frames. |
-| `crates/android-dm-engine` | Device runtime: TLS/mTLS, sync, manifest cache, policy evaluation, certificates, SSE, commands and persistence. |
+| `crates/android-dm-engine` | Device runtime: standard HTTPS, application-layer envelope encryption, sync, manifest cache, policy evaluation, SSE, commands and persistence. |
 | `crates/android-dm-jni` | JNI glue between the Rust runtime and the Kotlin app. |
 | `apps/android` | Compose UI shell, DPC receiver, foreground service, provisioning and platform adapters. |
 
@@ -71,28 +71,29 @@ most-restrictively across policies.
 
 ## Server configuration
 
+Android management uses the same HTTP server and port as the API and web UI
+(`MATTRAX_LISTEN_ADDR`, default `0.0.0.0:9005`). Put a standard HTTPS reverse
+proxy in front of it and set `MATTRAX_PUBLIC_URL` to that public HTTPS origin.
+No extra Android ports or custom certificate authority are required.
+
+The server generates a P-256 management encryption key once and stores its
+private key encrypted with `MATTRAX_SECRET_KEY`. Devices authenticate with a
+P-256 signing key in Android Keystore registered during enrollment. Every
+post-enrollment request is wrapped in an authenticated encrypted envelope:
+per-request ephemeral P-256 ECDH with the server management key, HKDF-SHA256,
+XChaCha20-Poly1305 and an ECDSA signature from the device key. Responses and
+SSE frames are encrypted with the derived response key.
+
 Environment variables:
 
-- `MATTRAX_MDM_LISTEN` — normal management listener address (default `0.0.0.0:9443`).
-- `MATTRAX_MDM_RENEWAL_LISTEN` — renewal-only listener address (default `0.0.0.0:9444`).
-- `MATTRAX_MDM_URL` — public HTTPS origin of the management listener (default `https://localhost:9443`).
-- `MATTRAX_MDM_RENEWAL_URL` — public HTTPS origin of the renewal listener (default `https://localhost:9444`).
-- `MATTRAX_MDM_HOSTNAME` — DNS name for the management TLS certificate (default `localhost`).
-- `MATTRAX_MDM_SANS` — comma-separated additional SANs.
-- `MATTRAX_PUBLIC_URL` — public API origin used for enrollment browser authorization pages.
-- `MATTRAX_SECRET_KEY` — encrypts server secrets and PKI private keys at rest.
+- `MATTRAX_PUBLIC_URL` — public HTTPS origin used in enrollment links, discovery
+  and management URLs.
+- `MATTRAX_SECRET_KEY` — encrypts the server management key and other secrets
+  at rest.
 
-The server initialises a Mattrax root CA once, gives each tenant its own issuing
-CA, and issues 90-day device certificates. Device certificates renew at 60
-days, with a 90-day grace window accepted only on the renewal listener. Normal
-management requests require an active, unexpired certificate that matches an
-issuance record; revoked, retired and unknown certificates are rejected.
-The background worker rotates PKI and cleans expired enrollment material,
-pending certificates, old manifests and unconfirmed unenrolls.
-
-Device routes live under `/mdm/v1` on the management listener, in addition to
-public discovery at `/.well-known/mattrax-android-enrollment`. The main API
-server also serves the discovery document for publicly trusted TLS setups.
+Device identity keys do not expire. Revoking or unenrolling a device stops it
+from syncing; re-enrolling creates a new identity. The background worker keeps
+the management key available and cleans expired enrollment material.
 
 ## Admin API and CLI
 

@@ -11,30 +11,24 @@ management state and protocol work.
   `FakePlatform` used by tests.
 - `model.rs` — the JSON `Snapshot`, `Intent` and `OsEvent` types shared with
   Kotlin, matching `docs/android-dm-bridge.md`.
-- `crypto.rs` — PKCS#10 CSR construction signed through the platform, SPKI
-  pins and PEM helpers.
-- `http.rs` — HTTP/1.1 over rustls with hostname verification, pinned Mattrax
-  root CA, pre-enrollment SPKI bootstrap pin verification, a custom
-  Keystore-backed client certificate signer and an SSE reader.
+- `crypto.rs` — encoding, PKCE and retry helpers.
+- `http.rs` — HTTP/1.1 over rustls with standard WebPKI HTTPS verification and
+  an SSE reader; request/response envelopes are applied by the engine.
 - `store.rs` — SQLite persistence in app-private storage.
 - `engine.rs` — the public `Engine` (`start`, `stop`, `submit_intent`,
   `snapshot`, `on_event`), sync exchange, manifest/declaration cache, offline
   activation evaluation, setting reconciliation with a ledger, command
-  execution, enrollment flows, certificate renewal and SSE reconnect loop.
+  execution, enrollment flows, envelope transport and SSE reconnect loop.
 
 ## Behavior notes
 
 - State is written before external effects (planned ledger entries, pending
-  enrollment/session state, pending renewal certificate, command receipts).
+  enrollment/session state, command receipts).
 - Unknown settings or unsupported predicates are reported as `unsupported`
   without partially applying a declaration or releasing its previous state.
 - DPM settings that become unmanaged are released where the registry marks
   them releasable; non-releasable values are dropped from the ledger without
   pretending they were reset.
-- Certificate renewal triggers at two thirds of lifetime on sync and on the
-  `certificate_tick` OS event. A renewed certificate is confirmed using the
-  pending key/certificate before the old key alias is deleted; failures retry
-  with jittered backoff.
 - Server-initiated unenroll acknowledges receipt before cleanup, releases
   managed settings, reports completion, then deletes the key. User-initiated
   unenroll is disabled by the evaluated `management.userUnenrollDisabled`
@@ -50,6 +44,5 @@ cargo test -p android-dm-engine
 cargo check -p android-dm-jni
 ```
 
-Tests use `FakePlatform` and a local rustls server with rcgen-generated
-certificates to exercise enrollment, mTLS sync, status reporting, SSE,
-renewal and unenroll.
+Tests use `FakePlatform` and a local rustls server with generated keys to
+exercise enrollment, encrypted sync, status reporting, SSE and unenroll.

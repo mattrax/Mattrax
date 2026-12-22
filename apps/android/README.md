@@ -1,9 +1,9 @@
 # Mattrax Android device management
 
 Android shell around the Rust MDM engine described in `docs/android-dm-bridge.md`.
-Rust owns enrollment, TLS/mTLS, sync, SSE, declarations, policy evaluation and
-certificate lifecycle. Kotlin supplies Android capabilities and renders the
-Rust snapshot.
+Rust owns enrollment, standard HTTPS with application-layer encrypted envelopes,
+sync, SSE, declarations and policy evaluation. Kotlin supplies Android
+capabilities and renders the Rust snapshot.
 
 ## Build
 
@@ -36,7 +36,7 @@ app/src/main/java/app/mattrax/android/
   DpmAdapter.kt, DpmPureParsers.kt   typed DPM execution and pure parsers
   NetworkAdapter.kt, DnsMessage.kt   DNS CNAME/A lookup and network state
   NotificationAdapter.kt        notification channels and posts
-  ScheduleAdapter.kt            WorkManager periodic/certificate workers
+  ScheduleAdapter.kt            WorkManager periodic sync worker
   ProvisioningExtras.kt         provisioning allow-list and intent extractor
   ProvisioningAdapter.kt, GoogleAdapter.kt
   PackageInstallerAdapter.kt    self-hosted APK installs
@@ -58,7 +58,7 @@ app/src/main/res/xml/           device admin, backup and network config
   `PlayEmmBackend` loads reflectively when enabled and fails explicitly.
 - `installPackage` accepts app-private `apk_path` or HTTPS `url` verified
   against `checksum`, staged through `PackageInstaller`.
-- `PeriodicSyncWorker` and `CertificateTickWorker` forward ticks to Rust.
+- `PeriodicSyncWorker` forwards ticks to Rust.
 - On Android 13+, notification permission is requested from an in-app card
   after enrollment rather than on startup; the foreground service still runs
   without it.
@@ -66,4 +66,4 @@ app/src/main/res/xml/           device admin, backup and network config
   key or enrollment code is logged or persisted in UI state.
 - Enrollment links are inspected without exposing tokens, confirmed locally,
   then exchanged through the authorisation WebView or browser callback;
-  provisioning extras (`server`, `token`, `ca`, `mode`) are allow-listed.
+  provisioning extras (`server`, `token`, `key`, `mode`) are allow-listed.

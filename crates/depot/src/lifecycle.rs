@@ -146,7 +146,7 @@ pub fn check_enrollment_completion(
     session: &EnrollmentSessionRecord,
     completion: &EnrollmentCompletion,
 ) -> EnrollmentCompleteCheck {
-    if session.csr_public_key_sha256 != completion.csr_public_key_sha256 {
+    if session.device_public_key_spki != completion.device_public_key_spki {
         return EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch);
     }
     if session.mode != completion.mode {
@@ -245,31 +245,17 @@ mod tests {
 
     #[test]
     fn enrollment_completion_follows_session_phase_and_identity() {
-        use crate::android::{CertificateKind, NewIssuedCertificate};
         use android_dm_protocol::EnrollmentSessionId;
 
         let tenant = TenantId::generate();
         let session_id = EnrollmentSessionId::generate();
         let device_id = DeviceId::generate();
         let now = Timestamp::UNIX_EPOCH.add_seconds(100);
-        let certificate = |device_id: &DeviceId| NewIssuedCertificate {
-            id: CertificateId::generate(),
-            tenant_id: tenant.clone(),
-            device_id: Some(device_id.clone()),
-            serial: "serial".to_owned(),
-            issuer_id: "issuer".to_owned(),
-            kind: CertificateKind::Device,
-            certificate_chain_pem: "chain".to_owned(),
-            csr_public_key_sha256: Some("csr".to_owned()),
-            issued_at: now,
-            expires_at: now.add_days(90),
-            activated_at: Some(now),
-        };
         let session = |consumed: bool| EnrollmentSessionRecord {
             id: session_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: "csr".to_owned(),
+            device_public_key_spki: "spki".to_owned(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256: None,
@@ -287,8 +273,7 @@ mod tests {
             session_id: session_id.clone(),
             device_id: device.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: "csr".to_owned(),
-            certificate: certificate(device),
+            device_public_key_spki: "spki".to_owned(),
             approved_by: None,
             token_sha256: None,
             now,
@@ -316,7 +301,7 @@ mod tests {
         );
 
         let mut wrong_csr = completion(&device_id);
-        wrong_csr.csr_public_key_sha256 = "other".to_owned();
+        wrong_csr.device_public_key_spki = "other".to_owned();
         assert_eq!(
             check_enrollment_completion(&session(false), &wrong_csr),
             EnrollmentCompleteCheck::Reject(EnrollmentCompleteOutcome::CsrMismatch)

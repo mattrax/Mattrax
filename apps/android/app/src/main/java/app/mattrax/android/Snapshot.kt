@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class DeclarationUi(val id: String, val token: String, val state: String, val error: String?)
-data class CertificateUi(val alias: String?, val backing: String?, val expiresAt: String?)
+data class DeviceKeyUi(val alias: String?, val backing: String?)
 data class DiscoveryUi(
     val tenantName: String?, val tenantId: String?, val serverUrl: String?, val domain: String?,
     val supportedModes: List<String>, val selectedMode: String?, val email: String?,
@@ -18,7 +18,7 @@ data class Snapshot(
     val lastSyncAt: String? = null, val lastError: String? = null, val lastErrorDetail: String? = null,
     val syncInProgress: Boolean = false,
     val userUnenrollAllowed: Boolean = true, val desired: List<DeclarationUi> = emptyList(),
-    val declarations: List<DeclarationUi> = emptyList(), val certificate: CertificateUi? = null,
+    val declarations: List<DeclarationUi> = emptyList(), val deviceKey: DeviceKeyUi? = null,
     val discovery: DiscoveryUi? = null, val enrollmentInProgress: EnrollmentUi? = null,
 )
 
@@ -41,11 +41,10 @@ object SnapshotParser {
             userUnenrollAllowed = root.optBoolean("user_unenroll_allowed", true),
             desired = parseDeclarations(root.optJSONArray("desired")),
             declarations = parseDeclarations(root.optJSONArray("declarations")),
-            certificate = root.optJSONObject("certificate")?.let {
-                CertificateUi(
+            deviceKey = root.optJSONObject("device_key")?.let {
+                DeviceKeyUi(
                     alias = stringOrNull(it, "alias"),
                     backing = stringOrNull(it, "backing"),
-                    expiresAt = stringOrNull(it, "expires_at", "expiresAt"),
                 )
             },
             discovery = root.optJSONObject("discovery")?.let(::parseDiscovery),

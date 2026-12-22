@@ -124,13 +124,13 @@ pub fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
 }
 
-pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at, last_check_in_at, created_at";
+pub const DEVICE_COLUMNS: &str = "id, tenant_id, mode, state, facts, manifest_token, last_status_token, statuses, last_error, current_certificate_id, pending_certificate_id, device_public_key_spki, request_sequence, approved_by, enrolled_at, last_check_in_at, created_at";
 
 pub const DEVICE_ACTION_COLUMNS: &str = "id, tenant_id, device_id, platform, action_type, parameters, encrypted_secret, requested_at, requested_by, delivered_at, acknowledged_at, completed_at, cancelled_at, failed_at, error";
 
 pub const CERTIFICATE_COLUMNS: &str = "id, tenant_id, device_id, serial, issuer_id, kind, certificate_chain_pem, csr_public_key_sha256, issued_at, expires_at, activated_at, retired_at, revoked_at";
 
-pub const SESSION_COLUMNS: &str = "id, tenant_id, mode, csr_public_key_sha256, pkce_challenge, state, token_sha256, email, code_sha256, approver, expires_at, approved_at, consumed_at, device_id, certificate_id, created_at";
+pub const SESSION_COLUMNS: &str = "id, tenant_id, mode, device_public_key_spki, pkce_challenge, state, token_sha256, email, code_sha256, approver, expires_at, approved_at, consumed_at, device_id, certificate_id, created_at";
 
 pub fn bool_int(value: bool) -> i64 {
     if value { 1 } else { 0 }

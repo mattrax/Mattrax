@@ -6,7 +6,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use mttx_api::Registration;
 use mttx_api_backend::crypto;
-use mttx_api_backend::management::{ListenerKind, handle_request};
+use mttx_api_backend::management::handle_request;
 use mttx_depot::NewAppleEnrollment;
 use mttx_domain::TenantId;
 
@@ -104,13 +104,11 @@ async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json(&body)["code"], "invalid-signature");
 
-    // The Android management SSE endpoint requires a client certificate before
-    // holding the connection open.
+    // The Android management SSE endpoint requires a signed envelope header
+    // before holding the connection open.
     let uri: http::Uri = "https://mdm.test/mdm/v1/events".parse().unwrap();
     let response = handle_request(
         &app.state,
-        ListenerKind::Normal,
-        None,
         &http::Method::GET,
         &uri,
         &http::HeaderMap::new(),
@@ -118,10 +116,7 @@ async fn unauthenticated_device_routes_reject_missing_tokens_and_signatures() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let body = http_body_util::BodyExt::collect(response.into_body())
-        .await
-        .unwrap()
-        .to_bytes();
+    let body = response.into_body().collect().await.unwrap();
     let body = body_text(&body);
-    assert!(body.contains("client-certificate-required"), "{body}");
+    assert!(body.contains("envelope-required"), "{body}");
 }

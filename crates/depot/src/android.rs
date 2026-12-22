@@ -35,7 +35,7 @@ pub struct EnrollmentSessionRecord {
     pub id: EnrollmentSessionId,
     pub tenant_id: TenantId,
     pub mode: ManagementMode,
-    pub csr_public_key_sha256: String,
+    pub device_public_key_spki: String,
     pub pkce_challenge: String,
     pub state: String,
     pub token_sha256: Option<Vec<u8>>,
@@ -56,7 +56,7 @@ pub struct NewEnrollmentSession {
     pub id: EnrollmentSessionId,
     pub tenant_id: TenantId,
     pub mode: ManagementMode,
-    pub csr_public_key_sha256: String,
+    pub device_public_key_spki: String,
     pub pkce_challenge: String,
     pub state: String,
     pub token_sha256: Option<[u8; 32]>,
@@ -113,7 +113,8 @@ pub struct DeviceRecord {
     pub last_error: Option<String>,
     pub current_certificate_id: Option<CertificateId>,
     pub pending_certificate_id: Option<CertificateId>,
-    pub csr_public_key_sha256: Option<String>,
+    pub device_public_key_spki: Option<String>,
+    pub request_sequence: u64,
     pub approved_by: Option<Email>,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
@@ -240,8 +241,7 @@ pub struct EnrollmentCompletion {
     pub session_id: EnrollmentSessionId,
     pub device_id: DeviceId,
     pub mode: ManagementMode,
-    pub csr_public_key_sha256: String,
-    pub certificate: NewIssuedCertificate,
+    pub device_public_key_spki: String,
     pub approved_by: Option<Email>,
     /// Present for token-flow enrollments; consumed on first completion.
     pub token_sha256: Option<[u8; 32]>,
@@ -253,13 +253,11 @@ pub struct EnrollmentCompletion {
 pub enum EnrollmentCompleteOutcome {
     Enrolled {
         device: DeviceRecord,
-        certificate: IssuedCertificateRecord,
     },
     /// The same token/session and key already completed; returns the same
-    /// device and certificate idempotently.
+    /// device idempotently.
     AlreadyEnrolled {
         device: DeviceRecord,
-        certificate: IssuedCertificateRecord,
     },
     SessionNotFound,
     SessionExpired,

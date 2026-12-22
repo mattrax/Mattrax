@@ -1,59 +1,29 @@
-//! Minimal HTTP/1.1 client over rustls with a custom Keystore-backed client
-//! certificate signer, pinned roots and SPKI-pin bootstrap verification.
+//! Minimal HTTP/1.1 client used by the Android management engine.
+//!
+//! Transport is standard HTTPS with public WebPKI roots. Device authentication
+//! and payload encryption happen in the application-layer envelope.
 
 use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::Duration;
 
+use rustls::RootCertStore;
 use rustls::client::WebPkiServerVerifier;
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::sign::{CertifiedKey, Signer, SigningKey};
-use rustls::{
-    DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureAlgorithm, SignatureScheme,
-};
+use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-use crate::crypto::{cert_der_spki_pin, rustls_certs_from_pem, verify_self_signed};
 use crate::error::EngineError;
-use crate::platform::{Platform, SigningAlgorithm};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 
-/// How to trust the management server certificate.
-pub enum RootTrust {
-    /// Trust exactly this DER-encoded Mattrax root CA.
-    Pinned(Vec<u8>),
-    /// Public WebPKI roots, used only for the discovery document.
-    Public,
-    /// Before enrollment: validate the chain to a self-signed root present in
-    /// the chain whose SPKI matches `pin`, and record that root.
-    BootstrapPin {
-        pin: String,
-        captured: Arc<Mutex<Option<Vec<u8>>>>,
-    },
-}
-
-impl Clone for RootTrust {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Pinned(der) => Self::Pinned(der.clone()),
-            Self::Public => Self::Public,
-            Self::BootstrapPin { pin, captured } => Self::BootstrapPin {
-                pin: pin.clone(),
-                captured: Arc::clone(captured),
-            },
-        }
-    }
-}
-
-/// A request to the management listener.
+/// A request to the Mattrax server.
 #[derive(Clone, Debug)]
 pub struct HttpRequest {
     pub method: String,
@@ -96,12 +66,6 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-/// The ring crypto provider used by the custom TLS client and tests.
-pub(crate) fn crypto_provider() -> CryptoProvider {
-    #[allow(deprecated)]
-    rustls::crypto::ring::default_provider()
-}
-
 impl HttpResponse {
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T, EngineError> {
         serde_json::from_slice(&self.body).map_err(|error| {
@@ -121,19 +85,16 @@ impl HttpResponse {
     }
 }
 
-/// Send one HTTP request with mTLS and read the complete response.
-pub async fn send(
-    platform: Arc<dyn Platform>,
-    root: RootTrust,
-    identity: Option<(String, String)>,
-    request: HttpRequest,
-) -> Result<HttpResponse, EngineError> {
-    let exchange = tokio::time::timeout(
-        REQUEST_TIMEOUT,
-        exchange(platform, root, identity, &request, false),
-    )
-    .await
-    .map_err(|_| EngineError::new("network_timeout", "request timed out"))??;
+#[allow(deprecated)]
+pub(crate) fn crypto_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Send one HTTP request and read the complete response.
+pub async fn send(request: HttpRequest) -> Result<HttpResponse, EngineError> {
+    let exchange = tokio::time::timeout(REQUEST_TIMEOUT, exchange(&request, false))
+        .await
+        .map_err(|_| EngineError::new("network_timeout", "request timed out"))??;
     let mut body_reader = BodyReader {
         stream: exchange.stream,
         buffer: exchange.leftover,
@@ -152,26 +113,14 @@ pub async fn send(
     })
 }
 
-/// Open a long-lived SSE response. The caller reads frames with
-/// [`SseConnection::next_event_data`].
-pub async fn open_sse(
-    platform: Arc<dyn Platform>,
-    root: RootTrust,
-    identity: Option<(String, String)>,
-    url: String,
-) -> Result<SseConnection, EngineError> {
-    let request = HttpRequest::get(url)
-        .header("Accept", "text/event-stream")
-        .header("Cache-Control", "no-cache");
-    let exchange = tokio::time::timeout(
-        REQUEST_TIMEOUT,
-        exchange(platform, root, identity, &request, true),
-    )
-    .await
-    .map_err(|_| EngineError::new("network_timeout", "event stream connect timed out"))??;
+/// Open a long-lived SSE response.
+pub async fn open_sse(request: HttpRequest) -> Result<SseConnection, EngineError> {
+    let exchange = tokio::time::timeout(REQUEST_TIMEOUT, exchange(&request, true))
+        .await
+        .map_err(|_| EngineError::new("network_timeout", "event stream connect timed out"))??;
     if exchange.status != 200 {
         return Err(EngineError::new(
-            if exchange.status == 401 {
+            if exchange.status == 401 || exchange.status == 403 {
                 "sse_unauthorized"
             } else {
                 "sse_failed"
@@ -201,13 +150,35 @@ struct Exchange {
     headers: BTreeMap<String, String>,
 }
 
-async fn exchange(
-    platform: Arc<dyn Platform>,
-    root: RootTrust,
-    identity: Option<(String, String)>,
-    request: &HttpRequest,
-    sse: bool,
-) -> Result<Exchange, EngineError> {
+#[cfg(test)]
+static TEST_PUBLIC_ROOTS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn add_test_public_root(der: Vec<u8>) {
+    if let Ok(mut roots) = TEST_PUBLIC_ROOTS.lock() {
+        roots.push(der);
+    }
+}
+
+fn public_root_verifier(
+    provider: Arc<CryptoProvider>,
+) -> Result<Arc<WebPkiServerVerifier>, EngineError> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[cfg(test)]
+    {
+        if let Ok(test_roots) = TEST_PUBLIC_ROOTS.lock() {
+            for der in test_roots.iter() {
+                let _ = roots.add(rustls::pki_types::CertificateDer::from(der.clone()));
+            }
+        }
+    }
+    WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|error| EngineError::new("tls_config", error.to_string()))
+}
+
+async fn exchange(request: &HttpRequest, sse: bool) -> Result<Exchange, EngineError> {
     let url = url::Url::parse(&request.url)
         .map_err(|error| EngineError::new("invalid_url", error.to_string()))?;
     if url.scheme() != "https" {
@@ -231,27 +202,13 @@ async fn exchange(
     let _ = tcp.set_nodelay(true);
 
     let provider: Arc<CryptoProvider> = Arc::new(crypto_provider());
-    let verifier = root_verifier(&root, Arc::clone(&provider))?;
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+    let verifier = public_root_verifier(Arc::clone(&provider))?;
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .map_err(|error| EngineError::new("tls_config", error.to_string()))?
         .dangerous()
-        .with_custom_certificate_verifier(verifier);
-    let config = match identity {
-        Some((alias, chain_pem)) => {
-            let certs = rustls_certs_from_pem(&chain_pem)?;
-            let signing_key: Arc<dyn SigningKey> = Arc::new(PlatformSigningKey {
-                platform: Arc::clone(&platform),
-                alias,
-            });
-            let certified = CertifiedKey::new(certs, signing_key);
-            let resolver = SingleCertResolver {
-                certified: Arc::new(certified),
-            };
-            builder.with_client_cert_resolver(Arc::new(resolver))
-        }
-        None => builder.with_no_client_auth(),
-    };
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(config));
     let server_name = ServerName::try_from(host.clone())
         .map_err(|error| EngineError::new("invalid_host", error.to_string()))?;
@@ -350,242 +307,6 @@ async fn exchange(
         status,
         headers,
     })
-}
-
-#[cfg(test)]
-fn test_public_roots() -> Vec<Vec<u8>> {
-    TEST_PUBLIC_ROOTS
-        .lock()
-        .map(|roots| roots.clone())
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-static TEST_PUBLIC_ROOTS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
-
-#[cfg(test)]
-pub(crate) fn add_test_public_root(der: Vec<u8>) {
-    if let Ok(mut roots) = TEST_PUBLIC_ROOTS.lock() {
-        roots.push(der);
-    }
-}
-
-fn root_verifier(
-    root: &RootTrust,
-    provider: Arc<CryptoProvider>,
-) -> Result<Arc<dyn ServerCertVerifier>, EngineError> {
-    match root {
-        RootTrust::Pinned(der) => {
-            let mut roots = RootCertStore::empty();
-            roots
-                .add(CertificateDer::from(der.clone()))
-                .map_err(|error| EngineError::new("invalid_root_ca", error.to_string()))?;
-            let verifier =
-                WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
-                    .build()
-                    .map_err(|error| EngineError::new("tls_config", error.to_string()))?;
-            Ok(verifier)
-        }
-        RootTrust::Public => {
-            let mut roots = RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            #[cfg(test)]
-            {
-                for der in test_public_roots() {
-                    let _ = roots.add(CertificateDer::from(der));
-                }
-            }
-            let verifier =
-                WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
-                    .build()
-                    .map_err(|error| EngineError::new("tls_config", error.to_string()))?;
-            Ok(verifier)
-        }
-        RootTrust::BootstrapPin { pin, captured } => Ok(Arc::new(BootstrapVerifier {
-            pin: pin.clone(),
-            captured: Arc::clone(captured),
-            provider,
-        })),
-    }
-}
-
-struct PlatformSigningKey {
-    platform: Arc<dyn Platform>,
-    alias: String,
-}
-
-impl fmt::Debug for PlatformSigningKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PlatformSigningKey")
-            .field("alias", &self.alias)
-            .finish()
-    }
-}
-
-impl SigningKey for PlatformSigningKey {
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered
-            .iter()
-            .copied()
-            .find(|scheme| *scheme == SignatureScheme::ECDSA_NISTP256_SHA256)
-            .map(|scheme| {
-                Box::new(PlatformSigner {
-                    platform: Arc::clone(&self.platform),
-                    alias: self.alias.clone(),
-                    scheme,
-                }) as Box<dyn Signer>
-            })
-    }
-
-    fn algorithm(&self) -> SignatureAlgorithm {
-        SignatureAlgorithm::ECDSA
-    }
-}
-
-struct PlatformSigner {
-    platform: Arc<dyn Platform>,
-    alias: String,
-    scheme: SignatureScheme,
-}
-
-impl fmt::Debug for PlatformSigner {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PlatformSigner")
-            .field("alias", &self.alias)
-            .finish()
-    }
-}
-
-impl Signer for PlatformSigner {
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, RustlsError> {
-        futures_executor::block_on(self.platform.keystore_sign(
-            &self.alias,
-            message,
-            SigningAlgorithm::Sha256WithEcdsa,
-        ))
-        .map_err(|error| RustlsError::General(format!("keystore signing failed: {}", error.code)))
-    }
-
-    fn scheme(&self) -> SignatureScheme {
-        self.scheme
-    }
-}
-
-#[derive(Debug)]
-struct SingleCertResolver {
-    certified: Arc<CertifiedKey>,
-}
-
-impl rustls::client::ResolvesClientCert for SingleCertResolver {
-    fn resolve(
-        &self,
-        _root_hint_subjects: &[&[u8]],
-        _sigschemes: &[SignatureScheme],
-    ) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.certified))
-    }
-
-    fn has_certs(&self) -> bool {
-        true
-    }
-}
-
-struct BootstrapVerifier {
-    pin: String,
-    captured: Arc<Mutex<Option<Vec<u8>>>>,
-    provider: Arc<CryptoProvider>,
-}
-
-impl fmt::Debug for BootstrapVerifier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BootstrapVerifier")
-            .field("pin", &self.pin)
-            .finish()
-    }
-}
-
-impl ServerCertVerifier for BootstrapVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, RustlsError> {
-        let root = intermediates
-            .last()
-            .ok_or_else(|| {
-                RustlsError::General(
-                    "bootstrap chain did not include a self-signed root certificate".to_owned(),
-                )
-            })?
-            .to_vec();
-        verify_self_signed(&root).map_err(|error| RustlsError::General(error.message))?;
-        let actual_pin =
-            cert_der_spki_pin(&root).map_err(|error| RustlsError::General(error.message))?;
-        if actual_pin != self.pin {
-            return Err(RustlsError::General(
-                "root certificate public key does not match the enrollment pin".to_owned(),
-            ));
-        }
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(root.clone()))
-            .map_err(|error| RustlsError::General(error.to_string()))?;
-        let inner = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::clone(&self.provider),
-        )
-        .build()
-        .map_err(|error| RustlsError::General(error.to_string()))?;
-        let intermediates_without_root = &intermediates[..intermediates.len() - 1];
-        inner.verify_server_cert(
-            end_entity,
-            intermediates_without_root,
-            server_name,
-            ocsp_response,
-            now,
-        )?;
-        if let Ok(mut captured) = self.captured.lock() {
-            *captured = Some(root);
-        }
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, RustlsError> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
 }
 
 async fn read_head(

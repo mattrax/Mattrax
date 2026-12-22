@@ -16,8 +16,8 @@ use mttx_domain::{
 };
 
 use super::{
-    action_request, create_enrolled_device, create_test_tenant, email, envelope,
-    new_device_certificate, ok, secret, some, unique_bytes,
+    action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret, some,
+    unique_bytes,
 };
 use crate::apple::NewAppleScepChallenge;
 use crate::{
@@ -375,13 +375,13 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
     let tenant = create_test_tenant(depot, "Race enrollment").await;
     let now = Timestamp::now();
     let session_id = EnrollmentSessionId::generate();
-    let csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let csr = format!("spki-{}", EnrollmentSessionId::generate());
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: session_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::WorkProfile,
-            csr_public_key_sha256: csr.clone(),
+            device_public_key_spki: csr.clone(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256: None,
@@ -396,8 +396,7 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
             session_id: session_id.clone(),
             device_id: device_id.clone(),
             mode: ManagementMode::WorkProfile,
-            csr_public_key_sha256: csr.clone(),
-            certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+            device_public_key_spki: csr.clone(),
             approved_by: None,
             token_sha256: None,
             now,
@@ -433,7 +432,7 @@ async fn concurrent_enrollment_completions_enroll_one_device(depot: &dyn Depot) 
 
 async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Race actions").await;
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();
     let actor = Actor::Account {
         email: email("race-actions"),
@@ -488,7 +487,7 @@ async fn concurrent_sessions_on_one_token_enroll_one_device(depot: &dyn Depot) {
                 id: session_id.clone(),
                 tenant_id: tenant.clone(),
                 mode: ManagementMode::WorkProfile,
-                csr_public_key_sha256: csr.clone(),
+                device_public_key_spki: csr.clone(),
                 pkce_challenge: "challenge".to_owned(),
                 state: "state".to_owned(),
                 token_sha256: Some(token),
@@ -502,8 +501,7 @@ async fn concurrent_sessions_on_one_token_enroll_one_device(depot: &dyn Depot) {
             session_id,
             device_id: device_id.clone(),
             mode: ManagementMode::WorkProfile,
-            csr_public_key_sha256: csr.clone(),
-            certificate: new_device_certificate(&tenant, &device_id, &csr, now),
+            device_public_key_spki: csr.clone(),
             approved_by: None,
             token_sha256: Some(token),
             now,

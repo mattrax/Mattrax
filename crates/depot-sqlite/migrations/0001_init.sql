@@ -236,7 +236,7 @@ CREATE TABLE enrollment_sessions (
   id                     TEXT PRIMARY KEY,
   tenant_id              TEXT NOT NULL REFERENCES tenants(id),
   mode                   TEXT NOT NULL,
-  csr_public_key_sha256  TEXT NOT NULL,
+  device_public_key_spki TEXT NOT NULL,
   pkce_challenge         TEXT NOT NULL,
   state                  TEXT NOT NULL,
   token_sha256           BLOB NULL,
@@ -251,7 +251,7 @@ CREATE TABLE enrollment_sessions (
   created_at             TEXT NOT NULL
 );
 CREATE INDEX idx_enrollment_sessions_token_key
-  ON enrollment_sessions(token_sha256, csr_public_key_sha256);
+  ON enrollment_sessions(token_sha256, device_public_key_spki);
 
 CREATE TABLE devices (
   id                       TEXT PRIMARY KEY,
@@ -265,7 +265,8 @@ CREATE TABLE devices (
   last_error               TEXT NULL,
   current_certificate_id   TEXT NULL,
   pending_certificate_id   TEXT NULL,
-  csr_public_key_sha256    TEXT NULL,
+  device_public_key_spki   TEXT NULL,
+  request_sequence         INTEGER NOT NULL DEFAULT 0,
   approved_by              TEXT NULL,
   enrolled_at              TEXT NOT NULL,
   last_check_in_at         TEXT NULL,

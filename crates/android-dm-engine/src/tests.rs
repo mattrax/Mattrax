@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 //! Engine tests use `FakePlatform` for Android capabilities and a small
-//! local rustls HTTP server to exercise the real enrollment, mTLS sync,
-//! renewal and unenroll exchanges.
+//! local rustls HTTP server to exercise the real enrollment, encrypted sync and
+//! unenroll exchanges.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -13,20 +13,20 @@ use android_dm_declarations::{Declaration, DeclarationId, Manifest};
 use android_dm_policy::{
     Conditions, ManagementMode, PolicyDocument, PolicyPayload, PolicyPlatform, SettingValue,
 };
+use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    CertificateId, Command, CommandAck, CommandId, CommandOutcome, ConfirmCertificateRequest,
-    ConfirmCertificateResponse, DiscoveryDocument, EnrollmentCompleteRequest,
-    EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
-    EnrollmentStartResponse, ManifestChange, RenewCertificateRequest, RenewCertificateResponse,
-    SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
+    Command, CommandAck, CommandId, CommandOutcome, DiscoveryDocument, EncryptedRequest,
+    EnrollmentCompleteRequest, EnrollmentCompleteResponse, EnrollmentSessionId,
+    EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange, SyncRequest, SyncResponse,
+    UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
 };
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PublicKeyData,
+    KeyUsagePurpose,
 };
+use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{RootCertStore, ServerConfig};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -34,7 +34,6 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use crate::Engine;
-use crate::crypto::{build_csr, cert_der_spki_pin, spki_pin};
 use crate::model::{DeclarationStatusSnapshot, Intent, OsEvent, ProvisioningExtras, Snapshot};
 use crate::platform::{
     DpmScope, FakePlatform, GoogleAdapterRequest, ManagementRole, PackageInstallRequest,
@@ -118,39 +117,39 @@ struct RecordedRequest {
     method: String,
     path: String,
     body: Vec<u8>,
-    had_client_cert: bool,
+    plaintext: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]
 struct ServerPendingEnrollment {
-    csr: rcgen::CertificateSigningRequestParams,
     request: EnrollmentStartRequest,
     code: String,
 }
 
+#[derive(Clone)]
+struct RegisteredDevice {
+    #[allow(dead_code)]
+    tenant_id: TenantId,
+    public_key_spki_b64: String,
+    sequence: u64,
+}
+
 struct ServerState {
     origin: String,
-    root_ca_pem: String,
-    #[allow(dead_code)]
-    root_ca_der: Vec<u8>,
-    #[allow(dead_code)]
-    root_ca_pin: String,
-    issuer: Issuer<'static, KeyPair>,
+    key_id: String,
+    public_key_spki_b64: String,
+    secret: p256::SecretKey,
     requests: Vec<RecordedRequest>,
     pending: BTreeMap<String, ServerPendingEnrollment>,
+    devices: BTreeMap<String, RegisteredDevice>,
     next_session: u64,
     next_device: u64,
-    next_certificate: u64,
     manifest: Option<Manifest>,
     declarations: BTreeMap<(DeclarationId, Sha256), Declaration>,
     commands: VecDeque<Command>,
     sync_requests: Vec<SyncRequest>,
     last_statuses: Option<Vec<android_dm_declarations::DeclarationStatus>>,
     request_status: bool,
-    enrollment_issued_at: Option<Timestamp>,
-    enrollment_expires_at: Option<Timestamp>,
-    renew_status: Option<u16>,
-    confirm_status: Option<u16>,
     sync_status: Option<u16>,
     discovery: Option<DiscoveryDocument>,
     sse_enabled: bool,
@@ -158,33 +157,11 @@ struct ServerState {
     unenroll_request_count: usize,
 }
 
-impl ServerState {
-    fn issue_certificate(
-        &mut self,
-        csr: &rcgen::CertificateSigningRequestParams,
-    ) -> Result<(String, String), String> {
-        let mut params = csr.params.clone();
-        params
-            .extended_key_usages
-            .push(ExtendedKeyUsagePurpose::ClientAuth);
-        params.key_usages.push(KeyUsagePurpose::DigitalSignature);
-        let leaf = params
-            .signed_by(&csr.public_key, &self.issuer)
-            .map_err(|error| error.to_string())?;
-        let chain = format!("{}{}", leaf.pem(), self.root_ca_pem);
-        Ok((leaf.pem(), chain))
-    }
-
-    fn next_certificate_id(&mut self) -> CertificateId {
-        self.next_certificate += 1;
-        CertificateId::new(format!("cert_{}", self.next_certificate))
-    }
-}
-
 struct TestServer {
     origin: String,
-    root_ca_pem: String,
-    root_ca_pin: String,
+    key_id: String,
+    public_key_spki_b64: String,
+    key_pin: String,
     state: Arc<Mutex<ServerState>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -203,6 +180,8 @@ impl Drop for TestServer {
 
 impl TestServer {
     fn new() -> Self {
+        use p256::elliptic_curve::Generate as _;
+
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("ca params");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![
@@ -215,10 +194,9 @@ impl TestServer {
             .push(DnType::CommonName, "Mattrax Test Root");
         let ca_key = KeyPair::generate().expect("ca key");
         let ca_cert = ca_params.self_signed(&ca_key).expect("ca cert");
-        let root_ca_pem = ca_cert.pem();
         let root_ca_der = ca_cert.der().to_vec();
-        let root_ca_pin = cert_der_spki_pin(&root_ca_der).expect("root pin");
         let issuer = Issuer::new(ca_params, ca_key);
+        crate::http::add_test_public_root(root_ca_der.clone());
 
         let mut server_params =
             CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])
@@ -233,28 +211,14 @@ impl TestServer {
         let server_cert = server_params
             .signed_by(&server_key, &issuer)
             .expect("server cert");
-        let server_chain = vec![
-            server_cert.der().clone(),
-            CertificateDer::from(root_ca_der.clone()),
-        ];
+        let server_chain = vec![server_cert.der().clone(), CertificateDer::from(root_ca_der)];
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der()));
 
         let provider = Arc::new(crate::http::crypto_provider());
-        let mut client_roots = RootCertStore::empty();
-        client_roots
-            .add(CertificateDer::from(root_ca_der.clone()))
-            .expect("add client root");
-        let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-            Arc::new(client_roots),
-            Arc::clone(&provider),
-        )
-        .allow_unauthenticated()
-        .build()
-        .expect("client verifier");
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("protocol versions")
-            .with_client_cert_verifier(client_verifier)
+            .with_no_client_auth()
             .with_single_cert(server_chain, key_der)
             .expect("server config");
 
@@ -264,27 +228,27 @@ impl TestServer {
             .expect("nonblocking listener");
         let port = listener.local_addr().expect("addr").port();
         let origin = format!("https://localhost:{port}");
+        let key_id = "mk_test".to_owned();
+        let secret = p256::SecretKey::generate();
+        let public = p256::PublicKey::from(&secret);
+        let public_key_spki_b64 = envelope::encode_public_key_spki_b64(&public).expect("spki");
+        let key_pin = envelope::spki_pin_b64(&public_key_spki_b64).expect("pin");
         let state = Arc::new(Mutex::new(ServerState {
             origin: origin.clone(),
-            root_ca_pem: root_ca_pem.clone(),
-            root_ca_der: root_ca_der.clone(),
-            root_ca_pin: root_ca_pin.clone(),
-            issuer,
+            key_id: key_id.clone(),
+            public_key_spki_b64: public_key_spki_b64.clone(),
+            secret,
             requests: Vec::new(),
             pending: BTreeMap::new(),
+            devices: BTreeMap::new(),
             next_session: 0,
             next_device: 0,
-            next_certificate: 0,
             manifest: None,
             declarations: BTreeMap::new(),
             commands: VecDeque::new(),
             sync_requests: Vec::new(),
             last_statuses: None,
             request_status: false,
-            enrollment_issued_at: None,
-            enrollment_expires_at: None,
-            renew_status: None,
-            confirm_status: None,
             sync_status: None,
             discovery: None,
             sse_enabled: false,
@@ -318,8 +282,9 @@ impl TestServer {
         });
         Self {
             origin,
-            root_ca_pem,
-            root_ca_pin,
+            key_id,
+            public_key_spki_b64,
+            key_pin,
             state,
             shutdown: Some(shutdown),
             thread: Some(thread),
@@ -348,12 +313,6 @@ impl TestServer {
         self.state().request_status = value;
     }
 
-    fn set_enrollment_times(&self, issued_at: Timestamp, expires_at: Timestamp) {
-        let mut state = self.state();
-        state.enrollment_issued_at = Some(issued_at);
-        state.enrollment_expires_at = Some(expires_at);
-    }
-
     fn requests(&self) -> Vec<RecordedRequest> {
         self.state().requests.clone()
     }
@@ -369,9 +328,9 @@ impl TestServer {
         };
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer
-            .append_pair("v", "1")
+            .append_pair("v", "2")
             .append_pair("server", &self.origin)
-            .append_pair("ca", &self.root_ca_pin)
+            .append_pair("key", &self.key_pin)
             .append_pair("token", token)
             .append_pair("mode", mode);
         format!("mattrax://enroll?{}", serializer.finish())
@@ -387,11 +346,6 @@ async fn handle_connection(
         Ok(stream) => stream,
         Err(_) => return Ok(()),
     };
-    let had_client_cert = tls
-        .get_ref()
-        .1
-        .peer_certificates()
-        .is_some_and(|certs| !certs.is_empty());
     let mut buffer = Vec::new();
     let header_end = loop {
         if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -411,11 +365,15 @@ async fn handle_connection(
     let method = parts.next().unwrap_or("GET").to_owned();
     let target = parts.next().unwrap_or("/").to_owned();
     let mut content_length = 0usize;
+    let mut headers = BTreeMap::new();
     for line in lines {
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim().to_owned();
+            if name == "content-length" {
+                content_length = value.parse().unwrap_or(0);
+            }
+            headers.insert(name, value);
         }
     }
     let mut body = buffer[header_end + 4..].to_vec();
@@ -441,16 +399,40 @@ async fn handle_connection(
             method: method.clone(),
             path: target.clone(),
             body: body.clone(),
-            had_client_cert,
+            plaintext: None,
         });
-        if method == "GET" && path == "/mdm/v1/events" && guard.sse_enabled && had_client_cert {
-            let payload = "data: {\"id\":\"1\",\"reason\":\"desired_state_changed\",\"occurred_at\":\"2026-01-01T00:00:00Z\"}\n\n";
-            ConnectionResponse::Raw(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n",
-                payload.len()
-            ))
+        if method == "GET" && path == "/mdm/v1/events" && guard.sse_enabled {
+            match authenticate_request(
+                &mut guard,
+                &method,
+                path,
+                headers.get("x-mattrax-envelope").map(String::as_str),
+                &[],
+            ) {
+                Ok((_plaintext, opened)) => {
+                    let event = android_dm_protocol::WakeEvent {
+                        id: "1".to_owned(),
+                        reason: android_dm_protocol::WakeReason::DesiredStateChanged,
+                        occurred_at: Timestamp::now(),
+                    };
+                    let plaintext = serde_json::to_vec(&event).unwrap_or_default();
+                    let sealed = envelope::seal_response(
+                        &opened.response_key,
+                        &opened.context_hash,
+                        &plaintext,
+                    )
+                    .expect("seal event");
+                    let data = serde_json::to_string(&sealed).expect("json");
+                    let payload = format!("event: wake\ndata: {data}\n\n");
+                    ConnectionResponse::Raw(format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{payload}\r\n0\r\n\r\n",
+                        payload.len()
+                    ))
+                }
+                Err((status, body)) => ConnectionResponse::Json(status, body),
+            }
         } else {
-            let (status, body) = route(&mut guard, &method, path, query, &body, had_client_cert);
+            let (status, body) = route(&mut guard, &method, path, query, &headers, &body);
             ConnectionResponse::Json(status, body)
         }
     };
@@ -489,28 +471,85 @@ fn json_response<T: serde::Serialize>(status: u16, value: &T) -> (u16, Vec<u8>) 
     )
 }
 
+fn authenticate_request(
+    state: &mut ServerState,
+    method: &str,
+    path: &str,
+    header: Option<&str>,
+    body: &[u8],
+) -> Result<(Vec<u8>, envelope::OpenedRequest), (u16, Vec<u8>)> {
+    let request: EncryptedRequest = if method == "GET" {
+        let Some(header) = header else {
+            return Err(json_response(
+                401,
+                &serde_json::json!({"code": "envelope-required", "error": "envelope required"}),
+            ));
+        };
+        let Ok(bytes) = android_dm_protocol::pem_b64::decode(header) else {
+            return Err(json_response(
+                400,
+                &serde_json::json!({"code": "invalid-envelope"}),
+            ));
+        };
+        let Ok(request) = serde_json::from_slice(&bytes) else {
+            return Err(json_response(
+                400,
+                &serde_json::json!({"code": "invalid-envelope"}),
+            ));
+        };
+        request
+    } else {
+        let Ok(request) = serde_json::from_slice::<EncryptedRequest>(body) else {
+            return Err(json_response(
+                400,
+                &serde_json::json!({"code": "invalid-request"}),
+            ));
+        };
+        request
+    };
+    let Some(device) = state.devices.get_mut(request.device_id.as_str()) else {
+        return Err(json_response(
+            403,
+            &serde_json::json!({"code": "device-not-found"}),
+        ));
+    };
+    let opened = match envelope::open_device_request(
+        &state.secret,
+        &device.public_key_spki_b64,
+        method,
+        path,
+        &request,
+    ) {
+        Ok(opened) => opened,
+        Err(error) => {
+            return Err(json_response(
+                401,
+                &serde_json::json!({"code": "invalid-envelope", "error": error.to_string()}),
+            ));
+        }
+    };
+    if request.sequence <= device.sequence {
+        return Err(json_response(
+            409,
+            &serde_json::json!({"code": "replayed-request"}),
+        ));
+    }
+    device.sequence = request.sequence;
+    Ok((opened.payload.clone(), opened))
+}
+
 fn route(
     state: &mut ServerState,
     method: &str,
     path: &str,
     query: &str,
+    _headers: &BTreeMap<String, String>,
     body: &[u8],
-    had_client_cert: bool,
 ) -> (u16, Vec<u8>) {
-    let protected = path == "/mdm/v1/sync"
-        || path.starts_with("/mdm/v1/certificates/")
-        || path.starts_with("/mdm/v1/unenroll/")
-        || path == "/mdm/v1/events";
-    if protected && !had_client_cert {
-        return json_response(
-            401,
-            &serde_json::json!({"error": "client certificate required"}),
-        );
-    }
     if method == "GET" && path == "/.well-known/mattrax-android-enrollment" {
         if let Some(discovery) = &state.discovery {
             let expected = format!("domain={}", discovery.domain);
-            if query == expected || query == format!("domain={}", discovery.domain) {
+            if query == expected {
                 return json_response(200, discovery);
             }
         }
@@ -520,16 +559,24 @@ fn route(
         let Ok(request) = serde_json::from_slice::<EnrollmentStartRequest>(body) else {
             return json_response(400, &serde_json::json!({"error": "invalid start"}));
         };
-        let Ok(csr_der) = android_dm_protocol::pem_b64::decode(&request.csr_der_b64) else {
-            return json_response(400, &serde_json::json!({"error": "invalid csr b64"}));
+        if envelope::decode_public_key_spki_b64(&request.device_public_key_spki_b64).is_err() {
+            return json_response(400, &serde_json::json!({"code": "invalid-device-key"}));
+        }
+        let transcript = envelope::enrollment_start_transcript(
+            request.mode,
+            &request.device_public_key_spki_b64,
+            &request.pkce_challenge,
+            &request.state,
+            request.token.as_deref(),
+            request.email.as_ref().map(|email| email.as_str()),
+        );
+        let Ok(proof) = android_dm_protocol::pem_b64::decode(&request.proof) else {
+            return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
         };
-        let csr_der = rustls::pki_types::CertificateSigningRequestDer::from(csr_der);
-        let Ok(csr) = rcgen::CertificateSigningRequestParams::from_der(&csr_der) else {
-            return json_response(400, &serde_json::json!({"error": "invalid csr"}));
-        };
-        let csr_spki_pin = spki_pin(&csr.public_key.subject_public_key_info());
-        if csr_spki_pin != request.csr_public_key_sha256 {
-            return json_response(400, &serde_json::json!({"error": "csr pin mismatch"}));
+        if envelope::verify_signature(&request.device_public_key_spki_b64, &transcript, &proof)
+            .is_err()
+        {
+            return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
         }
         state.next_session += 1;
         let session_id = format!("ens_{}", state.next_session);
@@ -543,10 +590,12 @@ fn route(
                 .as_ref()
                 .map(|_| format!("{}/authorize?session={session_id}", state.origin)),
             code: request.token.as_ref().map(|_| code.clone()),
+            server_key_id: state.key_id.clone(),
+            server_public_key_spki_b64: state.public_key_spki_b64.clone(),
         };
         state
             .pending
-            .insert(session_id, ServerPendingEnrollment { csr, request, code });
+            .insert(session_id, ServerPendingEnrollment { request, code });
         return json_response(200, &response);
     }
     if method == "POST"
@@ -569,28 +618,68 @@ fn route(
         if challenge != pending.request.pkce_challenge {
             return json_response(403, &serde_json::json!({"error": "bad pkce"}));
         }
-        let Ok((_leaf_pem, chain)) = state.issue_certificate(&pending.csr) else {
-            return json_response(500, &serde_json::json!({"error": "issue failed"}));
+        let transcript = envelope::enrollment_complete_transcript(
+            &EnrollmentSessionId::new(session_id.to_owned()),
+            &request.code,
+            &request.pkce_verifier,
+        );
+        let Ok(proof) = android_dm_protocol::pem_b64::decode(&request.proof) else {
+            return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
         };
+        if envelope::verify_signature(
+            &pending.request.device_public_key_spki_b64,
+            &transcript,
+            &proof,
+        )
+        .is_err()
+        {
+            return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
+        }
         state.next_device += 1;
+        let device_id = android_dm_protocol::DeviceId::new(format!("dev_{}", state.next_device));
         let tenant_id = TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id");
         let now = Timestamp::now();
-        let certificate_id = state.next_certificate_id();
+        state.devices.insert(
+            device_id.as_str().to_owned(),
+            RegisteredDevice {
+                tenant_id: tenant_id.clone(),
+                public_key_spki_b64: pending.request.device_public_key_spki_b64.clone(),
+                sequence: 0,
+            },
+        );
         let response = EnrollmentCompleteResponse {
-            device_id: android_dm_protocol::DeviceId::new(format!("dev_{}", state.next_device)),
+            device_id,
             tenant_id,
             mode: pending.request.mode,
-            certificate_id,
-            certificate_chain_pem: chain,
-            root_ca_pem: state.root_ca_pem.clone(),
             server_url: state.origin.clone(),
-            renewal_url: state.origin.clone(),
-            issued_at: state.enrollment_issued_at.unwrap_or(now),
-            expires_at: state.enrollment_expires_at.unwrap_or(now.add_days(90)),
+            server_key_id: state.key_id.clone(),
+            server_public_key_spki_b64: state.public_key_spki_b64.clone(),
+            enrolled_at: now,
         };
         return json_response(200, &response);
     }
-    if method == "POST" && path == "/mdm/v1/sync" {
+    if method == "GET" && path == "/mdm/v1/events" {
+        return json_response(404, &serde_json::json!({"error": "not found"}));
+    }
+    if method != "POST" || !path.starts_with("/mdm/v1/") {
+        return json_response(404, &serde_json::json!({"error": "not found"}));
+    }
+    let (plaintext, opened) = match authenticate_request(state, method, path, None, body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Some(recorded) = state.requests.last_mut() {
+        recorded.plaintext = Some(plaintext.clone());
+    }
+    let (status, plain_response) = route_authenticated(state, path, &plaintext);
+    match envelope::seal_response(&opened.response_key, &opened.context_hash, &plain_response) {
+        Ok(sealed) => json_response(status, &sealed),
+        Err(_) => json_response(500, &serde_json::json!({"code": "seal-failed"})),
+    }
+}
+
+fn route_authenticated(state: &mut ServerState, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    if path == "/mdm/v1/sync" {
         if let Some(status) = state.sync_status {
             return json_response(
                 status,
@@ -598,7 +687,7 @@ fn route(
             );
         }
         let Ok(request) = serde_json::from_slice::<SyncRequest>(body) else {
-            return json_response(400, &serde_json::json!({"error": "invalid sync"}));
+            return json_response(400, &serde_json::json!({"code": "invalid-request"}));
         };
         state.sync_requests.push(request.clone());
         if request.statuses.is_some() {
@@ -642,52 +731,9 @@ fn route(
         };
         return json_response(200, &response);
     }
-    if method == "POST" && path == "/mdm/v1/certificates/renew" {
-        if let Some(status) = state.renew_status {
-            return json_response(status, &serde_json::json!({"error": "renew failed"}));
-        }
-        let Ok(request) = serde_json::from_slice::<RenewCertificateRequest>(body) else {
-            return json_response(400, &serde_json::json!({"error": "invalid renew"}));
-        };
-        let Ok(csr_der) = android_dm_protocol::pem_b64::decode(&request.csr_der_b64) else {
-            return json_response(400, &serde_json::json!({"error": "bad csr"}));
-        };
-        let csr_der = rustls::pki_types::CertificateSigningRequestDer::from(csr_der);
-        let Ok(csr) = rcgen::CertificateSigningRequestParams::from_der(&csr_der) else {
-            return json_response(400, &serde_json::json!({"error": "invalid csr"}));
-        };
-        if spki_pin(&csr.public_key.subject_public_key_info()) != request.csr_public_key_sha256 {
-            return json_response(400, &serde_json::json!({"error": "csr pin mismatch"}));
-        }
-        let Ok((_leaf, chain)) = state.issue_certificate(&csr) else {
-            return json_response(500, &serde_json::json!({"error": "issue failed"}));
-        };
-        let now = Timestamp::now();
-        let certificate_id = state.next_certificate_id();
-        let response = RenewCertificateResponse {
-            certificate_id,
-            certificate_chain_pem: chain,
-            issued_at: now,
-            expires_at: now.add_days(90),
-        };
-        return json_response(200, &response);
-    }
-    if method == "POST" && path == "/mdm/v1/certificates/confirm" {
-        if let Some(status) = state.confirm_status {
-            return json_response(status, &serde_json::json!({"error": "confirm failed"}));
-        }
-        let Ok(request) = serde_json::from_slice::<ConfirmCertificateRequest>(body) else {
-            return json_response(400, &serde_json::json!({"error": "invalid confirm"}));
-        };
-        let response = ConfirmCertificateResponse {
-            certificate_id: request.certificate_id,
-            activated_at: Timestamp::now(),
-        };
-        return json_response(200, &response);
-    }
-    if method == "POST" && path == "/mdm/v1/unenroll/request" {
+    if path == "/mdm/v1/unenroll/request" {
         let Ok(_request) = serde_json::from_slice::<UserUnenrollRequest>(body) else {
-            return json_response(400, &serde_json::json!({"error": "invalid request"}));
+            return json_response(400, &serde_json::json!({"code": "invalid-request"}));
         };
         state.unenroll_request_count += 1;
         return json_response(
@@ -697,9 +743,9 @@ fn route(
             },
         );
     }
-    if method == "POST" && path == "/mdm/v1/unenroll/report" {
+    if path == "/mdm/v1/unenroll/report" {
         let Ok(_request) = serde_json::from_slice::<UnenrollReportRequest>(body) else {
-            return json_response(400, &serde_json::json!({"error": "invalid report"}));
+            return json_response(400, &serde_json::json!({"code": "invalid-request"}));
         };
         state.unenroll_report_count += 1;
         return json_response(
@@ -708,11 +754,6 @@ fn route(
                 state: "unenrolled".into(),
             },
         );
-    }
-    if method == "GET" && path == "/mdm/v1/events" {
-        // Tests for the wake stream can opt into a minimal stream; by
-        // default this exercises reconnect backoff without blocking cleanup.
-        return json_response(404, &serde_json::json!({"error": "not found"}));
     }
     json_response(404, &serde_json::json!({"error": "not found"}))
 }
@@ -769,43 +810,19 @@ fn observe_received_ack_before_action(
         let state = server_state.lock().expect("server state");
         let seen = state.requests.iter().any(|request| {
             request.path == "/mdm/v1/sync"
-                && serde_json::from_slice::<SyncRequest>(&request.body)
-                    .ok()
-                    .is_some_and(|sync| {
-                        sync.command_acks
-                            .iter()
-                            .any(|ack| ack.id == ack_id && ack.outcome == CommandOutcome::Received)
-                    })
+                && serde_json::from_slice::<SyncRequest>(
+                    request.plaintext.as_deref().unwrap_or(&request.body),
+                )
+                .ok()
+                .is_some_and(|sync| {
+                    sync.command_acks
+                        .iter()
+                        .any(|ack| ack.id == ack_id && ack.outcome == CommandOutcome::Received)
+                })
         });
         observed_hook.store(seen, Ordering::SeqCst);
     });
     observed
-}
-
-#[test]
-fn csr_signed_via_platform_callback_verifies() {
-    use x509_parser::certification_request::X509CertificationRequest;
-    use x509_parser::prelude::FromDer;
-
-    let platform = Arc::new(FakePlatform::new());
-    let generated = futures_executor::block_on(platform.keystore_generate("test-key", true))
-        .expect("generate key");
-    let csr_der = futures_executor::block_on(build_csr(
-        platform.as_ref(),
-        "test-key",
-        &generated.public_key_spki,
-    ))
-    .expect("build csr");
-    let (_, parsed) = X509CertificationRequest::from_der(&csr_der).expect("parse csr");
-    parsed
-        .verify_signature()
-        .expect("CSR signature verifies under platform key");
-    assert_eq!(
-        parsed.certification_request_info.subject_pki.raw,
-        generated.public_key_spki.as_slice()
-    );
-    let csr_der = rustls::pki_types::CertificateSigningRequestDer::from(csr_der);
-    rcgen::CertificateSigningRequestParams::from_der(&csr_der).expect("rcgen verifies CSR");
 }
 
 #[test]
@@ -847,7 +864,7 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
     assert_eq!(snapshot.device_id.as_deref(), Some("dev_1"));
     assert_eq!(snapshot.mode, Some(ManagementMode::DeviceOwner));
     assert_eq!(
-        snapshot.certificate.as_ref().map(|c| c.backing.as_str()),
+        snapshot.device_key.as_ref().map(|c| c.backing.as_str()),
         Some("strongbox")
     );
     assert!(
@@ -918,11 +935,6 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
             interval_minutes: 60
         }
     )));
-    assert!(platform.scheduled().iter().any(|work| matches!(
-        work,
-        crate::platform::ScheduledWork::CertificateRenewal { .. }
-    )));
-
     let apply_count = platform.apply_log().len();
     let _ = engine.submit_intent(Intent::SyncNow);
     assert_eq!(platform.apply_log().len(), apply_count);
@@ -1140,21 +1152,22 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
     );
 
     let requests = server.requests();
-    let ack_request = requests
+    let _ack_request = requests
         .iter()
         .find(|request| {
             request.path == "/mdm/v1/sync"
-                && serde_json::from_slice::<SyncRequest>(&request.body)
-                    .ok()
-                    .is_some_and(|sync| {
-                        sync.command_acks.iter().any(|ack| {
-                            ack.id == CommandId::new("cmd-unenroll-1")
-                                && ack.outcome == CommandOutcome::Received
-                        })
+                && serde_json::from_slice::<SyncRequest>(
+                    request.plaintext.as_deref().unwrap_or(&request.body),
+                )
+                .ok()
+                .is_some_and(|sync| {
+                    sync.command_acks.iter().any(|ack| {
+                        ack.id == CommandId::new("cmd-unenroll-1")
+                            && ack.outcome == CommandOutcome::Received
                     })
+                })
         })
         .expect("command Received acknowledgement");
-    assert!(ack_request.had_client_cert);
     assert!(
         requests
             .iter()
@@ -1532,7 +1545,9 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
         .iter()
         .find(|request| request.path == "/mdm/v1/unenroll/request")
         .expect("user unenroll notice");
-    let parsed: UserUnenrollRequest = serde_json::from_slice(&request.body).expect("request json");
+    let parsed: UserUnenrollRequest =
+        serde_json::from_slice(request.plaintext.as_deref().unwrap_or(&request.body))
+            .expect("request json");
     assert_eq!(parsed.reason.as_deref(), Some("user"));
     let operations = platform.operations();
     let release_pos = operations
@@ -1548,89 +1563,6 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
 }
 
 #[test]
-fn certificate_renewal_confirms_with_pending_key_then_deletes_old_key() {
-    let server = TestServer::new();
-    let (manifest, declarations) =
-        compile_single(serde_json::json!({"cameraDisabled": true}), None);
-    server.set_manifest(manifest, declarations);
-    let now = Timestamp::now();
-    // Renewal is due at 2/3 of the certificate lifetime.
-    server.set_enrollment_times(now.add_seconds(-70 * 86_400), now.add_days(20));
-    let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
-        &server,
-        Arc::clone(&platform),
-        "token-renew",
-        ManagementMode::DeviceOwner,
-    );
-    let snapshot = engine.snapshot();
-    assert!(
-        snapshot.last_error.is_none(),
-        "error: {:?}",
-        snapshot.last_error
-    );
-    let certificate = snapshot.certificate.expect("certificate");
-    assert_eq!(certificate.alias, "dev-key-2", "renewed key becomes active");
-    assert_eq!(platform.key_aliases(), vec!["dev-key-2".to_owned()]);
-    let operations = platform.operations();
-    let old_delete = operations
-        .iter()
-        .position(|op| op == "key_delete:dev-key-1")
-        .expect("old key deleted");
-    let new_generate = operations
-        .iter()
-        .position(|op| op == "key_generate:dev-key-2")
-        .expect("new key generated");
-    assert!(new_generate < old_delete);
-    let requests = server.requests();
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.path == "/mdm/v1/certificates/renew")
-    );
-    let confirm = requests
-        .iter()
-        .find(|request| request.path == "/mdm/v1/certificates/confirm")
-        .expect("confirm request");
-    assert!(confirm.had_client_cert);
-    let confirm_body: ConfirmCertificateRequest =
-        serde_json::from_slice(&confirm.body).expect("confirm body");
-    assert_eq!(confirm_body.certificate_id.as_str(), "cert_2");
-    assert_eq!(
-        platform.applied_settings().get("cameraDisabled"),
-        Some(&Value::Bool(true))
-    );
-    engine.stop().expect("stop");
-}
-
-#[test]
-fn renewal_is_not_due_before_two_thirds_of_lifetime() {
-    let server = TestServer::new();
-    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
-    server.set_manifest(manifest, declarations);
-    let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
-        &server,
-        Arc::clone(&platform),
-        "token-not-due",
-        ManagementMode::DeviceOwner,
-    );
-    let snapshot = engine.snapshot();
-    assert_eq!(
-        snapshot.certificate.map(|c| c.alias),
-        Some("dev-key-1".to_owned())
-    );
-    assert_eq!(platform.key_aliases(), vec!["dev-key-1".to_owned()]);
-    assert!(
-        server
-            .requests()
-            .iter()
-            .all(|request| request.path != "/mdm/v1/certificates/renew")
-    );
-    engine.stop().expect("stop");
-}
-
-#[test]
 fn provisioning_extras_enroll() {
     let server = TestServer::new();
     let platform = Arc::new(FakePlatform::new());
@@ -1641,7 +1573,7 @@ fn provisioning_extras_enroll() {
             uri: None,
             server: Some(server.origin.clone()),
             token: Some("provision-token".into()),
-            ca: Some(server.root_ca_pin.clone()),
+            key: Some(server.key_pin.clone()),
             mode: Some(ManagementMode::DeviceOwner),
         },
     });
@@ -1736,12 +1668,6 @@ fn capability_failures_are_explicit() {
 #[test]
 fn email_discovery_and_browser_callback_enroll() {
     let server = TestServer::new();
-    let root_der = crate::crypto::certs_from_pem(&server.root_ca_pem)
-        .expect("root der")
-        .into_iter()
-        .next()
-        .expect("root cert");
-    crate::http::add_test_public_root(root_der);
     let origin_url = url::Url::parse(&server.origin).expect("origin url");
     let host = origin_url.host_str().expect("host").to_owned();
     let port = origin_url.port().expect("port");
@@ -1750,9 +1676,8 @@ fn email_discovery_and_browser_callback_enroll() {
         tenant_name: "Acme".into(),
         domain: "example.com".into(),
         server_url: server.origin.clone(),
-        renewal_url: server.origin.clone(),
-        root_ca_pem: server.root_ca_pem.clone(),
-        root_ca_spki_sha256: server.root_ca_pin.clone(),
+        server_key_id: server.key_id.clone(),
+        server_public_key_spki_b64: server.public_key_spki_b64.clone(),
         supported_modes: vec![ManagementMode::WorkProfile],
         enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", server.origin),
     };
@@ -1798,7 +1723,7 @@ fn email_discovery_and_browser_callback_enroll() {
         )
     };
     let bad_callback =
-        format!("mattrax://enroll/callback?v=1&session={session_id}&state=wrong&code={code}");
+        format!("mattrax://enroll/callback?v=2&session={session_id}&state=wrong&code={code}");
     let failed = engine.submit_intent(Intent::EnrollCallback { uri: bad_callback });
     assert!(!failed.enrolled);
     assert_eq!(
@@ -1827,7 +1752,7 @@ fn email_discovery_and_browser_callback_enroll() {
         )
     };
     let callback = format!(
-        "mattrax://enroll/callback?v=1&session={session_id}&state={state_value}&code={code}"
+        "mattrax://enroll/callback?v=2&session={session_id}&state={state_value}&code={code}"
     );
     let snapshot = engine.submit_intent(Intent::EnrollCallback { uri: callback });
     assert!(snapshot.enrolled, "error: {:?}", snapshot.last_error);
@@ -1936,39 +1861,6 @@ fn conflicting_settings_are_reported_not_applied() {
 }
 
 #[test]
-fn failed_confirmation_keeps_old_key_and_pending_certificate() {
-    let server = TestServer::new();
-    let (manifest, declarations) = compile_single(serde_json::json!({}), None);
-    server.set_manifest(manifest, declarations);
-    let now = Timestamp::now();
-    server.set_enrollment_times(now.add_seconds(-70 * 86_400), now.add_days(20));
-    server.state().confirm_status = Some(500);
-    let platform = Arc::new(FakePlatform::new());
-    let engine = enroll_with_token(
-        &server,
-        Arc::clone(&platform),
-        "token-confirm-fail",
-        ManagementMode::DeviceOwner,
-    );
-    let snapshot = engine.snapshot();
-    assert_eq!(snapshot.last_error.as_deref(), Some("http_500"));
-    assert_eq!(
-        snapshot.certificate.as_ref().map(|c| c.alias.as_str()),
-        Some("dev-key-1")
-    );
-    let aliases = platform.key_aliases();
-    assert!(aliases.contains(&"dev-key-1".to_owned()));
-    assert!(aliases.contains(&"dev-key-2".to_owned()));
-    assert!(
-        !platform
-            .operations()
-            .iter()
-            .any(|op| op == "key_delete:dev-key-1")
-    );
-    engine.stop().expect("stop");
-}
-
-#[test]
 fn state_persists_across_engine_restart() {
     let server = TestServer::new();
     let (manifest, declarations) =
@@ -1991,7 +1883,7 @@ fn state_persists_across_engine_restart() {
     assert!(snapshot.enrolled);
     assert_eq!(snapshot.device_id.as_deref(), Some("dev_1"));
     assert_eq!(
-        snapshot.certificate.as_ref().map(|c| c.alias.as_str()),
+        snapshot.device_key.as_ref().map(|c| c.alias.as_str()),
         Some("dev-key-1")
     );
     assert!(!snapshot.declarations.is_empty());
@@ -2033,7 +1925,7 @@ fn sse_stream_syncs_on_connect_and_on_wake_event() {
 }
 
 #[test]
-fn wrong_ca_pin_refuses_enrollment() {
+fn wrong_key_pin_refuses_enrollment() {
     let server = TestServer::new();
     let platform = Arc::new(FakePlatform::new());
     let engine =
@@ -2041,19 +1933,15 @@ fn wrong_ca_pin_refuses_enrollment() {
     let wrong_pin = "A".repeat(43);
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     serializer
-        .append_pair("v", "1")
+        .append_pair("v", "2")
         .append_pair("server", &server.origin)
-        .append_pair("ca", &wrong_pin)
+        .append_pair("key", &wrong_pin)
         .append_pair("token", "token-wrong-pin")
         .append_pair("mode", "device_owner");
     let uri = format!("mattrax://enroll?{}", serializer.finish());
     let snapshot = engine.submit_intent(Intent::EnrollUri { uri });
     assert!(!snapshot.enrolled);
-    assert!(snapshot.last_error.is_some());
+    assert_eq!(snapshot.last_error.as_deref(), Some("key_pin_mismatch"));
     assert_eq!(platform.key_count(), 0);
-    assert!(
-        server.requests().is_empty(),
-        "TLS pin mismatch must fail before HTTP"
-    );
     engine.stop().expect("stop");
 }

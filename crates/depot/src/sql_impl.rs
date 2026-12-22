@@ -47,11 +47,12 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
     let last_error = row_opt_text(row, 8, operation)?;
     let current_certificate_id = row_opt_text(row, 9, operation)?;
     let pending_certificate_id = row_opt_text(row, 10, operation)?;
-    let csr_public_key_sha256 = row_opt_text(row, 11, operation)?;
-    let approved_by = row_opt_text(row, 12, operation)?;
-    let enrolled_at = row_text(row, 13, operation)?;
-    let last_check_in_at = row_opt_text(row, 14, operation)?;
-    let created_at = row_text(row, 15, operation)?;
+    let device_public_key_spki = row_opt_text(row, 11, operation)?;
+    let request_sequence = row.try_get_unchecked::<i64, _>(12).db(operation)?;
+    let approved_by = row_opt_text(row, 13, operation)?;
+    let enrolled_at = row_text(row, 14, operation)?;
+    let last_check_in_at = row_opt_text(row, 15, operation)?;
+    let created_at = row_text(row, 16, operation)?;
     Ok(DeviceRecord {
         id: DeviceId::new(id.to_owned()),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
@@ -68,7 +69,8 @@ fn device_from_row(row: &$row, operation: &'static str) -> Result<DeviceRecord, 
         last_error: last_error.map(str::to_owned),
         current_certificate_id: current_certificate_id.map(|id| CertificateId::new(id.to_owned())),
         pending_certificate_id: pending_certificate_id.map(|id| CertificateId::new(id.to_owned())),
-        csr_public_key_sha256: csr_public_key_sha256.map(str::to_owned),
+        device_public_key_spki: device_public_key_spki.map(str::to_owned),
+        request_sequence: u64::try_from(request_sequence).unwrap_or(0),
         approved_by: approved_by
             .map(|email| decode_email(email, operation))
             .transpose()?,
@@ -183,7 +185,7 @@ fn enrollment_session_from_row(
     let id = row_text(row, 0, operation)?;
     let tenant_id = row_text(row, 1, operation)?;
     let mode = row_text(row, 2, operation)?;
-    let csr_public_key_sha256 = row_text(row, 3, operation)?;
+    let device_public_key_spki = row_text(row, 3, operation)?;
     let pkce_challenge = row_text(row, 4, operation)?;
     let state = row_text(row, 5, operation)?;
     let token_sha256: Option<Vec<u8>> = row.try_get_unchecked(6).db(operation)?;
@@ -200,7 +202,7 @@ fn enrollment_session_from_row(
         id: EnrollmentSessionId::new(id.to_owned()),
         tenant_id: TenantId::parse(tenant_id).db(operation)?,
         mode: decode_mode(mode, operation)?,
-        csr_public_key_sha256: csr_public_key_sha256.to_owned(),
+        device_public_key_spki: device_public_key_spki.to_owned(),
         pkce_challenge: pkce_challenge.to_owned(),
         state: state.to_owned(),
         token_sha256,
@@ -353,9 +355,9 @@ where
         "INSERT INTO devices
             (id, tenant_id, mode, state, facts, manifest_token,
              last_status_token, statuses, last_error, current_certificate_id,
-             pending_certificate_id, csr_public_key_sha256, approved_by, enrolled_at,
-             last_check_in_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             pending_certificate_id, device_public_key_spki, request_sequence, approved_by,
+             enrolled_at, last_check_in_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(device.id.as_str())
     .bind(device.tenant_id.as_str())
@@ -373,7 +375,8 @@ where
     .bind(device.last_error.as_deref())
     .bind(device.current_certificate_id.as_ref().map(|id| id.as_str()))
     .bind(device.pending_certificate_id.as_ref().map(|id| id.as_str()))
-    .bind(device.csr_public_key_sha256.as_deref())
+    .bind(device.device_public_key_spki.as_deref())
+    .bind(device.request_sequence as i64)
     .bind(device.approved_by.as_ref().map(|email| email.as_str()))
     .bind(encode_ts(device.enrolled_at))
     .bind(device.last_check_in_at.map(encode_ts))
@@ -2773,7 +2776,7 @@ impl Depot for $depot {
             id,
             tenant_id,
             mode,
-            csr_public_key_sha256,
+            device_public_key_spki,
             pkce_challenge,
             state,
             token_sha256,
@@ -2783,7 +2786,7 @@ impl Depot for $depot {
         } = session;
         sqlx::query(
             "INSERT INTO enrollment_sessions
-                (id, tenant_id, mode, csr_public_key_sha256, pkce_challenge, state,
+                (id, tenant_id, mode, device_public_key_spki, pkce_challenge, state,
                  token_sha256, email, code_sha256, approver, expires_at, approved_at,
                  consumed_at, device_id, certificate_id, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, ?)",
@@ -2791,7 +2794,7 @@ impl Depot for $depot {
         .bind(id.as_str())
         .bind(tenant_id.as_str())
         .bind(mode.as_str())
-        .bind(csr_public_key_sha256.as_str())
+        .bind(device_public_key_spki.as_str())
         .bind(pkce_challenge.as_str())
         .bind(state.as_str())
         .bind(token_sha256.map(|value| value.to_vec()))
@@ -2815,17 +2818,17 @@ impl Depot for $depot {
         async fn enrollment_session_find_by_token_key(
         &self,
         token_sha256: &[u8; 32],
-        csr_key: &str,
+        device_key: &str,
     ) -> Result<Option<EnrollmentSessionRecord>, Error> {
         const OP: &str = "find enrollment session by token key";
         let sql = format!(
             "SELECT {SESSION_COLUMNS} FROM enrollment_sessions
-             WHERE token_sha256 = ? AND csr_public_key_sha256 = ?
+             WHERE token_sha256 = ? AND device_public_key_spki = ?
              ORDER BY created_at DESC, id DESC LIMIT 1"
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(token_sha256.to_vec())
-            .bind(csr_key)
+            .bind(device_key)
             .fetch_optional(&self.pool)
             .await
             .db(OP)?;
@@ -2882,20 +2885,12 @@ impl Depot for $depot {
                 return Ok(outcome);
             }
             EnrollmentCompleteCheck::AlreadyEnrolled => {
-                if let (Some(device_id), Some(certificate_id)) =
-                    (session.device_id.clone(), session.certificate_id.clone())
-                {
+                if let Some(device_id) = session.device_id.clone() {
                     let device =
                         load_device(&mut *tx, &session.tenant_id, &device_id, OP).await?;
-                    let certificate =
-                        load_certificate(&mut *tx, &session.tenant_id, &certificate_id, OP)
-                            .await?;
-                    if let (Some(device), Some(certificate)) = (device, certificate) {
+                    if let Some(device) = device {
                         tx.commit().await.db(OP)?;
-                        return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
-                            device,
-                            certificate,
-                        });
+                        return Ok(EnrollmentCompleteOutcome::AlreadyEnrolled { device });
                     }
                 }
                 tx.rollback().await.db(OP)?;
@@ -2909,16 +2904,15 @@ impl Depot for $depot {
         let now_text = encode_ts(completion.now);
         let claimed = sqlx::query(
             "UPDATE enrollment_sessions
-             SET consumed_at = ?, device_id = ?, certificate_id = ?
+             SET consumed_at = ?, device_id = ?, certificate_id = NULL
              WHERE id = ? AND consumed_at IS NULL AND expires_at > ?
-               AND csr_public_key_sha256 = ? AND mode = ?",
+               AND device_public_key_spki = ? AND mode = ?",
         )
         .bind(&now_text)
         .bind(completion.device_id.as_str())
-        .bind(completion.certificate.id.as_str())
         .bind(completion.session_id.as_str())
         .bind(&now_text)
-        .bind(completion.csr_public_key_sha256.as_str())
+        .bind(completion.device_public_key_spki.as_str())
         .bind(completion.mode.as_str())
         .execute(&mut *tx)
         .await
@@ -2933,35 +2927,15 @@ impl Depot for $depot {
                 EnrollmentCompleteCheck::Reject(outcome) => Ok(outcome),
                 EnrollmentCompleteCheck::AlreadyEnrolled => {
                     let mut read_tx = begin_tx(&self.pool, OP).await?;
-                    let result = match (fresh.device_id.clone(), fresh.certificate_id.clone()) {
-                        (Some(device_id), Some(certificate_id)) => {
-                            let device =
-                                load_device(&mut *read_tx, &fresh.tenant_id, &device_id, OP)
-                                    .await?;
-                            let certificate = load_certificate(
-                                &mut *read_tx,
-                                &fresh.tenant_id,
-                                &certificate_id,
-                                OP,
-                            )
-                            .await?;
-                            match (device, certificate) {
-                                (Some(device), Some(certificate)) => {
-                                    Some((device, certificate))
-                                }
-                                _ => None,
-                            }
+                    let result = match fresh.device_id.clone() {
+                        Some(device_id) => {
+                            load_device(&mut *read_tx, &fresh.tenant_id, &device_id, OP).await?
                         }
-                        _ => None,
+                        None => None,
                     };
                     read_tx.commit().await.db(OP)?;
                     match result {
-                        Some((device, certificate)) => {
-                            Ok(EnrollmentCompleteOutcome::AlreadyEnrolled {
-                                device,
-                                certificate,
-                            })
-                        }
+                        Some(device) => Ok(EnrollmentCompleteOutcome::AlreadyEnrolled { device }),
                         None => Ok(EnrollmentCompleteOutcome::SessionConsumed),
                     }
                 }
@@ -2995,9 +2969,10 @@ impl Depot for $depot {
             last_status_token: None,
             statuses: Vec::new(),
             last_error: None,
-            current_certificate_id: Some(completion.certificate.id.clone()),
+            current_certificate_id: None,
             pending_certificate_id: None,
-            csr_public_key_sha256: Some(completion.csr_public_key_sha256.clone()),
+            device_public_key_spki: Some(completion.device_public_key_spki.clone()),
+            request_sequence: 0,
             approved_by: completion.approved_by.clone(),
             enrolled_at: completion.now,
             last_check_in_at: None,
@@ -3005,29 +2980,8 @@ impl Depot for $depot {
         };
         insert_device(&mut *tx, &device, OP).await?;
 
-        let new_certificate = &completion.certificate;
-        let certificate = IssuedCertificateRecord {
-            id: new_certificate.id.clone(),
-            tenant_id: new_certificate.tenant_id.clone(),
-            device_id: new_certificate.device_id.clone(),
-            serial: new_certificate.serial.clone(),
-            issuer_id: new_certificate.issuer_id.clone(),
-            kind: new_certificate.kind,
-            certificate_chain_pem: new_certificate.certificate_chain_pem.clone(),
-            csr_public_key_sha256: new_certificate.csr_public_key_sha256.clone(),
-            issued_at: new_certificate.issued_at,
-            expires_at: new_certificate.expires_at,
-            activated_at: new_certificate.activated_at,
-            retired_at: None,
-            revoked_at: None,
-        };
-        insert_certificate(&mut *tx, &certificate, OP).await?;
-
         tx.commit().await.db(OP)?;
-        Ok(EnrollmentCompleteOutcome::Enrolled {
-            device,
-            certificate,
-        })
+        Ok(EnrollmentCompleteOutcome::Enrolled { device })
     }
 
         async fn device_get(
@@ -3815,6 +3769,27 @@ impl Depot for $depot {
         device.state = DeviceState::Unenrolled;
         tx.commit().await.db(OP)?;
         Ok(Some(device))
+    }
+
+        async fn device_advance_request_sequence(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        sequence: u64,
+    ) -> Result<bool, Error> {
+        const OP: &str = "advance device request sequence";
+        let result = sqlx::query(
+            "UPDATE devices SET request_sequence = ?
+             WHERE tenant_id = ? AND id = ? AND request_sequence < ?",
+        )
+        .bind(sequence as i64)
+        .bind(tenant.as_str())
+        .bind(id.as_str())
+        .bind(sequence as i64)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
     }
 
         async fn certificate_lookup(

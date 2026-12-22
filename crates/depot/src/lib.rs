@@ -538,6 +538,19 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device report unenrolled"))
     }
 
+    /// Atomically advance a device's last accepted request sequence.
+    ///
+    /// Returns `true` when `sequence` is greater than the stored sequence.
+    async fn device_advance_request_sequence(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        sequence: u64,
+    ) -> Result<bool, Error> {
+        let _ = (tenant, id, sequence);
+        Err(unsupported("device advance request sequence"))
+    }
+
     async fn certificate_lookup(
         &self,
         issuer_id: &str,

@@ -1,43 +1,33 @@
-//! The Android device management listener.
+//! Android device management routes served on the main HTTP port.
 //!
-//! One listener terminates mTLS itself and serves public discovery and
-//! enrollment plus authenticated device routes. A second listener accepts an
-//! expired client certificate only for the renewal exchange, leaving every
-//! normal route unable to accidentally accept one.
+//! Device routes authenticate with an application-layer encrypted envelope
+//! signed by the device's P-256 key. No mTLS listener is used.
 
-use std::convert::Infallible;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, Manifest, ManifestSync, StatusReport, diff_manifest};
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    ConfirmCertificateRequest, ConfirmCertificateResponse, DeviceId, EnrollmentCompleteRequest,
-    EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
-    EnrollmentStartResponse, MDM_PREFIX, ManifestChange, RenewCertificateRequest,
-    RenewCertificateResponse, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
-    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, pem_b64,
+    DeviceId, EncryptedRequest, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
+    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
+    ManifestChange, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
+    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
-use http::{Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
-use hyper::body::{Frame, Incoming};
-use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use http::{Response, StatusCode};
 use mttx_depot::{
     DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    IssuedCertificateRecord, NewEnrollmentSession,
+    NewEnrollmentSession,
 };
+use ruse::Body;
 use serde::Serialize;
-use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 use crate::crypto;
 use crate::enrollment::{enrollment_code, verify_browser_code};
-use crate::pki::{EXPIRED_GRACE_DAYS, certificate_identity};
 use crate::state::ApiState;
 
-pub type RespBody = UnsyncBoxBody<Bytes, std::io::Error>;
+pub type RespBody = Body;
 
 mod device;
 mod enrollment;
@@ -45,42 +35,8 @@ mod enrollment;
 use device::*;
 use enrollment::*;
 
-/// Which listener accepted a connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListenerKind {
-    Normal,
-    Renewal,
-}
-
-/// Shared TLS configuration handles reloaded atomically by the worker.
-#[derive(Clone)]
-pub struct ManagementTls {
-    pub normal: Arc<RwLock<Arc<rustls::ServerConfig>>>,
-    pub renewal: Arc<RwLock<Arc<rustls::ServerConfig>>>,
-}
-
-impl ManagementTls {
-    pub fn new(normal: Arc<rustls::ServerConfig>, renewal: Arc<rustls::ServerConfig>) -> Self {
-        Self {
-            normal: Arc::new(RwLock::new(normal)),
-            renewal: Arc::new(RwLock::new(renewal)),
-        }
-    }
-
-    pub fn replace(&self, normal: Arc<rustls::ServerConfig>, renewal: Arc<rustls::ServerConfig>) {
-        if let Ok(mut lock) = self.normal.write() {
-            *lock = normal;
-        }
-        if let Ok(mut lock) = self.renewal.write() {
-            *lock = renewal;
-        }
-    }
-}
-
 pub(super) fn full_body(bytes: impl Into<Bytes>) -> RespBody {
-    Full::new(bytes.into())
-        .map_err(|never| match never {})
-        .boxed_unsync()
+    Body::from(bytes.into())
 }
 
 pub(super) fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response<RespBody> {
@@ -190,16 +146,14 @@ pub(super) fn decode_json<T: serde::de::DeserializeOwned>(
 
 pub async fn handle_request(
     state: &ApiState,
-    kind: ListenerKind,
-    peer_certs: Option<&[Vec<u8>]>,
     method: &http::Method,
     uri: &http::Uri,
     headers: &http::HeaderMap,
     body: Bytes,
 ) -> Response<RespBody> {
     let path = uri.path();
-    match (kind, method.as_str(), path) {
-        (ListenerKind::Normal, "GET", WELL_KNOWN_ENROLLMENT) => {
+    match (method.as_str(), path) {
+        ("GET", WELL_KNOWN_ENROLLMENT) => {
             let Some(domain) = query_value(uri, "domain") else {
                 return bad_request("missing-domain", "the domain query parameter is required");
             };
@@ -208,12 +162,12 @@ pub async fn handle_request(
                 Err(response) => response,
             }
         }
-        (ListenerKind::Normal, "POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
+        ("POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
             match enroll_start(state, &body).await {
                 Ok(response) | Err(response) => response,
             }
         }
-        (ListenerKind::Normal, "POST", path)
+        ("POST", path)
             if path.starts_with(&format!("{MDM_PREFIX}/enroll/sessions/"))
                 && path.ends_with("/complete") =>
         {
@@ -223,161 +177,18 @@ pub async fn handle_request(
                 Ok(response) | Err(response) => response,
             }
         }
-        (ListenerKind::Renewal, "POST", path)
-            if path == format!("{MDM_PREFIX}/certificates/renew") =>
-        {
-            match renew_certificate(state, peer_certs, &body).await {
-                Ok(response) | Err(response) => response,
-            }
+        ("POST", path) if path == format!("{MDM_PREFIX}/sync") => {
+            sync_device(state, method.as_str(), path, &body).await
         }
-        (ListenerKind::Renewal, _, _) => not_found(),
-        (ListenerKind::Normal, "POST", path) if path == format!("{MDM_PREFIX}/sync") => {
-            match sync_device(state, peer_certs, &body).await {
-                Ok(response) | Err(response) => response,
-            }
+        ("POST", path) if path == format!("{MDM_PREFIX}/unenroll/request") => {
+            user_unenroll_request(state, method.as_str(), path, &body).await
         }
-        (ListenerKind::Normal, "POST", path)
-            if path == format!("{MDM_PREFIX}/certificates/confirm") =>
-        {
-            match confirm_certificate(state, peer_certs, &body).await {
-                Ok(response) | Err(response) => response,
-            }
+        ("POST", path) if path == format!("{MDM_PREFIX}/unenroll/report") => {
+            unenroll_report(state, method.as_str(), path, &body).await
         }
-        (ListenerKind::Normal, "POST", path)
-            if path == format!("{MDM_PREFIX}/unenroll/request") =>
-        {
-            match user_unenroll_request(state, peer_certs, &body).await {
-                Ok(response) | Err(response) => response,
-            }
-        }
-        (ListenerKind::Normal, "POST", path) if path == format!("{MDM_PREFIX}/unenroll/report") => {
-            match unenroll_report(state, peer_certs, &body).await {
-                Ok(response) | Err(response) => response,
-            }
-        }
-        (ListenerKind::Normal, "GET", path) if path == format!("{MDM_PREFIX}/events") => {
-            match events(state, peer_certs, headers).await {
-                Ok(response) | Err(response) => response,
-            }
+        ("GET", path) if path == format!("{MDM_PREFIX}/events") => {
+            events(state, method.as_str(), path, headers).await
         }
         _ => not_found(),
-    }
-}
-
-pub(super) struct SharedState {
-    depot: Arc<dyn mttx_depot::Depot>,
-}
-
-pub async fn build_tls(state: &ApiState) -> Result<ManagementTls, String> {
-    let (normal, renewal) = state
-        .pki
-        .server_tls_configs()
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(ManagementTls::new(normal, renewal))
-}
-
-pub async fn reload_tls(state: &ApiState, tls: &ManagementTls) -> Result<(), String> {
-    let (normal, renewal) = state
-        .pki
-        .server_tls_configs()
-        .await
-        .map_err(|error| error.to_string())?;
-    tls.replace(normal, renewal);
-    Ok(())
-}
-
-/// Bind and serve both management listeners until cancellation.
-pub async fn serve(state: Arc<ApiState>, tls: ManagementTls) -> Result<(), String> {
-    let normal_listener = TcpListener::bind(&state.mdm.listen)
-        .await
-        .map_err(|error| format!("could not listen on '{}': {error}", state.mdm.listen))?;
-    let renewal_listener = TcpListener::bind(&state.mdm.renewal_listen)
-        .await
-        .map_err(|error| {
-            format!(
-                "could not listen on '{}': {error}",
-                state.mdm.renewal_listen
-            )
-        })?;
-    println!(
-        "Android management listener at {} (renewal at {})",
-        state.mdm.server_url, state.mdm.renewal_url
-    );
-    tokio::try_join!(
-        accept_loop(
-            Arc::clone(&state),
-            normal_listener,
-            tls.normal.clone(),
-            ListenerKind::Normal
-        ),
-        accept_loop(
-            state,
-            renewal_listener,
-            tls.renewal.clone(),
-            ListenerKind::Renewal
-        ),
-    )?;
-    Ok(())
-}
-
-pub(super) async fn accept_loop(
-    state: Arc<ApiState>,
-    listener: TcpListener,
-    tls: Arc<RwLock<Arc<rustls::ServerConfig>>>,
-    kind: ListenerKind,
-) -> Result<(), String> {
-    loop {
-        let (stream, _peer) = listener
-            .accept()
-            .await
-            .map_err(|error| format!("management accept failed: {error}"))?;
-        let state = Arc::clone(&state);
-        let config = tls
-            .read()
-            .map(|lock| Arc::clone(&lock))
-            .map_err(|_| "TLS configuration lock poisoned".to_owned())?;
-        tokio::spawn(async move {
-            let acceptor = TlsAcceptor::from(config);
-            let Ok(tls_stream) = acceptor.accept(stream).await else {
-                return;
-            };
-            let peer_certs: Option<Vec<Vec<u8>>> = tls_stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .map(|certs| certs.iter().map(|cert| cert.as_ref().to_vec()).collect());
-            let service = service_fn(move |req: Request<Incoming>| {
-                let state = Arc::clone(&state);
-                let peer_certs = peer_certs.clone();
-                async move {
-                    let (parts, body) = req.into_parts();
-                    let bytes = match body.collect().await {
-                        Ok(collected) => collected.to_bytes(),
-                        Err(error) => {
-                            return Ok::<_, Infallible>(problem(
-                                StatusCode::BAD_REQUEST,
-                                "invalid-body",
-                                error.to_string(),
-                            ));
-                        }
-                    };
-                    let response = handle_request(
-                        &state,
-                        kind,
-                        peer_certs.as_deref(),
-                        &parts.method,
-                        &parts.uri,
-                        &parts.headers,
-                        bytes,
-                    )
-                    .await;
-                    Ok::<_, Infallible>(response)
-                }
-            });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(tls_stream), service)
-                .await;
-        });
     }
 }

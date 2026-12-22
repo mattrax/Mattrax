@@ -33,10 +33,10 @@ Set `MATTRAX_PUBLIC_URL` to the public HTTPS origin that devices and browsers
 use. Enrollment links and passkeys are tied to this origin. Put an HTTPS reverse
 proxy in front of the container and forward to port `9005`.
 
-The image includes a health check against `GET /api/v1/health`. If you manage
-Android devices, also publish the mTLS management listeners
-(`MATTRAX_MDM_LISTEN`, default `0.0.0.0:9443`) and renewal listener
-(`MATTRAX_MDM_RENEWAL_LISTEN`, default `0.0.0.0:9444`). See
+The image includes a health check against `GET /api/v1/health`. Everything —
+the web UI, API, Apple routes and Android device management — is served on port
+`9005`. Android devices use standard HTTPS plus application-layer encrypted
+envelopes, so no extra ports or client certificates are needed. See
 [Android device management](./android-dm.md).
 
 ## Image tags

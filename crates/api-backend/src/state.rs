@@ -13,8 +13,8 @@ use crate::apple_pki::ApplePki;
 use crate::crypto::SecretCrypto;
 use crate::login::RateLimiter;
 use crate::mail::{self, Mailer};
+use crate::management_key::ManagementKey;
 use crate::oidc::OidcVerifier;
-use crate::pki::Pki;
 
 /// Everything a handler needs.
 pub struct ApiState {
@@ -29,7 +29,7 @@ pub struct ApiState {
     pub limits: RateLimiter,
     pub oidc: OidcVerifier,
     pub oauth: crate::oauth::OAuthService,
-    pub pki: Pki,
+    pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub services_url: String,
     pub apns_url: String,
@@ -38,13 +38,11 @@ pub struct ApiState {
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
 }
 
-/// Public configuration for the Android management listeners.
+/// Public configuration for Android device management.
 #[derive(Clone, Debug)]
 pub struct MdmConfig {
-    pub listen: String,
-    pub renewal_listen: String,
+    /// Public HTTPS origin of the Mattrax server.
     pub server_url: String,
-    pub renewal_url: String,
     /// How long enrollment tokens and sessions live.
     pub enrollment_ttl_minutes: i64,
     /// How long after destructive work-profile unenroll a device becomes
@@ -53,17 +51,10 @@ pub struct MdmConfig {
 }
 
 impl MdmConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env(public_url: Option<&str>) -> Self {
         Self {
-            listen: env_trimmed("MATTRAX_MDM_LISTEN").unwrap_or_else(|| "0.0.0.0:9443".to_owned()),
-            renewal_listen: env_trimmed("MATTRAX_MDM_RENEWAL_LISTEN")
-                .unwrap_or_else(|| "0.0.0.0:9444".to_owned()),
-            server_url: env_trimmed("MATTRAX_MDM_URL")
-                .unwrap_or_else(|| "https://localhost:9443".to_owned())
-                .trim_end_matches('/')
-                .to_owned(),
-            renewal_url: env_trimmed("MATTRAX_MDM_RENEWAL_URL")
-                .unwrap_or_else(|| "https://localhost:9444".to_owned())
+            server_url: public_url
+                .unwrap_or("http://localhost:9005")
                 .trim_end_matches('/')
                 .to_owned(),
             enrollment_ttl_minutes: 15,
@@ -71,15 +62,8 @@ impl MdmConfig {
         }
     }
 
-    pub fn default_for_tests() -> Self {
-        Self {
-            listen: "127.0.0.1:0".to_owned(),
-            renewal_listen: "127.0.0.1:0".to_owned(),
-            server_url: "https://localhost:9443".to_owned(),
-            renewal_url: "https://localhost:9444".to_owned(),
-            enrollment_ttl_minutes: 15,
-            unenroll_unconfirmed_hours: 72,
-        }
+    pub fn default_for_tests(public_url: Option<&str>) -> Self {
+        Self::from_env(public_url)
     }
 }
 
@@ -93,6 +77,7 @@ impl ApiState {
         let mailer = mail::from_env().map_err(|error| error.to_string())?;
         let public_url =
             env_trimmed("MATTRAX_PUBLIC_URL").map(|url| url.trim_end_matches('/').to_owned());
+        let public_url_ref_for_mdm = public_url.clone();
         let admin_token = env_trimmed("MATTRAX_ADMIN_TOKEN");
 
         let registration = match env_trimmed("MATTRAX_REGISTRATION")
@@ -126,12 +111,8 @@ impl ApiState {
         };
 
         let clock: Arc<dyn Clock> = Arc::new(mttx_domain::SystemClock);
-        let pki = Pki::from_env(
-            Arc::clone(&storage),
-            Arc::clone(&depot),
-            crypto.clone(),
-            Arc::clone(&clock),
-        );
+        let management_key =
+            ManagementKey::new(Arc::clone(&depot), crypto.clone(), Arc::clone(&clock));
         let apple_pki = ApplePki::new(
             Arc::clone(&storage),
             Arc::clone(&depot),
@@ -167,11 +148,11 @@ impl ApiState {
             limits: RateLimiter::new(Arc::clone(&clock)),
             oidc: OidcVerifier::new(Arc::clone(&clock)),
             oauth: crate::oauth::OAuthService::from_env(),
-            pki,
+            management_key,
             apple_pki,
             services_url,
             apns_url,
-            mdm: MdmConfig::from_env(),
+            mdm: MdmConfig::from_env(public_url_ref_for_mdm.as_deref()),
             #[cfg(feature = "cloud")]
             cloud,
         }))
@@ -264,13 +245,9 @@ impl ApiState {
         apns_url: String,
         clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
-        let pki = Pki::new(
-            Arc::clone(&storage),
-            Arc::clone(&depot),
-            crypto.clone(),
-            vec!["localhost".to_owned()],
-            Arc::clone(&clock),
-        );
+        let public_url_ref_for_mdm = public_url.clone();
+        let management_key =
+            ManagementKey::new(Arc::clone(&depot), crypto.clone(), Arc::clone(&clock));
         let apple_pki = ApplePki::new(
             Arc::clone(&storage),
             Arc::clone(&depot),
@@ -289,11 +266,11 @@ impl ApiState {
             limits: RateLimiter::new(Arc::clone(&clock)),
             oidc: OidcVerifier::new(Arc::clone(&clock)),
             oauth: crate::oauth::OAuthService::from_env(),
-            pki,
+            management_key,
             apple_pki,
             services_url: services_url.trim_end_matches('/').to_owned(),
             apns_url: apns_url.trim_end_matches('/').to_owned(),
-            mdm: MdmConfig::default_for_tests(),
+            mdm: MdmConfig::default_for_tests(public_url_ref_for_mdm.as_deref()),
             #[cfg(feature = "cloud")]
             cloud: None,
         })

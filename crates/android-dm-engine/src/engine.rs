@@ -1,9 +1,9 @@
 //! The Android device management runtime.
 //!
 //! `Engine` owns all management state: enrollment, keys (as aliases in Android
-//! Keystore), certificates, sync, manifest/declaration cache, policy
-//! evaluation, setting reconciliation, fact monitoring, certificate renewal
-//! and persistence. Kotlin only supplies OS capabilities through [`Platform`].
+//! Keystore), application-layer encrypted transport, sync, manifest/declaration
+//! cache, policy evaluation, setting reconciliation, fact monitoring and
+//! persistence. Kotlin only supplies OS capabilities through [`Platform`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,25 +19,22 @@ use android_dm_policy::registry::SettingKind;
 use android_dm_policy::{
     Conditions, DeviceFacts, ManagementMode, Scope, SettingSpec, SettingValue, setting,
 };
+use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    CertificateId, Command, CommandAck, CommandId, CommandOutcome, ConfirmCertificateRequest,
-    ConfirmCertificateResponse, DeviceId, DiscoveryDocument, EnrollLink, EnrollmentCompleteRequest,
-    EnrollmentCompleteResponse, EnrollmentSessionId, EnrollmentStartRequest,
-    EnrollmentStartResponse, MDM_PREFIX, ManifestChange as WireManifestChange,
-    RenewCertificateRequest, RenewCertificateResponse, SyncRequest, SyncResponse,
-    UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT,
-    parse_enroll_callback, parse_enroll_uri,
+    Command, CommandAck, CommandId, CommandOutcome, DeviceId, DiscoveryDocument, EncryptedRequest,
+    EncryptedResponse, EnrollLink, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
+    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
+    ManifestChange as WireManifestChange, SyncRequest, SyncResponse, UnenrollReportRequest,
+    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, parse_enroll_callback,
+    parse_enroll_uri,
 };
 use mttx_domain::{Clock, Email, Sha256, SystemClock, TenantId, Timestamp};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{
-    b64_encode, build_csr, certs_from_pem, pkce_pair, random_token, retry_backoff_seconds,
-    spki_pin, verify_cert_spki_pin,
-};
+use crate::crypto::{b64_encode, pkce_pair, random_token, retry_backoff_seconds};
 use crate::error::EngineError;
-use crate::http::{self, HttpRequest, RootTrust};
+use crate::http::{self, HttpRequest};
 use crate::model::{
     DeclarationSnapshot, DeclarationStatusSnapshot, DiscoverySnapshot, EnrollmentProgress, Intent,
     OsEvent, ProvisioningExtras, Snapshot,
@@ -46,12 +43,11 @@ use crate::platform::{
     DpmCommand, DpmReleaseCommand, DpmScope, GoogleAdapterRequest, GoogleAdapterResult, KeyBacking,
     ManagementRole, NetworkState, Notification, PackageInstallRequest, PackageInstallResult,
     PackageProvider, Platform, ProvisioningRequest, ProvisioningResult, ScheduledWork,
+    SigningAlgorithm,
 };
 use crate::store::Store;
 
 const DEFAULT_SYNC_INTERVAL_MINUTES: u32 = 60;
-const RENEWAL_NUMERATOR: i64 = 2;
-const RENEWAL_DENOMINATOR: i64 = 3;
 const USER_UNENROLL_DISABLED_SETTING: &str = "management.userUnenrollDisabled";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,33 +63,19 @@ fn user_unenroll_allowed(management_values: &BTreeMap<String, SettingValue>) -> 
     )
 }
 
-/// The persisted device identity and active certificate.
+/// The persisted enrolled device identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct EnrollmentState {
     pub device_id: DeviceId,
     pub tenant_id: TenantId,
     pub tenant_name: Option<String>,
     pub mode: ManagementMode,
-    pub certificate_id: CertificateId,
     pub key_alias: String,
     pub backing: KeyBacking,
-    pub certificate_chain_pem: String,
-    pub root_ca_pem: String,
     pub server_url: String,
-    pub renewal_url: String,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-
-/// A pending renewed certificate awaiting confirmation.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct PendingCertificate {
-    pub certificate_id: CertificateId,
-    pub key_alias: String,
-    pub backing: KeyBacking,
-    pub certificate_chain_pem: String,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
+    pub enrolled_at: Timestamp,
 }
 
 /// The ledger entry for a setting the engine applied through DPM.
@@ -119,8 +101,9 @@ pub(crate) struct PendingEnrollment {
     pub session_id: EnrollmentSessionId,
     pub server_url: String,
     pub enrollment_session_url: String,
-    pub ca_pin: Option<String>,
-    pub root_ca_pem: Option<String>,
+    pub key_pin: Option<String>,
+    pub server_key_id: Option<String>,
+    pub server_public_key_spki_b64: Option<String>,
     pub code: Option<String>,
     pub authorization_url: Option<String>,
     pub expires_at: Option<Timestamp>,
@@ -151,9 +134,7 @@ pub(crate) struct PersistedState {
     pub pending_command: Option<Command>,
     pub key_counter: u64,
     pub next_command_id: u64,
-    pub pending_certificate: Option<PendingCertificate>,
-    pub certificate_retry_attempts: u32,
-    pub next_renewal_attempt_at: Option<Timestamp>,
+    pub request_sequence: u64,
 }
 
 struct Inner {
@@ -491,10 +472,9 @@ impl Inner {
             user_unenroll_allowed: user_unenroll_allowed(&state.management_values),
             desired,
             declarations,
-            certificate: enrollment.map(|value| crate::model::CertificateSnapshot {
+            device_key: enrollment.map(|value| crate::model::DeviceKeySnapshot {
                 alias: value.key_alias.clone(),
                 backing: value.backing.as_str().to_owned(),
-                expires_at: value.expires_at,
             }),
             discovery: state.discovery.as_ref().map(DiscoverySnapshot::from),
             enrollment_in_progress,
@@ -551,11 +531,6 @@ impl Inner {
                 self.refresh_facts().await?;
                 self.reconcile(false).await
             }
-            OsEvent::CertificateTick => {
-                self.refresh_facts().await?;
-                self.reconcile(false).await?;
-                self.maybe_renew_certificate().await
-            }
         }
     }
 
@@ -573,14 +548,88 @@ impl Inner {
                 interval_minutes: interval,
             })
             .await;
-        if let Some(enrollment) = &state.enrollment {
-            let _ = self
-                .platform
-                .schedule(&ScheduledWork::CertificateRenewal {
-                    at: renewal_time(enrollment.issued_at, enrollment.expires_at),
-                })
-                .await;
+    }
+
+    async fn prepare_envelope(
+        &self,
+        enrollment: &EnrollmentState,
+        method: &str,
+        path: &str,
+        plaintext: &[u8],
+    ) -> Result<(EncryptedRequest, [u8; 32], [u8; 32]), EngineError> {
+        let sequence = self.update_state(|state| {
+            state.request_sequence = state.request_sequence.saturating_add(1);
+            state.request_sequence
+        })?;
+        let issued_at = self.clock.now();
+        let mut prepared = envelope::prepare_device_request(
+            &enrollment.server_public_key_spki_b64,
+            &enrollment.tenant_id,
+            &enrollment.device_id,
+            &enrollment.server_key_id,
+            method,
+            path,
+            issued_at,
+            sequence,
+            plaintext,
+        )
+        .map_err(|error| EngineError::new("envelope", error.to_string()))?;
+        let signature = self
+            .platform
+            .keystore_sign(
+                &enrollment.key_alias,
+                &prepared.signature_message,
+                SigningAlgorithm::Sha256WithEcdsa,
+            )
+            .await?;
+        envelope::finish_device_request(&mut prepared, &envelope::encode_signature(&signature));
+        Ok((
+            prepared.request,
+            prepared.response_key,
+            prepared.context_hash,
+        ))
+    }
+
+    async fn send_encrypted<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        path_suffix: &str,
+        payload: &Req,
+    ) -> Result<Resp, EngineError> {
+        let enrollment = self
+            .state_clone()?
+            .enrollment
+            .ok_or_else(|| EngineError::new("not_enrolled", "This device is not enrolled."))?;
+        let path = format!("{MDM_PREFIX}{path_suffix}");
+        let url = join_mdm(&enrollment.server_url, path_suffix);
+        let plaintext = serde_json::to_vec(payload)?;
+        let (request, response_key, context_hash) = self
+            .prepare_envelope(&enrollment, "POST", &path, &plaintext)
+            .await?;
+        let body = serde_json::to_vec(&request)?;
+        let response = http::send(HttpRequest::post_json(url.clone(), &body))
+            .await
+            .map_err(|error| {
+                EngineError::new(
+                    error.code,
+                    format!("Request to {url} failed: {}", error.message),
+                )
+            })?;
+        let plaintext = match serde_json::from_slice::<EncryptedResponse>(&response.body)
+            .ok()
+            .and_then(|sealed| envelope::open_response(&response_key, &context_hash, &sealed).ok())
+        {
+            Some(plaintext) => plaintext,
+            None => response.body.clone(),
+        };
+        if !response.is_success() {
+            return Err(response_error(&response, &plaintext));
         }
+        serde_json::from_slice(&plaintext).map_err(|error| {
+            EngineError::new(
+                "invalid_response",
+                format!("could not decode response JSON: {error}"),
+            )
+        })
     }
 
     async fn sse_loop(self: Arc<Self>) {
@@ -618,36 +667,49 @@ impl Inner {
             {
                 break;
             }
-            let root = match enrollment_root(&enrollment) {
-                Ok(root) => root,
-                Err(_) => break,
-            };
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
+            let path = format!("{MDM_PREFIX}/events");
             let url = join_mdm(&enrollment.server_url, "/events");
-            if let Ok(mut connection) =
-                http::open_sse(Arc::clone(&self.platform), root, identity, url).await
+            if let Ok((request, response_key, context_hash)) =
+                self.prepare_envelope(&enrollment, "GET", &path, &[]).await
             {
-                backoff_attempt = 0;
-                loop {
-                    if self.stop_requested.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let next = tokio::time::timeout(
-                        Duration::from_secs(120),
-                        connection.next_event_data(),
-                    )
-                    .await;
-                    match next {
-                        Ok(Ok(Some(_data))) => {
-                            let _ = self.sync_now().await;
-                        }
-                        Ok(Ok(None)) | Ok(Err(_)) => break,
-                        Err(_) => {
-                            // No heartbeat/event in time; reconnect to be safe.
+                let encoded = match serde_json::to_vec(&request) {
+                    Ok(bytes) => b64_encode(&bytes),
+                    Err(_) => break,
+                };
+                let http_request = HttpRequest::get(url)
+                    .header("Accept", "text/event-stream")
+                    .header("Cache-Control", "no-cache")
+                    .header("X-Mattrax-Envelope", encoded);
+                if let Ok(mut connection) = http::open_sse(http_request).await {
+                    backoff_attempt = 0;
+                    loop {
+                        if self.stop_requested.load(Ordering::SeqCst) {
                             break;
+                        }
+                        let next = tokio::time::timeout(
+                            Duration::from_secs(120),
+                            connection.next_event_data(),
+                        )
+                        .await;
+                        match next {
+                            Ok(Ok(Some(data))) => {
+                                let valid = serde_json::from_str::<EncryptedResponse>(&data)
+                                    .ok()
+                                    .and_then(|sealed| {
+                                        envelope::open_response(
+                                            &response_key,
+                                            &context_hash,
+                                            &sealed,
+                                        )
+                                        .ok()
+                                    })
+                                    .is_some();
+                                if valid {
+                                    let _ = self.sync_now().await;
+                                }
+                            }
+                            Ok(Ok(None)) | Ok(Err(_)) => break,
+                            Err(_) => break,
                         }
                     }
                 }
@@ -682,14 +744,11 @@ impl Inner {
         self.sync_in_progress.store(true, Ordering::SeqCst);
         let _progress = Progress(&self.sync_in_progress);
 
-        let enrollment = match self.state_clone()?.enrollment {
-            Some(enrollment) => enrollment,
-            None => {
-                let error = EngineError::new("not_enrolled", "This device is not enrolled.");
-                self.set_last_error(Some(&error))?;
-                return Err(error);
-            }
-        };
+        if self.state_clone()?.enrollment.is_none() {
+            let error = EngineError::new("not_enrolled", "This device is not enrolled.");
+            self.set_last_error(Some(&error))?;
+            return Err(error);
+        }
         let network = self.platform.network_state().await?;
         if !network.online {
             let error = EngineError::new("offline", "The device has no network connection.");
@@ -731,20 +790,13 @@ impl Inner {
             )
         };
 
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
-        let url = join_mdm(&enrollment.server_url, "/sync");
-        let response: SyncResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    self.set_last_error(Some(&error))?;
-                    return Err(error);
-                }
-            };
+        let response: SyncResponse = match self.send_encrypted("/sync", &request).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.set_last_error(Some(&error))?;
+                return Err(error);
+            }
+        };
 
         self.update_state(|state| {
             state
@@ -858,10 +910,6 @@ impl Inner {
             return result;
         }
 
-        if let Err(error) = self.maybe_renew_certificate().await {
-            // Renewal failure is remembered for the UI and retried with backoff.
-            let _ = self.set_last_error(Some(&error));
-        }
         Ok(())
     }
 
@@ -1152,10 +1200,10 @@ impl Inner {
             EnrollLink::Setup => Ok(()),
             EnrollLink::Token {
                 server,
-                ca_pin,
+                key_pin,
                 token,
                 mode,
-            } => self.enroll_token(server, ca_pin, token, mode).await,
+            } => self.enroll_token(server, key_pin, token, mode).await,
             EnrollLink::Email { email, mode } => {
                 self.start_email_enrollment(email.as_str(), mode).await
             }
@@ -1172,17 +1220,17 @@ impl Inner {
         let token = extras
             .token
             .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing token"))?;
-        let ca = extras
-            .ca
-            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing ca pin"))?;
+        let key = extras
+            .key
+            .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing key pin"))?;
         let mode = extras
             .mode
             .ok_or_else(|| EngineError::new("invalid_provisioning_extras", "missing mode"))?;
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         serializer
-            .append_pair("v", "1")
+            .append_pair("v", "2")
             .append_pair("server", &server)
-            .append_pair("ca", &ca)
+            .append_pair("key", &key)
             .append_pair("token", &token)
             .append_pair(
                 "mode",
@@ -1198,11 +1246,11 @@ impl Inner {
     async fn enroll_token(
         &self,
         server: String,
-        ca_pin: String,
+        key_pin: String,
         token: String,
         mode: ManagementMode,
     ) -> Result<(), EngineError> {
-        let result = self.enroll_token_inner(server, ca_pin, token, mode).await;
+        let result = self.enroll_token_inner(server, key_pin, token, mode).await;
         if result.is_err() {
             self.cleanup_pending_enrollment().await;
         }
@@ -1212,17 +1260,12 @@ impl Inner {
     async fn enroll_token_inner(
         &self,
         server: String,
-        ca_pin: String,
+        key_pin: String,
         token: String,
         mode: ManagementMode,
     ) -> Result<(), EngineError> {
         self.check_role(mode).await?;
         self.ensure_online().await?;
-        let captured = Arc::new(Mutex::new(None));
-        let root = RootTrust::BootstrapPin {
-            pin: ca_pin.clone(),
-            captured: Arc::clone(&captured),
-        };
         let start_url = join_mdm(&server, "/enroll/sessions");
         let pending = self
             .begin_session(
@@ -1230,9 +1273,7 @@ impl Inner {
                 mode,
                 server.clone(),
                 start_url,
-                root.clone(),
-                Some(ca_pin.clone()),
-                None,
+                Some(key_pin),
                 None,
                 Some(token),
                 None,
@@ -1248,12 +1289,9 @@ impl Inner {
             &server,
             &format!("/enroll/sessions/{}/complete", pending.session_id),
         );
-        let request = EnrollmentCompleteRequest {
-            code,
-            pkce_verifier: pending.pkce_verifier.clone(),
-        };
+        let request = self.complete_request(&pending, code).await?;
         let response: EnrollmentCompleteResponse =
-            http_post_json(self, &complete_url, root, None, &request).await?;
+            http_post_json(self, &complete_url, &request).await?;
         self.finish_enrollment(&pending, response).await
     }
 
@@ -1334,27 +1372,13 @@ impl Inner {
         };
         self.check_role(mode).await?;
 
-        let root_der = certs_from_pem(&discovery.root_ca_pem)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                EngineError::new(
-                    "invalid_root_ca",
-                    format!(
-                        "The discovery document for {domain} did not contain a root CA certificate."
-                    ),
-                )
-            })?;
-        let root = RootTrust::Pinned(root_der);
         let pending = self
             .begin_session(
                 "email",
                 mode,
                 discovery.server_url.clone(),
                 discovery.enrollment_session_url.clone(),
-                root,
-                Some(discovery.root_ca_spki_sha256.clone()),
-                Some(discovery.root_ca_pem.clone()),
+                None,
                 Some(discovery.clone()),
                 None,
                 Some(email),
@@ -1410,14 +1434,7 @@ impl Inner {
         }
         let encoded: String = url::form_urlencoded::byte_serialize(domain.as_bytes()).collect();
         let url = format!("https://{target}{WELL_KNOWN_ENROLLMENT}?domain={encoded}");
-        let response = http::send(
-            Arc::clone(&self.platform),
-            RootTrust::Public,
-            None,
-            HttpRequest::get(url),
-        )
-        .await
-        .map_err(|error| {
+        let response = http::send(HttpRequest::get(url)).await.map_err(|error| {
             EngineError::new(
                 error.code,
                 format!(
@@ -1454,9 +1471,21 @@ impl Inner {
                 ),
             ));
         }
-        verify_cert_spki_pin(&document.root_ca_pem, &document.root_ca_spki_sha256)?;
+        if document.server_key_id.trim().is_empty() {
+            return Err(EngineError::new(
+                "invalid_discovery",
+                "The discovery response did not contain a server key id.",
+            ));
+        }
+        envelope::decode_public_key_spki_b64(&document.server_public_key_spki_b64).map_err(
+            |error| {
+                EngineError::new(
+                    "invalid_discovery",
+                    format!("The discovery response contained an invalid server key: {error}"),
+                )
+            },
+        )?;
         validate_https_origin(&document.server_url)?;
-        validate_https_origin(&document.renewal_url)?;
         let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
             EngineError::new(
                 "invalid_discovery",
@@ -1534,26 +1563,39 @@ impl Inner {
         pending: &PendingEnrollment,
         code: String,
     ) -> Result<(), EngineError> {
-        let root_pem = pending
-            .root_ca_pem
-            .as_deref()
-            .ok_or_else(|| EngineError::new("invalid_enrollment", "missing root CA"))?;
-        let root_der = certs_from_pem(root_pem)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| EngineError::new("invalid_root_ca", "missing root CA"))?;
-        let root = RootTrust::Pinned(root_der);
         let complete_url = join_mdm(
             &pending.server_url,
             &format!("/enroll/sessions/{}/complete", pending.session_id),
         );
-        let request = EnrollmentCompleteRequest {
+        let request = self.complete_request(pending, code).await?;
+        let response: EnrollmentCompleteResponse =
+            http_post_json(self, &complete_url, &request).await?;
+        self.finish_enrollment(pending, response).await
+    }
+
+    async fn complete_request(
+        &self,
+        pending: &PendingEnrollment,
+        code: String,
+    ) -> Result<EnrollmentCompleteRequest, EngineError> {
+        let transcript = envelope::enrollment_complete_transcript(
+            &pending.session_id,
+            &code,
+            &pending.pkce_verifier,
+        );
+        let signature = self
+            .platform
+            .keystore_sign(
+                &pending.key_alias,
+                &transcript,
+                SigningAlgorithm::Sha256WithEcdsa,
+            )
+            .await?;
+        Ok(EnrollmentCompleteRequest {
             code,
             pkce_verifier: pending.pkce_verifier.clone(),
-        };
-        let response: EnrollmentCompleteResponse =
-            http_post_json(self, &complete_url, root, None, &request).await?;
-        self.finish_enrollment(pending, response).await
+            proof: envelope::encode_signature(&signature),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1563,29 +1605,38 @@ impl Inner {
         mode: ManagementMode,
         server_url: String,
         enrollment_session_url: String,
-        root: RootTrust,
-        ca_pin: Option<String>,
-        root_ca_pem: Option<String>,
+        key_pin: Option<String>,
         discovery: Option<DiscoveryDocument>,
         token: Option<String>,
         email: Option<Email>,
     ) -> Result<PendingEnrollment, EngineError> {
         let (alias, generated) = self.generate_key(true).await?;
-        let csr_der =
-            match build_csr(self.platform.as_ref(), &alias, &generated.public_key_spki).await {
-                Ok(csr) => csr,
-                Err(error) => {
-                    let _ = self.platform.keystore_delete(&alias).await;
-                    return Err(error);
-                }
-            };
+        let public_key_spki_b64 = b64_encode(&generated.public_key_spki);
         let (pkce_verifier, pkce_challenge) = pkce_pair();
         let state_value = random_token(16);
-        let public_key_pin = spki_pin(&generated.public_key_spki);
+        let transcript = envelope::enrollment_start_transcript(
+            mode,
+            &public_key_spki_b64,
+            &pkce_challenge,
+            &state_value,
+            token.as_deref(),
+            email.as_ref().map(|email| email.as_str()),
+        );
+        let signature = match self
+            .platform
+            .keystore_sign(&alias, &transcript, SigningAlgorithm::Sha256WithEcdsa)
+            .await
+        {
+            Ok(signature) => signature,
+            Err(error) => {
+                let _ = self.platform.keystore_delete(&alias).await;
+                return Err(error.into());
+            }
+        };
         let request = EnrollmentStartRequest {
             mode,
-            csr_der_b64: b64_encode(&csr_der),
-            csr_public_key_sha256: public_key_pin,
+            device_public_key_spki_b64: public_key_spki_b64,
+            proof: envelope::encode_signature(&signature),
             pkce_challenge,
             state: state_value.clone(),
             token,
@@ -1601,8 +1652,9 @@ impl Inner {
             session_id: EnrollmentSessionId::new("pending"),
             server_url,
             enrollment_session_url: enrollment_session_url.clone(),
-            ca_pin,
-            root_ca_pem,
+            key_pin,
+            server_key_id: None,
+            server_public_key_spki_b64: None,
             code: None,
             authorization_url: None,
             expires_at: None,
@@ -1610,7 +1662,7 @@ impl Inner {
         };
         self.update_state(|state| state.pending_enrollment = Some(pending.clone()))?;
         let response: EnrollmentStartResponse =
-            match http_post_json(self, &enrollment_session_url, root, None, &request).await {
+            match http_post_json(self, &enrollment_session_url, &request).await {
                 Ok(response) => response,
                 Err(error) => {
                     let _ = self.platform.keystore_delete(&alias).await;
@@ -1618,6 +1670,35 @@ impl Inner {
                     return Err(error);
                 }
             };
+        let verify_key = (|| {
+            if let Some(pin) = &pending.key_pin {
+                let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
+                    .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+                if &actual != pin {
+                    return Err(EngineError::new(
+                        "key_pin_mismatch",
+                        "server management key does not match the enrollment pin",
+                    ));
+                }
+            }
+            if let Some(discovery) = &pending.discovery
+                && (discovery.server_key_id != response.server_key_id
+                    || discovery.server_public_key_spki_b64 != response.server_public_key_spki_b64)
+            {
+                return Err(EngineError::new(
+                    "server_key_mismatch",
+                    "enrollment server key does not match discovery",
+                ));
+            }
+            envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
+                .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+            Ok::<(), EngineError>(())
+        })();
+        if let Err(error) = verify_key {
+            let _ = self.platform.keystore_delete(&alias).await;
+            let _ = self.update_state(|state| state.pending_enrollment = None);
+            return Err(error);
+        }
         if response.state != state_value {
             let _ = self.platform.keystore_delete(&alias).await;
             let _ = self.update_state(|state| state.pending_enrollment = None);
@@ -1630,6 +1711,8 @@ impl Inner {
         pending.code = response.code;
         pending.authorization_url = response.authorization_url;
         pending.expires_at = Some(response.expires_at);
+        pending.server_key_id = Some(response.server_key_id);
+        pending.server_public_key_spki_b64 = Some(response.server_public_key_spki_b64);
         self.update_state(|state| {
             if let Some(current) = state.pending_enrollment.as_mut() {
                 *current = pending.clone();
@@ -1643,14 +1726,25 @@ impl Inner {
         pending: &PendingEnrollment,
         response: EnrollmentCompleteResponse,
     ) -> Result<(), EngineError> {
-        let expected_pin = pending.ca_pin.clone().or_else(|| {
-            pending
-                .discovery
-                .as_ref()
-                .map(|discovery| discovery.root_ca_spki_sha256.clone())
-        });
-        if let Some(pin) = expected_pin {
-            verify_cert_spki_pin(&response.root_ca_pem, &pin)?;
+        if let Some(pin) = &pending.key_pin {
+            let actual = envelope::spki_pin_b64(&response.server_public_key_spki_b64)
+                .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
+            if &actual != pin {
+                return Err(EngineError::new(
+                    "key_pin_mismatch",
+                    "server management key does not match the enrollment pin",
+                ));
+            }
+        }
+        if let (Some(key_id), Some(public_key)) =
+            (&pending.server_key_id, &pending.server_public_key_spki_b64)
+            && (key_id != &response.server_key_id
+                || public_key != &response.server_public_key_spki_b64)
+        {
+            return Err(EngineError::new(
+                "server_key_mismatch",
+                "server returned a different management key",
+            ));
         }
         if let Some(discovery) = &pending.discovery {
             if discovery.tenant_id != response.tenant_id {
@@ -1659,7 +1753,14 @@ impl Inner {
                     "server returned a different tenant than discovery",
                 ));
             }
-            verify_cert_spki_pin(&response.root_ca_pem, &discovery.root_ca_spki_sha256)?;
+            if discovery.server_key_id != response.server_key_id
+                || discovery.server_public_key_spki_b64 != response.server_public_key_spki_b64
+            {
+                return Err(EngineError::new(
+                    "server_key_mismatch",
+                    "server returned a different management key than discovery",
+                ));
+            }
         }
         if response.mode != pending.mode {
             return Err(EngineError::new(
@@ -1667,7 +1768,8 @@ impl Inner {
                 "server returned a different management mode",
             ));
         }
-        let _ = certs_from_pem(&response.certificate_chain_pem)?;
+        envelope::decode_public_key_spki_b64(&response.server_public_key_spki_b64)
+            .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
         let enrollment = EnrollmentState {
             device_id: response.device_id,
             tenant_id: response.tenant_id,
@@ -1676,15 +1778,12 @@ impl Inner {
                 .as_ref()
                 .map(|discovery| discovery.tenant_name.clone()),
             mode: response.mode,
-            certificate_id: response.certificate_id,
             key_alias: pending.key_alias.clone(),
             backing: pending.backing,
-            certificate_chain_pem: response.certificate_chain_pem,
-            root_ca_pem: response.root_ca_pem,
             server_url: response.server_url,
-            renewal_url: response.renewal_url,
-            issued_at: response.issued_at,
-            expires_at: response.expires_at,
+            server_key_id: response.server_key_id,
+            server_public_key_spki_b64: response.server_public_key_spki_b64,
+            enrolled_at: response.enrolled_at,
         };
         self.update_state(|state| {
             state.enrollment = Some(enrollment.clone());
@@ -1698,9 +1797,7 @@ impl Inner {
             state.ledger.clear();
             state.management_values.clear();
             state.management_max_sync_interval = None;
-            state.pending_certificate = None;
-            state.certificate_retry_attempts = 0;
-            state.next_renewal_attempt_at = None;
+            state.request_sequence = 0;
             state.pending_command_acks.clear();
             state.pending_command = None;
             state.last_error = None;
@@ -1711,12 +1808,6 @@ impl Inner {
             .platform
             .schedule(&ScheduledWork::PeriodicSync {
                 interval_minutes: interval,
-            })
-            .await;
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::CertificateRenewal {
-                at: renewal_time(enrollment.issued_at, enrollment.expires_at),
             })
             .await;
         let _ = self
@@ -1924,21 +2015,11 @@ impl Inner {
     }
 
     async fn report_unenroll(&self, reason: &str) {
-        let enrollment = self.state_clone().ok().and_then(|state| state.enrollment);
-        if let Some(enrollment) = &enrollment
-            && let Ok(root) = enrollment_root(enrollment)
-        {
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
-            let url = join_mdm(&enrollment.server_url, "/unenroll/report");
-            let report = UnenrollReportRequest {
-                reason: Some(reason.to_owned()),
-            };
-            let _: Result<UnenrollResponse, EngineError> =
-                http_post_json(self, &url, root, identity, &report).await;
-        }
+        let report = UnenrollReportRequest {
+            reason: Some(reason.to_owned()),
+        };
+        let _: Result<UnenrollResponse, EngineError> =
+            self.send_encrypted("/unenroll/report", &report).await;
     }
 
     async fn clear_local_and_delete_keys(&self) {
@@ -1968,20 +2049,13 @@ impl Inner {
                 "your administrator has disabled user-initiated unenroll",
             ));
         }
-        // Notify the server best-effort before deleting the certificate.
-        if let Some(enrollment) = &state.enrollment
-            && let Ok(root) = enrollment_root(enrollment)
-        {
-            let identity = Some((
-                enrollment.key_alias.clone(),
-                enrollment.certificate_chain_pem.clone(),
-            ));
-            let url = join_mdm(&enrollment.server_url, "/unenroll/request");
+        // Notify the server best-effort before deleting the local key.
+        if state.enrollment.is_some() {
             let request = UserUnenrollRequest {
                 reason: Some("user".to_owned()),
             };
             let _: Result<UnenrollResponse, EngineError> =
-                http_post_json(self, &url, root, identity, &request).await;
+                self.send_encrypted("/unenroll/request", &request).await;
         }
         let _ = self.release_all_settings().await;
         let key_aliases = self.clear_local_enrollment().await;
@@ -2032,14 +2106,9 @@ impl Inner {
         include_statuses: bool,
     ) -> Result<(), EngineError> {
         let state = self.state_clone()?;
-        let Some(enrollment) = state.enrollment.clone() else {
+        if state.enrollment.is_none() {
             return Ok(());
-        };
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
+        }
         let request = SyncRequest {
             manifest_token: state
                 .manifest
@@ -2061,8 +2130,7 @@ impl Inner {
             command_acks: acks.clone(),
         };
         let sent_status_token = request.statuses.as_ref().and(request.status_token.clone());
-        let url = join_mdm(&enrollment.server_url, "/sync");
-        let response: SyncResponse = http_post_json(self, &url, root, identity, &request).await?;
+        let response: SyncResponse = self.send_encrypted("/sync", &request).await?;
         let ids: Vec<CommandId> = acks.iter().map(|ack| ack.id.clone()).collect();
         self.update_state(|state| {
             state
@@ -2102,9 +2170,6 @@ impl Inner {
             if let Some(enrollment) = state.enrollment.take() {
                 aliases.push(enrollment.key_alias);
             }
-            if let Some(pending) = state.pending_certificate.take() {
-                aliases.push(pending.key_alias);
-            }
             if let Some(pending_enrollment) = state.pending_enrollment.take() {
                 aliases.push(pending_enrollment.key_alias);
             }
@@ -2123,159 +2188,10 @@ impl Inner {
             state.last_error_detail = None;
             state.pending_command_acks.clear();
             state.pending_command = None;
-            state.next_renewal_attempt_at = None;
-            state.certificate_retry_attempts = 0;
+            state.request_sequence = 0;
             aliases
         });
         state_result.unwrap_or_default()
-    }
-
-    async fn maybe_renew_certificate(&self) -> Result<(), EngineError> {
-        let state = self.state_clone()?;
-        let Some(enrollment) = state.enrollment.clone() else {
-            return Ok(());
-        };
-        let now = self.clock.now();
-        if let Some(pending) = state.pending_certificate.clone() {
-            if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
-                return Ok(());
-            }
-            return self.confirm_pending_certificate(&enrollment, pending).await;
-        }
-        let renewal_at = renewal_time(enrollment.issued_at, enrollment.expires_at);
-        if now < renewal_at {
-            return Ok(());
-        }
-        if state.next_renewal_attempt_at.is_some_and(|next| now < next) {
-            return Ok(());
-        }
-        let online = self.platform.network_state().await?.online;
-        if !online {
-            return Err(EngineError::new("offline", "network is offline"));
-        }
-        // Generate the new key only after deciding renewal is due.
-        let counters = self.update_state(|state| {
-            state.key_counter += 1;
-            state.key_counter
-        })?;
-        let new_alias = format!("dev-key-{counters}");
-        let generated = match self.platform.keystore_generate(&new_alias, true).await {
-            Ok(generated) => generated,
-            Err(error) => {
-                let error = EngineError::from(error);
-                self.record_renewal_failure(&error)?;
-                return Err(error);
-            }
-        };
-        let csr_der = match build_csr(
-            self.platform.as_ref(),
-            &new_alias,
-            &generated.public_key_spki,
-        )
-        .await
-        {
-            Ok(csr) => csr,
-            Err(error) => {
-                let _ = self.platform.keystore_delete(&new_alias).await;
-                self.record_renewal_failure(&error)?;
-                return Err(error);
-            }
-        };
-        let request = RenewCertificateRequest {
-            csr_der_b64: b64_encode(&csr_der),
-            csr_public_key_sha256: spki_pin(&generated.public_key_spki),
-            current_certificate_id: Some(enrollment.certificate_id.clone()),
-        };
-        let root = enrollment_root(&enrollment)?;
-        let identity = Some((
-            enrollment.key_alias.clone(),
-            enrollment.certificate_chain_pem.clone(),
-        ));
-        let url = join_mdm(&enrollment.renewal_url, "/certificates/renew");
-        let response: RenewCertificateResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    let _ = self.platform.keystore_delete(&new_alias).await;
-                    self.record_renewal_failure(&error)?;
-                    return Err(error);
-                }
-            };
-        let pending = PendingCertificate {
-            certificate_id: response.certificate_id,
-            key_alias: new_alias.clone(),
-            backing: generated.backing,
-            certificate_chain_pem: response.certificate_chain_pem,
-            issued_at: response.issued_at,
-            expires_at: response.expires_at,
-        };
-        // Persist the pending certificate before confirming it.
-        self.update_state(|state| {
-            state.pending_certificate = Some(pending.clone());
-            state.next_renewal_attempt_at = None;
-        })?;
-        self.confirm_pending_certificate(&enrollment, pending).await
-    }
-
-    async fn confirm_pending_certificate(
-        &self,
-        enrollment: &EnrollmentState,
-        pending: PendingCertificate,
-    ) -> Result<(), EngineError> {
-        let root = enrollment_root(enrollment)?;
-        let identity = Some((
-            pending.key_alias.clone(),
-            pending.certificate_chain_pem.clone(),
-        ));
-        let url = join_mdm(&enrollment.server_url, "/certificates/confirm");
-        let request = ConfirmCertificateRequest {
-            certificate_id: pending.certificate_id.clone(),
-        };
-        let response: ConfirmCertificateResponse =
-            match http_post_json(self, &url, root, identity, &request).await {
-                Ok(response) => response,
-                Err(error) => {
-                    self.record_renewal_failure(&error)?;
-                    return Err(error);
-                }
-            };
-        let old_alias = enrollment.key_alias.clone();
-        let new_enrollment = EnrollmentState {
-            certificate_id: response.certificate_id,
-            key_alias: pending.key_alias.clone(),
-            backing: pending.backing,
-            certificate_chain_pem: pending.certificate_chain_pem.clone(),
-            issued_at: pending.issued_at,
-            expires_at: pending.expires_at,
-            ..enrollment.clone()
-        };
-        // Persist the new active certificate before deleting the old key.
-        self.update_state(|state| {
-            state.enrollment = Some(new_enrollment.clone());
-            state.pending_certificate = None;
-            state.certificate_retry_attempts = 0;
-            state.next_renewal_attempt_at = None;
-        })?;
-        // Delete the old key only after confirmation.
-        let _ = self.platform.keystore_delete(&old_alias).await;
-        let _ = self
-            .platform
-            .schedule(&ScheduledWork::CertificateRenewal {
-                at: renewal_time(new_enrollment.issued_at, new_enrollment.expires_at),
-            })
-            .await;
-        Ok(())
-    }
-
-    fn record_renewal_failure(&self, error: &EngineError) -> Result<(), EngineError> {
-        self.update_state(|state| {
-            state.certificate_retry_attempts = state.certificate_retry_attempts.saturating_add(1);
-            let seconds = retry_backoff_seconds(state.certificate_retry_attempts);
-            state.next_renewal_attempt_at = Some(self.clock.now().add_seconds(seconds));
-            state.last_error = Some(error.code.clone());
-            state.last_error_detail =
-                Some(error.message.clone()).filter(|message| !message.is_empty());
-        })
     }
 
     async fn call_google_adapter(&self, request: GoogleAdapterRequest) -> GoogleAdapterResult {
@@ -2674,24 +2590,6 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
     }
 }
 
-fn renewal_time(issued_at: Timestamp, expires_at: Timestamp) -> Timestamp {
-    let lifetime = i128::from(expires_at.unix_timestamp()) - i128::from(issued_at.unix_timestamp());
-    if lifetime <= 0 {
-        return issued_at;
-    }
-    let offset = lifetime * i128::from(RENEWAL_NUMERATOR) / i128::from(RENEWAL_DENOMINATOR);
-    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
-    issued_at.add_seconds(offset)
-}
-
-fn enrollment_root(enrollment: &EnrollmentState) -> Result<RootTrust, EngineError> {
-    let der = certs_from_pem(&enrollment.root_ca_pem)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| EngineError::new("invalid_root_ca", "enrollment has no root CA"))?;
-    Ok(RootTrust::Pinned(der))
-}
-
 fn join_mdm(origin: &str, path: &str) -> String {
     let base = origin.trim_end_matches('/');
     let path = path.trim_start_matches('/');
@@ -2721,31 +2619,38 @@ fn validate_https_origin(value: &str) -> Result<(), EngineError> {
 }
 
 async fn http_post_json<Req: Serialize, Resp: DeserializeOwned>(
-    inner: &Inner,
+    _inner: &Inner,
     url: &str,
-    root: RootTrust,
-    identity: Option<(String, String)>,
     body: &Req,
 ) -> Result<Resp, EngineError> {
     let bytes = serde_json::to_vec(body)?;
-    let response = http::send(
-        Arc::clone(&inner.platform),
-        root,
-        identity,
-        HttpRequest::post_json(url, &bytes),
-    )
-    .await
-    .map_err(|error| {
-        EngineError::new(
-            error.code,
-            format!("Request to {url} failed: {}", error.message),
-        )
-    })?;
+    let response = http::send(HttpRequest::post_json(url, &bytes))
+        .await
+        .map_err(|error| {
+            EngineError::new(
+                error.code,
+                format!("Request to {url} failed: {}", error.message),
+            )
+        })?;
     if !response.is_success() {
-        return Err(EngineError::new(
-            response.error_code(),
-            format!("Request to {url} returned HTTP {}.", response.status),
-        ));
+        return Err(response_error(&response, &response.body));
     }
     response.json()
+}
+
+fn response_error(response: &http::HttpResponse, body: &[u8]) -> EngineError {
+    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let code = parsed
+        .as_ref()
+        .and_then(|value| value.get("code"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| response.error_code());
+    let detail = parsed
+        .as_ref()
+        .and_then(|value| value.get("detail"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("HTTP {}", response.status));
+    EngineError::new(code, detail)
 }

@@ -16,7 +16,7 @@ class EnrollUriInspectorTest {
     @Test
     fun adminTokenLinkRequiresConfirmationAndHidesToken() {
         val token = "super-secret-one-time-token"
-        val uri = "mattrax://enroll?v=1&server=https%3A%2F%2Fmdm.acme.example&ca=abc&token=" +
+        val uri = "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key=abc&token=" +
             token + "&mode=device_owner"
         val summary = EnrollUriInspector.inspect(uri)
         assertEquals(EnrollUriSummary.Kind.TOKEN, summary.kind)
@@ -29,7 +29,7 @@ class EnrollUriInspectorTest {
 
     @Test
     fun emailLinkRequiresConfirmation() {
-        val summary = EnrollUriInspector.inspect("mattrax://enroll?v=1&email=alice%40example.com&mode=work_profile")
+        val summary = EnrollUriInspector.inspect("mattrax://enroll?v=2&email=alice%40example.com&mode=work_profile")
         assertEquals(EnrollUriSummary.Kind.EMAIL, summary.kind)
         assertTrue(summary.requiresConfirmation)
         assertEquals("alice@example.com", summary.email)
@@ -39,10 +39,10 @@ class EnrollUriInspectorTest {
     @Test
     fun callbackIsRoutedAsCallback() {
         val summary = EnrollUriInspector.inspect(
-            "mattrax://enroll/callback?v=1&session=ens_1&state=abc&code=one-time-code",
+            "mattrax://enroll/callback?v=2&session=ens_1&state=abc&code=one-time-code",
         )
         assertEquals(EnrollUriSummary.Kind.CALLBACK, summary.kind)
-        assertTrue(EnrollUriInspector.isCallbackUri("mattrax://enroll/callback?v=1&code=x"))
+        assertTrue(EnrollUriInspector.isCallbackUri("mattrax://enroll/callback?v=2&code=x"))
         assertFalse(summary.toString().contains("one-time-code"))
     }
 

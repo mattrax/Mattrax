@@ -25,6 +25,7 @@ mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "ecdh"] }
 plist = "1.8"
 rcgen = { version = "0.14", features = ["x509-parser"] }
 ruse.workspace = true

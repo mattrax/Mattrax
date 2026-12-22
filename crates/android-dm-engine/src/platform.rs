@@ -9,7 +9,6 @@ use std::fmt;
 use std::sync::Mutex;
 
 use android_dm_policy::ManagementMode;
-use mttx_domain::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -224,7 +223,6 @@ impl DpmResult {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduledWork {
     PeriodicSync { interval_minutes: u32 },
-    CertificateRenewal { at: Timestamp },
 }
 
 /// An ongoing or one-shot notification.
@@ -263,7 +261,7 @@ pub struct ProvisioningRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_pin: Option<String>,
+    pub key_pin: Option<String>,
 }
 
 /// The provisioning hand-off result.
@@ -892,9 +890,6 @@ impl Platform for FakePlatform {
         state.operations.push(match work {
             ScheduledWork::PeriodicSync { interval_minutes } => {
                 format!("schedule:periodic_sync:{interval_minutes}")
-            }
-            ScheduledWork::CertificateRenewal { at } => {
-                format!("schedule:certificate_renewal:{at}")
             }
         });
         Ok(())

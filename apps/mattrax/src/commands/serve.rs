@@ -257,19 +257,9 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 
             let state = ApiState::from_env(storage, depot, &data_dir)
                 .map_err(|error| format!("server configuration error: {error}"))?;
-            let management_tls = management::build_tls(&state).await?;
-            {
-                let state = Arc::clone(&state);
-                let tls = management_tls.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = management::serve(state, tls).await {
-                        eprintln!("android management listener stopped: {error}");
-                    }
-                });
-            }
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
-            tokio::spawn(worker::run(Arc::clone(&state), Some(management_tls)));
+            tokio::spawn(worker::run(Arc::clone(&state)));
             serve(state, &listen).await
         })?;
 
@@ -371,6 +361,28 @@ async fn serve(state: Arc<ApiState>, listen: &str) -> Result<(), Error> {
     for endpoint in apple_device::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
+    let android_state = Arc::clone(&state);
+    let android = Router::new().fallback(move |req: http::Request<Body>| {
+        let state = Arc::clone(&android_state);
+        async move {
+            let (parts, body) = req.into_parts();
+            let relative = parts
+                .uri
+                .path_and_query()
+                .map(|value| value.as_str().to_owned())
+                .unwrap_or_else(|| "/".to_owned());
+            let full = format!("/mdm/v1{relative}");
+            let Ok(uri) = full.parse::<http::Uri>() else {
+                return http::Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Body::from("invalid request URI"))
+                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
+            };
+            let bytes = body.collect().await.unwrap_or_default();
+            management::handle_request(&state, &parts.method, &uri, &parts.headers, bytes).await
+        }
+    });
+    router = router.nest("/mdm/v1", android);
     let router = static_assets().attach(router);
 
     // Bind first so a bad address fails before the startup banner.

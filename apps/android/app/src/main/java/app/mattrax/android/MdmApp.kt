@@ -447,12 +447,11 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
             InfoRow("Last sync", snapshot.lastSyncAt ?: "Never")
             if (snapshot.syncInProgress) InfoRow("Sync status", "Syncing...")
         }
-        snapshot.certificate?.let { certificate ->
+        snapshot.deviceKey?.let { key ->
             SectionCard {
-                Text("Device certificate", style = MaterialTheme.typography.titleSmall)
-                InfoRow("Key alias", certificate.alias ?: "Unknown")
-                InfoRow("Backing", certificate.backing ?: "Unknown")
-                InfoRow("Expires", certificate.expiresAt ?: "Unknown")
+                Text("Device key", style = MaterialTheme.typography.titleSmall)
+                InfoRow("Key alias", key.alias ?: "Unknown")
+                InfoRow("Backing", key.backing ?: "Unknown")
             }
         }
         Text("Declarations (" + declarations.size + ")", style = MaterialTheme.typography.titleSmall)

@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use android_dm_policy::ManagementMode;
+use android_dm_protocol::envelope;
 use android_dm_protocol::{
     DiscoveryDocument, EnrollmentSessionId, EnrollmentStartResponse, MDM_PREFIX,
     WELL_KNOWN_ENROLLMENT,
@@ -62,7 +63,8 @@ async fn discovery_finds_the_tenant_by_domain_case_insensitively() {
             .enrollment_session_url
             .ends_with("/mdm/v1/enroll/sessions")
     );
-    assert!(!document.root_ca_spki_sha256.is_empty());
+    assert!(!document.server_key_id.is_empty());
+    assert!(!document.server_public_key_spki_b64.is_empty());
 }
 
 #[tokio::test]
@@ -88,28 +90,7 @@ async fn discovery_rejects_missing_invalid_and_unknown_domains() {
 }
 
 #[tokio::test]
-async fn discovery_and_enrollment_are_not_served_on_the_renewal_listener() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
-
-    server
-        .mdm_get(discovery_path(&android_domain(&tenant.id)))
-        .renewal()
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-    let token = server.enrollment_token(&tenant.id, None).await;
-    server
-        .mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
-        .renewal()
-        .json(&EnrollmentStart::token(&token, ManagementMode::DeviceOwner).request)
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-}
-
-#[tokio::test]
-async fn token_enrollment_issues_a_certificate_for_the_enrolling_key() {
+async fn token_enrollment_registers_the_enrolling_key() {
     let server = TestServer::new().await;
     let tenant = server.android_tenant().await;
 
@@ -119,11 +100,6 @@ async fn token_enrollment_issues_a_certificate_for_the_enrolling_key() {
 
     assert_eq!(device.tenant, tenant.id);
     assert_eq!(device.mode, ManagementMode::DeviceOwner);
-    assert_eq!(
-        mttx_api_backend::pki::certificate_spki_pin(&device.cert).unwrap(),
-        device.key.pin,
-        "the certificate must certify the key from the CSR"
-    );
     let record = server
         .depot()
         .device_get(&tenant.id, &device.id)
@@ -131,7 +107,10 @@ async fn token_enrollment_issues_a_certificate_for_the_enrolling_key() {
         .unwrap()
         .unwrap();
     assert_eq!(record.state, mttx_depot::DeviceState::Enrolled);
-    assert_eq!(record.current_certificate_id, Some(device.certificate_id));
+    assert_eq!(
+        record.device_public_key_spki.as_deref(),
+        Some(device.key.spki_b64.as_str())
+    );
 }
 
 #[tokio::test]
@@ -149,7 +128,7 @@ async fn repeating_start_with_the_same_token_and_key_returns_the_same_session() 
 }
 
 #[tokio::test]
-async fn repeating_completion_returns_the_same_device_and_certificate() {
+async fn repeating_completion_returns_the_same_device() {
     let server = TestServer::new().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id, None).await;
@@ -165,7 +144,6 @@ async fn repeating_completion_returns_the_same_device_and_certificate() {
         .await;
 
     assert_eq!(again.id, first.id);
-    assert_eq!(again.certificate_id, first.certificate_id);
 }
 
 #[tokio::test]
@@ -188,7 +166,7 @@ async fn a_token_enrolls_only_one_device_even_with_sessions_started_in_parallel(
     server
         .complete_enrollment(
             &second_session.session_id,
-            &second.complete_request(&second_session.code.unwrap()),
+            &second.complete_request(&second_session.session_id, &second_session.code.unwrap()),
         )
         .await
         .assert_error(StatusCode::GONE, "enrollment-token-expired");
@@ -255,6 +233,15 @@ async fn repeating_start_cannot_switch_the_session_to_another_mode() {
     started(&server, &start).await;
 
     start.request.mode = ManagementMode::WorkProfile;
+    let transcript = envelope::enrollment_start_transcript(
+        ManagementMode::WorkProfile,
+        &start.key.spki_b64,
+        &start.request.pkce_challenge,
+        &start.request.state,
+        start.request.token.as_deref(),
+        start.request.email.as_ref().map(|email| email.as_str()),
+    );
+    start.request.proof = start.key.sign(&transcript);
     server
         .start_enrollment(&start)
         .await
@@ -272,16 +259,16 @@ async fn start_rejects_malformed_requests() {
     type Mutation<'a> = Box<dyn Fn(&mut android_dm_protocol::EnrollmentStartRequest) + 'a>;
     let cases: Vec<(&str, Mutation<'_>)> = vec![
         (
-            "csr-key-mismatch",
-            Box::new(|request| request.csr_public_key_sha256 = other_key.pin.clone()),
+            "invalid-device-key",
+            Box::new(|request| request.device_public_key_spki_b64 = "not base64!".to_owned()),
         ),
         (
-            "invalid-csr",
-            Box::new(|request| request.csr_der_b64 = "not base64!".to_owned()),
+            "invalid-device-key",
+            Box::new(|request| request.device_public_key_spki_b64 = "AAAA".to_owned()),
         ),
         (
-            "invalid-csr",
-            Box::new(|request| request.csr_der_b64 = "AAAA".to_owned()),
+            "invalid-proof",
+            Box::new(move |request| request.proof = other_key.sign(b"wrong")),
         ),
         (
             "invalid-request",
@@ -302,6 +289,17 @@ async fn start_rejects_malformed_requests() {
     for (code, mutate) in cases {
         let mut start = valid.clone();
         mutate(&mut start.request);
+        if code == "invalid-request" {
+            let transcript = envelope::enrollment_start_transcript(
+                start.request.mode,
+                &start.key.spki_b64,
+                &start.request.pkce_challenge,
+                &start.request.state,
+                start.request.token.as_deref(),
+                start.request.email.as_ref().map(|email| email.as_str()),
+            );
+            start.request.proof = start.key.sign(&transcript);
+        }
         server
             .start_enrollment(&start)
             .await
@@ -332,8 +330,9 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
     )
     .await;
 
-    let mut wrong_verifier = start.complete_request(&code);
+    let mut wrong_verifier = start.complete_request(&session.session_id, &code);
     wrong_verifier.pkce_verifier = "another-verifier".to_owned();
+    start.resign_complete(&session.session_id, &mut wrong_verifier);
     server
         .complete_enrollment(&session.session_id, &wrong_verifier)
         .await
@@ -341,14 +340,14 @@ async fn completion_requires_the_pkce_verifier_and_code_of_the_session() {
     server
         .complete_enrollment(
             &session.session_id,
-            &start.complete_request(&other.code.unwrap()),
+            &start.complete_request(&session.session_id, &other.code.unwrap()),
         )
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-grant");
     server
         .complete_enrollment(
             &EnrollmentSessionId::generate(),
-            &start.complete_request(&code),
+            &start.complete_request(&session.session_id, &code),
         )
         .await
         .assert_error(StatusCode::NOT_FOUND, "session-not-found");
@@ -371,7 +370,7 @@ async fn an_expired_session_cannot_be_completed() {
             id: session_id.clone(),
             tenant_id: tenant.id.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: start.key.pin.clone(),
+            device_public_key_spki: start.key.spki_b64.clone(),
             pkce_challenge: start.request.pkce_challenge.clone(),
             state: start.request.state.clone(),
             token_sha256: Some(mttx_api_backend::crypto::hash_secret("unused")),
@@ -384,7 +383,7 @@ async fn an_expired_session_cannot_be_completed() {
     let code = enrollment_code(&server.state, &session_id);
 
     server
-        .complete_enrollment(&session_id, &start.complete_request(&code))
+        .complete_enrollment(&session_id, &start.complete_request(&session_id, &code))
         .await
         .assert_error(StatusCode::GONE, "session-expired");
 }
@@ -402,7 +401,10 @@ async fn email_enrollment_completes_after_an_account_of_the_tenant_approves() {
     let code = enrollment_code(&server.state, &session.session_id);
 
     server
-        .complete_enrollment(&session.session_id, &start.complete_request(&code))
+        .complete_enrollment(
+            &session.session_id,
+            &start.complete_request(&session.session_id, &code),
+        )
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-grant");
 
@@ -427,7 +429,7 @@ async fn email_enrollment_completes_after_an_account_of_the_tenant_approves() {
         .json_value();
     assert_eq!(decision["status"], "approved");
     let redirect = decision["redirect_to"].as_str().unwrap();
-    assert!(redirect.starts_with("mattrax://enroll/callback?v=1&session="));
+    assert!(redirect.starts_with("mattrax://enroll/callback?v=2&session="));
     assert!(redirect.contains(&format!("&code={code}")));
 
     let device = server
@@ -518,7 +520,10 @@ async fn a_denied_enrollment_cannot_be_completed() {
     );
     let code = enrollment_code(&server.state, &session.session_id);
     server
-        .complete_enrollment(&session.session_id, &start.complete_request(&code))
+        .complete_enrollment(
+            &session.session_id,
+            &start.complete_request(&session.session_id, &code),
+        )
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-grant");
 }
@@ -652,11 +657,10 @@ async fn admin_enrollment_returns_a_token_that_enrolls_a_device() {
         created["android"]["provisioning_extras"]["token"],
         created["token"]
     );
-    // Parse the link the way the device app does.
-    match android_dm_protocol::parse_enroll_uri(created["url"].as_str().unwrap()).unwrap() {
-        android_dm_protocol::EnrollLink::Token { token: linked, .. } => assert_eq!(linked, token),
-        other => panic!("unexpected link {other:?}"),
-    }
+    let url = created["url"].as_str().unwrap();
+    assert!(url.starts_with("mattrax://enroll?v=2&"));
+    assert!(url.contains("&key="));
+    assert!(url.contains("&mode=device_owner"));
     let start = EnrollmentStart::token(token, ManagementMode::DeviceOwner);
     let session = started(&server, &start).await;
     server

@@ -37,7 +37,7 @@ data class EnrollUriSummary(
     }
 }
 object EnrollUriInspector {
-    private val RECOGNISED = setOf("v", "email", "token", "server", "ca", "mode", "session", "state", "code", "error")
+    private val RECOGNISED = setOf("v", "email", "token", "server", "key", "mode", "session", "state", "code", "error")
     fun isCallbackUri(raw: String): Boolean = inspect(raw).kind == Kind.CALLBACK
     fun inspect(raw: String): EnrollUriSummary {
         val schemeEnd = raw.indexOf("://")
@@ -56,7 +56,7 @@ object EnrollUriInspector {
         if (pathName.isNotEmpty()) return invalid("Unknown enrollment path")
         if (params.isEmpty()) return EnrollUriSummary(Kind.BARE)
         val version = params["v"]
-        if (version != "1") {
+        if (version != "2") {
             return EnrollUriSummary(Kind.INVALID, reason = "Unsupported enrollment link version; update the app")
         }
         val mode = params["mode"]?.takeIf { it == "work_profile" || it == "device_owner" }

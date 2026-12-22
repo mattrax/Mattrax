@@ -267,7 +267,7 @@ CREATE TABLE enrollment_sessions (
   id                     VARCHAR(128) NOT NULL,
   tenant_id              VARCHAR(64) NOT NULL,
   mode                   VARCHAR(32) NOT NULL,
-  csr_public_key_sha256  VARCHAR(128) NOT NULL,
+  device_public_key_spki VARCHAR(512) NOT NULL,
   pkce_challenge         VARCHAR(512) NOT NULL,
   state                  VARCHAR(512) NOT NULL,
   token_sha256           VARBINARY(64) NULL,
@@ -282,7 +282,7 @@ CREATE TABLE enrollment_sessions (
   created_at             VARCHAR(40) NOT NULL,
   PRIMARY KEY (id),
   CONSTRAINT fk_enrollment_sessions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  INDEX idx_enrollment_sessions_token_key (token_sha256, csr_public_key_sha256)
+  INDEX idx_enrollment_sessions_token_key (token_sha256, device_public_key_spki(191))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE devices (
@@ -297,7 +297,8 @@ CREATE TABLE devices (
   last_error               TEXT NULL,
   current_certificate_id   VARCHAR(128) NULL,
   pending_certificate_id   VARCHAR(128) NULL,
-  csr_public_key_sha256    VARCHAR(128) NULL,
+  device_public_key_spki   VARCHAR(512) NULL,
+  request_sequence         BIGINT NOT NULL DEFAULT 0,
   approved_by              VARCHAR(320) NULL,
   enrolled_at              VARCHAR(40) NOT NULL,
   last_check_in_at         VARCHAR(40) NULL,

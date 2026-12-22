@@ -3,55 +3,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::management::ManagementTls;
 use crate::state::ApiState;
 
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_CERT_CUTOFF_DAYS: i64 = 7;
 
 /// Run one maintenance pass then repeat until dropped.
-pub async fn run(state: Arc<ApiState>, tls: Option<ManagementTls>) {
+pub async fn run(state: Arc<ApiState>) {
     loop {
-        worker_once(&state, tls.as_ref()).await;
+        worker_once(&state).await;
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
-/// Initialise missing PKI, rotate the server certificate before its threshold,
-/// reload listener TLS configurations, and clean expired enrollment material.
-pub async fn worker_once(state: &ApiState, tls: Option<&ManagementTls>) {
-    if let Err(error) = state.pki.ensure_root().await {
-        eprintln!("android pki: could not ensure root CA: {error}");
+/// Ensure the management key exists and clean expired enrollment material.
+pub async fn worker_once(state: &ApiState) {
+    if let Err(error) = state.management_key.info().await {
+        eprintln!("android management key: could not ensure key: {error}");
     }
-    match state.pki.ensure_server_certificate().await {
-        Ok(_) => {
-            if let Some(tls) = tls
-                && let Err(error) = crate::management::reload_tls(state, tls).await
-            {
-                eprintln!("android pki: could not reload listener TLS: {error}");
-            }
-        }
-        Err(error) => {
-            eprintln!("android pki: could not ensure server certificate: {error}");
-        }
-    }
-    // Renew tenant issuing CAs before two thirds of their life while old
-    // issuers remain in history until their last leaf expires.
-    match state.depot.tenant_list_active().await {
-        Ok(tenants) => {
-            for tenant in tenants {
-                if let Err(error) = state.pki.ensure_tenant_issuer(&tenant.id).await {
-                    eprintln!(
-                        "android pki: could not ensure issuer for {}: {error}",
-                        tenant.id
-                    );
-                }
-            }
-        }
-        Err(error) => eprintln!("android pki: could not list tenants for issuer renewal: {error}"),
-    }
-    // The cleanup below bounds expired enrollments, pending certificates and
-    // old manifests and finishes unconfirmed unenrolls.
+    // The cleanup below bounds expired enrollments and old manifests and
+    // finishes unconfirmed unenrolls.
     let now = state.now();
     let pending_cutoff = now.add_days(-PENDING_CERT_CUTOFF_DAYS);
     let unenroll_cutoff =

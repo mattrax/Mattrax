@@ -1,17 +1,14 @@
 //! Android device management fixtures: tenants with Android enrollment
-//! configured, simulated devices with real keys and certificates, and calls
-//! to the management listener.
-//!
-//! ```ignore
-//! let server = TestServer::new().await;
-//! let tenant = server.android_tenant().await;
-//! let device = server.enroll_android(&tenant, ManagementMode::DeviceOwner).await;
-//! let sync = server.sync(&device, device.sync_request()).await;
-//! ```
+//! configured, simulated devices with real Keystore-like keys, and envelope
+//! requests to the management routes.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use android_dm_policy::{DeviceFacts, ManagementMode};
+use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    CertificateId, DeviceId, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
+    DeviceId, EncryptedResponse, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
     EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX, SyncRequest,
     pem_b64,
 };
@@ -19,9 +16,12 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use mttx_api_backend::crypto::hash_secret;
-use mttx_api_backend::management::{ListenerKind, handle_request};
 use mttx_depot::NewEnrollmentToken;
 use mttx_domain::{Email, TenantId, Timestamp};
+use p256::ecdsa::SigningKey;
+use p256::ecdsa::signature::Signer as _;
+use p256::elliptic_curve::Generate as _;
+use p256::pkcs8::EncodePublicKey as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -73,28 +73,40 @@ pub fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<V
     })
 }
 
-/// A P-256 key a simulated device enrolls with. Only the CSR leaves the
-/// "device"; the management listener never sees the private key.
-#[derive(Clone, Debug)]
+/// A P-256 key a simulated device enrolls with. The private key never leaves
+/// the simulated device.
+#[derive(Clone)]
 pub struct DeviceKey {
-    pub csr_der: Vec<u8>,
-    /// Base64url SHA-256 of the CSR public key.
+    signing_key: SigningKey,
+    pub spki_b64: String,
     pub pin: String,
+}
+
+impl std::fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceKey").field("pin", &self.pin).finish()
+    }
 }
 
 impl DeviceKey {
     pub fn generate() -> Self {
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
-        let csr = rcgen::CertificateParams::default()
-            .serialize_request(&key)
-            .expect("CSR");
-        let csr_der = csr.der().to_vec();
-        let pin = mttx_api_backend::pki::csr_spki_pin(&csr_der).expect("CSR pin");
-        Self { csr_der, pin }
+        let signing_key = SigningKey::generate();
+        let der = signing_key
+            .verifying_key()
+            .to_public_key_der()
+            .expect("SPKI");
+        let spki_b64 = pem_b64::encode(der.as_bytes());
+        let pin = envelope::spki_pin_b64(&spki_b64).expect("pin");
+        Self {
+            signing_key,
+            spki_b64,
+            pin,
+        }
     }
 
-    pub fn csr_b64(&self) -> String {
-        pem_b64::encode(&self.csr_der)
+    pub fn sign(&self, message: &[u8]) -> String {
+        let signature: p256::ecdsa::Signature = self.signing_key.sign(message);
+        envelope::encode_signature(signature.to_der().as_bytes())
     }
 }
 
@@ -109,6 +121,11 @@ pub fn pkce_challenge(verifier: &str) -> String {
 pub struct EnrollmentStart {
     pub key: DeviceKey,
     pub verifier: String,
+    pub state: String,
+    pub mode: ManagementMode,
+    pub pkce_challenge: String,
+    pub token: Option<String>,
+    pub email: Option<Email>,
     pub request: EnrollmentStartRequest,
 }
 
@@ -116,18 +133,33 @@ impl EnrollmentStart {
     fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
         let key = DeviceKey::generate();
         let verifier = format!("verifier-{}", ulid::Ulid::generate());
+        let state = format!("state-{}", ulid::Ulid::generate());
+        let challenge = pkce_challenge(&verifier);
+        let transcript = envelope::enrollment_start_transcript(
+            mode,
+            &key.spki_b64,
+            &challenge,
+            &state,
+            token.as_deref(),
+            email.as_ref().map(|email| email.as_str()),
+        );
         let request = EnrollmentStartRequest {
             mode,
-            csr_der_b64: key.csr_b64(),
-            csr_public_key_sha256: key.pin.clone(),
-            pkce_challenge: pkce_challenge(&verifier),
-            state: format!("state-{}", ulid::Ulid::generate()),
-            token,
-            email,
+            device_public_key_spki_b64: key.spki_b64.clone(),
+            proof: key.sign(&transcript),
+            pkce_challenge: challenge.clone(),
+            state: state.clone(),
+            token: token.clone(),
+            email: email.clone(),
         };
         Self {
             key,
             verifier,
+            state,
+            mode,
+            pkce_challenge: challenge,
+            token,
+            email,
             request,
         }
     }
@@ -142,29 +174,45 @@ impl EnrollmentStart {
         Self::new(mode, None, Some(Email::parse(email).expect("email")))
     }
 
-    pub fn complete_request(&self, code: &str) -> EnrollmentCompleteRequest {
+    pub fn complete_request(
+        &self,
+        session: &EnrollmentSessionId,
+        code: &str,
+    ) -> EnrollmentCompleteRequest {
+        let transcript = envelope::enrollment_complete_transcript(session, code, &self.verifier);
         EnrollmentCompleteRequest {
             code: code.to_owned(),
             pkce_verifier: self.verifier.clone(),
+            proof: self.key.sign(&transcript),
         }
+    }
+
+    pub fn resign_complete(
+        &self,
+        session: &EnrollmentSessionId,
+        request: &mut EnrollmentCompleteRequest,
+    ) {
+        let transcript = envelope::enrollment_complete_transcript(
+            session,
+            &request.code,
+            &request.pkce_verifier,
+        );
+        request.proof = self.key.sign(&transcript);
     }
 }
 
-/// An enrolled Android device holding its client certificate.
+/// An enrolled Android device holding its key and server key.
 #[derive(Clone, Debug)]
 pub struct AndroidDevice {
     pub id: DeviceId,
     pub tenant: TenantId,
     pub mode: ManagementMode,
-    pub certificate_id: CertificateId,
-    /// DER of the leaf certificate the device presents over mTLS.
-    pub cert: Vec<u8>,
     pub key: DeviceKey,
     pub enrolled: EnrollmentCompleteResponse,
+    sequence: Arc<AtomicU64>,
 }
 
 impl AndroidDevice {
-    /// Facts of an Android 14 device in the device's mode.
     pub fn facts(&self) -> DeviceFacts {
         DeviceFacts {
             os_version: Some("14".to_owned()),
@@ -174,7 +222,6 @@ impl AndroidDevice {
         }
     }
 
-    /// A first sync: no tokens, no statuses, no acknowledgements.
     pub fn sync_request(&self) -> SyncRequest {
         SyncRequest {
             manifest_token: None,
@@ -185,53 +232,30 @@ impl AndroidDevice {
         }
     }
 
-    /// The admin API path of this device.
     pub fn api_path(&self) -> String {
         format!("/api/v1/tenants/{}/devices/{}", self.tenant, self.id)
     }
+
+    fn next_sequence(&self) -> u64 {
+        self.sequence.fetch_add(1, Ordering::SeqCst) + 1
+    }
 }
 
-/// The DER of the first certificate in a PEM chain.
-pub fn leaf_der(chain_pem: &str) -> Vec<u8> {
-    let body: String = chain_pem
-        .split("-----END CERTIFICATE-----")
-        .next()
-        .expect("PEM chain")
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
-    base64::engine::general_purpose::STANDARD
-        .decode(body.trim())
-        .expect("PEM base64")
-}
-
-/// A request to the Android management listener.
+/// A request to the Android management routes.
 #[must_use = "call .send().await to run the request"]
 pub struct MdmRequest<'a> {
     server: &'a TestServer,
-    kind: ListenerKind,
     method: Method,
     path: String,
-    cert: Option<Vec<u8>>,
+    device: Option<AndroidDevice>,
     body: Bytes,
 }
 
 impl MdmRequest<'_> {
-    /// Send the request to the renewal listener instead of the normal one.
-    pub fn renewal(mut self) -> Self {
-        self.kind = ListenerKind::Renewal;
+    /// Authenticate the request with the device's application-layer envelope.
+    pub fn device(mut self, device: &AndroidDevice) -> Self {
+        self.device = Some(device.clone());
         self
-    }
-
-    /// Present `der` as the mTLS client certificate.
-    pub fn client_cert(mut self, der: &[u8]) -> Self {
-        self.cert = Some(der.to_vec());
-        self
-    }
-
-    /// Present the device's current client certificate.
-    pub fn device(self, device: &AndroidDevice) -> Self {
-        self.client_cert(&device.cert)
     }
 
     pub fn json(mut self, body: impl Serialize) -> Self {
@@ -253,23 +277,57 @@ impl MdmRequest<'_> {
             http::header::CONTENT_TYPE,
             http::HeaderValue::from_static("application/json"),
         );
-        let peer = self.cert.map(|cert| vec![cert]);
-        let response = handle_request(
+        let mut body = self.body;
+        let mut response_key = None;
+        let mut context_hash = None;
+        if let Some(device) = &self.device {
+            let issued_at = self.server.state.now();
+            let sequence = device.next_sequence();
+            let mut prepared = envelope::prepare_device_request(
+                &device.enrolled.server_public_key_spki_b64,
+                &device.tenant,
+                &device.id,
+                &device.enrolled.server_key_id,
+                self.method.as_str(),
+                &self.path,
+                issued_at,
+                sequence,
+                &body,
+            )
+            .expect("prepare envelope");
+            let signature = device.key.sign(&prepared.signature_message);
+            envelope::finish_device_request(&mut prepared, &signature);
+            response_key = Some(prepared.response_key);
+            context_hash = Some(prepared.context_hash);
+            if self.method == Method::GET {
+                let encoded =
+                    pem_b64::encode(&serde_json::to_vec(&prepared.request).expect("json"));
+                headers.insert(
+                    http::HeaderName::from_static("x-mattrax-envelope"),
+                    http::HeaderValue::from_str(&encoded).expect("header"),
+                );
+                body = Bytes::new();
+            } else {
+                body = Bytes::from(serde_json::to_vec(&prepared.request).expect("json"));
+            }
+        }
+        let response = mttx_api_backend::management::handle_request(
             &self.server.state,
-            self.kind,
-            peer.as_deref(),
             &self.method,
             &uri,
             &headers,
-            self.body,
+            body,
         )
         .await;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = http_body_util::BodyExt::collect(response.into_body())
-            .await
-            .expect("read body")
-            .to_bytes();
+        let mut body = response.into_body().collect().await.expect("read body");
+        if let (Some(response_key), Some(context_hash)) = (response_key, context_hash)
+            && let Ok(sealed) = serde_json::from_slice::<EncryptedResponse>(&body)
+            && let Ok(plaintext) = envelope::open_response(&response_key, &context_hash, &sealed)
+        {
+            body = Bytes::from(plaintext);
+        }
         MdmResponse {
             method: self.method,
             path: self.path,
@@ -280,7 +338,7 @@ impl MdmRequest<'_> {
     }
 }
 
-/// A response from the management listener.
+/// A response from the management routes.
 #[derive(Debug)]
 pub struct MdmResponse {
     pub method: Method,
@@ -305,8 +363,6 @@ impl MdmResponse {
         self
     }
 
-    /// Fail unless the response has `status` and a problem body with
-    /// `"code": code`.
     #[track_caller]
     pub fn assert_error(self, status: StatusCode, code: &str) -> Self {
         let response = self.assert_status(status);
@@ -348,15 +404,12 @@ impl MdmResponse {
 }
 
 impl TestServer {
-    /// A request to the normal management listener, without a client
-    /// certificate.
     pub fn mdm(&self, method: Method, path: impl Into<String>) -> MdmRequest<'_> {
         MdmRequest {
             server: self,
-            kind: ListenerKind::Normal,
             method,
             path: path.into(),
-            cert: None,
+            device: None,
             body: Bytes::new(),
         }
     }
@@ -369,8 +422,6 @@ impl TestServer {
         self.mdm(Method::POST, path)
     }
 
-    /// A tenant whose active deployment enables device owner enrollment,
-    /// serves discovery for [`android_domain`] and applies [`camera_policy`].
     pub async fn android_tenant(&self) -> TestTenant {
         let tenant = self.tenant().await;
         let config = android_config(&tenant, ManagementMode::DeviceOwner, vec![camera_policy()]);
@@ -378,8 +429,6 @@ impl TestServer {
         tenant
     }
 
-    /// Store a one-time enrollment token valid for 15 minutes. `mode` limits
-    /// which mode it may enroll; `None` allows both.
     pub async fn enrollment_token(
         &self,
         tenant: &TenantId,
@@ -427,15 +476,15 @@ impl TestServer {
             .await
     }
 
-    /// Finish an enrollment whose session has a code, returning the device.
     pub async fn finish_enrollment(
         &self,
         start: &EnrollmentStart,
         session: &EnrollmentSessionId,
         code: &str,
     ) -> AndroidDevice {
+        let request = start.complete_request(session, code);
         let enrolled: EnrollmentCompleteResponse = self
-            .complete_enrollment(session, &start.complete_request(code))
+            .complete_enrollment(session, &request)
             .await
             .assert_status(StatusCode::OK)
             .json();
@@ -443,14 +492,12 @@ impl TestServer {
             id: enrolled.device_id.clone(),
             tenant: enrolled.tenant_id.clone(),
             mode: enrolled.mode,
-            certificate_id: enrolled.certificate_id.clone(),
-            cert: leaf_der(&enrolled.certificate_chain_pem),
             key: start.key.clone(),
             enrolled,
+            sequence: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Enroll a new device in `mode` with a fresh enrollment token.
     pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
         let token = self.enrollment_token(&tenant.id, Some(mode)).await;
         let start = EnrollmentStart::token(&token, mode);
@@ -464,7 +511,6 @@ impl TestServer {
             .await
     }
 
-    /// Sync as `device` with its current certificate.
     pub async fn sync(&self, device: &AndroidDevice, request: &SyncRequest) -> MdmResponse {
         self.mdm_post(format!("{MDM_PREFIX}/sync"))
             .device(device)

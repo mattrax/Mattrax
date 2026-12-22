@@ -11,13 +11,13 @@ class ProvisioningExtrasTest {
             mapOf(
                 "server" to "https://mdm.example",
                 "token" to "tok",
-                "ca" to "pin",
+                "key" to "pin",
                 "mode" to "device_owner",
                 "ignored" to "value",
                 "email" to "",
             ),
         )
-        assertEquals(listOf("server", "token", "ca", "mode"), extras.keys.toList())
+        assertEquals(listOf("server", "token", "key", "mode"), extras.keys.toList())
         assertEquals("https://mdm.example", extras["server"])
         assertTrue("ignored" !in extras)
     }

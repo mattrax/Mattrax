@@ -1,18 +1,15 @@
-//! The Android management channel after enrollment: authentication with the
-//! device certificate, manifest sync, certificate renewal and unenrollment.
+//! The Android management channel after enrollment: application-layer
+//! authentication, manifest sync and unenrollment.
 
 #![allow(clippy::unwrap_used)]
 
 use android_dm_declarations::{DeclarationState, DeclarationStatus, Manifest, StatusReport};
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{
-    CommandAck, CommandOutcome, ConfirmCertificateRequest, ConfirmCertificateResponse, MDM_PREFIX,
-    ManifestChange, RenewCertificateRequest, RenewCertificateResponse, SyncResponse,
-};
+use android_dm_protocol::{CommandAck, CommandOutcome, MDM_PREFIX, ManifestChange, SyncResponse};
 use mttx_domain::Sha256;
 use mttx_testkit::{
-    AndroidDevice, DeviceKey, MdmResponse, StatusCode, TestServer, TestTenant, android_config,
-    android_policy, camera_policy, leaf_der,
+    AndroidDevice, StatusCode, TestServer, TestTenant, android_config, android_policy,
+    camera_policy,
 };
 use serde_json::json;
 
@@ -60,54 +57,8 @@ fn applied(manifest: &Manifest) -> StatusReport {
     )
 }
 
-async fn renew(server: &TestServer, cert: &[u8], key: &DeviceKey) -> MdmResponse {
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/renew"))
-        .renewal()
-        .client_cert(cert)
-        .json(&RenewCertificateRequest {
-            csr_der_b64: key.csr_b64(),
-            csr_public_key_sha256: key.pin.clone(),
-            current_certificate_id: None,
-        })
-        .send()
-        .await
-}
-
-async fn confirm(
-    server: &TestServer,
-    cert: &[u8],
-    certificate_id: &android_dm_protocol::CertificateId,
-) -> MdmResponse {
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/confirm"))
-        .client_cert(cert)
-        .json(&ConfirmCertificateRequest {
-            certificate_id: certificate_id.clone(),
-        })
-        .send()
-        .await
-}
-
-/// A self-signed certificate claiming the issuer and serial of `genuine`.
-fn forge_certificate(genuine: &[u8]) -> Vec<u8> {
-    let identity = mttx_api_backend::pki::certificate_identity(genuine).unwrap();
-    let (_, parsed) = x509_parser::parse_x509_certificate(genuine).unwrap();
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut params = rcgen::CertificateParams::default();
-    let mut name = rcgen::DistinguishedName::new();
-    name.push(rcgen::DnType::CommonName, identity.issuer_cn.clone());
-    params.distinguished_name = name;
-    params.serial_number = Some(rcgen::SerialNumber::from_slice(parsed.raw_serial()));
-    let forged = params.self_signed(&key).unwrap().der().to_vec();
-    let forged_identity = mttx_api_backend::pki::certificate_identity(&forged).unwrap();
-    assert_eq!(forged_identity.issuer_cn, identity.issuer_cn);
-    assert_eq!(forged_identity.serial, identity.serial);
-    forged
-}
-
 #[tokio::test]
-async fn sync_requires_a_client_certificate_issued_by_this_server() {
+async fn sync_requires_a_signed_envelope_from_the_device() {
     let server = TestServer::new().await;
     let (_, device) = enrolled_device(&server).await;
     let elsewhere = TestServer::new().await;
@@ -118,48 +69,28 @@ async fn sync_requires_a_client_certificate_issued_by_this_server() {
         .json(device.sync_request())
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "client-certificate-required");
-    server
-        .mdm_post(sync_path())
-        .client_cert(b"not a certificate")
-        .json(device.sync_request())
-        .send()
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "invalid-certificate");
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-request");
     server
         .sync(&foreign, &foreign.sync_request())
         .await
-        .assert_error(StatusCode::FORBIDDEN, "certificate-not-issued");
-}
-
-#[tokio::test]
-async fn a_certificate_copying_the_issuer_and_serial_of_a_device_is_rejected() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-    let forged = forge_certificate(&device.cert);
-
+        .assert_error(StatusCode::UNAUTHORIZED, "unknown-server-key");
     server
         .mdm_post(sync_path())
-        .client_cert(&forged)
+        .device(&device)
         .json(device.sync_request())
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "certificate-not-issued");
-    // The renewal listener does not check the chain during the handshake,
-    // so this is the only thing stopping a takeover of the device.
-    renew(&server, &forged, &DeviceKey::generate())
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "certificate-not-issued");
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
-async fn the_wake_channel_requires_a_client_certificate() {
+async fn the_wake_channel_requires_a_signed_envelope() {
     let server = TestServer::new().await;
     server
         .mdm_get(format!("{MDM_PREFIX}/events"))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "client-certificate-required");
+        .assert_error(StatusCode::UNAUTHORIZED, "envelope-required");
 }
 
 #[tokio::test]
@@ -357,197 +288,7 @@ async fn sync_rejects_a_malformed_body() {
 }
 
 #[tokio::test]
-async fn renewal_and_confirmation_rotate_the_device_certificate() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-    let new_key = DeviceKey::generate();
-
-    let pending: RenewCertificateResponse = renew(&server, &device.cert, &new_key)
-        .await
-        .assert_status(StatusCode::OK)
-        .json();
-    let pending_cert = leaf_der(&pending.certificate_chain_pem);
-    assert_eq!(
-        mttx_api_backend::pki::certificate_spki_pin(&pending_cert).unwrap(),
-        new_key.pin
-    );
-
-    // Until confirmed, the old certificate keeps working and the new one is
-    // only good for confirming.
-    server
-        .sync(&device, &device.sync_request())
-        .await
-        .assert_status(StatusCode::OK);
-    server
-        .mdm_post(sync_path())
-        .client_cert(&pending_cert)
-        .json(device.sync_request())
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "certificate-superseded");
-
-    let confirmed: ConfirmCertificateResponse =
-        confirm(&server, &pending_cert, &pending.certificate_id)
-            .await
-            .assert_status(StatusCode::OK)
-            .json();
-    assert_eq!(confirmed.certificate_id, pending.certificate_id);
-    confirm(&server, &pending_cert, &pending.certificate_id)
-        .await
-        .assert_status(StatusCode::OK);
-
-    server
-        .sync(&device, &device.sync_request())
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "certificate-superseded");
-    server
-        .mdm_post(sync_path())
-        .client_cert(&pending_cert)
-        .json(device.sync_request())
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
-}
-
-#[tokio::test]
-async fn confirmation_must_name_the_presented_certificate() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-    let pending: RenewCertificateResponse = renew(&server, &device.cert, &DeviceKey::generate())
-        .await
-        .json();
-
-    // The active certificate cannot confirm the pending one on its behalf.
-    confirm(&server, &device.cert, &pending.certificate_id)
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "certificate-mismatch");
-    server
-        .sync(&device, &device.sync_request())
-        .await
-        .assert_status(StatusCode::OK);
-}
-
-#[tokio::test]
-async fn renewing_again_replaces_the_pending_certificate() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-    let first: RenewCertificateResponse = renew(&server, &device.cert, &DeviceKey::generate())
-        .await
-        .json();
-    let second: RenewCertificateResponse = renew(&server, &device.cert, &DeviceKey::generate())
-        .await
-        .json();
-
-    confirm(
-        &server,
-        &leaf_der(&first.certificate_chain_pem),
-        &first.certificate_id,
-    )
-    .await
-    .assert_error(StatusCode::FORBIDDEN, "certificate-superseded");
-    confirm(
-        &server,
-        &leaf_der(&second.certificate_chain_pem),
-        &second.certificate_id,
-    )
-    .await
-    .assert_status(StatusCode::OK);
-}
-
-#[tokio::test]
-async fn renewal_rejects_a_csr_that_does_not_match_its_key_hash() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-    let key = DeviceKey::generate();
-
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/renew"))
-        .renewal()
-        .device(&device)
-        .json(&RenewCertificateRequest {
-            csr_der_b64: key.csr_b64(),
-            csr_public_key_sha256: device.key.pin.clone(),
-            current_certificate_id: None,
-        })
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "csr-key-mismatch");
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/renew"))
-        .renewal()
-        .device(&device)
-        .json(&RenewCertificateRequest {
-            csr_der_b64: "AAAA".to_owned(),
-            csr_public_key_sha256: key.pin,
-            current_certificate_id: None,
-        })
-        .send()
-        .await
-        .assert_error(StatusCode::BAD_REQUEST, "invalid-csr");
-}
-
-#[tokio::test]
-async fn renewal_is_rate_limited_per_device() {
-    let server = TestServer::new().await;
-    let (tenant, device) = enrolled_device(&server).await;
-    let other = server
-        .enroll_android(&tenant, ManagementMode::DeviceOwner)
-        .await;
-
-    for _ in 0..5 {
-        renew(&server, &device.cert, &DeviceKey::generate())
-            .await
-            .assert_status(StatusCode::OK);
-    }
-    let limited = renew(&server, &device.cert, &DeviceKey::generate())
-        .await
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, "too-many-requests");
-    assert!(limited.header("retry-after").is_some());
-    renew(&server, &other.cert, &DeviceKey::generate())
-        .await
-        .assert_status(StatusCode::OK);
-}
-
-#[tokio::test]
-async fn each_listener_serves_only_its_own_routes() {
-    let server = TestServer::new().await;
-    let (_, device) = enrolled_device(&server).await;
-
-    server
-        .mdm_post(sync_path())
-        .renewal()
-        .device(&device)
-        .json(device.sync_request())
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/confirm"))
-        .renewal()
-        .device(&device)
-        .json(&ConfirmCertificateRequest {
-            certificate_id: device.certificate_id.clone(),
-        })
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-    server
-        .mdm_post(format!("{MDM_PREFIX}/certificates/renew"))
-        .device(&device)
-        .json(json!({}))
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-    server
-        .mdm_get(sync_path())
-        .device(&device)
-        .send()
-        .await
-        .assert_error(StatusCode::NOT_FOUND, "not-found");
-}
-
-#[tokio::test]
-async fn a_device_unenrolled_by_its_user_can_no_longer_sync_or_renew() {
+async fn a_device_unenrolled_by_its_user_can_no_longer_sync() {
     let server = TestServer::new().await;
     let (_, device) = enrolled_device(&server).await;
 
@@ -562,9 +303,6 @@ async fn a_device_unenrolled_by_its_user_can_no_longer_sync_or_renew() {
 
     server
         .sync(&device, &device.sync_request())
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "device-not-active");
-    renew(&server, &device.cert, &DeviceKey::generate())
         .await
         .assert_error(StatusCode::FORBIDDEN, "device-not-active");
 }
@@ -607,14 +345,11 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
         .await
         .json_value();
     assert_eq!(detail["state"], "unenrolling");
-    // Still allowed to talk to the server, but not to get a new certificate.
+    // Still allowed to talk to the server while unenrolling.
     server
         .sync(&device, &device.sync_request())
         .await
         .assert_status(StatusCode::OK);
-    renew(&server, &device.cert, &DeviceKey::generate())
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "device-not-active");
 
     let report = server
         .mdm_post(format!("{MDM_PREFIX}/unenroll/report"))

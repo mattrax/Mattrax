@@ -9,7 +9,7 @@ import android.content.Intent
  * of Android imports so unit tests can exercise the allow-list directly.
  */
 object ProvisioningExtras {
-    val KEYS: List<String> = listOf("server", "token", "ca", "mode")
+    val KEYS: List<String> = listOf("server", "token", "key", "mode")
 
     fun extract(values: Map<String, String?>): Map<String, String> =
         KEYS.mapNotNull { key -> values[key]?.takeIf { it.isNotBlank() }?.let { key to it } }.toMap()

@@ -3,26 +3,46 @@
 mod common;
 
 use android_dm_policy::ManagementMode;
+use android_dm_protocol::envelope;
 use android_dm_protocol::{EnrollmentCompleteRequest, EnrollmentStartRequest};
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use mttx_api::Registration;
 use mttx_api_backend::enrollment;
-use mttx_api_backend::management::{ListenerKind, handle_request};
+use mttx_api_backend::management::handle_request;
 use mttx_depot::NewEnrollmentToken;
 use mttx_domain::{Email, TenantId};
+use mttx_testkit::DeviceKey;
 use serde_json::{Value, json};
 use url::Url;
 
 use common::*;
 
-fn make_csr() -> (Vec<u8>, String) {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let params = rcgen::CertificateParams::default();
-    let csr = params.serialize_request(&key).unwrap();
-    let der = csr.der().to_vec();
-    let pin = mttx_api_backend::pki::csr_spki_pin(&der).unwrap();
-    (der, pin)
+fn start_request(
+    key: &DeviceKey,
+    mode: ManagementMode,
+    pkce_challenge: String,
+    state: String,
+    token: Option<String>,
+    email: Option<Email>,
+) -> EnrollmentStartRequest {
+    let transcript = envelope::enrollment_start_transcript(
+        mode,
+        &key.spki_b64,
+        &pkce_challenge,
+        &state,
+        token.as_deref(),
+        email.as_ref().map(|email| email.as_str()),
+    );
+    EnrollmentStartRequest {
+        mode,
+        device_public_key_spki_b64: key.spki_b64.clone(),
+        proof: key.sign(&transcript),
+        pkce_challenge,
+        state,
+        token,
+        email,
+    }
 }
 
 async fn mdm_call(
@@ -37,16 +57,7 @@ async fn mdm_call(
         "application/json".parse().unwrap(),
     );
     let uri: http::Uri = format!("https://mdm.test{path}").parse().unwrap();
-    let response = handle_request(
-        &app.state,
-        ListenerKind::Normal,
-        None,
-        &Method::POST,
-        &uri,
-        &headers,
-        bytes,
-    )
-    .await;
+    let response = handle_request(&app.state, &Method::POST, &uri, &headers, bytes).await;
     let status = response.status();
     let body = http_body_util::BodyExt::collect(response.into_body())
         .await
@@ -56,17 +67,21 @@ async fn mdm_call(
     (status, body)
 }
 
-async fn start_email_enrollment(app: &TestApp, email: &str, verifier: &str) -> (String, String) {
-    let (csr, pin) = make_csr();
-    let start = EnrollmentStartRequest {
-        mode: ManagementMode::WorkProfile,
-        csr_der_b64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &csr),
-        csr_public_key_sha256: pin.clone(),
-        pkce_challenge: pkce(verifier),
-        state: "enroll-state".to_owned(),
-        token: None,
-        email: Some(Email::parse(email).unwrap()),
-    };
+async fn start_email_enrollment(
+    app: &TestApp,
+    email: &str,
+    verifier: &str,
+) -> (String, String, DeviceKey) {
+    let key = DeviceKey::generate();
+    let pin = key.pin.clone();
+    let start = start_request(
+        &key,
+        ManagementMode::WorkProfile,
+        pkce(verifier),
+        "enroll-state".to_owned(),
+        None,
+        Some(Email::parse(email).unwrap()),
+    );
     let (status, body) = mdm_call(app, "/mdm/v1/enroll/sessions", &start).await;
     assert_eq!(status, StatusCode::CREATED, "{}", body_text(&body));
     let response: Value = serde_json::from_slice(&body).unwrap();
@@ -76,7 +91,7 @@ async fn start_email_enrollment(app: &TestApp, email: &str, verifier: &str) -> (
         format!("http://mattrax.test/enroll/{session}")
     );
     assert!(response["code"].is_null());
-    (session, pin)
+    (session, pin, key)
 }
 
 #[tokio::test]
@@ -104,7 +119,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
 
     let (cookie, csrf) = sign_in_email(&app, "owner@acme.example").await;
     let verifier = "enrollment-ui-pkce-verifier-long-enough";
-    let (session, pin) = start_email_enrollment(&app, "alice@acme.example", verifier).await;
+    let (session, pin, key) = start_email_enrollment(&app, "alice@acme.example", verifier).await;
     let context_path = format!("/enroll/{session}/context");
     let decide_path = format!("/enroll/{session}");
 
@@ -152,16 +167,15 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
         })
         .await
         .unwrap();
-    let (csr, csr_pin) = make_csr();
-    let token_start = EnrollmentStartRequest {
-        mode: ManagementMode::DeviceOwner,
-        csr_der_b64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &csr),
-        csr_public_key_sha256: csr_pin,
-        pkce_challenge: pkce("token-flow-verifier"),
-        state: "token-state".to_owned(),
-        token: Some(token.to_owned()),
-        email: None,
-    };
+    let token_key = DeviceKey::generate();
+    let token_start = start_request(
+        &token_key,
+        ManagementMode::DeviceOwner,
+        pkce("token-flow-verifier"),
+        "token-state".to_owned(),
+        Some(token.to_owned()),
+        None,
+    );
     let (status, body) = mdm_call(&app, "/mdm/v1/enroll/sessions", &token_start).await;
     assert_eq!(status, StatusCode::CREATED, "{}", body_text(&body));
     let token_session = serde_json::from_slice::<Value>(&body).unwrap()["session_id"]
@@ -273,9 +287,13 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(json(&body)["code"], "session-handled");
 
-    let complete = EnrollmentCompleteRequest {
-        code: code.clone(),
-        pkce_verifier: verifier.to_owned(),
+    let complete = {
+        let transcript = envelope::enrollment_complete_transcript(&session_id, &code, verifier);
+        EnrollmentCompleteRequest {
+            code: code.clone(),
+            pkce_verifier: verifier.to_owned(),
+            proof: key.sign(&transcript),
+        }
     };
     let (status, body) = mdm_call(
         &app,
@@ -310,7 +328,7 @@ async fn enrollment_approval_ui_authenticates_authorizes_and_completes() {
     .await;
     assert_eq!(status, StatusCode::GONE, "{body}");
 
-    let (expiring_session, _) =
+    let (expiring_session, _, _) =
         start_email_enrollment(&app, "bob@acme.example", "other-pkce-verifier").await;
     app.clock.advance_seconds(16 * 60);
     let (status, _, body) = get_headers(

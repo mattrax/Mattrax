@@ -32,7 +32,7 @@ mod util;
 pub use admin::{config_json, file_ref, secret_ref};
 pub use android::{
     AndroidDevice, DeviceKey, EnrollmentStart, MdmRequest, MdmResponse, android_config,
-    android_domain, android_policy, camera_policy, leaf_der, pkce_challenge,
+    android_domain, android_policy, camera_policy, pkce_challenge,
 };
 pub use apple::{
     APPLE_TOPIC, ApnsIdentity, AppleCommand, AppleDevice, AppleTenant, CHECKIN_CONTENT_TYPE,

@@ -1,8 +1,8 @@
 //! Versioned wire types for Android device management.
 //!
-//! These types are shared by the server's management listener and the Rust
-//! engine running on the device. Device identity never appears in a request
-//! body: the mTLS client certificate supplies it.
+//! These types are shared by the server and the Rust engine running on the
+//! device. Device requests carry an application-layer encrypted envelope; see
+//! [`envelope`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +13,9 @@ use android_dm_policy::{DeviceFacts, ManagementMode};
 use mttx_domain::{Sha256, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// Versioned prefix for device routes on the management listener.
+pub mod envelope;
+
+/// Versioned prefix for device routes on the management server.
 pub const MDM_PREFIX: &str = "/mdm/v1";
 
 /// Public discovery document route.
@@ -60,14 +62,12 @@ pub struct DiscoveryDocument {
     pub tenant_id: TenantId,
     pub tenant_name: String,
     pub domain: String,
-    /// HTTPS origin of the management listener.
+    /// HTTPS origin of the Mattrax server.
     pub server_url: String,
-    /// HTTPS origin and port of the renewal listener.
-    pub renewal_url: String,
-    /// PEM-encoded Mattrax root CA certificate.
-    pub root_ca_pem: String,
-    /// Unpadded base64url SHA-256 of the root CA's SubjectPublicKeyInfo.
-    pub root_ca_spki_sha256: String,
+    /// Identifier of the server management encryption key.
+    pub server_key_id: String,
+    /// Base64 standard SubjectPublicKeyInfo DER of the server management key.
+    pub server_public_key_spki_b64: String,
     pub supported_modes: Vec<ManagementMode>,
     /// Absolute URL for starting an enrollment session.
     pub enrollment_session_url: String,
@@ -86,7 +86,7 @@ pub enum EnrollLink {
     /// Administrator token flow.
     Token {
         server: String,
-        ca_pin: String,
+        key_pin: String,
         token: String,
         mode: ManagementMode,
     },
@@ -180,7 +180,7 @@ fn parse_uri(raw: &str) -> Result<ParsedUri, EnrollUriError> {
                 "v" | "email"
                     | "token"
                     | "server"
-                    | "ca"
+                    | "key"
                     | "mode"
                     | "session"
                     | "state"
@@ -242,7 +242,7 @@ fn check_version(params: &BTreeMap<String, String>) -> Result<(), EnrollUriError
     let version = params
         .get("v")
         .ok_or(EnrollUriError::MissingParameter("v"))?;
-    if version != "1" {
+    if version != "2" {
         return Err(EnrollUriError::UnsupportedVersion(version.clone()));
     }
     Ok(())
@@ -287,9 +287,9 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
     match (email, token) {
         (None, None) => Err(EnrollUriError::MissingParameter("email or token")),
         (Some(email), None) => {
-            if params.contains_key("server") || params.contains_key("ca") {
+            if params.contains_key("server") || params.contains_key("key") {
                 return Err(EnrollUriError::ConflictingParameters(
-                    "server and ca are only valid with a token".into(),
+                    "server and key are only valid with a token".into(),
                 ));
             }
             let email =
@@ -303,15 +303,15 @@ fn parse_enroll_start(params: &BTreeMap<String, String>) -> Result<EnrollLink, E
             let server = params
                 .get("server")
                 .ok_or(EnrollUriError::MissingParameter("server"))?;
-            let ca = params
-                .get("ca")
-                .ok_or(EnrollUriError::MissingParameter("ca"))?;
+            let key = params
+                .get("key")
+                .ok_or(EnrollUriError::MissingParameter("key"))?;
             validate_server_origin(server)?;
-            validate_ca_pin(ca)?;
+            validate_key_pin(key)?;
             validate_token(token)?;
             Ok(EnrollLink::Token {
                 server: server.clone(),
-                ca_pin: ca.clone(),
+                key_pin: key.clone(),
                 token: token.clone(),
                 mode,
             })
@@ -357,18 +357,18 @@ fn validate_server_origin(server: &str) -> Result<(), EnrollUriError> {
     Ok(())
 }
 
-fn validate_ca_pin(ca: &str) -> Result<(), EnrollUriError> {
-    if ca.contains('=') {
+fn validate_key_pin(key: &str) -> Result<(), EnrollUriError> {
+    if key.contains('=') {
         return Err(EnrollUriError::InvalidParameter(
-            "ca".into(),
+            "key".into(),
             "must be unpadded base64url".into(),
         ));
     }
-    let decoded =
-        b64url::decode(ca).map_err(|error| EnrollUriError::InvalidParameter("ca".into(), error))?;
+    let decoded = b64url::decode(key)
+        .map_err(|error| EnrollUriError::InvalidParameter("key".into(), error))?;
     if decoded.len() != 32 {
         return Err(EnrollUriError::InvalidParameter(
-            "ca".into(),
+            "key".into(),
             "must decode to a 32-byte SHA-256 digest".into(),
         ));
     }
@@ -483,10 +483,10 @@ prefixed_id!(CertificateId, "crt_");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrollmentStartRequest {
     pub mode: ManagementMode,
-    /// Base64 DER PKCS#10 CSR. The private key never leaves the device.
-    pub csr_der_b64: String,
-    /// Base64url SHA-256 of the CSR public key, binding the request to the key.
-    pub csr_public_key_sha256: String,
+    /// Base64 standard SubjectPublicKeyInfo DER of the device's P-256 key.
+    pub device_public_key_spki_b64: String,
+    /// Base64 DER ECDSA signature over [`envelope::enrollment_start_transcript`].
+    pub proof: String,
     pub pkce_challenge: String,
     pub state: String,
     /// Administrator one-time token flow. Mutually exclusive with email flow.
@@ -509,6 +509,8 @@ pub struct EnrollmentStartResponse {
     /// Present for the token flow: the one-time code to complete with.
     #[serde(default)]
     pub code: Option<String>,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
 }
 
 /// Complete an enrollment session.
@@ -516,6 +518,8 @@ pub struct EnrollmentStartResponse {
 pub struct EnrollmentCompleteRequest {
     pub code: String,
     pub pkce_verifier: String,
+    /// Base64 DER ECDSA signature over [`envelope::enrollment_complete_transcript`].
+    pub proof: String,
 }
 
 /// The signed result of enrollment.
@@ -524,14 +528,40 @@ pub struct EnrollmentCompleteResponse {
     pub device_id: DeviceId,
     pub tenant_id: TenantId,
     pub mode: ManagementMode,
-    pub certificate_id: CertificateId,
-    /// PEM chain: device certificate followed by the tenant issuing CA.
-    pub certificate_chain_pem: String,
-    pub root_ca_pem: String,
     pub server_url: String,
-    pub renewal_url: String,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
+    pub enrolled_at: Timestamp,
+}
+
+/// An application-layer encrypted device request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedRequest {
+    pub v: u8,
+    pub tenant_id: TenantId,
+    pub device_id: DeviceId,
+    pub server_key_id: String,
+    /// Base64 standard SubjectPublicKeyInfo DER of the per-request P-256 key.
+    pub ephemeral_public_key: String,
+    /// Base64 standard 24-byte nonce.
+    pub nonce: String,
     pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
+    /// Monotonic per-device request sequence.
+    pub sequence: u64,
+    /// Base64 standard XChaCha20-Poly1305 ciphertext.
+    pub ciphertext: String,
+    /// Base64 standard DER ECDSA signature over the request transcript.
+    pub signature: String,
+}
+
+/// An application-layer encrypted server response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedResponse {
+    pub v: u8,
+    /// Base64 standard 24-byte nonce.
+    pub nonce: String,
+    /// Base64 standard XChaCha20-Poly1305 ciphertext.
+    pub ciphertext: String,
 }
 
 /// Server-side enrollment session state exposed to the admin API.
@@ -639,41 +669,6 @@ impl SyncResponse {
     }
 }
 
-/// Submit a new CSR for renewal. Sent with mTLS using the current certificate,
-/// valid or expired within grace.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenewCertificateRequest {
-    pub csr_der_b64: String,
-    pub csr_public_key_sha256: String,
-    /// Optional current certificate id; the server also identifies the device
-    /// from the presented certificate.
-    #[serde(default)]
-    pub current_certificate_id: Option<CertificateId>,
-}
-
-/// The server's pending certificate.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenewCertificateResponse {
-    pub certificate_id: CertificateId,
-    /// PEM chain for the pending certificate (not yet active for normal sync).
-    pub certificate_chain_pem: String,
-    pub issued_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-
-/// Confirm a pending certificate using the pending certificate itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfirmCertificateRequest {
-    pub certificate_id: CertificateId,
-}
-
-/// The now-active certificate confirmation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConfirmCertificateResponse {
-    pub certificate_id: CertificateId,
-    pub activated_at: Timestamp,
-}
-
 /// Device-initiated user unenroll notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserUnenrollRequest {
@@ -729,7 +724,7 @@ mod tests {
 
     use super::*;
 
-    fn valid_ca() -> String {
+    fn valid_key() -> String {
         b64url::encode(&[7u8; 32])
     }
 
@@ -743,7 +738,7 @@ mod tests {
 
     #[test]
     fn parses_email_link_and_extracts_domain_only_for_discovery() {
-        match parse_enroll_uri("mattrax://enroll?v=1&email=alice%40example.com&mode=work_profile")
+        match parse_enroll_uri("mattrax://enroll?v=2&email=alice%40example.com&mode=work_profile")
             .unwrap()
         {
             EnrollLink::Email { email, mode } => {
@@ -756,19 +751,19 @@ mod tests {
 
     #[test]
     fn parses_token_link() {
-        let ca = valid_ca();
+        let key = valid_key();
         let uri = format!(
-            "mattrax://enroll?v=1&server=https%3A%2F%2Fmdm.acme.example&ca={ca}&token=abc123&mode=device_owner&future=x"
+            "mattrax://enroll?v=2&server=https%3A%2F%2Fmdm.acme.example&key={key}&token=abc123&mode=device_owner&future=x"
         );
         match parse_enroll_uri(&uri).unwrap() {
             EnrollLink::Token {
                 server,
-                ca_pin,
+                key_pin,
                 token,
                 mode,
             } => {
                 assert_eq!(server, "https://mdm.acme.example");
-                assert_eq!(ca_pin, ca);
+                assert_eq!(key_pin, key);
                 assert_eq!(token, "abc123");
                 assert_eq!(mode, ManagementMode::DeviceOwner);
             }
@@ -779,38 +774,38 @@ mod tests {
     #[test]
     fn rejects_untrusted_links() {
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com"),
+            parse_enroll_uri("mattrax://enroll?v=1&email=a%40b.com"),
             Err(EnrollUriError::UnsupportedVersion(_))
         ));
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=1&email=a%40b.com&token=x"),
+            parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&token=x"),
             Err(EnrollUriError::ConflictingParameters(_))
         ));
         assert!(matches!(
             parse_enroll_uri(
-                "mattrax://enroll?v=1&token=x&server=http%3A%2F%2Fmdm.example&ca=abc&mode=device_owner"
+                "mattrax://enroll?v=2&token=x&server=http%3A%2F%2Fmdm.example&key=abc&mode=device_owner"
             ),
             Err(EnrollUriError::InvalidParameter(_, _))
         ));
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=1&email=a%40b.com&email=c%40d.com"),
+            parse_enroll_uri("mattrax://enroll?v=2&email=a%40b.com&email=c%40d.com"),
             Err(EnrollUriError::DuplicateParameter(_))
         ));
-        let ca = valid_ca();
+        let key = valid_key();
         for server in [
             "https%3A%2F%2Fmdm.example%2Fpath",
             "https%3A%2F%2Fuser%3Apass%40mdm.example",
             "https%3A%2F%2Fmdm.example%3Fq%3D1",
         ] {
             let uri =
-                format!("mattrax://enroll?v=1&server={server}&ca={ca}&token=t&mode=device_owner");
+                format!("mattrax://enroll?v=2&server={server}&key={key}&token=t&mode=device_owner");
             assert!(matches!(
                 parse_enroll_uri(&uri),
                 Err(EnrollUriError::InvalidParameter(_, _))
             ));
         }
         assert!(matches!(
-            parse_enroll_uri("mattrax://enroll?v=1&token=t&mode=device_owner"),
+            parse_enroll_uri("mattrax://enroll?v=2&token=t&mode=device_owner"),
             Err(EnrollUriError::MissingParameter("server"))
         ));
     }
@@ -818,18 +813,18 @@ mod tests {
     #[test]
     fn parses_callback_and_rejects_bad_combinations() {
         let callback =
-            parse_enroll_callback("mattrax://enroll/callback?v=1&session=ens_1&state=st&code=one")
+            parse_enroll_callback("mattrax://enroll/callback?v=2&session=ens_1&state=st&code=one")
                 .unwrap();
         assert_eq!(callback.session, "ens_1");
         assert_eq!(callback.outcome, Ok("one".into()));
         assert!(
             parse_enroll_callback(
-                "mattrax://enroll/callback?v=1&session=ens_1&state=st&code=a&error=b"
+                "mattrax://enroll/callback?v=2&session=ens_1&state=st&code=a&error=b"
             )
             .is_err()
         );
         assert!(
-            parse_enroll_callback("mattrax://enroll?v=1&session=ens_1&state=st&code=a").is_err()
+            parse_enroll_callback("mattrax://enroll?v=2&session=ens_1&state=st&code=a").is_err()
         );
     }
 

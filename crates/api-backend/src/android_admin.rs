@@ -224,16 +224,8 @@ async fn load_detail<L: ruse::ResponseSet>(
     device: &DeviceRecord,
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let desired = desired_manifest_token(state, tenant).await?;
-    let certificate = match &device.current_certificate_id {
-        Some(id) => state
-            .depot
-            .certificate_get(tenant, id)
-            .await
-            .map_err(internal)?,
-        None => None,
-    };
     let actions = load_actions(state, tenant, device.id.as_str()).await?;
-    Ok(detail(device, desired.as_ref(), certificate, actions))
+    Ok(detail(device, desired.as_ref(), None, actions))
 }
 
 fn apple_state_to_wire(state: AppleDeviceState) -> DeviceStatus {
@@ -930,23 +922,17 @@ pub async fn discovery_document_for(
             "no tenant is configured for this domain",
         ));
     };
-    let root = state.pki.ensure_root().await.map_err(internal)?;
+    let key = state.management_key.info().await.map_err(internal)?;
     Ok(DiscoveryDocument {
         tenant_id: tenant.id.clone(),
         tenant_name: tenant.name,
         domain,
         server_url: state.mdm.server_url.clone(),
-        renewal_url: state.mdm.renewal_url.clone(),
-        root_ca_pem: root.cert_pem,
-        root_ca_spki_sha256: root.spki_pin,
+        server_key_id: key.key_id,
+        server_public_key_spki_b64: key.public_key_spki_b64,
         supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
         enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.mdm.server_url),
     })
-}
-
-/// Helper used by the management listener for enrollment completion responses.
-pub fn server_urls(state: &ApiState) -> (String, String) {
-    (state.mdm.server_url.clone(), state.mdm.renewal_url.clone())
 }
 
 pub fn parse_session_id(value: &str) -> Result<EnrollmentSessionId, String> {

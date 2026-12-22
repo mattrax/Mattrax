@@ -26,7 +26,7 @@ pub struct Snapshot {
     pub desired: Vec<DeclarationSnapshot>,
     /// Declarations with the state last reconciled onto the device.
     pub declarations: Vec<DeclarationStatusSnapshot>,
-    pub certificate: Option<CertificateSnapshot>,
+    pub device_key: Option<DeviceKeySnapshot>,
     pub discovery: Option<DiscoverySnapshot>,
     pub enrollment_in_progress: Option<EnrollmentProgress>,
 }
@@ -47,7 +47,7 @@ impl Default for Snapshot {
             user_unenroll_allowed: true,
             desired: Vec::new(),
             declarations: Vec::new(),
-            certificate: None,
+            device_key: None,
             discovery: None,
             enrollment_in_progress: None,
         }
@@ -106,24 +106,22 @@ pub fn state_parts(state: &DeclarationState) -> (&'static str, Option<String>) {
     }
 }
 
-/// Certificate information for the UI.
+/// Device key information for the UI.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CertificateSnapshot {
+pub struct DeviceKeySnapshot {
     pub alias: String,
     pub backing: String,
-    pub expires_at: Timestamp,
 }
 
-/// The tenant discovered during email enrollment. The root certificate is kept
-/// private in engine state and is not exposed to the UI snapshot.
+/// The tenant discovered during email enrollment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySnapshot {
     pub tenant_id: String,
     pub tenant_name: String,
     pub domain: String,
     pub server_url: String,
-    pub renewal_url: String,
-    pub root_ca_spki_sha256: String,
+    pub server_key_id: String,
+    pub server_public_key_spki_b64: String,
     pub supported_modes: Vec<ManagementMode>,
     pub enrollment_session_url: String,
 }
@@ -135,8 +133,8 @@ impl From<&DiscoveryDocument> for DiscoverySnapshot {
             tenant_name: document.tenant_name.clone(),
             domain: document.domain.clone(),
             server_url: document.server_url.clone(),
-            renewal_url: document.renewal_url.clone(),
-            root_ca_spki_sha256: document.root_ca_spki_sha256.clone(),
+            server_key_id: document.server_key_id.clone(),
+            server_public_key_spki_b64: document.server_public_key_spki_b64.clone(),
             supported_modes: document.supported_modes.clone(),
             enrollment_session_url: document.enrollment_session_url.clone(),
         }
@@ -188,7 +186,7 @@ pub struct ProvisioningExtras {
     #[serde(default)]
     pub token: Option<String>,
     #[serde(default)]
-    pub ca: Option<String>,
+    pub key: Option<String>,
     #[serde(default)]
     pub mode: Option<ManagementMode>,
 }
@@ -202,7 +200,6 @@ pub enum OsEvent {
     PackageChanged { package: String },
     ProfileChanged,
     PeriodicTick,
-    CertificateTick,
 }
 
 #[cfg(test)]
@@ -232,10 +229,9 @@ mod tests {
                 state: "applied".into(),
                 error: None,
             }],
-            certificate: Some(CertificateSnapshot {
+            device_key: Some(DeviceKeySnapshot {
                 alias: "dev-key-1".into(),
                 backing: "strongbox".into(),
-                expires_at: Timestamp::UNIX_EPOCH,
             }),
             ..Snapshot::default()
         };
@@ -254,7 +250,7 @@ mod tests {
             "user_unenroll_allowed",
             "desired",
             "declarations",
-            "certificate",
+            "device_key",
             "discovery",
             "enrollment_in_progress",
         ] {
@@ -270,9 +266,9 @@ mod tests {
             r#"{"kind":"sync_now"}"#,
             r#"{"kind":"unenroll"}"#,
             r#"{"kind":"enroll_uri","uri":"mattrax://enroll"}"#,
-            r#"{"kind":"enroll_provisioning","extras":{"server":"https://x","token":"t","ca":"abc","mode":"device_owner"}}"#,
+            r#"{"kind":"enroll_provisioning","extras":{"server":"https://x","token":"t","key":"abc","mode":"device_owner"}}"#,
             r#"{"kind":"enroll_email","email":"alice@example.com","mode":"work_profile"}"#,
-            r#"{"kind":"enroll_callback","uri":"mattrax://enroll/callback?v=1&session=s&state=t&code=c"}"#,
+            r#"{"kind":"enroll_callback","uri":"mattrax://enroll/callback?v=2&session=s&state=t&code=c"}"#,
             r#"{"kind":"screen_opened"}"#,
         ];
         for intent in intents {
@@ -286,7 +282,6 @@ mod tests {
             r#"{"kind":"package_changed","package":"com.example"}"#,
             r#"{"kind":"profile_changed"}"#,
             r#"{"kind":"periodic_tick"}"#,
-            r#"{"kind":"certificate_tick"}"#,
         ];
         for event in events {
             serde_json::from_str::<OsEvent>(event).unwrap_or_else(|error| {

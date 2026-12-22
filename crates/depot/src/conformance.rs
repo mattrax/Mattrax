@@ -39,10 +39,10 @@ use crate::{
     Caller, CertificateActivate, CertificateKind, CertificateLookup, CertificatePending,
     DeploymentApprove, DeploymentCreate, DeploymentPromote, Depot, DeviceActionCancelOutcome,
     DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceFilter, DevicePlatform, DeviceRecord,
-    DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    IssuedCertificateRecord, LoginVerify, NewDeployment, NewDeviceAction, NewEnrollmentSession,
-    NewEnrollmentToken, NewIssuedCertificate, NewLogin, NewSession, NewTenant, NextSessionTokens,
-    Page, RefreshProof, SessionRefresh, TenantCreate, TenantDelete, TenantRestore,
+    DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, LoginVerify,
+    NewDeployment, NewDeviceAction, NewEnrollmentSession, NewEnrollmentToken, NewIssuedCertificate,
+    NewLogin, NewSession, NewTenant, NextSessionTokens, Page, RefreshProof, SessionRefresh,
+    TenantCreate, TenantDelete, TenantRestore,
 };
 
 fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
@@ -1304,16 +1304,16 @@ async fn create_enrolled_device_with_token(
     tenant: &TenantId,
     mode: ManagementMode,
     token_sha256: Option<[u8; 32]>,
-) -> (DeviceRecord, IssuedCertificateRecord) {
+) -> DeviceRecord {
     let now = Timestamp::now();
     let session_id = EnrollmentSessionId::generate();
-    let csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let device_key = format!("spki-{}", EnrollmentSessionId::generate());
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: session_id.clone(),
             tenant_id: tenant.clone(),
             mode,
-            csr_public_key_sha256: csr.clone(),
+            device_public_key_spki: device_key.clone(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256,
@@ -1323,22 +1323,17 @@ async fn create_enrolled_device_with_token(
         })
         .await);
     let device_id = DeviceId::generate();
-    let certificate = new_device_certificate(tenant, &device_id, &csr, now);
     let completion = EnrollmentCompletion {
         session_id,
         device_id,
         mode,
-        csr_public_key_sha256: csr,
-        certificate,
+        device_public_key_spki: device_key,
         approved_by: None,
         token_sha256,
         now,
     };
     match ok(depot.enrollment_complete(completion).await) {
-        EnrollmentCompleteOutcome::Enrolled {
-            device,
-            certificate,
-        } => (device, certificate),
+        EnrollmentCompleteOutcome::Enrolled { device } => device,
         other => panic!("unexpected enrollment outcome: {other:?}"),
     }
 }
@@ -1347,7 +1342,7 @@ async fn create_enrolled_device(
     depot: &dyn Depot,
     tenant: &TenantId,
     mode: ManagementMode,
-) -> (DeviceRecord, IssuedCertificateRecord) {
+) -> DeviceRecord {
     create_enrolled_device_with_token(depot, tenant, mode, None).await
 }
 
@@ -1497,14 +1492,14 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(ok(depot.enrollment_token_get(&unique_bytes()).await), None);
 
     let session_id = EnrollmentSessionId::generate();
-    let csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let device_key = format!("spki-{}", EnrollmentSessionId::generate());
     let expires_at = now.add_minutes(10);
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: session_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: csr.clone(),
+            device_public_key_spki: device_key.clone(),
             pkce_challenge: "pkce-challenge".to_owned(),
             state: "state-value".to_owned(),
             token_sha256: Some(token_bytes),
@@ -1520,7 +1515,7 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(session.id, session_id);
     assert_eq!(session.tenant_id, tenant);
     assert_eq!(session.mode, ManagementMode::DeviceOwner);
-    assert_eq!(session.csr_public_key_sha256, csr);
+    assert_eq!(session.device_public_key_spki, device_key);
     assert_eq!(session.pkce_challenge, "pkce-challenge");
     assert_eq!(session.state, "state-value");
     assert_eq!(session.token_sha256, Some(token_bytes.to_vec()));
@@ -1536,7 +1531,7 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(
         some(
             ok(depot
-                .enrollment_session_find_by_token_key(&token_bytes, &csr)
+                .enrollment_session_find_by_token_key(&token_bytes, &device_key)
                 .await),
             "session by token key"
         ),
@@ -1561,22 +1556,17 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     );
 
     let device_id = DeviceId::generate();
-    let certificate = new_device_certificate(&tenant, &device_id, &csr, now);
     let completion = EnrollmentCompletion {
         session_id: session_id.clone(),
         device_id: device_id.clone(),
         mode: ManagementMode::DeviceOwner,
-        csr_public_key_sha256: csr.clone(),
-        certificate: certificate.clone(),
+        device_public_key_spki: device_key.clone(),
         approved_by: Some(approver.clone()),
         token_sha256: Some(token_bytes),
         now,
     };
-    let (device, issued) = match ok(depot.enrollment_complete(completion.clone()).await) {
-        EnrollmentCompleteOutcome::Enrolled {
-            device,
-            certificate,
-        } => (device, certificate),
+    let device = match ok(depot.enrollment_complete(completion.clone()).await) {
+        EnrollmentCompleteOutcome::Enrolled { device } => device,
         other => panic!("unexpected completion outcome: {other:?}"),
     };
     assert_eq!(device.id, device_id);
@@ -1588,33 +1578,14 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     assert_eq!(device.last_status_token, None);
     assert!(device.statuses.is_empty());
     assert_eq!(device.last_error, None);
-    assert_eq!(device.current_certificate_id, Some(certificate.id.clone()));
+    assert_eq!(device.current_certificate_id, None);
     assert_eq!(device.pending_certificate_id, None);
-    assert_eq!(device.csr_public_key_sha256, Some(csr.clone()));
+    assert_eq!(device.device_public_key_spki, Some(device_key.clone()));
+    assert_eq!(device.request_sequence, 0);
     assert_eq!(device.approved_by, Some(approver.clone()));
     assert_eq!(device.enrolled_at, now);
     assert_eq!(device.last_check_in_at, None);
     assert_eq!(device.created_at, now);
-    assert_eq!(issued.id, certificate.id);
-    assert_eq!(issued.tenant_id, tenant);
-    assert_eq!(issued.device_id, Some(device_id.clone()));
-    assert_eq!(issued.serial, certificate.serial);
-    assert_eq!(issued.issuer_id, certificate.issuer_id);
-    assert_eq!(issued.kind, CertificateKind::Device);
-    assert_eq!(
-        issued.certificate_chain_pem,
-        certificate.certificate_chain_pem
-    );
-    assert_eq!(issued.csr_public_key_sha256, Some(csr.clone()));
-    assert_eq!(issued.issued_at, now);
-    assert_eq!(issued.expires_at, certificate.expires_at);
-    assert_eq!(issued.activated_at, Some(now));
-    assert_eq!(issued.retired_at, None);
-    assert_eq!(issued.revoked_at, None);
-    assert_eq!(
-        ok(depot.certificate_get(&tenant, &issued.id).await),
-        Some(issued.clone())
-    );
 
     let token = some(
         ok(depot.enrollment_token_get(&token_bytes).await),
@@ -1627,19 +1598,12 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     );
     assert_eq!(consumed_session.consumed_at, Some(now));
     assert_eq!(consumed_session.device_id, Some(device_id.clone()));
-    assert_eq!(
-        consumed_session.certificate_id,
-        Some(certificate.id.clone())
-    );
+    assert_eq!(consumed_session.certificate_id, None);
 
     match ok(depot.enrollment_complete(completion.clone()).await) {
         EnrollmentCompleteOutcome::AlreadyEnrolled {
             device: repeated_device,
-            certificate: repeated_certificate,
-        } => {
-            assert_eq!(repeated_device, device);
-            assert_eq!(repeated_certificate, issued);
-        }
+        } => assert_eq!(repeated_device, device),
         other => panic!("expected idempotent completion, got {other:?}"),
     }
     let mut different_device = completion.clone();
@@ -1650,13 +1614,13 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     );
 
     let second_id = EnrollmentSessionId::generate();
-    let second_csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let second_key = format!("spki-{}", EnrollmentSessionId::generate());
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: second_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: second_csr.clone(),
+            device_public_key_spki: second_key.clone(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256: Some(token_bytes),
@@ -1672,8 +1636,7 @@ async fn test_android_enrollment(depot: &dyn Depot) {
                 session_id: second_id.clone(),
                 device_id: second_device.clone(),
                 mode: ManagementMode::DeviceOwner,
-                csr_public_key_sha256: second_csr.clone(),
-                certificate: new_device_certificate(&tenant, &second_device, &second_csr, now),
+                device_public_key_spki: second_key,
                 approved_by: None,
                 token_sha256: Some(token_bytes),
                 now,
@@ -1692,13 +1655,13 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     );
 
     let expired_id = EnrollmentSessionId::generate();
-    let expired_csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let expired_key = format!("spki-{}", EnrollmentSessionId::generate());
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: expired_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::WorkProfile,
-            csr_public_key_sha256: expired_csr.clone(),
+            device_public_key_spki: expired_key.clone(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256: None,
@@ -1708,13 +1671,11 @@ async fn test_android_enrollment(depot: &dyn Depot) {
         })
         .await);
     let expired_device = DeviceId::generate();
-    let expired_certificate = new_device_certificate(&tenant, &expired_device, &expired_csr, now);
     let expired_completion = EnrollmentCompletion {
         session_id: expired_id,
         device_id: expired_device,
         mode: ManagementMode::WorkProfile,
-        csr_public_key_sha256: expired_csr,
-        certificate: expired_certificate,
+        device_public_key_spki: expired_key,
         approved_by: None,
         token_sha256: None,
         now,
@@ -1725,13 +1686,13 @@ async fn test_android_enrollment(depot: &dyn Depot) {
     );
 
     let mismatch_id = EnrollmentSessionId::generate();
-    let mismatch_csr = format!("csr-{}", EnrollmentSessionId::generate());
+    let mismatch_key = format!("spki-{}", EnrollmentSessionId::generate());
     ok(depot
         .enrollment_session_create(NewEnrollmentSession {
             id: mismatch_id.clone(),
             tenant_id: tenant.clone(),
             mode: ManagementMode::DeviceOwner,
-            csr_public_key_sha256: mismatch_csr.clone(),
+            device_public_key_spki: mismatch_key.clone(),
             pkce_challenge: "challenge".to_owned(),
             state: "state".to_owned(),
             token_sha256: None,
@@ -1745,16 +1706,15 @@ async fn test_android_enrollment(depot: &dyn Depot) {
         session_id: mismatch_id.clone(),
         device_id: mismatch_device.clone(),
         mode: ManagementMode::DeviceOwner,
-        csr_public_key_sha256: mismatch_csr.clone(),
-        certificate: new_device_certificate(&tenant, &mismatch_device, &mismatch_csr, now),
+        device_public_key_spki: mismatch_key,
         approved_by: None,
         token_sha256: None,
         now,
     };
-    let mut wrong_csr = mismatch_completion.clone();
-    wrong_csr.csr_public_key_sha256 = "wrong-csr".to_owned();
+    let mut wrong_key = mismatch_completion.clone();
+    wrong_key.device_public_key_spki = "wrong-spki".to_owned();
     assert_eq!(
-        ok(depot.enrollment_complete(wrong_csr).await),
+        ok(depot.enrollment_complete(wrong_key).await),
         EnrollmentCompleteOutcome::CsrMismatch
     );
     let mut wrong_mode = mismatch_completion.clone();
@@ -1773,9 +1733,9 @@ async fn test_android_enrollment(depot: &dyn Depot) {
 
 async fn test_android_devices(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Devices").await;
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let (device2, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let (device3, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device2 = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device3 = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
 
     assert_eq!(
         ok(depot.device_get(&tenant, &device.id).await),
@@ -1985,7 +1945,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     let actor = Actor::Account {
         email: email("actions-actor"),
     };
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();
     let now = Timestamp::now();
 
@@ -2244,8 +2204,7 @@ async fn test_device_actions(depot: &dyn Depot) {
         3
     );
 
-    let (failed_device, _) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let failed_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let failed_device_id = failed_device.id.to_string();
     let failed_now = Timestamp::now();
     assert!(matches!(
@@ -2365,8 +2324,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     );
     assert_eq!(unsupported_action.error, Some("unsupported".to_owned()));
 
-    let (sync_device, _) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let sync_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let sync_device_id = sync_device.id.to_string();
     let sync_now = Timestamp::now();
     assert!(matches!(
@@ -2538,8 +2496,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     assert_eq!(unchanged.failed_at, None);
     assert_eq!(unchanged.completed_at, Some(sync_now.add_seconds(5)));
 
-    let (user_device, _) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let user_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let user_device_id = user_device.id.to_string();
     let user_now = Timestamp::now();
     assert!(matches!(
@@ -2576,8 +2533,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     );
     assert_eq!(user_action.completed_at, Some(user_now.add_seconds(1)));
 
-    let (report_device, _) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let report_device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let report_device_id = report_device.id.to_string();
     let report_now = Timestamp::now();
     assert!(matches!(
@@ -2614,7 +2570,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     );
     assert_eq!(report_action.completed_at, Some(report_now.add_seconds(1)));
 
-    let (unconfirmed_device, _) =
+    let unconfirmed_device =
         create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let unconfirmed_device_id = unconfirmed_device.id.to_string();
     let base = Timestamp::now();
@@ -2844,8 +2800,7 @@ async fn test_device_delete(depot: &dyn Depot) {
     let actor = Actor::Account {
         email: email("delete-actor"),
     };
-    let (android, certificate) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let android = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     assert_eq!(
         ok(depot
             .device_delete(&tenant, DevicePlatform::Android, android.id.as_str())
@@ -2880,10 +2835,6 @@ async fn test_device_delete(depot: &dyn Depot) {
     assert_eq!(
         ok(depot.device_action_list(&tenant, android.id.as_str()).await),
         Vec::new()
-    );
-    assert_eq!(
-        ok(depot.certificate_get(&tenant, &certificate.id).await),
-        None
     );
     assert_eq!(
         ok(depot
@@ -2972,8 +2923,23 @@ async fn test_device_delete(depot: &dyn Depot) {
 
 async fn test_android_certificates(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Certificates").await;
-    let (device, current) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let now = Timestamp::now();
+    let first_input = new_device_certificate(&tenant, &device.id, "csr-1", now);
+    let first_pending = match ok(depot
+        .certificate_set_pending(&tenant, &device.id, first_input, now)
+        .await)
+    {
+        CertificatePending::Set(certificate) => certificate,
+        other => panic!("unexpected set pending outcome: {other:?}"),
+    };
+    let current = match ok(depot
+        .certificate_activate(&tenant, &device.id, &first_pending.id, now)
+        .await)
+    {
+        CertificateActivate::Activated(certificate) => certificate,
+        other => panic!("unexpected activate outcome: {other:?}"),
+    };
     assert_eq!(
         ok(depot
             .certificate_lookup(&current.issuer_id, &current.serial)
@@ -2997,10 +2963,9 @@ async fn test_android_certificates(depot: &dyn Depot) {
         None
     );
 
-    let now = Timestamp::now();
-    let pending2_input = new_device_certificate(&tenant, &device.id, "csr-2", now);
+    let pending2_input = new_device_certificate(&tenant, &device.id, "csr-2", now.add_seconds(0));
     let pending2 = match ok(depot
-        .certificate_set_pending(&tenant, &device.id, pending2_input, now)
+        .certificate_set_pending(&tenant, &device.id, pending2_input, now.add_seconds(0))
         .await)
     {
         CertificatePending::Set(certificate) => certificate,
@@ -3185,7 +3150,7 @@ async fn test_android_wake_rows(depot: &dyn Depot) {
     let actor = Actor::Account {
         email: email("wake-actor"),
     };
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let before = ok(depot.wake_latest_id().await);
     let now = Timestamp::now();
     let mut times = Vec::new();
@@ -3241,7 +3206,7 @@ async fn test_android_wake_rows(depot: &dyn Depot) {
 async fn test_android_cleanup(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Cleanup").await;
     let now = Timestamp::now();
-    let (device, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
 
     let expired_token = unique_bytes();
     ok(depot
@@ -3304,7 +3269,7 @@ async fn test_android_cleanup(depot: &dyn Depot) {
                 id,
                 tenant_id: tenant.clone(),
                 mode: ManagementMode::WorkProfile,
-                csr_public_key_sha256: format!("csr-{}", EnrollmentSessionId::generate()),
+                device_public_key_spki: format!("spki-{}", EnrollmentSessionId::generate()),
                 pkce_challenge: "challenge".to_owned(),
                 state: "state".to_owned(),
                 token_sha256: None,
@@ -3426,8 +3391,8 @@ async fn test_android_cleanup(depot: &dyn Depot) {
 
 async fn test_android_deployment_wakes(depot: &dyn Depot) {
     let tenant = create_test_tenant(depot, "Android Deployment Wakes").await;
-    let (device_a, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let (device_b, _) = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
+    let device_a = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device_b = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
     let owner = email("android-deployment-wakes");
     let actor = account(&owner);
     let make_deployment = |config: Sha256| NewDeployment {
@@ -4783,7 +4748,7 @@ async fn test_tenant_active_device_count(depot: &dyn Depot) {
     let start = apple_timestamp("2026-07-01T00:00:00Z");
     let end = apple_timestamp("2026-08-01T00:00:00Z");
 
-    let (android_in, _) = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let android_in = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     ok(depot
         .device_sync(DeviceSyncUpdate {
             tenant_id: tenant.clone(),
@@ -4797,8 +4762,7 @@ async fn test_tenant_active_device_count(depot: &dyn Depot) {
             now: start,
         })
         .await);
-    let (android_at_end, _) =
-        create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let android_at_end = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     ok(depot
         .device_sync(DeviceSyncUpdate {
             tenant_id: tenant.clone(),

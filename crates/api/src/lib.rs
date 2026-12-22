@@ -1081,9 +1081,9 @@ pub struct AndroidEnrollmentDetails {
     pub mode: DeviceMode,
     /// URL of the server the device enrolls with.
     pub server_url: String,
-    /// SPKI pin of the server's root CA, which the device checks before trusting the server.
-    pub ca_pin: String,
-    /// The server URL, CA pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
+    /// SPKI pin of the server's management encryption key.
+    pub key_pin: String,
+    /// The server URL, key pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
     pub provisioning_extras: BTreeMap<String, String>,
 }
 

@@ -227,7 +227,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             };
             println!("Mode: {mode}");
             println!("Server: {}", android.server_url);
-            println!("CA pin: {}", android.ca_pin);
+            println!("Key pin: {}", android.key_pin);
             println!("Provisioning extras:");
             for (key, value) in &android.provisioning_extras {
                 println!("  {key}={value}");
