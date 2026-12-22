@@ -12,7 +12,7 @@ Mattrax manages iPhone, iPad and Mac using Apple's built-in MDM protocol, includ
 
 You need:
 
-- **An Apple push (APNs) certificate.** Apple only delivers management notifications to servers that hold one. Mattrax won't create an Apple enrollment link or deploy Apple policies without it. See [Push certificate](#push-certificate).
+- **An Apple push (APNs) certificate.** Apple only delivers management notifications to servers that hold one. Mattrax won't enroll Apple devices or deploy Apple policies without it. See [Push certificate](#push-certificate).
 - **A public HTTPS address for your server.** On Mattrax Cloud this is already set up. When self-hosting, devices must reach `MATTRAX_PUBLIC_URL` from wherever they are. See [Network requirements](#network-requirements).
 - **An Apple Account for your organisation.** You sign in with it to create and renew the push certificate. Use one owned by the organisation, such as `apple-mdm@acme.example`, rather than a person's own account.
 
@@ -22,14 +22,14 @@ The push certificate lets your server send notifications to your devices through
 
 ### Create the certificate
 
-On Mattrax Cloud, or a self-hosted tenant linked to [Mattrax Services](../self-hosting.md#set-up-with-mattrax-services), run:
+On Mattrax Cloud, or a self-hosted tenant linked to [Mattrax Cloud Services](../self-hosting.md#set-up-with-mattrax-cloud-services), run:
 
 ```bash
 mttx apple apns setup --apple-id apple-mdm@acme.example
 ```
 
 1. The server creates a private key and a certificate request. The key never leaves your server.
-2. Mattrax Services signs the request as your MDM vendor, which Apple requires. The CLI saves the signed request as `apple-apns-csr.plist`.
+2. Mattrax Cloud Services signs the request as your MDM vendor, which Apple requires. The CLI saves the signed request as `apple-apns-csr.plist`.
 3. Go to the [Apple Push Certificates Portal](https://identity.apple.com/pushcert), sign in with the Apple Account you gave, choose **Create a Certificate** and upload the file.
 4. Download the certificate Apple gives you and import it:
 
@@ -39,7 +39,7 @@ mttx apple apns setup --apple-id apple-mdm@acme.example
 
 Mattrax checks that the certificate matches the pending request, records the Apple Account and makes the certificate active.
 
-Without Mattrax Services, you sign the request with your own MDM vendor certificate. See [Self-hosting without Mattrax Services](../self-hosting.md#apple-push-certificate).
+Without Mattrax Cloud Services, you sign the request with your own MDM vendor certificate. See [Self-hosting without Mattrax Cloud Services](../self-hosting.md#apple-push-certificate).
 
 ### Check the certificate
 
@@ -47,7 +47,7 @@ Without Mattrax Services, you sign the request with your own MDM vendor certific
 mttx apple apns status
 ```
 
-This shows the active certificate's topic, expiry date and the Apple Account it belongs to, plus who imported it and when. Mattrax warns you 30 days before it expires in `mttx apple apns status`, `mttx validate` and `mttx deployment create`. Tenants linked to Mattrax Services also get reminder emails 30 and 7 days before expiry.
+This shows the active certificate's topic, expiry date and the Apple Account it belongs to, plus who imported it and when. Mattrax warns you 30 days before it expires in `mttx apple apns status`, `mttx validate` and `mttx deployment create`.
 
 ### Renew the certificate
 
@@ -71,51 +71,49 @@ If the certificate expires, devices stay enrolled but stop checking in when aske
 
 ### Turn on enrollment
 
-Add `tenant.apple.enrollment` to your configuration and deploy it:
+Add `tenant.apple.enrollment` to your configuration and deploy it. The block turns on Apple enrollment:
 
 ```yaml
 tenant:
+  max_devices: 200              # optional, across Apple and Android
   apple:
-    enrollment:
-      code: !Secret apple-enrollment-code@1   # optional
-      max_devices: 200                        # optional
+    enrollment: {}
 ```
 
 | Setting | What it does |
 | --- | --- |
-| `code` | A code people must enter before they can download the enrollment profile. Store it as a [secret](../guide.md#secrets). |
-| `max_devices` | The most Apple devices the tenant can have enrolled. Leave it out for no limit. Mattrax checks it when a device asks for the enrollment profile and again when the device first checks in, so devices that download profiles at the same time can't go over it. Devices that are already enrolled can always enroll again. |
+| `tenant.max_devices` | The most devices the tenant can enroll, across Apple and Android. Leave it out for no limit. Mattrax checks it when a device asks for the enrollment profile and again when the device first checks in, so devices that download profiles at the same time can't go over it. Devices that are already enrolled can always enroll again. |
 
-### Create an enrollment link
+### Enrollment URL
+
+Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<token>`. Get it with:
 
 ```bash
-mttx enrollment create --platform apple
+mttx tenant show
 ```
 
-The CLI prints a link like `https://mdm.example.com/enroll/apple/<token>`. The link expires after an hour by default. Use `--expires <seconds>` for up to 24 hours. Share it with the person setting up the device. Anyone with the link, and the code if you set one, can enroll a device until it expires.
-
-A link keeps the `max_devices` limit that was configured when it was created, and counts only the devices enrolled through it.
+Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device. Anyone with the URL can start an enrollment, but the profile is only issued after someone signed in with permission to enroll. Rotate the URL with `mttx tenant show --rotate-enrollment-url` if it leaks. The old URL stops working at once.
 
 ### Enroll an iPhone or iPad
 
-1. Open the link in **Safari** on the device. Other browsers can't install profiles.
-2. Enter the enrollment code if asked, then tap **Download enrollment profile** and allow the download.
-3. Open **Settings**. Tap **Profile Downloaded** near the top, or go to **General** > **VPN & Device Management**.
-4. Tap the Mattrax profile, then **Install**. The device sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.
-5. Tap **Install** again and enter the device passcode.
+1. Open the enrollment URL in **Safari** on the device. Other browsers can't install profiles.
+2. Choose Apple, then sign in with your organisation's account when asked. The device is recorded as yours. Someone with `devices:manage` can choose **Shared device** instead.
+3. Tap **Download enrollment profile** and allow the download.
+4. Open **Settings**. Tap **Profile Downloaded** near the top, or go to **General** > **VPN & Device Management**.
+5. Tap the Mattrax profile, then **Install**. The device sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.
+6. Tap **Install** again and enter the device passcode.
 
 ### Enroll a Mac
 
-1. Open the link in any browser, enter the code if asked and download the profile.
+1. Open the enrollment URL in any browser, sign in and download the profile.
 2. Open **System Settings** > **General** > **Device Management** (on older macOS, **Privacy & Security** > **Profiles**).
 3. Double-click the downloaded profile and choose **Install**. The Mac sends Mattrax its UDID and serial number, signed by Apple, and receives the enrollment profile.
 4. Choose **Install** again and enter an administrator password.
 
 After install, the device gets an identity certificate from your tenant for its UDID and serial number, and checks in. Mattrax only accepts check-ins for a device from the certificate issued to it, so one device can't act as another. It shows up in `mttx devices list` and applies the active policies.
-
 ### Remove a device
 
-`mttx devices unenroll <device>` removes the Mattrax profile, which also removes every policy Mattrax installed. People can also remove the profile themselves in Settings, because devices enrolled with a link aren't supervised.
+`mttx devices unenroll <device>` removes the Mattrax profile, which also removes every policy Mattrax installed. People can also remove the profile themselves in Settings, because devices enrolled through the enrollment URL aren't supervised.
 
 Once a device is no longer managed, `mttx devices remove <device>` deletes its record.
 
@@ -123,7 +121,7 @@ Once a device is no longer managed, `mttx devices remove <device>` deletes its r
 
 A supervised device gives your organisation more control. Apple only allows some actions and restrictions on supervised iPhones and iPads. Macs don't need supervision for the actions Mattrax offers.
 
-Enrolling with a link doesn't supervise a device. An iPhone or iPad is only supervised if it was set up that way, usually with Apple Configurator or Automated Device Enrollment. Mattrax asks each device whether it's supervised and only offers the actions it supports.
+Enrolling through the enrollment URL doesn't supervise a device. An iPhone or iPad is only supervised if it was set up that way, usually with Apple Configurator or Automated Device Enrollment. Mattrax asks each device whether it's supervised and only offers the actions it supports.
 
 ## Device actions
 
@@ -228,4 +226,3 @@ A self-hosted server needs to reach `api.push.apple.com` on port 443 to send pus
 - **Automated Device Enrollment** (Apple Business Manager or Apple School Manager). Devices can't yet enroll themselves during setup or be supervised over the air.
 - **Apps and Books** (volume purchasing). Mattrax can't install App Store apps yet.
 - **User Enrollment** for personal devices.
-- **Asset tags.** `tenant.apple.enrollment.asset_tag` is accepted but has no effect yet.

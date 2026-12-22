@@ -30,7 +30,7 @@ docs/        This documentation site
 | [`apps/mttx`](https://github.com/mattrax/Mattrax/tree/main/apps/mttx) | The `mttx` CLI that people and agents use to sign in, validate configuration and create deployments. |
 | [`apps/mattraxd`](https://github.com/mattrax/Mattrax/tree/main/apps/mattraxd) | The daemon that will run on managed devices. It is in an early stage. |
 | [`apps/android`](https://github.com/mattrax/Mattrax/tree/main/apps/android) | The Android device management app. It is a Kotlin shell around the Rust engine in `crates/android-dm-engine`. |
-| [`apps/landing`](https://github.com/mattrax/Mattrax/tree/main/apps/landing) | The mattrax.app Cloudflare Worker. It serves the marketing site, these docs under `/docs/` and Mattrax Services under `/services/`. |
+| [`apps/landing`](https://github.com/mattrax/Mattrax/tree/main/apps/landing) | The mattrax.app Cloudflare Worker. It serves the marketing site, these docs under `/docs/` and Mattrax Cloud Services under `/services/`. |
 
 ### Crates
 
@@ -43,7 +43,7 @@ The crates fall into a few groups. Crates prefixed `mttx-` are shared by the ser
 | [`crates/api`](https://github.com/mattrax/Mattrax/tree/main/crates/api) | Definitions for the Mattrax OpenAPI. |
 | [`crates/api-backend`](https://github.com/mattrax/Mattrax/tree/main/crates/api-backend) | Server implementations of the API. Most server behaviour lives here. |
 | [`crates/client`](https://github.com/mattrax/Mattrax/tree/main/crates/client) | Client library and shared operations used by `mttx`. |
-| [`crates/services-sdk`](https://github.com/mattrax/Mattrax/tree/main/crates/services-sdk) | Generated client for Mattrax Services, with request signing. |
+| [`crates/services-sdk`](https://github.com/mattrax/Mattrax/tree/main/crates/services-sdk) | Generated client for Mattrax Cloud Services, with request signing. |
 
 **Configuration and domain**
 
@@ -133,6 +133,10 @@ Point it at your local server to try the full flow against your own tenant.
 ### Android app
 
 The Android app needs a JDK, the Android SDK and NDK, and `cargo-ndk`. See [`apps/android/README.md`](https://github.com/mattrax/Mattrax/tree/main/apps/android) for the exact versions and build commands.
+
+## Testing
+
+See [Testing](./testing.md) for the test layers, how to add a property to `crates/sim`, and how to replay a failure or record a choice trace.
 
 ## Landing site and docs
 

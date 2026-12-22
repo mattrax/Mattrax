@@ -1,0 +1,155 @@
+---
+title: "Testing Mattrax"
+titleSuffix: "Mattrax Docs"
+description: "How Mattrax is tested: property tests, the simulated Mattrax world in crates/sim, recorded choice traces, and how to add a property or replay a failure."
+---
+
+# Testing
+
+Hard-coded examples only check the cases someone thought of. Mattrax encodes
+**properties** instead: rules that must hold after any sequence of actions, by
+any actors, in any order. A generator composes actions to break a rule,
+shrinks a failure to the shortest sequence that still fails, and replays it
+exactly.
+
+## Layers
+
+| Layer | What it checks | Tool | Runs |
+| --- | --- | --- | --- |
+| Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo test` | Every PR |
+| Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `@anomaly/tear/pbt` under `vp test`. | Every PR |
+| System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
+| Services model tests | The Cloud Services Worker's state: drafts, links, billing, webhooks and cron, out of order. | `apps/landing/test/services.tear.ts` | Every PR (bounded), nightly |
+| Journeys | Real-process flows: the `mattrax` binary, the landing Worker under `wrangler dev`, `mttx`, and the two web UIs in Playwright. They catch wiring, not logic. | `cargo test --test journeys`, Playwright | Nightly, and before release |
+| Mutation testing | Whether the suites above notice when logic changes. A surviving mutant is a missing property. | `cargo-mutants` | Nightly |
+
+Each layer has its own job. A rule about one function is a property test beside
+that function. A rule about the whole system over time is a property in
+`crates/sim`. A bug fix leaves behind a regression that `cargo test` runs.
+
+## Property tests
+
+A property test states a rule that holds for every input, such as "adding an
+access entry never removes a permission". Write it with `#[tear_pbt::test]` in
+the same file as the code it tests, next to the other tests in that module.
+
+Prefer properties to examples. Don't write tests that only restate the
+implementation, or that check an external library's behaviour.
+
+## The simulated world: `crates/sim`
+
+`crates/sim` runs the whole system in one process, from one seed:
+
+- **Executor.** One current-thread runtime with paused time. Nothing in the
+  world starts threads, so "nothing is ready" really means the system is idle.
+- **Server replicas.** Two or three servers share one in-memory depot. Each has
+  its own caches, so cache staleness is tested too. Requests go through the real
+  router, with no sockets.
+- **Actors.** Browsers, CLIs (`mttx-client` with an in-memory credential store),
+  Android and Apple devices, attackers, identity providers and a Cloud Services
+  fake.
+- **Time, randomness and I/O** go through injected seams (`Clock`, `Entropy`,
+  `Egress`, `Files`, `ApiState::spawn`). Clippy rejects direct calls to the wall
+  clock, `thread::sleep`, unseeded randomness and bare `tokio::spawn` in every
+  crate the world links.
+
+The generator offers only actions that are valid in the current state. It also
+offers invalid-looking ones on purpose: stale IDs, wrong codes and expired
+approvals. Concurrent steps interleave only at `.await` points, in an order the
+scheduler records, so a race replays exactly.
+
+### Where a property is checked
+
+- **On the request path.** Every response is judged as it arrives, against an
+  oracle built from the tenant's active configuration and the identity
+  provider's current truth. Use this for rules about one response, such as "a
+  caller never gets more permissions than the configuration gives them".
+- **In `check`, after every step.** Once the step's background work has been
+  drained, the host copies the relevant rows into a snapshot, and `check` reads
+  only that snapshot. `check` does no I/O. Use this for rules about stored state,
+  such as "the active version always matches the last activation".
+
+### Adding a property
+
+1. Write the rule as one sentence, and decide whether it's judged on the request
+   path or in `check`.
+2. Add it under `crates/sim/src/properties/`, named after the rule. Read only the
+   reply or the snapshot. Don't call the world from inside a property.
+3. If the rule needs an action the generator doesn't offer yet, add it to the
+   choices for the states where it's valid.
+4. If the rule is about a notable event that the run must reach, add a coverage
+   label. A run that never reaches a required label fails, so the property can't
+   pass by never being exercised.
+5. Run `cargo test`, then the bounded model run:
+
+   ```sh
+   tear test crates/sim --test mattrax --runs 200 --twice
+   ```
+
+   `--twice` runs the same seed in two separate processes, so any nondeterminism
+   fails the run.
+
+## When a run fails
+
+A failure prints the property that broke and a replay token. Replay it with:
+
+```sh
+tear test crates/sim --test mattrax --replay tpbt1_…
+```
+
+Use `tear view` on the same run to step through the recording. Tokens are for
+debugging. Any change to the choices, their weights or the generators makes an
+old token point at a different run, so keep the token only until the fix lands.
+
+## Choice traces: the permanent regression
+
+When a bug is fixed, its shrunk run is kept as a **choice trace**, not as a
+token. A trace is the list of choices in the run, recorded by label, such as
+"deliver `HttpRequest` to replica 2" or "crash the agent after persist". Labels
+rather than indices keep a trace valid when the model later offers new choices.
+
+1. After fixing the bug, copy the labelled choices from the shrunk run into
+   `crates/sim/regressions/<bug-name>.json`.
+2. `cargo test` replays every trace through `machine::sim`. It doesn't need `tear`.
+3. If the fix is local to one function, add a short unit test for the shrunk
+   case as well.
+
+Property-test failures are kept in `.tear-failures/`, which `cargo test` replays.
+The minimal input also becomes a pinned example.
+
+## State machines
+
+Flows with more than one stored state, or that wait, are sans-IO machines in
+`crates/machine`. Each machine's `Event` type is `Arbitrary`, so a property test
+runs arbitrary event sequences through its `step` under `cargo test`. The
+simulator logs every transition the depot applies and checks it against the
+machine's `transitions!` table, so an illegal transition fails the run.
+
+## Proving the tests can fail
+
+A property nobody has seen fail proves nothing. Two checks keep the suites
+honest:
+
+- **Mutation testing.** `cargo-mutants` runs nightly over access matching,
+  session acceptance and refresh, approvals, activation, the link callback, and
+  the depot's ephemeral-value and activation SQL. A mutant that survives points to
+  a missing property, or to dead code.
+- **Adversarial fakes.** The identity-provider and Cloud Services fakes have
+  modes the generator switches on: a replayed assertion, a duplicate webhook, a
+  link returned for a new draft. These test that the server copes.
+
+## Running the tests
+
+| Command | When |
+| --- | --- |
+| `cargo test` | Unit, example, property and choice-trace tests. Every PR. |
+| `tear test crates/sim --test mattrax --runs 200 --twice` | Every PR, within a time budget. |
+| `tear test crates/sim --test mattrax --runs 5000 --concurrency 3` | Nightly. |
+| `vp test` (in `apps/landing`), and `tear test apps/landing/test/services.tear.ts --runs 200` | Every PR. |
+| `cargo mutants` (on the modules listed above) | Nightly. |
+| Journeys and Playwright | Nightly and before release. |
+
+MySQL isn't run inside the simulator. Its behaviour is covered by the depot
+property tests, which run the same conformance properties against SQLite and
+MySQL. The real Cloud Services Worker is covered by its own model test and the
+journeys.

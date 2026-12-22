@@ -1,7 +1,7 @@
 ---
 title: "Getting started with Mattrax"
 titleSuffix: "Mattrax Docs"
-description: "Create a Mattrax tenant, make your first deployment, set up GitHub, manage secrets and administrators, and connect single sign-on."
+description: "Create a Mattrax tenant, make your first deployment, manage roles and access, set up CI with GitHub Actions and AWS, manage secrets, and connect single sign-on."
 ---
 
 # Guide
@@ -35,27 +35,36 @@ git init
 mttx init
 ```
 
-`mttx init` asks for a server URL:
+`mttx init` uses Mattrax Cloud unless you pass a server:
 
-- **Mattrax Cloud:** leave it empty. Your browser opens so you can sign in or create an account, then you name the tenant.
-- **Self-hosted:** enter your server's URL, such as `https://mdm.example.com`. Creating a tenant on a self-hosted server needs the server's admin token. Set `MATTRAX_ADMIN_TOKEN` before running the command, or paste it when asked. You then give the owner's email and the tenant's name, and the CLI signs you in as the owner straight away.
+```bash
+mttx init --server https://mdm.example.com
+```
 
-It then writes two files:
+It then does the following:
 
-- `mattrax.yaml`, the tenant's configuration. It already contains the tenant's ID and lists you as an administrator.
+1. Opens your browser so you can sign in. Mattrax Cloud signs you in with a Mattrax account. A self-hosted server signs you in with its own identity provider.
+2. Asks for the tenant's name.
+3. Creates the tenant. Your sign-in becomes its first administrator.
+
+On a self-hosted server only the people allowed by the server's `MATTRAX_LOGIN_CLAIM` can create tenants. If you can't, ask your server's operator. Mattrax Cloud gates tenant creation itself.
+
+`mttx init` writes two files:
+
+- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry that grants you access by your sign-in subject.
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
-On a self-hosted server, `mttx init` also offers to link the tenant to [Mattrax Services](./self-hosting.md#set-up-with-mattrax-services). You need Services, or your own Apple vendor certificate, to manage Apple devices. You can skip this now and run `mttx services link` later.
+If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) turned on, your browser also opens a page on mattrax.app to link the tenant to an organisation. You need that link to manage Apple devices. You can skip it now and run `mttx services link` later. If `mttx init` is interrupted, run it again in the same directory to resume. It doesn't create a second tenant.
 
 ### Signing in later
 
-The CLI remembers your sign-in. On another computer, or after it expires, run this from the repository:
+The CLI remembers your sign-in for each server. On another computer, or after it's been signed out, run this from the repository:
 
 ```bash
 mttx auth login
 ```
 
-It uses the server in `mattrax.yaml` and opens your browser. On a machine without a browser, add `--device` to get a code to enter on another device. `mttx auth status` shows who you're signed in as and which tenants you can reach.
+It opens your browser and shows a code to confirm the sign-in. On a machine without a browser, it prints the URL to open elsewhere. `mttx auth status` shows who you're signed in as and, inside a repository, which permissions you have in the tenant.
 
 ## Make your first deployment
 
@@ -67,9 +76,9 @@ mttx deployment create -m "Initial deployment"
 mttx deployment approve
 ```
 
-- `mttx validate` checks every file and reports problems with the file and line.
+- `mttx validate` checks every file and reports problems with the file and line. It also checks your roles and access rules against the permissions Mattrax knows about.
 - `mttx deployment create` uploads a snapshot and prints its version, such as `v1 (pending approval)`.
-- `mttx deployment approve` shows the pending deployment, asks you to confirm and makes it active.
+- `mttx deployment approve` shows the pending deployment, asks you to confirm and activates it.
 
 Commit the files and push the repository to your Git host.
 
@@ -77,21 +86,28 @@ Commit the files and push the repository to your Git host.
 
 ### The main file
 
-`mattrax.yaml` has three sections:
+`mattrax.yaml` has these sections:
 
 ```yaml
 tenant:
   id: tnt_...
   name: Acme Inc.
   domain: acme.example
+  max_devices: 500
   icon: !File assets/logo.png
   support:
     name: IT Help Desk
     email: it@acme.example
-
-accounts:
-  - name: Jane Admin
-    email: jane@acme.example
+  providers:
+    - id: entra
+      saml:
+        metadata_url: https://login.microsoftonline.com/<directory-id>/federationmetadata/2007-06/federationmetadata.xml?appid=<app-id>
+  roles:
+    helpdesk: [devices:read, devices:manage]
+  access:
+    - role: administrator
+      provider: entra
+      email: jane@acme.example
 
 policies:
   - policies/android-baseline.yaml
@@ -103,13 +119,14 @@ policies:
 | `tenant.id` | Links the repository to your tenant. Written by `mttx init`; don't change it. |
 | `tenant.server` | Your server's URL. Only present when self-hosting. |
 | `tenant.name` | Your organisation's name, shown to users. |
-| `tenant.domain` | Your email domain. Android uses it to find your server when someone enrolls with their work email. |
+| `tenant.domain` | Your email domain. Android uses it to find your server when someone enrolls with their work email. See [Android](./management/android.md#enroll-with-a-work-email). |
+| `tenant.max_devices` | The most devices the tenant can enroll, across Apple and Android. |
 | `tenant.icon` | Your logo. |
 | `tenant.support` | Who users should contact for help. |
 | `tenant.apple`, `tenant.android` | Turn on enrollment for each platform. See [Apple](./management/apple.md) and [Android](./management/android.md). |
-| `tenant.sso` | Identity providers for single sign-on. See [Single sign-on](#single-sign-on). |
-| `tenant.ci` | Which CI pipelines may act for the tenant. See [Set up GitHub](#set-up-github). |
-| `accounts` | The administrators. See [Manage administrators](#manage-administrators). |
+| `tenant.providers` | The identity providers people sign in through, and the token providers CI presents tokens from. See [Single sign-on](#single-sign-on) and [Continuous integration](#continuous-integration). |
+| `tenant.roles` | Your own named sets of permissions. See [Roles and access](#roles-and-access). |
+| `tenant.access` | Who gets which roles. See [Roles and access](#roles-and-access). |
 | `policies` | The device settings to apply. See [Policies](./policies/index.md). |
 
 Mattrax rejects keys it doesn't know, so a typo is caught by `mttx validate` instead of being silently ignored.
@@ -121,42 +138,38 @@ As your configuration grows, move parts of it into other files and pull them in 
 ```yaml
 # mattrax.yaml
 extends:
-  - sso.yaml
-  - apple.yaml
+  - base.yaml
 
 tenant:
   id: tnt_...
   name: Acme Inc.
+  max_devices: 200
 ```
 
 ```yaml
-# apple.yaml
-tenant:
-  apple:
-    enrollment:
-      max_devices: 200
+# base.yaml
+policies:
+  - policies/android-baseline.yaml
 ```
 
 Files are merged section by section. Two rules keep the result easy to follow:
 
-- A setting can only be defined in one file. If two files both set `tenant.name`, validation fails and shows both places.
-- Lists are never combined. Keep each list, such as `policies` or `accounts`, in a single file.
+- A key can be defined in only one file. If two files both set `tenant.name`, validation fails and shows both places. Keep everything under `tenant:` in the file that holds your tenant's identity.
+- Paths in a file are relative to that file, so an extended file in another directory can reference policies next to it.
 
-Paths in a file are relative to that file, so an extended file in another directory can reference policies next to it.
+To manage a second environment, such as staging, run `mttx init --config staging.yaml`. It writes only the tenant block. Add `extends: base.yaml` yourself, and point the tenant at the same server.
 
 ### Including files
 
-`!File` reads another file into a setting. Use it for long text, such as an identity provider's certificate, or for your logo:
+`!File` reads another file into a setting. Use it for long text, such as an identity provider's metadata, or for your logo:
 
 ```yaml
 tenant:
   icon: !File assets/logo.png
-  sso:
-    providers:
-      - id: entra
-        protocol: saml
-        saml:
-          metadata: !File sso/entra-metadata.xml
+  providers:
+    - id: google
+      saml:
+        metadata: !File sso/google-metadata.xml
 ```
 
 For `tenant.icon`, the file is uploaded with the deployment. Anywhere else, the file must be text and its contents replace the tag.
@@ -166,23 +179,26 @@ For `tenant.icon`, the file is uploaded with the deployment. Anywhere else, the 
 Never commit passwords or keys to the repository. Store them as secrets instead:
 
 ```bash
-mttx secret create apple-enrollment-code
+mttx secret create okta-client-secret
 ```
 
 The CLI asks for the value without echoing it, or reads it from standard input if you pipe it in. It prints the reference to use:
 
 ```text
-Created secret apple-enrollment-code@1
-Update your configuration to reference !Secret apple-enrollment-code@1
+Created secret okta-client-secret@1
+Update your configuration to reference !Secret okta-client-secret@1
 ```
 
 Then reference it:
 
 ```yaml
 tenant:
-  apple:
-    enrollment:
-      code: !Secret apple-enrollment-code@1
+  providers:
+    - id: okta
+      oidc:
+        issuer: https://acme.okta.com
+        client_id: 0oa1example
+        client_secret: !Secret okta-client-secret@1
 ```
 
 Things to know about secrets:
@@ -190,19 +206,21 @@ Things to know about secrets:
 - **Versions never change.** Running `mttx secret create` again with the same name adds version 2. Update the reference and deploy to start using it.
 - **New deployments must use the latest version.** Validation fails if a reference points at an older version, so a rotated password can't be rolled back by accident.
 - **Deleting is safe for running deployments.** `mttx secret delete <name>` stops new deployments using the secret. A deployment that already uses it keeps working, and old versions are removed once nothing uses them.
-- **Where secrets work.** Secrets can be used in text settings in your configuration files, such as `tenant.support.email`, `tenant.apple.enrollment.code` and SSO settings. They can't yet be used inside policy files, and account emails can't be secrets.
+- **Where secrets work.** Secrets can be used in text settings in your configuration files, such as `tenant.support.email` and a provider's `client_secret`. They can't yet be used inside policy files.
 
 `mttx secret list` shows your secrets and their latest versions, never their values.
 
 ### Deployments
 
-A deployment moves through a few states:
+A deployment is an immutable snapshot of your configuration. It moves through a few states:
 
 | State | Meaning |
 | --- | --- |
 | Pending | Created and waiting for approval. Devices don't see it. |
-| Approved | Approved by an administrator. Approving a deployment also makes it active. |
-| Active | The configuration devices are syncing to. Only one deployment is active at a time. An older approved deployment can be made active again. |
+| Active | The configuration devices are syncing to. Only one deployment is active at a time. |
+| Superseded | Was active, and a later approval replaced it. |
+
+Approving a deployment activates it. Every activation is recorded with who approved it, so the history shows who changed what and when.
 
 Useful commands:
 
@@ -210,68 +228,94 @@ Useful commands:
 | --- | --- |
 | `mttx deployment list` | Lists deployments and shows which is active. |
 | `mttx deployment get <version>` | Shows one deployment, including any warnings. |
-| `mttx deployment approve [version]` | Approves a pending deployment and makes it active. With no version, it picks the newest pending one. |
-| `mttx deployment promote <version>` | Makes an earlier approved deployment active again. This is how you roll back. |
+| `mttx deployment approve [version]` | Approves a pending deployment and activates it. With no version, it picks the newest pending one. |
+| `mttx deployment approve <earlier-version>` | Rolls back: activates an earlier deployment again. |
 | `mttx deployment export <version> <dir>` | Downloads exactly what a deployment contained. |
 
-If someone else's deployment became active after yours was created, approval warns that yours is based on an older configuration. Check what changed, then approve with `--force` if it's still right, or create a new deployment from the latest files.
+Some changes are risky, such as removing the access that lets someone approve. Approval shows these as warnings and needs `--force` to go ahead. Some changes can't be forced. For example, a deployment that would stop you from approving it is refused, and so is one that leaves the tenant with no administrator on the server's sign-in. If someone else's deployment became active after yours was created, approval warns that yours is based on an older configuration. Check what changed, then approve with `--force` if it's still right, or create a new deployment from the latest files.
 
-## Manage administrators
+## Roles and access
 
-Administrators are listed under `accounts`:
+Who can do what is set in configuration, not on the server. There are two parts:
 
-```yaml
-accounts:
-  - name: Jane Admin
-    email: jane@acme.example
-  - email: sam@acme.example
-```
-
-To give someone access, add their email and deploy. Once the deployment is approved they can sign in with:
-
-- a sign-in code sent to their email;
-- a passkey, which they can add after signing in by email; or
-- your identity provider, if you set up [single sign-on](#single-sign-on).
-
-To remove someone, delete their entry and deploy. The deployment gets an `accounts-removed` warning, so approve it with `--force`. They lose access when that deployment becomes active. A configuration must list at least one account.
-
-Every administrator can approve deployments, including ones that remove other administrators. You can't approve or promote a deployment that removes your own account, so you can't lock yourself out by mistake. To leave a tenant, ask another administrator to approve the deployment that removes you.
-
-## Set up GitHub
-
-Keep the repository on GitHub so changes go through pull requests. GitHub Actions can then check every pull request and create a deployment when a change is merged. An administrator still approves each deployment.
-
-### Allow your repository
-
-GitHub Actions signs in to Mattrax with a short-lived GitHub OIDC token, so you don't store any Mattrax credentials in GitHub. Tell Mattrax which repository to trust:
+- **Roles** are named sets of permissions. Two are built in: `administrator` has every permission, and `self-enrollment` can only enroll a device as its user. You can define your own in `tenant.roles`.
+- **Access entries** in `tenant.access` give a role to people or CI runs. Each entry names a provider, and can narrow the match by subject, claims, email or email domain. A person's permissions are the union of every entry that matches them.
 
 ```yaml
 tenant:
-  ci:
-    github:
-      - repository: acme/acme-mdm
-        ref: refs/heads/main      # optional: only this branch
-        # environment: production # optional: only this GitHub environment
+  roles:
+    helpdesk: [devices:read, devices:manage]
+    viewer: [deployments:read, devices:read, secrets:read, apns:read]
+  access:
+    - role: administrator
+      provider: server
+      subject: 4f1c…
+    - role: administrator
+      provider: entra
+      claims:
+        "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups": 6f1c…-it-admins
+    - role: helpdesk
+      provider: entra
+      email: alice@acme.example
+    - role: self-enrollment
+      provider: entra
+```
+
+`provider` is one of your providers' `id`s, or `server`, which means the server's own sign-in. Narrow every `server` entry. For example, use a `subject`, a `claims` match on your Mattrax organisation, or an email. Mattrax refuses a broad `server` entry because it would match every account on the server.
+
+These permissions can be granted:
+
+| Permission | Covers |
+| --- | --- |
+| `deployments:read` | List and get deployments, export configuration, download files. |
+| `deployments:write` | Create deployments, upload files. |
+| `deployments:approve` | Approve a deployment, which activates it. Approving an earlier one is a rollback. |
+| `secrets:read` | List secret names and versions. |
+| `secrets:write` | Put and delete secrets. |
+| `devices:read` | List and get devices and device actions. |
+| `devices:manage` | Device actions, deleting devices, enrolling shared devices, rotating the enrollment URL. |
+| `devices:self-enroll` | Enroll a device as its user. |
+| `apns:read` | Read the APNs certificate state. |
+| `apns:write` | Create and import APNs requests. |
+| `tenants:write` | Delete and restore the tenant, and link and unlink Cloud Services. |
+
+Some rules keep access safe:
+
+- Every tenant keeps at least one `administrator` entry on the server's sign-in. An outage of an identity provider can't lock you out.
+- Activation is refused if it would take away your own permission to approve.
+- A person whose only permission is `devices:self-enroll` is a user, not an administrator. They can enroll their own devices and nothing else.
+
+To give someone access, add an entry and deploy. To remove someone, delete their entry and deploy. Their access ends when the deployment is approved.
+
+## Continuous integration
+
+Keep the repository on GitHub, or another Git host, so changes go through pull requests. CI can then check every change and create a deployment when a change is merged. An administrator still approves each deployment, and CI can't approve.
+
+CI signs in with a short-lived OIDC token from its provider, so you don't store any Mattrax credentials in CI. You tell Mattrax which token issuer to trust, and which runs may act for the tenant:
+
+- A **token provider** is a `providers` entry with `oidc` and no `client_id`. Token providers can't be used to sign in, only to present bearer tokens.
+- An access entry with `provider:` set to that provider gives the run a role. Tokens are checked on every request.
+- Set `subject` on every token-provider entry. It's the exact `sub` of the token, so a token from any other repository or role doesn't match.
+
+### GitHub Actions
+
+GitHub's token subject names the repository and the branch or tag that ran. Create a role for CI that can create deployments and list secrets, which is what `mttx deployment create` needs. Add it to your configuration and deploy:
+
+```yaml
+tenant:
+  providers:
+    - id: github
+      oidc:
+        issuer: https://token.actions.githubusercontent.com
+  roles:
+    ci: [deployments:write, secrets:read]
+  access:
+    - role: ci
+      provider: github
+      subject: repo:acme/acme-mdm:ref:refs/heads/main
 ```
 
 Mattrax reads this from the active deployment, so deploy and approve this change by hand before CI can use it.
-
-By default a matching workflow can only create deployments: it gets the `deployments:write` and `secrets:read` scopes that `mttx deployment create` needs. An administrator then approves each deployment with their own account. To let a workflow do more, list the scopes it needs:
-
-```yaml
-tenant:
-  ci:
-    github:
-      - repository: acme/acme-mdm
-        ref: refs/heads/main
-        scopes: [deployments:write, secrets:read, devices:read]
-```
-
-`scopes` replaces the defaults, so keep `deployments:write` and `secrets:read` if the workflow creates deployments. A workflow can be given `tenants:read`, `deployments:read`, `deployments:write`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `enrollments:create`, `apns:read` and `apns:write`. `deployments:approve`, `deployments:promote` and `tenants:write` can never be given to a workflow.
-
-A workflow can't create a deployment that would stop it from creating deployments, such as one that removes or narrows its own rule. A deployment that changes `tenant.ci` gets a `ci-changed` warning.
-
-### Add a workflow
 
 Save this as `.github/workflows/mattrax.yaml`:
 
@@ -310,7 +354,41 @@ jobs:
         run: mttx deployment create -m "${{ github.event.head_commit.message }}"
 ```
 
-`id-token: write` lets the job request the OIDC token, and `mttx deployment create` finds it automatically. In CI, `mttx validate` checks your files but skips the server checks that secret references exist. `mttx deployment create` runs those checks before it uploads anything.
+`id-token: write` lets the job request the OIDC token. `mttx` detects GitHub Actions and requests the token itself, so no other setup is needed. In CI, `mttx validate` checks your files offline, including roles and access. `mttx deployment create` checks the rest against the server before it uploads anything.
+
+### AWS
+
+AWS can issue an outbound OIDC token for an IAM role. Enable it once per account:
+
+```bash
+aws iam enable-outbound-web-identity-federation
+```
+
+Then trust the account's issuer, which AWS shows in its token, and the role:
+
+```yaml
+tenant:
+  providers:
+    - id: aws
+      oidc:
+        issuer: https://<id>.tokens.sts.global.api.aws
+  roles:
+    ci: [deployments:write, secrets:read]
+  access:
+    - role: ci
+      provider: aws
+      subject: arn:aws:iam::123456789012:role/deploy
+```
+
+Mattrax accepts a token whose audience is your server's URL. Pass the token to `mttx` in `MTTX_OIDC_TOKEN`, from whatever job runs it:
+
+```bash
+MTTX_OIDC_TOKEN=$(aws sts get-web-identity-token --audience https://mdm.example.com \
+  --signing-algorithm ES384 --query WebIdentityToken --output text) \
+  mttx deployment create -m "Deploy from AWS"
+```
+
+Other CI systems work the same way. Add a token provider for their issuer, pin `subject` to the exact identity you trust, and pass their token in `MTTX_OIDC_TOKEN`.
 
 ### Working with agents
 
@@ -318,7 +396,7 @@ jobs:
 
 - Run `mttx validate` after every change.
 - Never put secret values in the repository.
-- Create deployments, but never approve or promote them.
+- Create deployments, but never approve them. To roll back, approve an earlier one only when asked.
 - Never run device actions, such as a wipe, unless asked.
 
 Agents use the same `mttx` commands you do, so they can check their own work. Approval stays with you. Edit `AGENTS.md` to add your organisation's own conventions.
@@ -327,106 +405,138 @@ Agents use the same `mttx` commands you do, so they can check their own work. Ap
 
 You can connect your identity provider, such as Microsoft Entra ID, Google Workspace or Okta, so people sign in with their work account. Mattrax supports SAML 2.0 and OpenID Connect (OIDC).
 
-One provider serves both kinds of people:
+Each provider is listed in `tenant.providers` and gives people a sign-in option. Once a provider is declared, it's used like this:
 
-- **Administrators.** If the email the provider returns is in `accounts`, the person signs in as an administrator.
-- **Users.** Anyone else your provider signs in is treated as a user. Users can approve enrollment of their own devices but can't administer the tenant.
+- **Sign-in.** People sign in at your tenant's start URL, `<server>/login/<tenant>`, and pick a provider. Mattrax then decides their permissions from `tenant.access`. A person who matches no entry is told they have no access to the tenant.
+- **Sessions.** A session belongs to the server, not to one tenant. A person who signs in through a provider can use every tenant on the server that trusts the same provider.
+- **Lifetimes.** OIDC sessions are rechecked with the provider every 5 minutes, so removing someone in your identity provider takes effect quickly. SAML sessions last as long as the provider's `max_session_age`, which defaults to 12 hours. When one ends, the web dashboard and `mttx` sign the person in again. Silently, if the identity provider still has them signed in.
 
-Use `allowed_domains` to limit which email domains a provider can sign in. When it's empty, the provider can sign in any email address.
+### One app per server
 
-The sign-in page offers a provider to anyone who enters an email address from one of its `allowed_domains`. A provider without `allowed_domains` isn't offered there; people start it from `<server>/auth/sso/<tenant>~<id>/start` instead.
+Register one application per Mattrax server in your identity provider, not one per tenant. Every tenant on that server that uses the provider declares the same app. Two tenants on the same server that use Entra or Google share a sign-in with the same app.
 
 ### URLs for your identity provider
 
-Each provider has its own URLs on your Mattrax server. `<server>` is your server's public URL, `<tenant>` is your tenant ID and `<id>` is the provider's `id` in configuration.
+`<server>` is your server's public URL and `<tenant>` is your tenant ID.
 
 | Setting in your identity provider | Value |
 | --- | --- |
-| SAML entity ID (identifier) | `<server>/auth/sso/<tenant>~<id>` |
-| SAML reply URL (ACS URL) | `<server>/auth/sso/<tenant>~<id>/acs` |
-| OIDC redirect URI | `<server>/auth/sso/<tenant>~<id>/callback` |
+| SAML entity ID (identifier) | `<server>/auth/sso/metadata` |
+| SAML reply URL (ACS URL) | `<server>/auth/sso/acs` |
+| OIDC redirect URI | `<server>/auth/sso/callback` |
+| Sign-on URL, or app tile link | `<server>/login/<tenant>` |
 
-### Microsoft Entra ID (SAML)
+Mattrax starts every sign-in from the start URL. An app that only has the sign-on URL can't start an unsolicited sign-in, so people always begin from the start URL or a link to it.
+
+### What Mattrax reads from a sign-in
+
+- **Subject.** For OIDC, the `sub` claim. For SAML, the NameID. A SAML assertion with a `transient` NameID is refused, because its subject changes on every sign-in.
+- **Email.** Only verified email counts. For OIDC, that's `email` when `email_verified` is true. For SAML, the `email` attribute, then the standard `emailaddress` claim, then the NameID when its format is `emailAddress`.
+- **Claims.** Every other attribute or claim is kept as it arrives, so access entries can match on groups or any custom claim.
+
+Access entries match against these, so a group in Entra or a custom claim in Okta works without extra mapping.
+
+### Entra ID (SAML)
 
 1. In the Entra admin center, go to **Enterprise applications**, choose **New application**, then **Create your own application**. Choose the option to integrate an application not in the gallery.
-2. Under **Single sign-on**, choose **SAML**. Set **Identifier** and **Reply URL** from the table above.
-3. Under **Attributes & Claims**, add a claim named `email` with the source attribute `user.mail`.
+2. Under **Single sign-on**, choose **SAML**. Set **Identifier (Entity ID)**, **Reply URL** and **Sign on URL** from the table above.
+3. Under **Attributes & Claims**, keep the default `emailaddress` claim, which Mattrax reads. To match on groups, add a group claim.
 4. Copy the **App Federation Metadata Url**.
 5. Assign the users and groups who should be able to sign in.
 
-Then add the provider to configuration:
+Then declare the provider. The `id` is what your access entries refer to:
 
 ```yaml
 tenant:
-  sso:
-    providers:
-      - id: entra
-        name: Microsoft
-        protocol: saml
-        allowed_domains: [acme.example]
-        saml:
-          metadata_url: https://login.microsoftonline.com/<directory-id>/federationmetadata/2007-06/federationmetadata.xml?appid=<app-id>
+  providers:
+    - id: entra
+      name: Acme (Entra ID)
+      saml:
+        metadata_url: https://login.microsoftonline.com/<directory-id>/federationmetadata/2007-06/federationmetadata.xml?appid=<app-id>
+  roles:
+    helpdesk: [devices:read, devices:manage]
+  access:
+    - role: administrator
+      provider: entra
+      claims:
+        "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups": 6f1c…-it-admins
+    - role: helpdesk
+      provider: entra
+      email: alice@acme.example
 ```
+
+Entra sends groups under the full claim URI, `http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`. Use that name in access entries, as above.
+
+With `metadata_url`, Mattrax refetches the metadata when Entra rotates its certificates, so nothing needs changing.
 
 ### Google Workspace (SAML)
 
 1. In the Google Admin console, go to **Apps** > **Web and mobile apps** > **Add app** > **Add custom SAML app**.
 2. Download the **IdP metadata** file and save it in your repository, for example `sso/google-metadata.xml`.
-3. Set **ACS URL** and **Entity ID** from the table above. Leave **Name ID format** as `EMAIL`.
+3. Set **ACS URL** and **Entity ID** from the table above, and the **Start URL** to the sign-on URL. Leave **Name ID format** as `EMAIL`.
 4. Under **Attribute mapping**, map **Primary email** to `email`.
 5. Turn the app on for the organisational units that should use it.
 
 ```yaml
 tenant:
-  sso:
-    providers:
-      - id: google
-        name: Google
-        protocol: saml
-        allowed_domains: [acme.example]
-        saml:
-          metadata: !File sso/google-metadata.xml
+  providers:
+    - id: google
+      name: Acme (Google Workspace)
+      saml:
+        metadata: !File sso/google-metadata.xml
+  access:
+    - role: administrator
+      provider: google
+      email: jane@acme.example
 ```
 
-### Other SAML providers
+Google's metadata has a certificate that lasts five years. Inline metadata identifies the provider by its certificates, so when Google rotates them, edit the file, deploy, and approve. People sign in again through the new certificates. The metadata must contain exactly one identity provider. A file that lists several is refused.
 
-If your provider doesn't publish metadata, give its details directly:
+### Okta (OIDC)
 
-```yaml
-saml:
-  issuer: https://idp.example.com/entity
-  sso_url: https://idp.example.com/sso
-  certificate: !File sso/idp-signing.pem
-  email_attribute: email   # default
-  name_attribute: displayName
-```
-
-### OpenID Connect
-
-Register Mattrax as a web application with your provider, using the OIDC redirect URI from the table above. Store the client secret as a secret:
-
-```bash
-mttx secret create okta-client-secret
-```
+Register Mattrax as a web application with your provider, using the OIDC redirect URI from the table above. Store the client secret as a secret, as shown in [Secrets](#secrets):
 
 ```yaml
 tenant:
-  sso:
-    providers:
-      - id: okta
-        name: Okta
-        protocol: oidc
-        allowed_domains: [acme.example]
-        oidc:
-          issuer: https://acme.okta.com
-          client_id: 0oa1example
-          client_secret: !Secret okta-client-secret@1
+  providers:
+    - id: okta
+      name: Acme (Okta)
+      oidc:
+        issuer: https://acme.okta.com
+        client_id: 0oa1example
+        client_secret: !Secret okta-client-secret@1
+        authorization_params: {}
+      max_session_age: 12h
+  access:
+    - role: administrator
+      provider: okta
+      claims:
+        groups: it-admins
 ```
 
-Mattrax requests the `openid`, `email` and `profile` scopes unless you set `scopes`, and reads the email from the `email` claim unless you set `email_claim`.
+Mattrax always requests `openid`, `email`, `profile` and `offline_access`. `authorization_params` can add parameters, such as `access_type=offline` for Google, but can't change the scopes or the sign-in checks.
 
-After you approve the deployment, the sign-in page offers the provider to anyone who enters an email address from an allowed domain.
+### Mattrax SSO
 
-:::info
-A sign-in through your tenant's provider is only trusted for your tenant. To add a passkey, or to list, create or restore tenants, sign in with an email code or a passkey instead.
-:::
+Mattrax SSO is the built-in provider of Mattrax Cloud. It signs in any Mattrax account. Self-hosted servers can use it too, once they're linked to an organisation with [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services). Mattrax SSO has no tenant provider entry. Use `provider: server` in access entries, and narrow every one. The claim `https://mattrax.app/orgs` lists `<organisation>/<role>` for each organisation that's linked to the server:
+
+```yaml
+tenant:
+  access:
+    - role: administrator
+      provider: server
+      claims:
+        "https://mattrax.app/orgs": org_123/admin
+    - role: viewer
+      provider: server
+      claims:
+        "https://mattrax.app/orgs": org_123/member
+```
+
+Someone removed from the organisation loses these permissions within 5 minutes. Revoking a link stops signing and billing, but doesn't remove access that a tenant granted through the claim.
+
+## Getting help
+
+- Run `mttx validate` to check your configuration before deploying.
+- Run `mttx auth status` to see which identity you're signed in as and what you can do in the tenant.
+- See the [self-hosting guide](./self-hosting.md) for running your own server, and [pricing](./pricing.md) for Mattrax Cloud plans.

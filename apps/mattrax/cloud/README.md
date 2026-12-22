@@ -17,8 +17,9 @@ partway because of access:
 - the local tools (`cargo`, `cargo-zigbuild`, `zig`, `pnpm`, `aws`, `ssh`) and
   the `aarch64-unknown-linux-musl` Rust target
 - SSH to the server with passwordless `sudo`, the `mattrax` user and
-  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_CLOUD_PLATFORM_KEY`
-  (see the Cloud section of `docs/self-hosting.md`)
+  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_PUBLIC_URL`,
+  `MATTRAX_SECRET_KEY` and `MATTRAX_CLOUD_PLATFORM_KEY` (see "Mattrax Cloud
+  (hosted)" in `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
   and read access to the distribution
 
@@ -41,6 +42,22 @@ The previous binary is kept at `/usr/local/bin/mattrax.prev`.
 If no server is running, the script restarts the persistent `mattrax.service`
 instead of handing off. `mattrax.service` is the unit started on boot.
 
+## Server configuration
+
+`/etc/mattrax/mattrax.env` is the server's only configuration. It's loaded by
+systemd and holds:
+
+- `MATTRAX_PUBLIC_URL=https://manage.mattrax.app`
+- `MATTRAX_CLOUD_PLATFORM_KEY`, which turns on Cloud mode
+- `MATTRAX_SECRET_KEY`
+- the database URL (`MATTRAX_DATABASE_URL`) and the storage URL
+  (`MATTRAX_STORAGE_URL`, see [Storage and tracing](#storage-and-tracing))
+
+Everything else takes its default. In Cloud mode Mattrax SSO is the server
+provider and needs no `MATTRAX_SSO_*` or `MATTRAX_LOGIN_CLAIM`. The server
+sends no email, so there's no mail or SES configuration. The key ID is derived
+from the platform key, so there's no separate key ID to set.
+
 ## Analytics
 
 In Cloud mode the web UI sends web analytics, web vitals and exceptions to
@@ -54,30 +71,24 @@ same origin, so it stays within the `connect-src 'self'` CSP and filter lists
 don't block it. The server forwards only `Content-Type`, `Content-Encoding`,
 `User-Agent` and `X-Forwarded-For`, so cookies and `Authorization` never
 reach PostHog. Autocapture, session replay and heatmaps are off, query strings
-are dropped from captured URLs and enrollment sessions are redacted from paths.
+are dropped from captured URLs and the enrollment and approval paths (`/enroll/:token` and `/approvals/:id`) are redacted from paths.
 
 ## IAM role
 
 The EC2 instance's `mattrax-cloud-ec2` instance profile and IAM role give the
 server its AWS access through instance metadata, with no stored keys. The role
-has two inline policies:
+has one inline policy:
 
 - `storage`: read, write and delete objects and multipart uploads in the
   storage bucket.
-- `email`: `ses:SendEmail` on the `mattrax.app` SES identity in
-  `us-east-1`, only from `hello@mattrax.app`.
 
-## Email
+The `email` policy (`ses:SendEmail` on the `mattrax.app` identity) is no longer
+needed, because the server sends no email. Remove it from the role by hand once
+this change is deployed:
 
-In Cloud mode the server sends sign-in codes, APNs expiry reminders and the
-device limit email straight to SES with the instance role, rather than through
-Mattrax Services. It renders the Worker's hosted-tenant templates, which
-`crates/api-backend/src/mail/templates.rs` ports. The Worker's
-`templates.test.ts` writes `crates/api-backend/tests/fixtures/email` and the
-Rust tests check against it, so a template change fails until it is ported.
-The `mattrax.app` identity is verified in SES in `us-east-1` (see
-`apps/landing/infra/README.md`), and `/etc/mattrax/mattrax.env` sets
-`AWS_REGION=us-east-1`.
+```sh
+aws iam delete-role-policy --role-name mattrax-cloud-ec2 --policy-name email
+```
 
 ## Storage and tracing
 
@@ -87,7 +98,7 @@ to the EC2 instance. The bucket blocks public access, uses SSE-S3 and aborts
 incomplete multipart uploads after a day. The server's
 `/etc/mattrax/mattrax.env` sets
 `MATTRAX_STORAGE_URL=s3://mattrax-cloud-storage-101829795063-us-east-1` and
-`AWS_REGION=us-east-1`; its credentials come from instance metadata.
+`AWS_REGION=us-east-1` (for S3); its credentials come from instance metadata.
 
 Traces and logs are exported over OTLP to Axiom's `mattrax-production-traces`
 and `mattrax-production-logs` datasets (linked with

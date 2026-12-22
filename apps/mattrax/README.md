@@ -4,18 +4,27 @@ Mattrax HTTP server.
 
 ## Configuration
 
-`mattrax serve` takes no arguments. Every setting comes from environment variables (a `.env` file in the working directory or a parent is loaded first):
+Every setting comes from environment variables. A `.env` file in the working directory or a parent is loaded first, and variables already set win:
 
 | Setting | Environment variable | Default |
 | --- | --- | --- |
-| Public origin | `MATTRAX_PUBLIC_URL` | `http://localhost:9005` (dev); required in release |
+| Public origin | `MATTRAX_PUBLIC_URL` | Debug: `http://localhost:9005`. Release: required. |
 | Listen address | `MATTRAX_LISTEN_ADDR` | `0.0.0.0:9005` |
-| Data directory | `MATTRAX_DATA_DIR` | `<crate>/data` (dev), `/opt/mattrax` (release) |
-| Storage URL | `MATTRAX_STORAGE_URL` | `fs://<data-dir>/storage` |
+| Data directory | `MATTRAX_DATA_DIR` | Debug: `<crate>/data`. Release: `/opt/mattrax`. |
 | Database URL | `MATTRAX_DATABASE_URL` | `sqlite://<data-dir>/mattrax.db` |
-| Secret key | `MATTRAX_SECRET_KEY` (base64 of 32 bytes, or `@/path`) | Generated in dev; required in release |
+| Storage URL | `MATTRAX_STORAGE_URL` | `fs://<data-dir>/storage` |
+| Secret key | `MATTRAX_SECRET_KEY` (base64 of 32 bytes, or `@/path`) | Debug: generated at `<data-dir>/secret.key`. Release: required. |
 | Restart handoff directory | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
-| Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | unset (self-hosted) |
+| Cloud Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app`. `off` disables it. |
+| APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
+| Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | Unset. Setting it turns on Cloud mode. |
+| Server sign-in provider | `MATTRAX_SSO_*` | Mattrax SSO when Cloud Services is on |
+| Login claim | `MATTRAX_LOGIN_CLAIM` | Required outside Cloud mode |
+
+`mattrax serve` takes no arguments, and there is no server config file. See
+[Self-hosting](../../docs/self-hosting.md#configuration) for every variable and
+[sign-in](../../docs/self-hosting.md#sign-in) for `MATTRAX_SSO_*` and
+`MATTRAX_LOGIN_CLAIM`.
 
 The data directory holds the development secret key (`secret.key`) and the
 default local database and storage when their URLs are not overridden.
@@ -54,7 +63,7 @@ Signing is SigV4 with the `rusty-s3` crate.
 
 `mattrax` loads `.env` from the working directory or a parent before reading
 the environment, so secrets can stay out of shell history. Copy
-[`.env.example`](.env.example) to `.env` (git-ignored) and fill it in;
+[`.env.example`](../../.env.example) to `.env` (git-ignored) and fill it in;
 variables already set in the environment win.
 
 Storage is checked (`HeadBucket` for S3, directory metadata for filesystem)
@@ -93,7 +102,7 @@ the standard OpenTelemetry variables:
 OTEL_EXPORTER_OTLP_ENDPOINT=https://api.axiom.co \
 OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $AXIOM_TOKEN,x-axiom-dataset=mattrax" \
 OTEL_SERVICE_NAME=mattrax \
-mattrax serve s3://bucket
+mattrax serve
 ```
 
 Any OTLP/HTTP backend works, for example a Collector, Grafana, Honeycomb,
