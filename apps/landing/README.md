@@ -172,7 +172,7 @@ Apply new migrations to production before deploying code that needs them:
 ## Links
 
 Every destination used on the landing page lives in `src/lib/links.ts`
-(`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`, `DOCS_URL`, `AUTHOR_URL`,
+(`GET_STARTED_URL`, `GITHUB_URL`, `DISCORD_URL`, `DOCS_URL`, `AUTHOR_URL`, `BRAND_URL`,
 plus the `LEGAL_URL` hub and its `SECURITY_URL`, `PRIVACY_URL` and
 `TERMS_URL` routes under `/legal/*`). Change `GET_STARTED_URL` there to
 update every "Get Started" button.
@@ -180,6 +180,8 @@ update every "Get Started" button.
 ## Structure
 
 - `src/routes/index.tsx` — landing page shell, metadata and section order.
+- `src/routes/brand.tsx` — brand page with downloads of the wordmark and app
+  icon from `public/`, plus colours, typefaces and usage rules.
 - `src/routes/legal/index.tsx` — legal hub listing the policies.
 - `src/routes/legal/privacy.tsx`, `terms.tsx`, `security.tsx` — legal and
   security pages under `/legal/*`, sharing `src/components/legal-page.tsx`.

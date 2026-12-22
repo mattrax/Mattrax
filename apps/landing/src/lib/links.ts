@@ -10,6 +10,7 @@ export const X_URL = "https://x.com/mattraxapp";
 export const X_HANDLE = "@mattraxapp";
 export const DOCS_URL = "/docs/";
 export const SELF_HOSTING_URL = "/docs/self-hosting";
+export const BRAND_URL = "/brand";
 export const LEGAL_URL = "/legal";
 export const SECURITY_URL = "/legal/security";
 export const PRIVACY_URL = "/legal/privacy";

@@ -3,6 +3,7 @@ import { lazy, onSettled } from "solid-js";
 import SiteLayout from "~/components/site-layout";
 import { initAnalytics } from "~/lib/analytics";
 import HomePage from "~/routes/index";
+import BrandPage from "~/routes/brand";
 import NotFoundPage from "~/routes/not-found";
 import LegalPageIndex from "~/routes/legal";
 import PrivacyPage from "~/routes/legal/privacy";
@@ -22,6 +23,7 @@ const ServicesAuthorizePage = lazy(() => import("~/routes/services/authorize"));
 
 const routes = defineRoutes([
   { path: "/", component: HomePage },
+  { path: "/brand", component: BrandPage },
   { path: "/legal", component: LegalPageIndex },
   { path: "/legal/privacy", component: PrivacyPage },
   { path: "/legal/terms", component: TermsPage },
