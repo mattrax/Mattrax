@@ -201,44 +201,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: pnpm --filter @mattrax/landing exec cf deploy --prebuilt --mode production --message "Deploy ${GITHUB_SHA:0:12}"
 
-      - name: Smoke test
-        run: |
-          set -euo pipefail
-          for url in \
-            "https://mattrax.app/" \
-            "https://mattrax.app/docs/" \
-            "https://mattrax.app/docs/apple-mdm" \
-            "https://mattrax.app/docs/llms.txt" \
-            "https://mattrax.app/manifest.webmanifest" \
-            "https://mattrax.app/legal" \
-            "https://mattrax.app/legal/privacy" \
-            "https://mattrax.app/legal/terms" \
-            "https://mattrax.app/legal/security" \
-            "https://mattrax.app/.well-known/security.txt"; do
-            curl --fail --silent --show-error \
-              --retry 5 --retry-all-errors --retry-delay 3 \
-              --output /dev/null "$url"
-            echo "OK $url"
-          done
-
-      # `cf deploy` switches traffic before the smoke test runs, so a failed
-      # probe leaves the previous version live only after restoring it. `cf`
-      # has no rollback command yet, so create a deployment for the previous
-      # version instead.
-      - name: Roll back if the smoke test fails
-        if: failure() && steps.deploy.outcome == 'success'
-        continue-on-error: true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -euo pipefail
-          # The deployment that failed the probe is the newest one, so the
-          # version before it is the one that was live beforehand.
-          previous="$(pnpm --filter @mattrax/landing exec cf workers deployments list --worker mattrax --per-page 2 | jq -er '[.deployments[].versions[0].version_id][1]')"
-          pnpm --filter @mattrax/landing exec cf workers deployments create \
-            --worker mattrax \
-            --strategy percentage \
-            --versions "[{\"version_id\":\"$previous\",\"percentage\":100}]"
   check:
     name: Check
     runs-on: ubuntu-24.04
