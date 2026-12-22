@@ -9,10 +9,10 @@ use mttx_depot::{
     TenantServiceLink, TenantServiceLinkStatus,
 };
 use mttx_domain::{Email, TenantId, Timestamp};
+use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, types};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, types};
 
 use crate::apple_push::active_record;
 use crate::state::ApiState;

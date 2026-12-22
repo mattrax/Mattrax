@@ -10,12 +10,12 @@ use mttx_depot::{
     TenantServiceLinkStatus,
 };
 use mttx_domain::{Actor, Timestamp};
+use mttx_services_sdk::SigningKey;
+use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
 use mttx_testkit::{
     FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer, TestTenant,
 };
 use serde_json::{Value, json};
-use mttx_services_sdk::SigningKey;
-use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
 
 fn unique_link_id() -> String {
     format!("tl_{}", ulid::Ulid::generate())

@@ -26,9 +26,9 @@ use std::sync::Mutex;
 use mttx_api::TenantWarning;
 use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
 use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 use ruse::StatusCode;
 use serde_json::json;
-use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 
 use crate::handlers_services::HandlerError;
 use crate::services;
