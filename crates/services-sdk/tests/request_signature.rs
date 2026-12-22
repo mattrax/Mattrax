@@ -5,8 +5,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::Deserialize;
-use services_sdk::SigningKey;
-use services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
+use mttx_services_sdk::SigningKey;
+use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
 
 #[derive(Deserialize)]
 struct Fixture {

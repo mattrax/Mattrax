@@ -12,8 +12,8 @@ use mttx_depot::{ServiceOutboxKind, TenantServiceLinkStatus};
 use mttx_domain::{Clock, Email, TenantId, Timestamp};
 use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestServer, TestTenant, android_config};
 use serde_json::{Value, json};
-use services_sdk::SigningKey;
-use services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
+use mttx_services_sdk::SigningKey;
+use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
 
 const ADMIN_TOKEN: &str = "admin-token-for-cloud-tests";
 
@@ -145,7 +145,7 @@ async fn creating_a_tenant_provisions_a_hosted_link_and_key() {
     let public_key = base64::engine::general_purpose::STANDARD
         .decode(body["public_key"].as_str().unwrap())
         .unwrap();
-    assert_eq!(public_key.len(), services_sdk::signing::PUBLIC_KEY_BYTES);
+    assert_eq!(public_key.len(), mttx_services_sdk::signing::PUBLIC_KEY_BYTES);
     let canonical = canonical_request(
         "POST",
         &request.path,

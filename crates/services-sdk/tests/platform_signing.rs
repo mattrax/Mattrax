@@ -6,9 +6,9 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use services_sdk::SignedClient;
-use services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
-use services_sdk::types;
+use mttx_services_sdk::SignedClient;
+use mttx_services_sdk::signing::{body_sha256, canonical_request, verify_ml_dsa_65};
+use mttx_services_sdk::types;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -79,7 +79,7 @@ async fn one_response(
 
 #[tokio::test]
 async fn platform_client_signs_cloud_methods_with_platform_key_id() {
-    let key = services_sdk::SigningKey::generate().unwrap();
+    let key = mttx_services_sdk::SigningKey::generate().unwrap();
     let body = types::ReportHostedUsageRequest {
         period_start: 1_800_000_000,
         active_devices: 7,
@@ -161,7 +161,7 @@ async fn platform_client_calls_checkout_and_portal_without_bodies() {
             "portal",
         ),
     ] {
-        let key = services_sdk::SigningKey::generate().unwrap();
+        let key = mttx_services_sdk::SigningKey::generate().unwrap();
         let (url, server) = one_response("200 OK", body, "mattrax-billing-status: free\r\n").await;
         let client = SignedClient::for_platform(&url, key.clone(), "platform:2", None);
         let (captured, value) = if check == "checkout" {
@@ -200,9 +200,9 @@ async fn platform_client_calls_checkout_and_portal_without_bodies() {
 
 #[test]
 fn pkcs8_base64_roundtrip() {
-    let key = services_sdk::SigningKey::generate().unwrap();
+    let key = mttx_services_sdk::SigningKey::generate().unwrap();
     let encoded = key.to_pkcs8_base64().unwrap();
-    let loaded = services_sdk::SigningKey::from_pkcs8_base64(&encoded).unwrap();
+    let loaded = mttx_services_sdk::SigningKey::from_pkcs8_base64(&encoded).unwrap();
     assert_eq!(loaded.public_key_raw(), key.public_key_raw());
-    assert!(services_sdk::SigningKey::from_pkcs8_base64("not base64").is_err());
+    assert!(mttx_services_sdk::SigningKey::from_pkcs8_base64("not base64").is_err());
 }

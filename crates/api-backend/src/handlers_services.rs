@@ -19,7 +19,7 @@ use mttx_depot::{
 use mttx_domain::{Tenant, TenantId, Timestamp};
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
-use services_sdk::{ErrorCode, SignedError, SigningKey, types};
+use mttx_services_sdk::{ErrorCode, SignedError, SigningKey, types};
 
 use crate::apple_push::active_record;
 use crate::auth::{TenantScopeLayer, internal, problem, problem_with, tenant_not_found};

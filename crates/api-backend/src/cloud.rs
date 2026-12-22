@@ -28,7 +28,7 @@ use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
 use mttx_domain::{Tenant, TenantId, Timestamp};
 use ruse::StatusCode;
 use serde_json::json;
-use services_sdk::{ErrorCode, SignedClient, SigningKey, types};
+use mttx_services_sdk::{ErrorCode, SignedClient, SigningKey, types};
 
 use crate::handlers_services::HandlerError;
 use crate::services;

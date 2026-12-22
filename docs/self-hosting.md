@@ -131,7 +131,7 @@ the server fails at startup with a clear configuration error.
 The Worker's `PLATFORM_KEYS` JSON object must contain the matching platform
 public key, keyed by the same ID (for example
 `{"platform:1":"<base64 raw 1952-byte public key>"}`). Generate a key pair with
-`services_sdk::SigningKey::generate()`, export `to_pkcs8_base64()` for
+`mttx_services_sdk::SigningKey::generate()`, export `to_pkcs8_base64()` for
 `MATTRAX_CLOUD_PLATFORM_KEY` and `public_key_base64()` for
 `PLATFORM_KEYS`. Keep the private key secret.
 

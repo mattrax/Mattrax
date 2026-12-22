@@ -39,7 +39,7 @@ mttx-depot.workspace = true
 mttx-domain.workspace = true
 mttx-storage.workspace = true
 rand = "0.10"
-services-sdk = { path = "../services-sdk" }
+mttx-services-sdk = { path = "../services-sdk" }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider", "stream", "http2"] }
 ruse.workspace = true
 ruse-openapi.workspace = true

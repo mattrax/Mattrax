@@ -1,4 +1,4 @@
-# services-sdk
+# mttx-services-sdk
 
 Typed Rust client for the hosted Mattrax services API, which the landing
 Worker serves under `/services/api` (see `apps/landing/src/services`).

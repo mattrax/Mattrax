@@ -1639,7 +1639,7 @@ dependencies = [
  "scep",
  "serde",
  "serde_json",
- "services-sdk",
+ "mttx-services-sdk",
  "sha2",
  "specta",
  "time",
@@ -2854,7 +2854,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "services-sdk"
+name = "mttx-services-sdk"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",

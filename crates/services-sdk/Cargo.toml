@@ -1,5 +1,5 @@
 [package]
-name = "services-sdk"
+name = "mttx-services-sdk"
 description = "Typed client for the hosted Mattrax services API, generated from its OpenAPI document"
 version.workspace = true
 edition.workspace = true
