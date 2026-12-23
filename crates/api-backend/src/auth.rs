@@ -16,7 +16,7 @@ use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, Who};
+use crate::access::{CompiledAccess, SERVER_KEY, Who};
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -66,6 +66,43 @@ pub fn problem<L: ruse::ResponseSet>(
     detail: impl Into<String>,
 ) -> Errors<L> {
     problem_with(Problem::new(status, code, detail), &[])
+}
+
+/// A `401 session-expired` naming the tenant and provider the browser signs
+/// in again through, when one can renew the session.
+pub fn session_expired<L: ruse::ResponseSet>(
+    detail: impl Into<String>,
+    tenant: Option<TenantId>,
+    provider: Option<String>,
+) -> Errors<L> {
+    problem_with(
+        Problem::new(StatusCode::UNAUTHORIZED, "session-expired", detail)
+            .with_sign_in(tenant, provider),
+        &[],
+    )
+}
+
+/// The `401 session-expired` for a caller a tenant's access rules no longer
+/// accept, naming the tenant's provider that matches the session.
+fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &Who) -> Errors<L> {
+    let tenant = &context.tenant.id;
+    let provider = who.session.as_ref().and_then(|_| {
+        if who.identity.via_server {
+            context.access.uses_server().then(|| SERVER_KEY.to_owned())
+        } else {
+            context
+                .access
+                .providers
+                .iter()
+                .find(|provider| !provider.token && provider.identity == who.identity.provider)
+                .map(|provider| format!("{tenant}/{}", provider.id))
+        }
+    });
+    session_expired(
+        "this sign-in has expired for this tenant; sign in again",
+        Some(tenant.clone()),
+        provider,
+    )
 }
 
 /// A 401 problem with a Bearer challenge.
@@ -373,12 +410,12 @@ impl ruse::Layer for ApprovalLayer {
         let who = &authenticated.who;
         let now = self.state.now();
         if !context.access.accepts(who, now) {
-            return Err(unauthorized_code(
-                "session-expired",
-                "this sign-in has expired for this tenant; sign in again",
-            ));
+            return Err(tenant_session_expired(&context, who));
         }
         let permissions = context.access.permissions(who);
+        if permissions.is_empty() {
+            return Err(no_access(who));
+        }
         if !permissions.contains(&Permission::DeploymentsApprove) {
             return Err(forbidden(
                 "insufficient-permission",
@@ -496,6 +533,15 @@ fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
     TenantId::parse(raw).map_err(|error| bad_request("invalid-tenant", error.to_string()))
 }
 
+/// No entry of the tenant's access matches the caller.
+fn no_access(who: &Who) -> Errors<()> {
+    if who.session.is_some() {
+        forbidden("no-access", "this sign-in has no access to this tenant")
+    } else {
+        forbidden("not-allowed", "this token has no access to this tenant")
+    }
+}
+
 /// Checks a request against one tenant: the credential, the tenant's rules
 /// for it, and the permissions it holds there.
 async fn tenant_caller(
@@ -510,18 +556,11 @@ async fn tenant_caller(
         .await?;
     let who = &authenticated.who;
     if !context.access.accepts(who, state.now()) {
-        return Err(unauthorized_code(
-            "session-expired",
-            "this sign-in has expired for this tenant; sign in again",
-        ));
+        return Err(tenant_session_expired(&context, who));
     }
     let permissions = context.access.permissions(who);
     if permissions.is_empty() {
-        return Err(if who.session.is_some() {
-            forbidden("no-access", "this sign-in has no access to this tenant")
-        } else {
-            forbidden("not-allowed", "this token has no access to this tenant")
-        });
+        return Err(no_access(who));
     }
     let caller = authenticated.caller();
     Ok((

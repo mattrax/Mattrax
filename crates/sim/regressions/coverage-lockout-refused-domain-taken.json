@@ -1,0 +1,89 @@
+{
+  "seed": 7,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "administrator"
+        }
+      ]
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "grants": []
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0,
+      "version": 3,
+      "force": true
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [],
+      "extras": {
+        "domain": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "version": 4,
+      "force": true
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 1,
+      "grants": [],
+      "extras": {
+        "domain": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "version": 2,
+      "force": true
+    }
+  ]
+}

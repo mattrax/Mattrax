@@ -8,6 +8,8 @@
 //! the session stored for the server. A stored session is sent as
 //! `Authorization: DPoP` with a proof made by its key.
 
+use std::sync::OnceLock;
+
 use http::header::{ACCEPT, AUTHORIZATION};
 use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
@@ -42,6 +44,9 @@ pub struct Client {
     server: String,
     /// The session stored for this server, if any.
     stored: Option<StoredCredential>,
+    /// The stored session's key, once opened. A hardware key is opened once
+    /// per client rather than once per request.
+    key: OnceLock<DpopKey>,
     context: Context,
 }
 
@@ -150,6 +155,7 @@ impl Client {
         Ok(Self {
             server,
             stored,
+            key: OnceLock::new(),
             context,
         })
     }
@@ -163,6 +169,7 @@ impl Client {
         Self {
             server: normalise_server(&server.into()),
             stored,
+            key: OnceLock::new(),
             context,
         }
     }
@@ -216,7 +223,13 @@ impl Client {
                 server: self.server.clone(),
             });
         };
-        let key = stored.key.load().map_err(Error::Credentials)?;
+        let key = match self.key.get() {
+            Some(key) => key.clone(),
+            None => {
+                let key = stored.key.load().map_err(Error::Credentials)?;
+                self.key.get_or_init(|| key).clone()
+            }
+        };
         Ok(Auth::Dpop {
             token: stored.token.clone(),
             key,

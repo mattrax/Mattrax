@@ -238,9 +238,17 @@ fn failed_refusals_leave_the_state_unchanged() {
 
 struct Parent;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
 enum ParentState {
     Waiting(WaitState),
+}
+
+crate::transitions! {
+    Parent {
+        _ : Child => Waiting,
+        Waiting : Child => Waiting,
+        Waiting : Child => _,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
@@ -470,4 +478,26 @@ fn sleep_matches_the_polling_interval() {
     )
     .expect("pending");
     assert_eq!(pending.effects(), &[WaitEffect::Sleep(interval)]);
+}
+
+#[test]
+fn every_built_transition_reaches_the_installed_observer_with_its_legality() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = std::rc::Rc::clone(&seen);
+    let installed = crate::observe::install(move |observed| sink.borrow_mut().push(observed));
+    let started = run::<Parent>(
+        None,
+        ParentEvent::Child(WaitEvent::Start {
+            interval: Duration::seconds(5),
+            deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(60),
+        }),
+        &cx_at(0),
+    )
+    .expect("start is allowed");
+    drop(installed);
+    let _ = run::<Parent>(started.to(), ParentEvent::Child(WaitEvent::Due), &cx_at(0));
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].legal);
+    assert_eq!(seen[0].row, Row::new("_", "Child", "Waiting"));
 }

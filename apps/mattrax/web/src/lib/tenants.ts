@@ -11,6 +11,10 @@ export function dashboardTenants(tenants: TenantSummary[]): TenantSummary[] {
   return tenants.filter(isDashboardTenant);
 }
 
+export function permissionSummary(permissions: string[]): string {
+  return permissions.length === 1 ? "1 permission" : `${permissions.length} permissions`;
+}
+
 export function readLastTenant(): string | undefined {
   if (typeof localStorage === "undefined") return undefined;
   return localStorage.getItem(LAST_TENANT_KEY) ?? undefined;

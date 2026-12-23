@@ -16,6 +16,7 @@ use crate::error::CallError;
 pub enum SignInError {
     Invalid(&'static str),
     Api(String),
+    Key(String),
     Store(String),
 }
 
@@ -23,7 +24,7 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
-            Self::Api(message) | Self::Store(message) => f.write_str(message),
+            Self::Api(message) | Self::Key(message) | Self::Store(message) => f.write_str(message),
         }
     }
 }
@@ -39,7 +40,12 @@ pub enum GoneReason {
 
 #[derive(Clone, Kind)]
 pub enum SignInState {
-    Starting,
+    CreatingKey {
+        tenant: Option<TenantId>,
+    },
+    Starting {
+        key: DpopKey,
+    },
     AwaitingApproval {
         user_code: String,
         approve_url: String,
@@ -62,6 +68,7 @@ pub enum SignInState {
 #[derive(Kind)]
 pub enum SignInEvent {
     Begin { tenant: Option<TenantId> },
+    KeyCreated(Result<DpopKey, String>),
     Authorized(Result<DeviceAuthorization, CallError<PostOAuthDeviceAuthorizationError>>),
     Polled(Result<DeviceGrant, CallError<mttx_api::PostOAuthTokenError>>),
     Due,
@@ -71,6 +78,7 @@ pub enum SignInEvent {
 
 #[derive(Clone)]
 pub enum SignInEffect {
+    CreateKey,
     RequestAuthorization {
         tenant: Option<TenantId>,
     },
@@ -94,6 +102,7 @@ pub enum SignInEffect {
 impl std::fmt::Debug for SignInEffect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CreateKey => f.write_str("CreateKey"),
             Self::RequestAuthorization { tenant } => {
                 f.debug_tuple("RequestAuthorization").field(tenant).finish()
             }
@@ -194,17 +203,25 @@ impl Machine for SignIn {
     ) -> Result<Next<Self>, Self::Error> {
         match (state, event) {
             (None, SignInEvent::Begin { tenant }) => Ok(Next::new(
-                Some(SignInState::Starting),
-                vec![SignInEffect::RequestAuthorization { tenant }],
+                Some(SignInState::CreatingKey { tenant }),
+                vec![SignInEffect::CreateKey],
             )),
             (None, _) => Err(SignInError::Invalid("sign-in has not started")),
             (Some(SignInState::Saved | SignInState::Gone), _) => {
                 Err(SignInError::Invalid("sign-in has finished"))
             }
-            (Some(SignInState::Starting), SignInEvent::Authorized(result)) => {
+            (Some(SignInState::CreatingKey { tenant }), SignInEvent::KeyCreated(result)) => {
+                let key = result.map_err(SignInError::Key)?;
+                Ok(Next::new(
+                    Some(SignInState::Starting { key }),
+                    vec![SignInEffect::RequestAuthorization {
+                        tenant: tenant.clone(),
+                    }],
+                ))
+            }
+            (Some(SignInState::Starting { key }), SignInEvent::Authorized(result)) => {
                 let authorization = result.map_err(|error| SignInError::Api(error.to_string()))?;
-                let key = DpopKey::generate_with(|dst| cx.entropy.fill_bytes(dst))
-                    .map_err(SignInError::Api)?;
+                let key = key.clone();
                 let interval = Duration::seconds(
                     i64::try_from(authorization.interval.max(1)).unwrap_or(i64::MAX),
                 );
@@ -311,7 +328,8 @@ impl Machine for SignIn {
 
 mttx_machine::transitions! {
     SignIn {
-        _ : Begin => Starting,
+        _ : Begin => CreatingKey,
+        CreatingKey : KeyCreated => Starting,
         Starting : Authorized => AwaitingApproval,
         AwaitingApproval : Polled => AwaitingApproval,
         AwaitingApproval : Polled => Granted,

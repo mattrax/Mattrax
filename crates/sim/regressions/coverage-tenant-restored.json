@@ -1,0 +1,44 @@
+{
+  "seed": 1207,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 2
+    },
+    {
+      "op": "delete_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "restore_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2
+    }
+  ]
+}

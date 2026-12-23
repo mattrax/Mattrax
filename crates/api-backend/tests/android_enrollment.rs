@@ -10,7 +10,9 @@
 #![allow(clippy::unwrap_used)]
 
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{EnrollmentStartResponse, MDM_PREFIX};
+use android_dm_protocol::{
+    DiscoveryDocument, EnrollmentStartResponse, MDM_PREFIX, WELL_KNOWN_ENROLLMENT, envelope,
+};
 use mttx_testkit::{
     EnrollmentStart, StatusCode, TestResponseExt, TestServer, TestTenant, android_config,
     camera_policy, unique_email,
@@ -52,11 +54,91 @@ async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
     assert_eq!(info["tenant"]["id"], json!(tenant.id.as_str()));
     assert_eq!(info["android"], json!(true));
     assert_eq!(info["apple"], json!(false));
+    let key = server.state.management_key.info().await.unwrap();
+    assert_eq!(
+        info["android_key_pin"],
+        json!(envelope::spki_pin_b64(&key.public_key_spki_b64).unwrap())
+    );
     server
         .get("/auth/enrollments/mtenr_unknown")
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
+}
+
+async fn discover(server: &TestServer, query: &str) -> mttx_testkit::MdmResponse {
+    server
+        .mdm_get(format!("{WELL_KNOWN_ENROLLMENT}?{query}"))
+        .send()
+        .await
+}
+
+#[tokio::test]
+async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode() {
+    let server = new_server().await;
+    let tenant = server.tenant().await;
+    let config = android_config(&tenant, ManagementMode::WorkProfile, vec![camera_policy()]);
+    server.deploy(&tenant, &config).await;
+    let token = server.enrollment_token(&tenant.id).await;
+    let info = server
+        .get(format!("/auth/enrollments/{token}"))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+
+    let document: DiscoveryDocument = discover(&server, &format!("token={token}"))
+        .await
+        .assert_status(StatusCode::OK)
+        .json();
+    assert_eq!(document.tenant_id, tenant.id);
+    assert_eq!(document.domain, None);
+    assert_eq!(document.supported_modes, vec![ManagementMode::WorkProfile]);
+    assert_eq!(
+        document.enrollment_session_url,
+        format!("{}{MDM_PREFIX}/enroll/sessions", document.server_url)
+    );
+    assert_eq!(
+        json!(envelope::spki_pin_b64(&document.server_public_key_spki_b64).unwrap()),
+        info["android_key_pin"]
+    );
+
+    let session = started(
+        &server,
+        &EnrollmentStart::token(&token, ManagementMode::WorkProfile),
+    )
+    .await;
+    assert_eq!(session.tenant_id, tenant.id);
+    assert_eq!(
+        session.server_public_key_spki_b64,
+        document.server_public_key_spki_b64
+    );
+}
+
+#[tokio::test]
+async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries() {
+    let server = new_server().await;
+    discover(&server, "token=mtenr_unknown")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    let disabled = server.tenant().await;
+    let disabled_token = server.enrollment_token(&disabled.id).await;
+    discover(&server, &format!("token={disabled_token}"))
+        .await
+        .assert_error(StatusCode::CONFLICT, "android-enrollment-disabled");
+    let info = server
+        .get(format!("/auth/enrollments/{disabled_token}"))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(info["android"], json!(false));
+    assert_eq!(info["android_key_pin"], json!(null));
+    for query in ["", "token=a&token=b", "token=a&domain=example.com"] {
+        discover(&server, query)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
 }
 
 #[tokio::test]
@@ -89,6 +171,16 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
     server
         .get(format!("/auth/enrollments/{new}"))
         .send()
+        .await
+        .assert_status(StatusCode::OK);
+    discover(&server, &format!("token={old}"))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    server
+        .start_enrollment(&EnrollmentStart::token(&old, ManagementMode::DeviceOwner))
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "enrollment-not-found");
+    discover(&server, &format!("token={new}"))
         .await
         .assert_status(StatusCode::OK);
 }

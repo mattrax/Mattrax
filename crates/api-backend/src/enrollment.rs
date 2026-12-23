@@ -87,6 +87,15 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Auth> {
                 ),
                 None => (false, false),
             };
+            let android_key_pin = if android {
+                let key = state.management_key.info().await.or_internal()?;
+                Some(
+                    android_dm_protocol::envelope::spki_pin_b64(&key.public_key_spki_b64)
+                        .or_internal()?,
+                )
+            } else {
+                None
+            };
             Ok(Responses::new(EnrollmentInfo {
                 tenant: ApprovalTenant {
                     id: record.id.clone(),
@@ -94,6 +103,7 @@ pub fn enrollment_info(state: Arc<ApiState>) -> Handled<Auth> {
                 },
                 providers,
                 android,
+                android_key_pin,
                 apple,
             }))
         }

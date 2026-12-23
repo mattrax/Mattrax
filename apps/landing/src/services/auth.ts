@@ -9,6 +9,7 @@ import type Stripe from "stripe";
 import type { Effect } from "effect";
 import { authorizeReference, onSubscriptionComplete, stripePlans } from "./billing";
 import { mattraxServerDiscovery, orgsClaim } from "./sso";
+import { stripePriceIds } from "./stripe";
 import { assertOrganizationDeletable, notifyInvitation, sendSignInCode } from "./identity";
 import type { AppServices } from "./runtime";
 
@@ -20,10 +21,10 @@ export interface AuthDeps {
   readonly secret: string;
   readonly stripe: Stripe;
   readonly stripeWebhookSecret: string;
-  readonly prices: { readonly cloudDevice: string; readonly selfHosted: string };
   readonly run: RunServices;
   readonly rateLimit: (key: string, strict: boolean) => Promise<boolean>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
+  readonly quiet?: boolean;
 }
 
 export function createAuth(deps: AuthDeps) {
@@ -34,6 +35,7 @@ export function createAuth(deps: AuthDeps) {
     secret: deps.secret,
     database: deps.db,
     trustedOrigins: [deps.publicUrl],
+    logger: { disabled: deps.quiet ?? false },
     advanced: {
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
       backgroundTasks: { handler: deps.waitUntil },
@@ -141,9 +143,9 @@ export function createAuth(deps: AuthDeps) {
         organization: { enabled: true },
         subscription: {
           enabled: true,
-          plans: stripePlans(deps.prices),
+          plans: async () => stripePlans(await stripePriceIds(deps.stripe)),
           authorizeReference: async ({ user, referenceId, action }) =>
-            action === "list-subscription" || (await deps.run(authorizeReference(user.id, referenceId))),
+            action === "list-subscription" || (await deps.run(authorizeReference(user.id, referenceId, action))),
           onSubscriptionComplete: async ({ subscription }) => {
             await deps.run(onSubscriptionComplete(subscription.referenceId));
           },

@@ -12,6 +12,7 @@ use crate::auth::{Stored, store_sign_in};
 use crate::client::Client;
 use crate::context::Context;
 use crate::credentials::StoredCredential;
+use crate::dpop::{DpopKey, KeyStore, create_key};
 use crate::error::Error;
 use crate::machines::{GoneReason, SignIn, SignInEffect, SignInEvent, SignInState};
 
@@ -19,6 +20,13 @@ use crate::machines::{GoneReason, SignIn, SignInEffect, SignInEvent, SignInState
 pub enum Performed {
     /// The event to feed back into the machine.
     Event(SignInEvent),
+    /// The key was made. Feed back `SignInEvent::KeyCreated(Ok(key))`. With
+    /// `hardware_unavailable`, a hardware key was asked for and a software
+    /// key made instead, for that reason.
+    KeyCreated {
+        key: DpopKey,
+        hardware_unavailable: Option<String>,
+    },
     /// The code and link to show the person. Nothing is fed back.
     Announce {
         user_code: String,
@@ -31,14 +39,24 @@ pub enum Performed {
     },
 }
 
-/// Runs one sign-in effect against `server`.
+/// Runs one sign-in effect against `server`. A key is made in `keys`.
 pub async fn perform(
     context: &Context,
     server: &str,
+    keys: KeyStore,
     effect: SignInEffect,
 ) -> Result<Performed, Error> {
     let client = Client::with_credential(server, context.clone(), None);
     let event = match effect {
+        SignInEffect::CreateKey => {
+            return Ok(match create_key(keys, &*context.entropy) {
+                Ok(created) => Performed::KeyCreated {
+                    key: created.key,
+                    hardware_unavailable: created.hardware_unavailable,
+                },
+                Err(error) => Performed::Event(SignInEvent::KeyCreated(Err(error))),
+            });
+        }
         SignInEffect::RequestAuthorization { tenant } => {
             SignInEvent::Authorized(client.device_authorization(tenant.as_ref()).await)
         }
@@ -81,16 +99,25 @@ pub async fn perform(
     Ok(Performed::Event(event))
 }
 
-/// Signs in to `server` and stores the session, returning the credential and
-/// what saving it did to the session it replaced. `announce` receives the code
-/// and link before the first poll.
+/// What a sign-in tells the person running it.
+pub enum Notice<'a> {
+    /// The code and link to approve, before the first poll.
+    Approve(&'a DeviceAuthorization),
+    /// A hardware key was asked for, and a software key made instead.
+    SoftwareKey { reason: &'a str },
+}
+
+/// Signs in to `server` with a key in `keys` and stores the session,
+/// returning the credential and what saving it did to the session it
+/// replaced.
 pub async fn sign_in_stored(
     context: &Context,
     server: &str,
     tenant: Option<&TenantId>,
-    announce: impl FnOnce(&DeviceAuthorization),
+    keys: KeyStore,
+    mut notify: impl FnMut(Notice<'_>),
 ) -> Result<(StoredCredential, Stored), Error> {
-    let mut announce = Some(announce);
+    let mut announced = false;
     let mut state: Option<SignInState> = None;
     let mut event = SignInEvent::Begin {
         tenant: tenant.cloned(),
@@ -107,20 +134,30 @@ pub async fn sign_in_stored(
         state = next.state;
         let mut next_event = None;
         for effect in next.effects {
-            match perform(context, server, effect).await? {
+            match perform(context, server, keys, effect).await? {
                 Performed::Event(event) => next_event = Some(event),
+                Performed::KeyCreated {
+                    key,
+                    hardware_unavailable,
+                } => {
+                    if let Some(reason) = &hardware_unavailable {
+                        notify(Notice::SoftwareKey { reason });
+                    }
+                    next_event = Some(SignInEvent::KeyCreated(Ok(key)));
+                }
                 Performed::Announce {
                     user_code,
                     approve_url,
                 } => {
-                    if let Some(callback) = announce.take() {
-                        callback(&DeviceAuthorization {
+                    if !announced {
+                        announced = true;
+                        notify(Notice::Approve(&DeviceAuthorization {
                             device_code: String::new(),
                             user_code,
                             verification_uri_complete: approve_url,
                             expires_in: 0,
                             interval: 1,
-                        });
+                        }));
                     }
                 }
                 Performed::Saved { credential, stored } => {
@@ -139,16 +176,24 @@ pub async fn sign_in_stored(
     }
     saved.ok_or_else(|| Error::Other("the sign-in saved no credential".to_owned()))
 }
-/// Signs in to `server`, through the tenant's sign-in options when `tenant` is
-/// given. `announce` receives the code and link before the first poll, so the
-/// caller can show them and open the browser. The session is stored.
+/// Signs in to `server` with a software key, through the tenant's sign-in
+/// options when `tenant` is given. `announce` receives the code and link
+/// before the first poll, so the caller can show them and open the browser.
+/// The session is stored.
 pub async fn sign_in(
     context: &Context,
     server: &str,
     tenant: Option<&TenantId>,
     announce: impl FnOnce(&DeviceAuthorization),
 ) -> Result<StoredCredential, Error> {
-    sign_in_stored(context, server, tenant, announce)
-        .await
-        .map(|(credential, _)| credential)
+    let mut announce = Some(announce);
+    sign_in_stored(context, server, tenant, KeyStore::Software, |notice| {
+        if let Notice::Approve(authorization) = notice
+            && let Some(announce) = announce.take()
+        {
+            announce(authorization);
+        }
+    })
+    .await
+    .map(|(credential, _)| credential)
 }

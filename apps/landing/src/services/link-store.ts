@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect";
+import { FREE_DEVICES_PER_SERVER } from "./constants";
 import { Database, blob } from "./store";
 
 export type LinkStatus = "active" | "revoked";
@@ -158,20 +159,38 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => rows.map(fromLink)),
     );
 
-  const insertLink = (link: NewLink) =>
-    run(
-      "INSERT INTO tenant_links (id, organization_id, server_origin, tenant_id, tenant_name, public_key, hosted, status, approved_by, approved_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-      link.id,
-      link.organizationId,
-      link.serverOrigin,
-      link.tenantId,
-      link.tenantName,
-      link.publicKey,
-      link.hosted ? 1 : 0,
-      link.status,
-      link.approvedBy,
-      link.approvedAt,
-      link.createdAt,
+  /**
+   * Inserts the link and records it on its approval in one transaction, so a
+   * concurrent completion sees both or neither. Returns false when another
+   * link already holds the key; the caller reads that link to decide.
+   */
+  const insertLinkForApproval = (link: NewLink, approvalId: string) =>
+    Effect.tryPromise(() =>
+      db.batch([
+        db
+          .prepare(
+            "INSERT INTO tenant_links (id, organization_id, server_origin, tenant_id, tenant_name, public_key, hosted, status, approved_by, approved_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+          )
+          .bind(
+            link.id,
+            link.organizationId,
+            link.serverOrigin,
+            link.tenantId,
+            link.tenantName,
+            link.publicKey,
+            link.hosted ? 1 : 0,
+            link.status,
+            link.approvedBy,
+            link.approvedAt,
+            link.createdAt,
+          ),
+        db.prepare("UPDATE link_approvals SET link_id = ?2 WHERE id = ?1 AND link_id IS NULL").bind(approvalId, link.id),
+      ]),
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        linkByKey(link.publicKey).pipe(Effect.flatMap((existing) => (existing ? Effect.succeed(false) : Effect.die(error)))),
+      ),
     );
 
   const setStatus = (id: string, status: LinkStatus) =>
@@ -194,9 +213,10 @@ const make = Effect.gen(function* () {
 
   const billableDevicesForOrganization = (organizationId: string, since: number) =>
     first<{ total: number | null }>(
-      "SELECT SUM(MAX(active_devices - 5, 0)) AS total FROM tenant_links WHERE organization_id = ?1 AND hosted = 1 AND status = 'active' AND last_heartbeat_at >= ?2",
+      "SELECT SUM(MAX(active_devices - ?3, 0)) AS total FROM tenant_links WHERE organization_id = ?1 AND hosted = 1 AND status = 'active' AND last_heartbeat_at >= ?2",
       organizationId,
       since,
+      FREE_DEVICES_PER_SERVER,
     ).pipe(Effect.map((row) => row?.total ?? 0));
 
   const approvalById = (id: string) =>
@@ -227,10 +247,7 @@ const make = Effect.gen(function* () {
     );
 
   const setApprovalCode = (id: string, codeHash: string) =>
-    run("UPDATE link_approvals SET code_hash = ?2 WHERE id = ?1 AND code_hash IS NULL", id, codeHash);
-
-  const setApprovalLink = (id: string, linkId: string) =>
-    run("UPDATE link_approvals SET link_id = ?2 WHERE id = ?1 AND link_id IS NULL", id, linkId);
+    run("UPDATE link_approvals SET code_hash = ?2 WHERE id = ?1 AND link_id IS NULL", id, codeHash);
 
   const membership = (organizationId: string, userId: string) =>
     first<{ role: string }>("SELECT role FROM member WHERE organizationId = ?1 AND userId = ?2", organizationId, userId).pipe(
@@ -275,10 +292,29 @@ const make = Effect.gen(function* () {
       organizationId,
     );
 
+  const subscriptionCustomers = () =>
+    all<{ stripe_customer_id: string; reference_id: string }>(
+      "SELECT DISTINCT stripeCustomerId AS stripe_customer_id, referenceId AS reference_id FROM subscription WHERE stripeCustomerId IS NOT NULL ORDER BY stripeCustomerId, referenceId",
+    );
+
+  const subscriptionRowsFor = (organizationId: string) =>
+    all<{ id: string; stripe_customer_id: string | null; stripe_subscription_id: string | null; status: string }>(
+      "SELECT id, stripeCustomerId AS stripe_customer_id, stripeSubscriptionId AS stripe_subscription_id, status FROM subscription WHERE referenceId = ?1 ORDER BY id",
+      organizationId,
+    );
+
+  const setSubscriptionState = (id: string, stripeSubscriptionId: string, status: string) =>
+    run("UPDATE subscription SET stripeSubscriptionId = ?2, status = ?3 WHERE id = ?1", id, stripeSubscriptionId, status);
+
   const organizationsWithActiveLinks = () =>
     all<{ organization_id: string }>("SELECT DISTINCT organization_id FROM tenant_links WHERE status = 'active'").pipe(
       Effect.map((rows) => rows.map((row) => row.organization_id)),
     );
+
+  const organizationsToBill = () =>
+    all<{ organization_id: string }>(
+      "SELECT organization_id FROM tenant_links WHERE status = 'active' UNION SELECT referenceId AS organization_id FROM subscription WHERE stripeSubscriptionId IS NOT NULL AND status IN ('active', 'trialing', 'past_due') ORDER BY organization_id",
+    ).pipe(Effect.map((rows) => rows.map((row) => row.organization_id)));
 
   const activeLinksOf = (organizationId: string) =>
     all<{ id: string }>("SELECT id FROM tenant_links WHERE organization_id = ?1 AND status = 'active' LIMIT 1", organizationId);
@@ -301,8 +337,9 @@ const make = Effect.gen(function* () {
 
   const hostedBillableByOrganization = (since: number) =>
     all<{ organization_id: string; billable: number }>(
-      "SELECT organization_id, SUM(MAX(active_devices - 5, 0)) AS billable FROM tenant_links WHERE hosted = 1 AND status = 'active' AND last_heartbeat_at >= ?1 GROUP BY organization_id",
+      "SELECT organization_id, SUM(MAX(active_devices - ?2, 0)) AS billable FROM tenant_links WHERE hosted = 1 AND status = 'active' AND last_heartbeat_at >= ?1 GROUP BY organization_id",
       since,
+      FREE_DEVICES_PER_SERVER,
     );
 
   const activeLinksWithApnsExpiry = () =>
@@ -355,7 +392,7 @@ const make = Effect.gen(function* () {
     linkById,
     linkByKey,
     linksForOrganization,
-    insertLink,
+    insertLinkForApproval,
     setStatus,
     recordHeartbeat,
     setApnsNoticeSent,
@@ -364,13 +401,16 @@ const make = Effect.gen(function* () {
     approvalByCodeHash,
     insertApproval,
     setApprovalCode,
-    setApprovalLink,
     membership,
     membersWithRoles,
     audit,
     countAudit,
     subscriptionsFor,
+    subscriptionCustomers,
+    subscriptionRowsFor,
+    setSubscriptionState,
     organizationsWithActiveLinks,
+    organizationsToBill,
     activeLinksOf,
     rolesForOrigin,
     deleteExpiredApprovals,

@@ -163,6 +163,7 @@ pub(super) async fn create_tenant(
             genesis(&format!("config-genesis-{id}")),
             &actor_for(owner.clone()),
             grants,
+            None,
         )
         .await)
 }

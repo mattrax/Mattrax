@@ -33,15 +33,19 @@ pub(crate) fn splitmix(mut value: u64) -> u64 {
 pub(crate) const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The clock: a fixed epoch plus the paused runtime's elapsed time, so timers
-/// and state time can't drift apart.
+/// and state time can't drift apart. It reads time through the trial's
+/// runtime, so a read from outside it never sees the real clock.
 #[derive(Debug)]
 pub struct VirtualClock {
+    runtime: tokio::runtime::Handle,
     started: tokio::time::Instant,
 }
 
 impl VirtualClock {
+    /// A clock on the current (paused) runtime.
     pub fn new() -> Self {
         Self {
+            runtime: tokio::runtime::Handle::current(),
             started: tokio::time::Instant::now(),
         }
     }
@@ -51,6 +55,7 @@ impl Clock for VirtualClock {
     fn now(&self) -> Timestamp {
         let epoch = OffsetDateTime::from_unix_timestamp(EPOCH_UNIX_SECONDS)
             .expect("the simulation epoch is a valid timestamp");
+        let _runtime = self.runtime.enter();
         let elapsed = time::Duration::try_from(self.started.elapsed())
             .expect("simulated time fits in a time::Duration");
         Timestamp::from_offset_date_time(epoch + elapsed)

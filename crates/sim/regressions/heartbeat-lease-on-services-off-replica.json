@@ -1,0 +1,10 @@
+{
+  "seed": 3,
+  "property": "no-convergence",
+  "steps": [
+    { "step": "offer", "label": "act", "payload": "{\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}" },
+    { "step": "offer", "label": "deliver client#1 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}" },
+    { "step": "offer", "label": "act", "payload": "{\"op\":\"restart_with_env\",\"replica\":0,\"services\":false}" },
+    { "step": "offer", "label": "act", "payload": "{\"op\":\"services\",\"kind\":\"dashboard_revoke\",\"actor\":\"alice\",\"tenant\":0}" }
+  ]
+}

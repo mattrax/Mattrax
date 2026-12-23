@@ -3,12 +3,15 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { useParams } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText, errorMessage } from "~/components/layout";
-import { api, isStatus, signInForm } from "~/lib/api";
-import type { Approval } from "~/lib/api";
+import { api, isCode, signInForm } from "~/lib/api";
+import type { Approval, DeviceUser } from "~/lib/api";
+
+type Outcome = "approved" | "denied" | "wrong-code";
 
 function requestLine(approval: Approval) {
   if (approval.kind === "android") {
-    const device = approval.device ? ` (${approval.device.model}, ${approval.device.os})` : "";
+    const details = [approval.device_model, approval.device_os].filter(Boolean).join(", ");
+    const device = details ? ` (${details})` : "";
     return `Enroll a device${device}${approval.tenant ? ` in ${approval.tenant.name}` : ""}.`;
   }
   return `This signs a terminal in to ${window.location.host} as you${approval.tenant ? ` for ${approval.tenant.name}` : ""}.`;
@@ -19,15 +22,15 @@ export default function ApprovalPage() {
   const [approval, setApproval] = createSignal<Approval | null | undefined>(undefined);
   const [loadError, setLoadError] = createSignal<unknown>(null);
   const [code, setCode] = createSignal("");
-  const [deviceUser, setDeviceUser] = createSignal<"self" | "shared">("self");
+  const [deviceUser, setDeviceUser] = createSignal<DeviceUser>("self");
   const [confirmShared, setConfirmShared] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
-  const [outcome, setOutcome] = createSignal<"approved" | "denied" | null>(null);
+  const [outcome, setOutcome] = createSignal<Outcome | null>(null);
 
   const load = () =>
     api.approval(params.id).then(setApproval, (error_: unknown) => {
-      if (isStatus(error_, 404)) setApproval(null);
+      if (isCode(error_, "approval-not-found", "approval-finished")) setApproval(null);
       else setLoadError(error_);
     });
 
@@ -40,12 +43,12 @@ export default function ApprovalPage() {
     setBusy(true);
     setError(null);
     try {
-      await api.decideApproval(params.id, {
+      const result = await api.decideApproval(params.id, {
         decision,
         user_code: code().trim(),
-        device_user: approval()?.can_share_device ? deviceUser() : undefined,
+        device_user: approval()?.kind === "android" ? deviceUser() : undefined,
       });
-      setOutcome(decision === "approve" ? "approved" : "denied");
+      setOutcome(decision === "approve" && result === "denied" ? "wrong-code" : result);
     } catch (error_) {
       setError(error_);
       await load();
@@ -85,7 +88,7 @@ export default function ApprovalPage() {
                 {(current) => (
                   <div class="space-y-5">
                     <Show
-                      when={current().identity}
+                      when={current().signed_in}
                       fallback={
                         <div class="space-y-3">
                           <p class="text-sm text-muted-foreground">
@@ -119,11 +122,11 @@ export default function ApprovalPage() {
                             Signed in as{" "}
                             <strong class="text-foreground">
                               {identity().email ?? identity().subject}
-                            </strong>{" "}
-                            ({identity().provider_name}).
+                            </strong>
+                            .
                           </p>
 
-                          <Show when={current().kind === "android" && current().can_share_device}>
+                          <Show when={current().kind === "android"}>
                             <fieldset class="grid gap-2 text-sm">
                               <legend class="mb-1 text-xs font-medium text-foreground/90">
                                 Who uses this device?
@@ -208,7 +211,9 @@ export default function ApprovalPage() {
               <p class="text-center text-sm text-muted-foreground">
                 {result() === "approved"
                   ? "Approved. You can return to your terminal or device now."
-                  : "Denied. Nothing was enrolled or signed in."}
+                  : result() === "wrong-code"
+                    ? "The code didn't match, so the request was denied. Start again from your terminal or device."
+                    : "Denied. Nothing was enrolled or signed in."}
               </p>
             )}
           </Show>

@@ -3,13 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use mttx_api::Problem;
 use mttx_depot::{NewSession, SessionClaimsUpdate, SessionRecord};
 use mttx_domain::{Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde_json::Value;
 
 use crate::access::{Identity, SERVER_KEY, SessionRef, Who};
-use crate::auth::{TenantContext, internal, problem, unauthorized, unauthorized_code};
+use crate::auth::{
+    TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
+    unauthorized_code,
+};
 use crate::crypto;
 use crate::oidc::{self, BearerError};
 use crate::sso::{self, ProviderRuntime};
@@ -175,18 +179,38 @@ pub async fn origin_provider(
     if origin == SERVER_KEY || origin.starts_with("server@") {
         return Ok(state.server_provider.clone());
     }
-    let (tenant_raw, provider_id) = origin
-        .split_once('/')
-        .ok_or_else(|| unauthorized_code("session-expired", "this session's origin is unknown"))?;
-    let tenant = mttx_domain::TenantId::parse(tenant_raw)
-        .map_err(|_| unauthorized_code("session-expired", "this session's origin is unknown"))?;
+    let unknown = || expired("this session's origin is unknown", None, None);
+    let (tenant_raw, provider_id) = origin.split_once('/').ok_or_else(unknown)?;
+    let tenant = mttx_domain::TenantId::parse(tenant_raw).map_err(|_| unknown())?;
     let context = state.tenant_context(&tenant, false).await?;
     sso::tenant_provider(state, &context, provider_id)?.ok_or_else(|| {
-        unauthorized_code(
-            "session-expired",
+        expired(
             "this session's provider was removed; sign in again",
+            Some(tenant),
+            None,
         )
     })
+}
+
+/// The tenant and provider a session's origin signs in again through with
+/// `POST /auth/sso/start`.
+fn sign_in_again(origin: &str) -> (Option<mttx_domain::TenantId>, Option<String>) {
+    if origin == SERVER_KEY {
+        return (None, Some(SERVER_KEY.to_owned()));
+    }
+    if let Some(tenant) = origin.strip_prefix("server@") {
+        return (
+            mttx_domain::TenantId::parse(tenant).ok(),
+            Some(SERVER_KEY.to_owned()),
+        );
+    }
+    match origin
+        .split_once('/')
+        .and_then(|(tenant, _)| mttx_domain::TenantId::parse(tenant).ok())
+    {
+        Some(tenant) => (Some(tenant), Some(origin.to_owned())),
+        None => (None, None),
+    }
 }
 
 /// Checks a session against its origin provider: the same provider, within
@@ -197,9 +221,11 @@ async fn check_origin(
 ) -> Result<SessionRecord, Errors<()>> {
     let provider = origin_provider(state, &record.origin).await?;
     if provider.identity != record.provider {
-        return Err(unauthorized_code(
-            "session-expired",
+        let (tenant, provider) = sign_in_again(&record.origin);
+        return Err(expired(
             "this sign-in's provider no longer accepts it; sign in again",
+            tenant,
+            provider,
         ));
     }
     let now = state.now();
@@ -215,17 +241,23 @@ async fn check_origin(
 }
 
 fn session_expired(record: &SessionRecord) -> Errors<()> {
-    unauthorized_code(
-        "session-expired",
+    let (tenant, provider) = sign_in_again(&record.origin);
+    expired(
         format!(
             "this sign-in has expired for origin '{}'; sign in again",
             record.origin
         ),
+        tenant,
+        provider,
     )
 }
 
-/// Refreshes a session's claims with its IdP. A refusal ends the session; a
-/// network failure is a `503`. Only the request that wins the claim writes.
+/// Refreshes a session's claims with its IdP. Only the request that wins the
+/// claim asks the IdP and writes, so a rotating refresh token is used once. A
+/// request that loses it uses the winner's claims once they're written, and
+/// otherwise answers `503 session-refreshing`: it never runs on claims older
+/// than the refresh interval. A refusal ends the session; a network failure
+/// is a `503`.
 async fn refresh(
     state: &ApiState,
     provider: &ProviderRuntime,
@@ -244,7 +276,12 @@ async fn refresh(
         .await
         .map_err(internal)?;
     if !claimed {
-        return Ok(record);
+        let stored = live_session(state, &record).await?;
+        return if stored.claims_checked_at > record.claims_checked_at {
+            Ok(stored)
+        } else {
+            Err(refreshing())
+        };
     }
     let encrypted = record
         .idp_refresh_token
@@ -284,13 +321,7 @@ async fn refresh(
                 .session_refresh_claims(&record.id, record.claims_checked_at, update)
                 .await
                 .map_err(internal)?;
-            state
-                .depot
-                .session_get(&record.id)
-                .await
-                .map_err(internal)?
-                .filter(|record| record.revoked_at.is_none())
-                .ok_or_else(|| session_expired(&record))
+            live_session(state, &record).await
         }
         Err(sso::RefreshError::Refused) => {
             revoke(state, &record.id).await?;
@@ -309,6 +340,32 @@ async fn refresh(
             ))
         }
     }
+}
+
+/// The session as stored, or `session-expired` once it's gone or revoked.
+async fn live_session(
+    state: &ApiState,
+    record: &SessionRecord,
+) -> Result<SessionRecord, Errors<()>> {
+    state
+        .depot
+        .session_get(&record.id)
+        .await
+        .map_err(internal)?
+        .filter(|stored| stored.revoked_at.is_none())
+        .ok_or_else(|| session_expired(record))
+}
+
+/// Another request is refreshing this session's claims: retry shortly.
+fn refreshing() -> Errors<()> {
+    problem_with(
+        Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session-refreshing",
+            "this session's claims are being refreshed with the identity provider; try again",
+        ),
+        &[("retry-after", "1")],
+    )
 }
 
 /// Checks a bearer token against the tenant's token providers. A token is

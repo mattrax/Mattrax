@@ -59,14 +59,16 @@ pub trait Depot: Send + Sync {
     /// Check that the backend is reachable and usable.
     async fn health(&self) -> Result<(), Error>;
 
-    /// Create a tenant with its genesis deployment, activated, and its access
-    /// index, in one transaction. Returns `Exists` when the ID is already taken.
+    /// Create a tenant with its genesis deployment, activated, its access index
+    /// and, for a tenant created through Cloud Services, its link, in one
+    /// transaction. Returns `Exists` when the ID is already taken.
     async fn tenant_create(
         &self,
         tenant: NewTenant,
         genesis: NewDeployment,
         created_by: &Actor,
         grants: &[[u8; 32]],
+        link: Option<&TenantServiceLink>,
     ) -> Result<TenantCreate, Error>;
     /// Active tenant by id. A soft-deleted tenant returns `None`.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;

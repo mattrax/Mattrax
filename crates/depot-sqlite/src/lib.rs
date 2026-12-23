@@ -61,13 +61,30 @@ impl SqliteDepot {
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
     /// database files are created. `clock` stamps the rows the depot writes.
     pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
-        Self::connect_with(url, clock, false).await
+        Self::connect_with(url, clock, false, None).await
     }
 
     /// Like [`connect`](Self::connect), but every connection runs on the calling
     /// task instead of its own thread. The deterministic simulation uses this.
     pub async fn connect_same_thread(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
-        Self::connect_with(url, clock, true).await
+        Self::connect_with(url, clock, true, None).await
+    }
+
+    /// The connection pool, for tests that read rows the depot traits don't
+    /// expose.
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Like [`connect_same_thread`](Self::connect_same_thread), reporting every
+    /// commit to `gate`, which may refuse later statements. The simulation
+    /// uses it to crash a request right after a commit.
+    pub async fn connect_same_thread_gated(
+        url: &str,
+        clock: Arc<dyn Clock>,
+        gate: Arc<dyn mttx_sql::sqlite::CommitGate>,
+    ) -> Result<Self, Error> {
+        Self::connect_with(url, clock, true, Some(gate)).await
     }
 
     #[expect(
@@ -78,8 +95,12 @@ impl SqliteDepot {
         url: &str,
         clock: Arc<dyn Clock>,
         same_thread: bool,
+        gate: Option<Arc<dyn mttx_sql::sqlite::CommitGate>>,
     ) -> Result<Self, Error> {
-        let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
+        let mut options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
+        if let Some(gate) = gate {
+            options = options.commit_gate(gate);
+        }
         let is_memory = options.is_memory();
         let options = options
             .same_thread(same_thread)
@@ -691,6 +712,7 @@ mod tests {
                     email: Some(owner.clone()),
                 },
                 &[],
+                None,
             )
             .await
             .expect("create tenant");

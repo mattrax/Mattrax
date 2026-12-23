@@ -19,7 +19,7 @@ import {
   validTenantId,
 } from "./common";
 import { Forbidden, NotFound, Unauthorized } from "./api";
-import { BILLABLE_HEARTBEAT_WINDOW, billingUrlFor, hasLiveSubscription, linkBilling, onSubscriptionComplete, setLinkStatus } from "./billing";
+import { BILLABLE_HEARTBEAT_WINDOW, billingUrlFor, hasLiveSubscriptionNow, linkBilling, onSubscriptionComplete, setLinkStatus } from "./billing";
 import { authenticateLink, authenticateNewKey } from "./signed";
 import { LinkStore } from "./link-store";
 import type { LinkApproval, TenantLink } from "./link-store";
@@ -71,6 +71,9 @@ export const platformKeyFor = (origin: string) =>
     const config = yield* ServicesConfig;
     return config.platformKeys[origin] ?? null;
   });
+
+const paysNow = (organizationId: string) =>
+  hasLiveSubscriptionNow(organizationId).pipe(Effect.mapError(() => servicesUnavailable()));
 
 const callbackRedirect = (approval: LinkApproval, code: string, state: string) =>
   `${approval.serverOrigin}${CALLBACK_PATH}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
@@ -124,7 +127,7 @@ export const createApproval = <R>(
       expiresAt: now + APPROVAL_TTL_SECONDS,
       createdAt: now,
     });
-    if (!hosted && !(yield* hasLiveSubscription(input.organization_id))) {
+    if (!hosted && !(yield* paysNow(input.organization_id))) {
       const checkoutUrl = yield* checkout({ approvalId: id, organizationId: input.organization_id, user });
       return { checkout_url: checkoutUrl };
     }
@@ -139,7 +142,7 @@ const issueCode = (approvalId: string, user: CurrentUser) =>
     if (!approval || approval.userId !== user.id) return yield* Effect.fail(new NotFound({ code: "not_found", message: "Not found." }));
     if (approval.linkId) return yield* Effect.fail(conflict("approval_completed", "This approval already created a server link."));
     if (approval.expiresAt <= now) return yield* Effect.fail(conflict("approval_expired", "This approval has expired. Start again from the server."));
-    if (!approval.hosted && !(yield* hasLiveSubscription(approval.organizationId))) {
+    if (!approval.hosted && !(yield* paysNow(approval.organizationId))) {
       return yield* Effect.fail(paymentRequired(yield* billingUrlFor(approval.organizationId)));
     }
     const code = yield* newCode;
@@ -192,28 +195,44 @@ export const completeLink = (input: {
     }
 
     const existingKey = yield* links.linkByKey(publicKey);
-    if (existingKey) return yield* Effect.fail(conflict("link_key_in_use", "This server key is already linked."));
+    if (existingKey) return yield* existingLinkFor(approval.id, existingKey);
 
     const id = yield* randomId("tl");
-    yield* links.insertLink({
-      id,
-      organizationId: approval.organizationId,
-      serverOrigin: approval.serverOrigin,
-      tenantId: approval.tenantId,
-      tenantName: approval.tenantName,
-      publicKey,
-      hosted: approval.hosted,
-      status: "active",
-      approvedBy: approval.userId,
-      approvedAt: now,
-      createdAt: now,
-    });
-    yield* links.setApprovalLink(approval.id, id);
+    const inserted = yield* links.insertLinkForApproval(
+      {
+        id,
+        organizationId: approval.organizationId,
+        serverOrigin: approval.serverOrigin,
+        tenantId: approval.tenantId,
+        tenantName: approval.tenantName,
+        publicKey,
+        hosted: approval.hosted,
+        status: "active",
+        approvedBy: approval.userId,
+        approvedAt: now,
+        createdAt: now,
+      },
+      approval.id,
+    );
+    if (!inserted) {
+      const winner = yield* links.linkByKey(publicKey);
+      if (!winner) return yield* Effect.fail(servicesUnavailable());
+      return yield* existingLinkFor(approval.id, winner);
+    }
     const link = yield* links.linkById(id);
     if (!link) return yield* Effect.fail(servicesUnavailable());
     yield* links.audit({ id: yield* randomId("ae"), at: now, actor: `user:${approval.userId}`, event: "link_activated", userId: approval.userId, organizationId: approval.organizationId, tenantLinkId: id });
     yield* onSubscriptionComplete(link.organizationId);
     return yield* completedResponse(link);
+  });
+
+/** A link already holds the key: a concurrent completion of the same approval returns it, anything else conflicts. */
+const existingLinkFor = (approvalId: string, existing: TenantLink) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const current = yield* links.approvalById(approvalId);
+    if (current?.linkId !== existing.id) return yield* Effect.fail(conflict("link_key_in_use", "This server key is already linked."));
+    return yield* completedResponse(existing);
   });
 
 const completedResponse = (link: TenantLink) =>

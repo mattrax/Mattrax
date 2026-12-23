@@ -4,8 +4,8 @@
 
 use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    DeviceId, EnrollmentCompleteRequest, EnrollmentCompleteResponse, EnrollmentSessionId,
-    EnrollmentStartRequest, EnrollmentStartResponse, envelope,
+    DeviceId, DiscoveryDocument, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
+    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, envelope,
 };
 use mttx_config_schema::AndroidEnrollmentMode;
 use mttx_depot::{DeviceEnrollOutcome, DeviceRecord, DeviceState, NewDeviceEnrollment};
@@ -16,6 +16,110 @@ use crate::approvals::{self, AndroidDevice, GrantError};
 
 fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
     problem(StatusCode::CONFLICT, code, detail)
+}
+
+/// The management mode the tenant's active deployment enrolls Android devices
+/// in, or why it doesn't enroll them.
+async fn android_enrollment_mode(
+    state: &ApiState,
+    tenant: &mttx_domain::TenantId,
+) -> Result<ManagementMode, Response<RespBody>> {
+    let Some((config, _)) = state
+        .active_config_and_version(tenant)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err(conflict(
+            "android-enrollment-disabled",
+            "the tenant has no active deployment",
+        ));
+    };
+    let Some(enrollment) = config
+        .config
+        .tenant
+        .android
+        .as_ref()
+        .and_then(|android| android.enrollment.as_ref())
+    else {
+        return Err(conflict(
+            "android-enrollment-disabled",
+            "Android enrollment is not enabled in the active deployment",
+        ));
+    };
+    Ok(match enrollment.mode {
+        AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
+        AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
+    })
+}
+
+/// `GET /.well-known/mattrax-android-enrollment?domain=` or `?token=`: the
+/// tenant a work email domain or an enrollment URL's token enrolls into, with
+/// the server key and the management mode the device must use.
+pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
+    let mut domain = None;
+    let mut token = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let slot = match key.as_ref() {
+            "domain" => &mut domain,
+            "token" => &mut token,
+            _ => continue,
+        };
+        if slot.replace(value.into_owned()).is_some() {
+            return Err(bad_request(
+                "duplicate-parameter",
+                format!("the {key} query parameter is repeated"),
+            ));
+        }
+    }
+    let not_found = || {
+        problem(
+            StatusCode::NOT_FOUND,
+            "tenant-not-found",
+            "no tenant enrolls with this domain or token",
+        )
+    };
+    let (tenant, domain) = match (domain, token) {
+        (Some(domain), None) => {
+            let domain = crate::android_deploy::valid_discovery_domain(&domain)
+                .ok_or_else(|| bad_request("invalid-domain", "domain must be a valid host name"))?;
+            let tenant = state
+                .depot
+                .tenant_find_by_domain(&domain)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(not_found)?;
+            (tenant, Some(domain))
+        }
+        (None, Some(token)) => {
+            let tenant = state
+                .depot
+                .tenant_get_by_enrollment_token(&token)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(not_found)?;
+            let domain = tenant.domain.clone();
+            (tenant, domain)
+        }
+        _ => {
+            return Err(bad_request(
+                "discovery-target",
+                "send exactly one of the domain or token query parameters",
+            ));
+        }
+    };
+    let mode = android_enrollment_mode(state, &tenant.id).await?;
+    let key = state.management_key.info().await.map_err(internal_error)?;
+    let server_url = state.base_url().trim_end_matches('/').to_owned();
+    Ok(ok(&DiscoveryDocument {
+        tenant_id: tenant.id,
+        tenant_name: tenant.name,
+        domain,
+        enrollment_session_url: format!("{server_url}{MDM_PREFIX}/enroll/sessions"),
+        server_url,
+        server_key_id: key.key_id,
+        server_public_key_spki_b64: key.public_key_spki_b64,
+        supported_modes: vec![mode],
+    }))
 }
 
 pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
@@ -68,32 +172,7 @@ pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
         )
     })?;
 
-    let Some((config, _)) = state
-        .active_config_and_version(&tenant.id)
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(conflict(
-            "android-enrollment-disabled",
-            "the tenant has no active deployment",
-        ));
-    };
-    let Some(enrollment) = config
-        .config
-        .tenant
-        .android
-        .as_ref()
-        .and_then(|android| android.enrollment.as_ref())
-    else {
-        return Err(conflict(
-            "android-enrollment-disabled",
-            "Android enrollment is not enabled in the active deployment",
-        ));
-    };
-    let mode = match enrollment.mode {
-        AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
-        AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
-    };
+    let mode = android_enrollment_mode(state, &tenant.id).await?;
     if mode != request.mode {
         return Err(conflict(
             "enrollment-mode-mismatch",

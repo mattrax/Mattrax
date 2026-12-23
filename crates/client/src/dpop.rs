@@ -1,12 +1,15 @@
 //! DPoP (RFC 9449) keys and proofs.
 //!
-//! A key is a P-256 key that signs proofs for one request. The software
-//! provider keeps the key in the credentials file; hardware providers slot in
-//! as more `DpopKey` variants.
+//! A key is a P-256 key that signs proofs for one request. A hardware key is
+//! held by the Secure Enclave or a TPM and never leaves it; a software key is
+//! kept in the credentials file.
+
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_domain::Entropy;
+use mttx_hardware_key::{HardwareKey, Protection};
 use p256::SecretKey;
 use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use p256::elliptic_curve::sec1::ToSec1Point as _;
@@ -15,14 +18,14 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 /// Where a DPoP key's private part is held.
-///
-/// Hardware providers (macOS Secure Enclave, TPM 2.0) add variants here, and
-/// the stored `StoredKey` gains a matching `protection`. Until one lands,
-/// every key is software, and `auth status` shows so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyProtection {
     /// A P-256 key in the credentials file, readable only by its owner.
     Software,
+    /// The macOS Secure Enclave.
+    SecureEnclave,
+    /// A TPM 2.0, on Windows or Linux.
+    Tpm,
 }
 
 impl KeyProtection {
@@ -30,15 +33,72 @@ impl KeyProtection {
     pub fn name(self) -> &'static str {
         match self {
             Self::Software => "software",
+            Self::SecureEnclave => Protection::SecureEnclave.name(),
+            Self::Tpm => Protection::Tpm.name(),
         }
     }
 
     /// Whether the private key is held by hardware that won't export it.
     pub fn hardware_backed(self) -> bool {
-        match self {
-            Self::Software => false,
+        !matches!(self, Self::Software)
+    }
+}
+
+impl From<Protection> for KeyProtection {
+    fn from(protection: Protection) -> Self {
+        match protection {
+            Protection::SecureEnclave => Self::SecureEnclave,
+            Protection::Tpm => Self::Tpm,
         }
     }
+}
+
+/// Which kind of key a new sign-in asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStore {
+    /// The machine's key hardware, falling back to software without it.
+    Hardware,
+    /// A software key.
+    Software,
+}
+
+/// A key made for a new sign-in.
+#[derive(Debug)]
+pub struct NewKey {
+    pub key: DpopKey,
+    /// Why a hardware key was asked for but a software key was made.
+    pub hardware_unavailable: Option<String>,
+}
+
+/// Makes a key in `store`, falling back to software when the hardware can't.
+pub fn create_key(store: KeyStore, entropy: &dyn Entropy) -> Result<NewKey, String> {
+    create_key_with(store, entropy, HardwareKey::create)
+}
+
+/// `create_key`, with `hardware` in place of the machine's key hardware.
+pub fn create_key_with(
+    store: KeyStore,
+    entropy: &dyn Entropy,
+    hardware: impl FnOnce(&[u8; 32]) -> Result<HardwareKey, mttx_hardware_key::Error>,
+) -> Result<NewKey, String> {
+    let mut hardware_unavailable = None;
+    if store == KeyStore::Hardware {
+        let mut seed = [0u8; 32];
+        entropy.fill_bytes(&mut seed);
+        match hardware(&seed) {
+            Ok(key) => {
+                return Ok(NewKey {
+                    key: DpopKey::Hardware(Arc::new(key)),
+                    hardware_unavailable: None,
+                });
+            }
+            Err(error) => hardware_unavailable = Some(error.to_string()),
+        }
+    }
+    Ok(NewKey {
+        key: DpopKey::generate(entropy)?,
+        hardware_unavailable,
+    })
 }
 
 /// A key that signs DPoP proofs.
@@ -46,6 +106,8 @@ impl KeyProtection {
 pub enum DpopKey {
     /// A P-256 key held in process memory and stored in the credentials file.
     Software(SecretKey),
+    /// A key held by the Secure Enclave or a TPM.
+    Hardware(Arc<HardwareKey>),
 }
 
 impl std::fmt::Debug for DpopKey {
@@ -59,6 +121,7 @@ impl DpopKey {
     pub fn protection(&self) -> KeyProtection {
         match self {
             Self::Software(_) => KeyProtection::Software,
+            Self::Hardware(key) => key.protection().into(),
         }
     }
 
@@ -80,18 +143,23 @@ impl DpopKey {
 
     /// The public key's affine coordinates.
     pub fn public_coordinates(&self) -> Result<([u8; 32], [u8; 32]), String> {
+        let mut x_bytes = [0u8; 32];
+        let mut y_bytes = [0u8; 32];
         match self {
             Self::Software(secret) => {
                 let point = secret.public_key().to_sec1_point(false);
                 let x = point.x().ok_or("the public key has no x coordinate")?;
                 let y = point.y().ok_or("the public key has no y coordinate")?;
-                let mut x_bytes = [0u8; 32];
-                let mut y_bytes = [0u8; 32];
                 x_bytes.copy_from_slice(x.as_slice());
                 y_bytes.copy_from_slice(y.as_slice());
-                Ok((x_bytes, y_bytes))
+            }
+            Self::Hardware(key) => {
+                let public = key.public_key();
+                x_bytes.copy_from_slice(&public[..32]);
+                y_bytes.copy_from_slice(&public[32..]);
             }
         }
+        Ok((x_bytes, y_bytes))
     }
 
     /// The RFC 7638 thumbprint of the public key, which the server binds tokens to.
@@ -114,13 +182,12 @@ impl DpopKey {
                 let signature: Signature = signing_key.sign(message);
                 Ok(signature.to_bytes().to_vec())
             }
-        }
-    }
-
-    /// The scalar in the form stored in the credentials file.
-    pub fn encode_private(&self) -> String {
-        match self {
-            Self::Software(secret) => encode(secret.to_bytes().as_slice()),
+            Self::Hardware(key) => {
+                let digest: [u8; 32] = Sha256::digest(message).into();
+                key.sign_digest(&digest)
+                    .map(|signature| signature.to_vec())
+                    .map_err(|error| error.to_string())
+            }
         }
     }
 
@@ -133,8 +200,17 @@ impl DpopKey {
             .map(Self::Software)
             .map_err(|error| format!("stored key is not a P-256 scalar: {error}"))
     }
-}
 
+    /// Reopens a hardware key from its stored reference.
+    pub fn hardware_from_reference(protection: Protection, encoded: &str) -> Result<Self, String> {
+        let reference = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|error| format!("stored key reference is not base64url: {error}"))?;
+        HardwareKey::open(protection, &reference)
+            .map(|key| Self::Hardware(Arc::new(key)))
+            .map_err(|error| format!("could not open the {} key: {error}", protection.name()))
+    }
+}
 /// Builds the DPoP proof for one request.
 ///
 /// `htm` is the method and `htu` the URL without its query or fragment. When

@@ -18,6 +18,7 @@ pub use mttx_machine_derive::{Kind, StoredState};
 use time::OffsetDateTime;
 
 mod embed;
+pub mod observe;
 mod table;
 mod transitions;
 mod wait;
@@ -142,13 +143,18 @@ pub fn run<M>(
     cx: &Cx<'_>,
 ) -> Result<Transition<M>, M::Error>
 where
-    M: Machine,
-    M::State: Clone,
+    M: Table,
+    M::State: Clone + Kind,
     M::Event: Kind,
 {
     let event_kind = event.kind();
     let from = state.cloned();
     let next = M::step(state, event, cx)?;
+    observe::record::<M>(
+        kind_of(from.as_ref()),
+        event_kind,
+        kind_of(next.state.as_ref()),
+    );
     Ok(Transition {
         from,
         event: event_kind,

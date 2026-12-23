@@ -134,7 +134,7 @@ pub struct DeviceKeySnapshot {
 pub struct DiscoverySnapshot {
     pub tenant_id: String,
     pub tenant_name: String,
-    pub domain: String,
+    pub domain: Option<String>,
     pub server_url: String,
     pub server_key_id: String,
     pub server_public_key_spki_b64: String,
@@ -203,6 +203,9 @@ pub enum Intent {
 pub struct ProvisioningExtras {
     #[serde(default)]
     pub uri: Option<String>,
+    /// The tenant's enrollment URL, `https://<server>/enroll/<token>`.
+    #[serde(default)]
+    pub url: Option<String>,
     #[serde(default)]
     pub server: Option<String>,
     #[serde(default)]

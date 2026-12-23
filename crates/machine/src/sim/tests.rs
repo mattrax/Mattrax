@@ -121,7 +121,7 @@ impl Model for Toy {
         }
     }
 
-    fn apply_input(&mut self, env: &mut Env<'_, Self>, input: Input) {
+    fn apply_input(&mut self, env: &mut Env<'_, Self>, input: Input, _payload: Option<&str>) {
         let Input::Send(n) = input;
         self.sent = n;
         self.send(env, n);
@@ -197,10 +197,12 @@ impl Driver<Toy> for Random {
                 CallFate::TimeOut
             }],
             crash_after_commit: self.next().is_multiple_of(5).then_some(1),
+            ..Delivery::default()
         };
         Ok(Some(Choice {
             index,
             fate: Some(fate),
+            ..Choice::default()
         }))
     }
 }
@@ -264,7 +266,10 @@ impl<M: Model> Driver<M> for Scripted {
             .iter()
             .position(|offer| offer.label == *wanted)
             .ok_or_else(|| format!("{wanted:?} is not on offer"))?;
-        Ok(Some(Choice { index, fate: None }))
+        Ok(Some(Choice {
+            index,
+            ..Choice::default()
+        }))
     }
 }
 
@@ -314,7 +319,7 @@ fn a_delayed_message_waits_for_the_clock() {
         .map(|offer| offer.label)
         .collect();
     assert!(!labels.contains(&"deliver client#1 request 1".to_owned()));
-    assert!(labels.iter().any(|label| label.starts_with("advance ")));
+    assert!(labels.contains(&"advance".to_owned()));
 }
 
 #[test]
@@ -347,7 +352,7 @@ fn a_safety_violation_fails_with_its_trace() {
         ) {
         }
         fn fire(&mut self, _: &mut Env<'_, Self>, _: ()) {}
-        fn apply_input(&mut self, _: &mut Env<'_, Self>, _: ()) {}
+        fn apply_input(&mut self, _: &mut Env<'_, Self>, _: (), _: Option<&str>) {}
         fn restart(&mut self, _: &mut Env<'_, Self>, _: &&'static str) {}
         fn check(&self, _: OffsetDateTime) -> Result<(), String> {
             Err("always broken".to_owned())
@@ -384,6 +389,90 @@ fn a_replayed_trace_reproduces_the_run() {
     }
 }
 
+/// Sends two requests, then delivers both in one concurrent step.
+struct Together;
+
+impl Driver<Toy> for Together {
+    fn choose(
+        &mut self,
+        _world: &World<Toy>,
+        offers: &[Offer<&'static str, Input>],
+    ) -> Result<Option<Choice>, String> {
+        let find = |label: &str| offers.iter().position(|offer| offer.label == label);
+        if let Some(index) = find("send 1").or_else(|| find("send 2")) {
+            return Ok(Some(Choice {
+                index,
+                ..Choice::default()
+            }));
+        }
+        let (Some(first), Some(second)) = (
+            find("deliver client#1 request 1"),
+            find("deliver client#3 request 2"),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Choice {
+            index: first,
+            with: vec![super::Part {
+                index: second,
+                ..super::Part::default()
+            }],
+            ..Choice::default()
+        }))
+    }
+}
+
+#[test]
+fn a_concurrent_step_delivers_together_and_replays() {
+    let mut world = World::new(Toy::default(), start(), config(9));
+    run(&mut world, &mut Together).expect("the round runs");
+    assert_eq!(world.model.received, BTreeSet::from([1, 2]));
+    assert_eq!(world.steps(), 3);
+    let trace = world.trace().clone();
+    assert!(
+        trace
+            .steps
+            .iter()
+            .any(|step| matches!(step, super::Step::Offer { with, .. } if with.len() == 1)),
+        "{trace:?}"
+    );
+    let mut replayed = World::new(Toy::default(), start(), config(9));
+    let mut replay = Replay::new(&trace);
+    run(&mut replayed, &mut replay).expect("the round replays");
+    assert_eq!(snapshot(&replayed), snapshot(&world));
+    assert_eq!(replayed.trace(), &trace);
+}
+
+#[test]
+fn only_deliveries_and_inputs_share_a_step() {
+    let mut world = World::new(Toy::default(), start(), config(10));
+    struct WithRestart;
+    impl Driver<Toy> for WithRestart {
+        fn choose(
+            &mut self,
+            _world: &World<Toy>,
+            offers: &[Offer<&'static str, Input>],
+        ) -> Result<Option<Choice>, String> {
+            let find = |label: &str| offers.iter().position(|offer| offer.label == label);
+            Ok(Some(Choice {
+                index: find("send 1").ok_or("send 1 is on offer")?,
+                with: vec![super::Part {
+                    index: find("restart server").ok_or("restart is on offer")?,
+                    ..super::Part::default()
+                }],
+                ..Choice::default()
+            }))
+        }
+    }
+    let failure = run(&mut world, &mut WithRestart).expect_err("a restart can't share a step");
+    assert_eq!(failure.kind, FailureKind::Driver);
+    assert!(
+        failure.reason.contains("restart server"),
+        "{}",
+        failure.reason
+    );
+}
+
 #[test]
 fn a_replay_names_a_label_that_is_not_on_offer() {
     let mut world = World::new(Toy::default(), start(), config(3));
@@ -414,8 +503,8 @@ fn a_crash_flag_reaches_the_receiver() {
             let mut choice = self.0.choose(world, offers)?;
             if let Some(choice) = choice.as_mut() {
                 choice.fate = Some(Delivery {
-                    calls: Vec::new(),
                     crash_after_commit: Some(1),
+                    ..Delivery::default()
                 });
             }
             Ok(choice)
@@ -447,4 +536,119 @@ fn random_runs_heal_to_convergence_and_replay_exactly(seed: u64) {
     let mut replayed = World::new(Toy::default(), start(), config(seed));
     run(&mut replayed, &mut Replay::new(&trace)).unwrap_or_else(|failure| panic!("{failure}"));
     assert_eq!(snapshot(&replayed), expected);
+}
+
+mod interleaving {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
+    use super::super::{FirstReady, Picker, Recording, Scripted, Trace, interleave};
+
+    /// Yields once, waking itself, so every step is a scheduling point.
+    struct YieldNow(bool);
+
+    impl Future for YieldNow {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                return output;
+            }
+        }
+    }
+
+    fn race(picker: &mut dyn Picker) -> Vec<&'static str> {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let task = |name: &'static str| {
+            let log = Rc::clone(&log);
+            let future: Pin<Box<dyn Future<Output = ()>>> = Box::pin(async move {
+                for _ in 0..3 {
+                    log.borrow_mut().push(name);
+                    YieldNow(false).await;
+                }
+            });
+            (name.to_owned(), future)
+        };
+        block_on(interleave(vec![task("a"), task("b")], picker)).expect("the picks apply");
+        log.borrow().clone()
+    }
+
+    /// Picks the last ready task.
+    struct Last;
+
+    impl Picker for Last {
+        fn pick(&mut self, ready: &[&str]) -> Result<usize, String> {
+            Ok(ready.len() - 1)
+        }
+    }
+
+    #[test]
+    fn a_picker_decides_the_interleaving_and_a_recording_replays_it() {
+        assert_eq!(race(&mut FirstReady), ["a", "a", "a", "b", "b", "b"]);
+        let mut recording = Recording::new(Last);
+        let order = race(&mut recording);
+        assert_ne!(order, race(&mut FirstReady));
+        let picks = recording.take();
+        assert!(picks.iter().all(|(label, _)| label == "a | b"));
+        let mut replay = Scripted::new(picks);
+        assert_eq!(race(&mut replay), order);
+        assert!(replay.is_done());
+    }
+
+    #[test]
+    fn a_replayed_pick_for_other_labels_fails_loudly() {
+        let mut replay = Scripted::new(vec![("x | y".to_owned(), 1)]);
+        let error = block_on(interleave::<()>(
+            vec![
+                ("a".to_owned(), Box::pin(YieldNow(false))),
+                ("b".to_owned(), Box::pin(YieldNow(false))),
+            ],
+            &mut replay,
+        ))
+        .expect_err("the labels differ");
+        assert!(error.contains("\"x | y\""), "{error}");
+    }
+
+    #[test]
+    fn a_trace_round_trips_through_json() {
+        let trace = Trace {
+            seed: 7,
+            steps: vec![
+                super::super::Step::Offer {
+                    label: "act".to_owned(),
+                    fate: None,
+                    payload: Some("{}".to_owned()),
+                    with: vec![super::super::RoundPart {
+                        label: "deliver client#1".to_owned(),
+                        fate: Some(super::super::Delivery::default()),
+                        payload: None,
+                    }],
+                },
+                super::super::Step::Pick {
+                    label: "a | b".to_owned(),
+                    index: 1,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&trace).expect("the trace serializes");
+        let back: Trace = serde_json::from_str(&json).expect("the trace parses");
+        assert_eq!(back, trace);
+    }
 }

@@ -1,7 +1,8 @@
 //! Terminal side of sign-in: shows the code and link, opens the browser and
 //! stores the session. The protocol lives in `mttx_client::signin`.
 
-use mttx_client::{Stored, StoredCredential};
+use mttx_client::signin::Notice;
+use mttx_client::{KeyStore, Stored, StoredCredential};
 use mttx_domain::TenantId;
 
 use crate::error::Error;
@@ -42,21 +43,39 @@ pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
         stored.server,
         credential.display_name()
     );
+    let protection = credential.key.protection();
+    if protection.hardware_backed() {
+        println!("Key: {} (hardware-backed)", protection.name());
+    } else {
+        println!("Key: {} (not hardware-backed)", protection.name());
+    }
+}
+
+/// Warns that the sign-in's key is software because the hardware couldn't
+/// make one.
+pub fn warn_software_key(reason: &str) {
+    eprintln!("warning: using a software key: {reason}");
 }
 
 /// Signs in to `server` and stores the session in place of any earlier one.
 /// With `tenant`, the approval offers that tenant's sign-in options.
 pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
     let context = crate::host::context()?;
-    let (credential, stored) =
-        mttx_client::signin::sign_in_stored(&context, server, tenant, |authorization| {
-            announce(
+    let (credential, stored) = mttx_client::signin::sign_in_stored(
+        &context,
+        server,
+        tenant,
+        KeyStore::Hardware,
+        |notice| match notice {
+            Notice::Approve(authorization) => announce(
                 &authorization.user_code,
                 &authorization.verification_uri_complete,
-            );
-        })
-        .await
-        .map_err(crate::error::client)?;
+            ),
+            Notice::SoftwareKey { reason } => warn_software_key(reason),
+        },
+    )
+    .await
+    .map_err(crate::error::client)?;
     report_stored(&credential, &stored);
     Ok(())
 }

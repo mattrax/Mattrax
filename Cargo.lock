@@ -1990,6 +1990,7 @@ dependencies = [
  "mttx-config",
  "mttx-domain",
  "mttx-egress",
+ "mttx-hardware-key",
  "mttx-machine",
  "p256",
  "ruse",
@@ -2098,10 +2099,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mttx-hardware-key"
+version = "0.0.0"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "p256",
+ "security-framework-sys",
+ "sha2 0.11.3",
+ "windows-sys",
+]
+
+[[package]]
 name = "mttx-machine"
 version = "0.0.0"
 dependencies = [
  "mttx-machine-derive",
+ "serde",
+ "serde_json",
  "tear-pbt",
  "time",
 ]
@@ -2142,9 +2157,12 @@ version = "0.0.0"
 dependencies = [
  "android-dm-policy",
  "android-dm-protocol",
+ "apple-certs",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "futures-core",
+ "hex",
  "http",
  "mttx-api",
  "mttx-api-backend",
@@ -2153,11 +2171,20 @@ dependencies = [
  "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
+ "mttx-machine",
+ "mttx-services-sdk",
+ "mttx-sql",
  "mttx-storage",
  "mttx-testkit",
+ "p256",
+ "p384",
+ "plist",
  "ruse",
+ "saml",
+ "scep",
  "serde",
  "serde_json",
+ "tear-host",
  "time",
  "tokio",
  "url",
@@ -3920,6 +3947,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
 name = "tear-pbt"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
@@ -3946,6 +3984,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=130c9586b2a34d8070b599afb9b180dac6d25307#130c9586b2a34d8070b599afb9b180dac6d25307"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

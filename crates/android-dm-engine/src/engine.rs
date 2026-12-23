@@ -45,8 +45,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::agent::{
-    Agent, AgentState, Effect, EnrollFlow, EnrollRequest, EnrollmentState, Event, KeyFacts,
-    join_mdm,
+    Agent, AgentState, DiscoveryQuery, DiscoveryTarget, Effect, EnrollFlow, EnrollRequest,
+    EnrollmentState, Event, KeyFacts, join_mdm,
 };
 use crate::crypto::{b64_encode, retry_backoff_seconds};
 use crate::error::EngineError;
@@ -83,9 +83,15 @@ impl mttx_machine::Entropy for MachineEntropy<'_> {
 
 fn progress_snapshot(flow: &EnrollFlow) -> EnrollmentProgress {
     let (step, plan) = match flow {
-        EnrollFlow::Discovering { requested, .. } => {
+        EnrollFlow::Discovering {
+            target, requested, ..
+        } => {
             return EnrollmentProgress {
-                flow: "email".to_owned(),
+                flow: match target {
+                    DiscoveryTarget::Email(_) => "email",
+                    DiscoveryTarget::EnrollmentUrl { .. } => "token",
+                }
+                .to_owned(),
                 step: "discovering".to_owned(),
                 mode: *requested,
                 user_code: None,
@@ -561,9 +567,7 @@ impl Inner {
                 }),
                 Err(error) => Err(error),
             })),
-            Effect::Discover { domain } => {
-                Some(Event::Discovered(self.fetch_discovery(&domain).await))
-            }
+            Effect::Discover(query) => Some(Event::Discovered(self.discover(query).await)),
             Effect::Sign { alias, message } => Some(Event::Signed(
                 self.platform
                     .keystore_sign(&alias, &message, SigningAlgorithm::Sha256WithEcdsa)
@@ -1401,6 +1405,20 @@ impl Inner {
                 })
                 .await
             }
+            EnrollLink::Url {
+                server,
+                token,
+                key_pin,
+                mode,
+            } => {
+                self.enroll(EnrollRequest::Url {
+                    server_url: server,
+                    token,
+                    key_pin,
+                    mode,
+                })
+                .await
+            }
             EnrollLink::Email { email, mode } => {
                 self.enroll(EnrollRequest::Email { email, mode }).await
             }
@@ -1410,6 +1428,18 @@ impl Inner {
     async fn handle_provisioning(&self, extras: ProvisioningExtras) -> Result<(), EngineError> {
         if let Some(uri) = extras.uri.as_deref().filter(|uri| !uri.trim().is_empty()) {
             return self.handle_enroll_uri(uri).await;
+        }
+        if let Some(url) = extras.url.as_deref().filter(|url| !url.trim().is_empty()) {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            serializer.append_pair("v", "2").append_pair("url", url);
+            if let Some(key) = &extras.key {
+                serializer.append_pair("key", key);
+            }
+            if let Some(mode) = extras.mode {
+                serializer.append_pair("mode", mode.as_str());
+            }
+            let uri = format!("mattrax://enroll?{}", serializer.finish());
+            return self.handle_enroll_uri(&uri).await;
         }
         let server = extras
             .server
@@ -1440,7 +1470,16 @@ impl Inner {
         self.handle_enroll_uri(&uri).await
     }
 
-    async fn fetch_discovery(&self, domain: &str) -> Result<DiscoveryDocument, EngineError> {
+    async fn discover(&self, query: DiscoveryQuery) -> Result<DiscoveryDocument, EngineError> {
+        match query {
+            DiscoveryQuery::Domain(domain) => self.discover_domain(&domain).await,
+            DiscoveryQuery::Token { server_url, token } => {
+                discover_token(&server_url, &token).await
+            }
+        }
+    }
+
+    async fn discover_domain(&self, domain: &str) -> Result<DiscoveryDocument, EngineError> {
         let lookup = format!("androidenrollment.{domain}");
         let records = self.platform.dns_lookup(&lookup).await.map_err(|error| {
             if error.code == "dns_not_found" {
@@ -1476,76 +1515,19 @@ impl Inner {
             ));
         }
         let encoded: String = url::form_urlencoded::byte_serialize(domain.as_bytes()).collect();
-        let url = format!("https://{target}{WELL_KNOWN_ENROLLMENT}?domain={encoded}");
-        let response = http::send(HttpRequest::get(url)).await.map_err(|error| {
-            EngineError::new(
-                error.code,
-                format!(
-                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} failed: {}",
-                    error.message
-                ),
-            )
-        })?;
-        if !response.is_success() {
-            return Err(EngineError::new(
-                response.error_code(),
-                format!(
-                    "The discovery request to https://{target}{WELL_KNOWN_ENROLLMENT} returned HTTP {}.",
-                    response.status
-                ),
-            ));
-        }
-        let mut document: DiscoveryDocument = response.json().map_err(|error| {
-            EngineError::new(
-                error.code,
-                format!(
-                    "The discovery response from https://{target}{WELL_KNOWN_ENROLLMENT} was invalid: {}",
-                    error.message
-                ),
-            )
-        })?;
-        document.domain = document.domain.to_ascii_lowercase();
-        if document.domain != domain {
+        let label = format!("https://{target}{WELL_KNOWN_ENROLLMENT}");
+        let mut document = fetch_discovery(&format!("{label}?domain={encoded}"), &label).await?;
+        let described = document.domain.as_deref().map(str::to_ascii_lowercase);
+        if described.as_deref() != Some(domain) {
             return Err(EngineError::new(
                 "discovery_domain_mismatch",
                 format!(
                     "The discovery response described domain '{}' instead of '{domain}'.",
-                    document.domain
+                    described.unwrap_or_default()
                 ),
             ));
         }
-        if document.server_key_id.trim().is_empty() {
-            return Err(EngineError::new(
-                "invalid_discovery",
-                "The discovery response did not contain a server key id.",
-            ));
-        }
-        envelope::decode_public_key_spki_b64(&document.server_public_key_spki_b64).map_err(
-            |error| {
-                EngineError::new(
-                    "invalid_discovery",
-                    format!("The discovery response contained an invalid server key: {error}"),
-                )
-            },
-        )?;
-        validate_https_origin(&document.server_url)?;
-        let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
-            EngineError::new(
-                "invalid_discovery",
-                format!(
-                    "The discovery response contained an invalid enrollment session URL: {error}"
-                ),
-            )
-        })?;
-        if session.scheme() != "https" {
-            return Err(EngineError::new(
-                "invalid_discovery",
-                format!(
-                    "The discovery response contained a non-HTTPS enrollment session URL: {}",
-                    document.enrollment_session_url
-                ),
-            ));
-        }
+        document.domain = described;
         Ok(document)
     }
 
@@ -2237,6 +2219,94 @@ fn command_scope(spec: &SettingSpec, mode: ManagementMode) -> DpmScope {
             Scope::Device | Scope::Both => DpmScope::Device,
         }
     }
+}
+
+/// Asks the server an enrollment URL names which tenant its token enrolls into.
+/// The token travels only in the query; error messages leave it out.
+async fn discover_token(server_url: &str, token: &str) -> Result<DiscoveryDocument, EngineError> {
+    validate_https_origin(server_url)?;
+    let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
+    let label = format!(
+        "{}{WELL_KNOWN_ENROLLMENT}",
+        server_url.trim_end_matches('/')
+    );
+    fetch_discovery(&format!("{label}?token={encoded}"), &label)
+        .await
+        .map_err(|error| match error.code.as_str() {
+            "http_404" => EngineError::new(
+                "enrollment_not_found",
+                format!("{server_url} doesn't recognise this enrollment link."),
+            ),
+            "http_409" => EngineError::new(
+                "android_enrollment_disabled",
+                format!(
+                    "Android enrollment isn't turned on for this organisation at {server_url}."
+                ),
+            ),
+            _ => error,
+        })
+}
+
+/// Fetches and checks a discovery document. `label` names the request in
+/// error messages.
+async fn fetch_discovery(url: &str, label: &str) -> Result<DiscoveryDocument, EngineError> {
+    let response = http::send(HttpRequest::get(url.to_owned()))
+        .await
+        .map_err(|error| {
+            EngineError::new(
+                error.code,
+                format!("The discovery request to {label} failed: {}", error.message),
+            )
+        })?;
+    if !response.is_success() {
+        return Err(EngineError::new(
+            response.error_code(),
+            format!(
+                "The discovery request to {label} returned HTTP {}.",
+                response.status
+            ),
+        ));
+    }
+    let document: DiscoveryDocument = response.json().map_err(|error| {
+        EngineError::new(
+            error.code,
+            format!(
+                "The discovery response from {label} was invalid: {}",
+                error.message
+            ),
+        )
+    })?;
+    if document.server_key_id.trim().is_empty() {
+        return Err(EngineError::new(
+            "invalid_discovery",
+            "The discovery response did not contain a server key id.",
+        ));
+    }
+    envelope::decode_public_key_spki_b64(&document.server_public_key_spki_b64).map_err(
+        |error| {
+            EngineError::new(
+                "invalid_discovery",
+                format!("The discovery response contained an invalid server key: {error}"),
+            )
+        },
+    )?;
+    validate_https_origin(&document.server_url)?;
+    let session = url::Url::parse(&document.enrollment_session_url).map_err(|error| {
+        EngineError::new(
+            "invalid_discovery",
+            format!("The discovery response contained an invalid enrollment session URL: {error}"),
+        )
+    })?;
+    if session.scheme() != "https" {
+        return Err(EngineError::new(
+            "invalid_discovery",
+            format!(
+                "The discovery response contained a non-HTTPS enrollment session URL: {}",
+                document.enrollment_session_url
+            ),
+        ));
+    }
+    Ok(document)
 }
 
 fn validate_https_origin(value: &str) -> Result<(), EngineError> {

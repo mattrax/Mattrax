@@ -369,6 +369,16 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
     // Only Mattrax SSO carries organisation claims, so only it can grant them.
     let organization =
         (mattrax_sso && approved_by_requester).then_some(completed.organization_id.as_str());
+    let row = TenantServiceLink {
+        tenant_id: tenant.clone(),
+        link_id: link_id.clone(),
+        status: TenantServiceLinkStatus::Active,
+        encrypted_private_key: encrypt_key(state, &tenant, &link_id, &key)?,
+        billing_status: None,
+        billing_url: None,
+        last_heartbeat_at: None,
+        last_error: None,
+    };
 
     match link_state.purpose {
         Purpose::Create => {
@@ -379,8 +389,15 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
                 .map_err(|error| error.to_string())?
                 .is_none()
             {
-                match create_genesis(state, &tenant, &link_state.name, &requester, organization)
-                    .await?
+                match create_genesis(
+                    state,
+                    &tenant,
+                    &link_state.name,
+                    &requester,
+                    organization,
+                    Some(&row),
+                )
+                .await?
                 {
                     TenantCreated::Created(_) => {}
                     TenantCreated::Exists { created_by } => {
@@ -418,16 +435,6 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
             return Ok(refuse(state, key, &link_id, "tenant_already_linked").await);
         }
         _ => {
-            let row = TenantServiceLink {
-                tenant_id: tenant.clone(),
-                link_id: link_id.clone(),
-                status: TenantServiceLinkStatus::Active,
-                encrypted_private_key: encrypt_key(state, &tenant, &link_id, &key)?,
-                billing_status: None,
-                billing_url: None,
-                last_heartbeat_at: None,
-                last_error: None,
-            };
             state
                 .depot
                 .tenant_service_link_save(&row)
@@ -512,6 +519,14 @@ pub(crate) async fn sign_apns(
         Err(error) if error.is_payment_required() => Err(SignError::BillingRequired(
             error.billing_url().map(str::to_owned),
         )),
+        Err(error)
+            if matches!(
+                error.code(),
+                Some(ErrorCode::LinkRevoked | ErrorCode::LinkNotFound)
+            ) =>
+        {
+            Err(SignError::Revoked)
+        }
         Err(error) => Err(SignError::Unavailable(error.to_string())),
     }
 }
@@ -520,13 +535,18 @@ pub(crate) async fn sign_apns(
 #[derive(Debug)]
 pub(crate) enum SignError {
     NotLinked,
+    Revoked,
     BillingRequired(Option<String>),
     Unavailable(String),
     Internal(String),
 }
 
-/// Runs the heartbeat if this replica wins the hourly lease.
+/// Runs the heartbeat if this replica wins the hourly lease. A replica with
+/// Cloud Services off never takes the lease, so it can't starve the others.
 pub async fn run_once(state: &ApiState) {
+    if !state.services_enabled() {
+        return;
+    }
     match lease::try_acquire(
         &*state.depot,
         &*state.clock,

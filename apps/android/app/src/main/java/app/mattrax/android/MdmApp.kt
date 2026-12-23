@@ -579,9 +579,10 @@ private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismis
                 link.summary.server?.let { Text("Server: " + it) }
                 link.summary.email?.let { Text("Email: " + it) }
                 link.summary.mode?.let { Text("Mode: " + EnrollUriSummary.modeLabel(it)) }
-                if (link.summary.kind == EnrollUriSummary.Kind.TOKEN) {
+                if (link.summary.kind == EnrollUriSummary.Kind.TOKEN || link.summary.kind == EnrollUriSummary.Kind.URL) {
                     Text(
-                        "This link contains a one-time administrator enrollment token. It will not be shown or logged.",
+                        "This link contains your organisation's enrollment token. It will not be shown or logged. " +
+                            "You'll approve the enrollment in your browser.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

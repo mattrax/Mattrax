@@ -1,0 +1,229 @@
+{
+  "seed": 1,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false
+    },
+    {
+      "op": "apple",
+      "kind": "enable_apple",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "apple",
+      "kind": "install_apns",
+      "tenant": 0
+    },
+    {
+      "op": "apple",
+      "kind": "enable_apple",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false,
+      "scep": "wrong_challenge",
+      "stage": "enrolled"
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": true,
+      "scep": "replay",
+      "stage": "enrolled"
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "scep": "concurrent",
+      "stage": "authenticated"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "device": 0,
+      "action": "lock"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "device": 0,
+      "action": "lock"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0,
+      "device": 0,
+      "action": "restart"
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 0,
+      "tenant": 0,
+      "device": 0,
+      "answer": "not_now"
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 1,
+      "tenant": 0,
+      "device": 0,
+      "answer": "error"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "device": 0,
+      "action": "sync"
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 2,
+      "tenant": 0,
+      "device": 0,
+      "answer": "acknowledged"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "device": 2,
+      "action": "sync"
+    },
+    {
+      "op": "apple",
+      "kind": "queue_action",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "device": 1,
+      "action": "unenroll"
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 0,
+      "tenant": 0,
+      "device": 1,
+      "answer": "acknowledged"
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 1,
+      "tenant": 0,
+      "device": 1,
+      "answer": "acknowledged"
+    },
+    {
+      "op": "apple",
+      "kind": "check_out",
+      "replica": 0,
+      "tenant": 0,
+      "device": 0
+    },
+    {
+      "op": "apple",
+      "kind": "check_in",
+      "replica": 1,
+      "tenant": 0,
+      "device": 0,
+      "answer": "acknowledged"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": 1,
+      "extras": {
+        "apple": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "version": 3,
+      "force": true
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": false,
+      "device": 2
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "device": 0
+    }
+  ]
+}

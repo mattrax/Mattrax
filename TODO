@@ -1,9 +1,15 @@
+Make `hardware-key` a Specta library
+
+
+
 Can we breakout OIDC and SAML and sessions into Ruse???
     - https://github.com/salasebas/rustauth
     - https://github.com/better-auth-rs/better-auth-rs
 
 https://github.com/model-checking/rust-lean-models
 https://github.com/model-checking/kani
+
+Generate docs from Mattrax config definition + JSON Schema. Same for MDM policies.
 
 Turn plans into decision and design documents which explain decisions at high-level in docs
  - go through Git history for these

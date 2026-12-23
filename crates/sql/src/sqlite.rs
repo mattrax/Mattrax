@@ -19,6 +19,26 @@ use crate::{Error, ErrorKind, Executor, Row, Value};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+/// Watches the commits of same-thread connections and can refuse further
+/// statements, so a simulation can stop a request right after a commit.
+pub trait CommitGate: Send + Sync {
+    /// Called before each statement. An error refuses it, as if the process
+    /// had died.
+    fn admit(&self) -> Result<(), String>;
+    /// Called after each committed write: an explicit `COMMIT`, or a write
+    /// outside a transaction.
+    fn committed(&self);
+}
+
+#[derive(Clone)]
+struct Gate(Arc<dyn CommitGate>);
+
+impl fmt::Debug for Gate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CommitGate")
+    }
+}
+
 /// How to open a SQLite database and configure each connection.
 #[derive(Clone, Debug)]
 pub struct SqliteOptions {
@@ -34,6 +54,7 @@ pub struct SqliteOptions {
     max_connections: usize,
     optimize_on_close: bool,
     same_thread: bool,
+    gate: Option<Gate>,
 }
 
 impl SqliteOptions {
@@ -59,6 +80,7 @@ impl SqliteOptions {
             max_connections: 1,
             optimize_on_close: false,
             same_thread: false,
+            gate: None,
         };
         if !options.in_memory {
             let decoded = percent_encoding::percent_decode_str(path)
@@ -129,6 +151,13 @@ impl SqliteOptions {
     /// pool's permit is the only lock.
     pub fn same_thread(mut self, same_thread: bool) -> Self {
         self.same_thread = same_thread;
+        self
+    }
+
+    /// Reports commits to `gate` and asks it before each statement. Only
+    /// same-thread connections use it.
+    pub fn commit_gate(mut self, gate: Arc<dyn CommitGate>) -> Self {
+        self.gate = Some(Gate(gate));
         self
     }
 
@@ -287,15 +316,20 @@ enum Backend {
 struct Worker {
     backend: Backend,
     broken: bool,
+    gate: Option<Gate>,
+    total_changes: u64,
 }
 
 impl Worker {
     async fn spawn(options: SqliteOptions) -> Result<Self, Error> {
         if options.same_thread {
             let connection = options.open()?;
+            let total_changes = connection.total_changes();
             return Ok(Self {
                 backend: Backend::Inline(connection),
                 broken: false,
+                gate: options.gate.clone(),
+                total_changes,
             });
         }
         Self::spawn_thread(options).await
@@ -333,6 +367,8 @@ impl Worker {
             Ok(Ok(())) => Ok(Self {
                 backend: Backend::Thread(jobs),
                 broken: false,
+                gate: None,
+                total_changes: 0,
             }),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Err(Error::closed()),
@@ -345,7 +381,25 @@ impl Worker {
         F: FnOnce(&mut Connection) -> Result<R, rusqlite::Error> + Send + 'static,
     {
         let jobs = match &mut self.backend {
-            Backend::Inline(connection) => return f(connection).map_err(Error::from),
+            Backend::Inline(connection) => {
+                if let Some(Gate(gate)) = &self.gate {
+                    gate.admit().map_err(|_| Error::closed())?;
+                }
+                let outside_transaction = connection.is_autocommit();
+                let result = f(connection).map_err(Error::from);
+                if let Some(Gate(gate)) = &self.gate
+                    && connection.is_autocommit()
+                {
+                    let total = connection.total_changes();
+                    if total != self.total_changes {
+                        self.total_changes = total;
+                        if outside_transaction {
+                            gate.committed();
+                        }
+                    }
+                }
+                return result;
+            }
             Backend::Thread(jobs) => jobs,
         };
         let (result, result_rx) = oneshot::channel();
@@ -439,6 +493,14 @@ impl SqliteTransaction {
             })
             .await?;
         self.finished = true;
+        if let Some(Gate(gate)) = self
+            .conn
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.gate.as_ref())
+        {
+            gate.committed();
+        }
         Ok(())
     }
 

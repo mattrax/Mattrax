@@ -18,12 +18,16 @@ use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::actions::EnrollTwist;
+use crate::actions::Extras;
 use crate::actions::{Action, Actor, Grant, Role};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
+use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
+use crate::net::Net;
 use crate::seams::{Background, MemStorage, SimEntropy, VirtualClock};
 use android_dm_policy::DeviceFacts;
 use android_dm_policy::ManagementMode;
@@ -39,7 +43,7 @@ use mttx_testkit::{DeviceKey, EnrollmentStart};
 
 /// The public URL the replicas answer for. DPoP proofs name it.
 pub const PUBLIC_URL: &str = "http://mattrax.test";
-const PUBLIC_HOST: &str = "mattrax.test";
+pub(crate) const PUBLIC_HOST: &str = "mattrax.test";
 const CLI_CREDENTIALS: &str = "/home/sim/.config/mattrax/credentials.json";
 
 /// Entropy for keys that are never used to sign.
@@ -51,11 +55,11 @@ impl Entropy for FixedEntropy {
     }
 }
 const CRYPTO_KEY: [u8; 32] = [7; 32];
-const TENANT_NAME: &str = "Acme";
-const EVIL_ORIGIN: &str = "https://evil.example";
-const SESSION_COOKIE: &str = "__Host-mattrax_session";
+pub(crate) const TENANT_NAME: &str = "Acme";
+pub(crate) const EVIL_ORIGIN: &str = "https://evil.example";
+pub(crate) const SESSION_COOKIE: &str = "__Host-mattrax_session";
 /// The server provider's `max_session_age` (the default, 12 hours).
-const MAX_SESSION_AGE: i64 = 12 * 3600;
+pub(crate) const MAX_SESSION_AGE: i64 = 12 * 3600;
 /// Claims older than this are refreshed with the IdP before a request uses them.
 const REFRESH_AFTER: i64 = sessions::REFRESH_AFTER_SECONDS;
 
@@ -116,6 +120,42 @@ pub(crate) struct TenantModel {
     pub deployments: Vec<DeploymentModel>,
     pub active: Option<u32>,
     pub devices: Vec<DeviceModel>,
+    /// When the tenant was soft-deleted, in Unix seconds.
+    pub deleted_at: Option<i64>,
+    /// Whether a purge removed it for good.
+    pub purged: bool,
+    /// Whether it holds `example.test` as its domain.
+    pub domain: bool,
+    /// Enrollment tokens rotated away. None may enroll a device again.
+    pub old_tokens: Vec<String>,
+}
+
+impl TenantModel {
+    /// A tenant whose genesis grants `creator` administrator.
+    pub fn genesis(id: String, creator: Actor) -> Self {
+        Self {
+            id,
+            creator,
+            deployments: vec![DeploymentModel {
+                version: 1,
+                access: BTreeMap::from([(creator, Role::Administrator)]),
+                android: false,
+                max_devices: None,
+                extras: Extras::default(),
+            }],
+            active: Some(1),
+            devices: Vec::new(),
+            deleted_at: None,
+            purged: false,
+            domain: false,
+            old_tokens: Vec::new(),
+        }
+    }
+
+    /// Whether the tenant is live: neither deleted nor purged.
+    pub fn live(&self) -> bool {
+        self.deleted_at.is_none() && !self.purged
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +165,7 @@ pub(crate) struct DeploymentModel {
     /// Whether the configuration turns on Android enrollment. Genesis doesn't.
     pub android: bool,
     pub max_devices: Option<u32>,
+    pub extras: Extras,
 }
 
 /// A device the server should hold as enrolled.
@@ -138,9 +179,53 @@ pub(crate) struct DeviceModel {
     /// The last envelope sequence number the device used.
     pub sequence: u64,
     pub checked_in: bool,
+    /// Actions queued for it, by the server's ID, and where each is.
+    pub actions: Vec<ActionModel>,
+    /// Acknowledgements the device sends with its next sync.
+    pub acks: Vec<android_dm_protocol::CommandAck>,
+    /// How many times the device executed each command, by ID.
+    pub executed: BTreeMap<String, u32>,
+    /// The device ran an unenroll command and left management.
+    pub unenrolled: bool,
+    /// The agent crashed after its completion committed and abandoned the
+    /// enrollment, deleting its key: the server keeps a device nobody drives.
+    pub abandoned: bool,
+}
+
+impl DeviceModel {
+    /// Whether the device left management, or received an unenroll command.
+    pub fn leaving(&self) -> bool {
+        self.unenrolled
+            || self.actions.iter().any(|action| {
+                action.kind == crate::actions::DeviceActionKind::Unenroll
+                    && matches!(action.state, ActionState::Delivered | ActionState::Done)
+            })
+    }
+}
+
+/// An action queued on a device.
+#[derive(Clone, Debug)]
+pub(crate) struct ActionModel {
+    pub id: String,
+    pub kind: crate::actions::DeviceActionKind,
+    pub state: ActionState,
+}
+
+/// Where a queued action is, as the world knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionState {
+    Queued,
+    Delivered,
+    Done,
+    Cancelled,
 }
 
 impl TenantModel {
+    /// The deployment that's active, if any.
+    pub fn active_deployment(&self) -> Option<&DeploymentModel> {
+        self.deployment(self.active?)
+    }
+
     /// The access the active configuration grants, if there is one.
     pub fn active_access(&self) -> Option<&BTreeMap<Actor, Role>> {
         self.deployment(self.active?)
@@ -170,12 +255,12 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
     /// The value of the cookie `name` this response sets.
-    fn cookie(&self, name: &str) -> Option<String> {
+    pub(crate) fn cookie(&self, name: &str) -> Option<String> {
         self.headers
             .get_all(http::header::SET_COOKIE)
             .iter()
@@ -188,16 +273,92 @@ impl Reply {
     }
 }
 
-struct Replica {
-    state: Arc<ApiState>,
-    router: Arc<ruse::Router>,
+pub(crate) struct Replica {
+    pub state: Arc<ApiState>,
+    pub router: Arc<ruse::Router>,
+    /// Whether this replica runs with Cloud Services on.
+    pub services: bool,
 }
 
 impl Replica {
-    fn new(state: Arc<ApiState>) -> Self {
+    pub(crate) fn new(state: Arc<ApiState>, services: bool) -> Self {
         let router = Arc::new(app_router(&state));
-        Self { state, router }
+        Self {
+            state,
+            router,
+            services,
+        }
     }
+}
+
+/// How a world's server uses Cloud Services, chosen from the seed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServicesMode {
+    /// `MATTRAX_SERVICES_URL=off`.
+    Off,
+    /// A self-hosted server linked to Cloud Services.
+    SelfHosted,
+    /// Mattrax Cloud: the platform key is set.
+    Cloud,
+}
+
+/// Who signs people in at `/login`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerProvider {
+    /// The world's own OIDC IdP.
+    Oidc,
+    /// Mattrax SSO on Cloud Services.
+    MattraxSso,
+}
+
+/// The environment a world starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldConfig {
+    pub services: ServicesMode,
+    pub provider: ServerProvider,
+}
+
+impl Default for WorldConfig {
+    fn default() -> Self {
+        Self {
+            services: ServicesMode::Off,
+            provider: ServerProvider::Oidc,
+        }
+    }
+}
+
+impl WorldConfig {
+    /// Most seeds keep Cloud Services off, which exercises the most flows; the
+    /// rest cover a self-hosted server, Mattrax SSO and Mattrax Cloud.
+    pub fn from_seed(seed: u64) -> Self {
+        match crate::seams::splitmix(seed ^ 0x5EED_C0DE) % 8 {
+            0..=3 => Self::default(),
+            4 | 5 => Self {
+                services: ServicesMode::SelfHosted,
+                provider: ServerProvider::Oidc,
+            },
+            6 => Self {
+                services: ServicesMode::SelfHosted,
+                provider: ServerProvider::MattraxSso,
+            },
+            _ => Self {
+                services: ServicesMode::Cloud,
+                provider: ServerProvider::MattraxSso,
+            },
+        }
+    }
+}
+
+/// What a module needs to build its part of a world.
+pub(crate) struct Ctx<'a> {
+    pub seed: u64,
+    pub clock: &'a Arc<dyn Clock>,
+    pub entropy: &'a Arc<dyn Entropy>,
+    pub net: &'a Arc<Net>,
+    pub idp: &'a Arc<SimIdp>,
+    pub config: WorldConfig,
 }
 
 /// One person's CLI: its credentials file, and the IdP grant behind the
@@ -222,74 +383,190 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
 }
 
 /// Everything the replicas share, kept so a replica can be rebuilt.
-struct Shared {
-    settings: Settings,
-    storage: Arc<dyn Storage>,
-    depot: Arc<dyn Depot>,
-    clock: Arc<dyn Clock>,
-    entropy: Arc<dyn Entropy>,
-    background: Arc<Background>,
-    idp: Arc<SimIdp>,
+pub(crate) struct Shared {
+    /// The settings with Cloud Services as the world's config says.
+    pub settings: Settings,
+    pub storage: Arc<dyn Storage>,
+    pub depot: Arc<dyn Depot>,
+    pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
+    pub background: Arc<Background>,
+    /// The server provider's IdP: the world's own, or Mattrax SSO.
+    pub idp: Arc<SimIdp>,
+    pub net: Arc<Net>,
+    pub config: WorldConfig,
 }
 
 impl Shared {
-    fn state(&self) -> Result<Arc<ApiState>, Failure> {
+    /// A replica's state. With `services` off, the replica runs with
+    /// `MATTRAX_SERVICES_URL=off` whatever the world's config says.
+    pub(crate) fn state(&self, services: bool) -> Result<Arc<ApiState>, Failure> {
         let seams = Seams {
             clock: Arc::clone(&self.clock),
             entropy: Arc::clone(&self.entropy),
-            egress: Arc::clone(&self.idp) as Arc<dyn mttx_egress::Egress>,
+            egress: Arc::clone(&self.net) as Arc<dyn mttx_egress::Egress>,
             spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
         };
-        ApiState::new(
-            &self.settings,
+        let mut settings = self.settings.clone();
+        if !services && self.config.provider == ServerProvider::Oidc {
+            settings.services_url = "off".to_owned();
+            settings.cloud_platform_key = None;
+        }
+        let mut state = ApiState::new(
+            &settings,
             Arc::clone(&self.storage),
             Arc::clone(&self.depot),
             SecretCrypto::new(CRYPTO_KEY, Arc::clone(&self.entropy)),
             seams,
         )
-        .map_err(|error| Failure::new("setup", error))
+        .map_err(|error| Failure::new("setup", error))?;
+        crate::apple::trust_device_ca(&mut state)?;
+        Ok(state)
     }
 }
 
 /// One trial's world.
 pub struct World {
-    shared: Shared,
-    replicas: Vec<Replica>,
+    pub(crate) shared: Shared,
+    pub(crate) replicas: Vec<Replica>,
     /// Each actor's sessions that haven't ended. Some may be unusable for now:
     /// stale while the IdP is down.
-    actors: BTreeMap<Actor, Vec<Session>>,
+    pub(crate) actors: BTreeMap<Actor, Vec<Session>>,
     /// Sessions that were signed out. None of them may ever work again.
-    signed_out: Vec<(Actor, Credential)>,
+    pub(crate) signed_out: Vec<(Actor, Credential)>,
     /// Sessions the server ended on its own: too old, or refused by the IdP.
-    ended: Vec<(Actor, Credential)>,
-    /// Every session secret ever issued. No response may contain one.
-    secrets: Vec<String>,
+    pub(crate) ended: Vec<(Actor, Credential)>,
+    /// Every secret ever issued. No response may contain one.
+    pub(crate) secrets: Vec<String>,
     pub(crate) tenants: Vec<TenantModel>,
     /// The replicas' routers, as the CLI's network sees them.
-    routers: Arc<Routers>,
+    pub(crate) routers: Arc<Routers>,
     clis: BTreeMap<Actor, CliModel>,
-    coverage: BTreeSet<&'static str>,
+    pub(crate) coverage: BTreeSet<&'static str>,
+    /// The seed the world was built from.
+    pub(crate) seed: u64,
+    /// The secret hashes of sessions the server will refresh on their next
+    /// request whose refresh another request has claimed.
+    pub(crate) refresh_claims: BTreeSet<Vec<u8>>,
+    /// The secret hashes of sessions whose stored claims are due a refresh.
+    pub(crate) due: BTreeSet<Vec<u8>>,
     /// Steps applied so far. Rotates the replica that answers denied probes.
-    steps: usize,
+    pub(crate) steps: usize,
+    /// Whether the step being run injected an outage, so a 503 is expected.
+    pub(crate) outage: bool,
+    /// Counts commits and crashes a delivery after its k-th.
+    pub(crate) gate: Arc<CrashGate>,
+    /// Interleaves concurrent steps and records the picks.
+    pub(crate) sched: Sched,
+    /// The depot, typed, for reading rows the traits don't expose.
+    pub(crate) sqlite: Arc<SqliteDepot>,
+    /// Every transition a machine built, and whether its table allows it.
+    pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
+    _observer: mttx_machine::observe::Installed,
+    /// The DNS resolver the server verifies domains with.
+    pub(crate) dns: Arc<crate::lifecycle::Dns>,
+    pub(crate) services: crate::services::ServicesWorld,
+    pub(crate) apple: crate::apple::AppleWorld,
+    pub(crate) ci: crate::ci::CiWorld,
+    pub(crate) saml: crate::saml::SamlWorld,
+}
+
+/// Cloud Services' base URL in every world.
+pub const SERVICES_URL: &str = "https://services.test";
+/// Cloud Services' host.
+pub const SERVICES_HOST: &str = "services.test";
+
+/// Mattrax Cloud's platform key in a world built from `seed`.
+pub(crate) fn platform_key(seed: u64) -> mttx_services_sdk::SigningKey {
+    let mut bytes = [0_u8; 32];
+    for (index, chunk) in bytes.chunks_mut(8).enumerate() {
+        let word = crate::seams::splitmix(seed ^ 0xC10D_0000 ^ index as u64);
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    mttx_services_sdk::SigningKey::from_seed(&bytes)
+        .expect("a 32-byte seed is a valid ML-DSA-65 seed")
 }
 
 impl World {
-    /// Builds `replicas` servers on one in-memory depot, and signs every actor in.
+    /// Builds `replicas` servers on one in-memory depot, with the environment
+    /// the seed picks, and signs every actor in.
     pub async fn new(seed: u64, replicas: usize) -> Result<Self, Failure> {
+        Self::with_config(seed, replicas, WorldConfig::from_seed(seed)).await
+    }
+
+    /// Builds a world with an explicit environment.
+    pub async fn with_config(
+        seed: u64,
+        replicas: usize,
+        config: WorldConfig,
+    ) -> Result<Self, Failure> {
         install_tls_provider();
         let clock: Arc<dyn Clock> = Arc::new(VirtualClock::new());
         let entropy: Arc<dyn Entropy> = Arc::new(SimEntropy::new(seed));
-        let depot: Arc<dyn Depot> = Arc::new(
-            SqliteDepot::connect_same_thread("sqlite::memory:", Arc::clone(&clock))
-                .await
-                .map_err(|error| Failure::new("setup", error.to_string()))?,
+        let gate = Arc::new(CrashGate::default());
+        let sqlite = Arc::new(
+            SqliteDepot::connect_same_thread_gated(
+                "sqlite::memory:",
+                Arc::clone(&clock),
+                Arc::clone(&gate) as Arc<dyn mttx_sql::sqlite::CommitGate>,
+            )
+            .await
+            .map_err(|error| Failure::new("setup", error.to_string()))?,
         );
+        let depot: Arc<dyn Depot> = Arc::clone(&sqlite) as Arc<dyn Depot>;
+        let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&observed);
+        let observer = mttx_machine::observe::install(move |transition| {
+            sink.borrow_mut().push(transition);
+        });
         let mut settings = Settings::for_tests(PUBLIC_URL);
-        settings.services_url = "off".to_owned();
-        settings.sso_oidc_issuer = Some(idp::ISSUER.to_owned());
-        settings.sso_oidc_client_id = Some(idp::CLIENT_ID.to_owned());
-        let idp = Arc::new(SimIdp::new(Arc::clone(&clock), Arc::clone(&entropy)));
-        settings.login_claim = Some("email_domain=example.test".to_owned());
+        let net = Arc::new(Net::default());
+        let dns = Arc::new(crate::lifecycle::Dns::default());
+        net.register(
+            crate::lifecycle::DNS_HOST,
+            Arc::clone(&dns) as Arc<dyn mttx_egress::Egress>,
+        );
+        settings.dns_url = format!("https://{}/dns-query", crate::lifecycle::DNS_HOST);
+        let idp = match config.provider {
+            ServerProvider::Oidc => {
+                settings.sso_oidc_issuer = Some(idp::ISSUER.to_owned());
+                settings.sso_oidc_client_id = Some(idp::CLIENT_ID.to_owned());
+                let idp = Arc::new(SimIdp::new(Arc::clone(&clock), Arc::clone(&entropy)));
+                net.register(idp::HOST, Arc::clone(&idp) as Arc<dyn mttx_egress::Egress>);
+                idp
+            }
+            ServerProvider::MattraxSso => Arc::new(SimIdp::with_issuer(
+                SERVICES_URL,
+                PUBLIC_URL,
+                Arc::clone(&clock),
+                Arc::clone(&entropy),
+            )),
+        };
+        settings.services_url = match config.services {
+            ServicesMode::Off => "off".to_owned(),
+            ServicesMode::SelfHosted | ServicesMode::Cloud => SERVICES_URL.to_owned(),
+        };
+        if config.services == ServicesMode::Cloud {
+            settings.cloud_platform_key = Some(
+                platform_key(seed)
+                    .to_pkcs8_base64()
+                    .map_err(|error| Failure::new("setup", error.to_string()))?,
+            );
+        } else {
+            settings.login_claim = Some("email_domain=example.test".to_owned());
+        }
+        let ctx = Ctx {
+            seed,
+            clock: &clock,
+            entropy: &entropy,
+            net: &net,
+            idp: &idp,
+            config,
+        };
+        let services = crate::services::ServicesWorld::new(&ctx);
+        let apple = crate::apple::AppleWorld::new(&ctx);
+        let ci = crate::ci::CiWorld::new(&ctx);
+        let saml = crate::saml::SamlWorld::new(&ctx);
         let shared = Shared {
             settings,
             storage: Arc::new(MemStorage::default()),
@@ -298,11 +575,14 @@ impl World {
             entropy,
             background: Arc::new(Background::default()),
             idp,
+            net,
+            config,
         };
+        let services_on = config.services != ServicesMode::Off;
         let mut built = Vec::new();
         let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let replica = Replica::new(shared.state()?);
+            let replica = Replica::new(shared.state(services_on)?, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
         }
@@ -317,12 +597,31 @@ impl World {
             routers,
             clis: BTreeMap::new(),
             coverage: BTreeSet::new(),
+            seed,
+            refresh_claims: BTreeSet::new(),
+            due: BTreeSet::new(),
             steps: 0,
+            outage: false,
+            gate,
+            sched: Sched::default(),
+            sqlite,
+            observed,
+            _observer: observer,
+            dns,
+            services,
+            apple,
+            ci,
+            saml,
         };
         for actor in Actor::ALL {
             world.sign_in(actor).await?;
         }
         Ok(world)
+    }
+
+    /// The environment this world was built with.
+    pub fn config(&self) -> WorldConfig {
+        self.shared.config
     }
 
     /// The requirements this world has reached so far, such as `cross-site-refused`.
@@ -337,7 +636,7 @@ impl World {
 
     /// Signs `actor` in at the IdP and creates a DPoP-bound session holding the
     /// IdP's refresh token, as the CLI's device flow does.
-    async fn sign_in(&mut self, actor: Actor) -> Result<Outcome, Failure> {
+    pub(crate) async fn sign_in(&mut self, actor: Actor) -> Result<Outcome, Failure> {
         let Some(refresh) = self.shared.idp.sign_in(&actor.email()) else {
             self.coverage.insert("idp-refused-sign-in");
             return Ok(Outcome::Skipped);
@@ -372,7 +671,7 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    fn now_unix(&self) -> i64 {
+    pub(crate) fn now_unix(&self) -> i64 {
         self.shared
             .clock
             .now()
@@ -382,7 +681,7 @@ impl World {
 
     /// Seconds since the IdP last vouched for this session's claims, which is
     /// when the server last checked them.
-    fn age(&self, session: &Session) -> i64 {
+    pub(crate) fn age(&self, session: &Session) -> i64 {
         self.now_unix()
             - self
                 .shared
@@ -393,14 +692,54 @@ impl World {
 
     /// Whether the server accepts this session now: young enough, and either
     /// fresh or refreshable at an IdP that still knows the user.
-    fn usable(&self, actor: Actor, session: &Session) -> bool {
+    pub(crate) fn usable(&self, actor: Actor, session: &Session) -> bool {
         let age = self.age(session);
         age <= MAX_SESSION_AGE
-            && (age <= REFRESH_AFTER
+            && !self.refreshing(session)
+            && (!self.needs_refresh(session)
                 || (!self.shared.idp.is_down() && self.shared.idp.is_active(&actor.email())))
     }
 
-    fn replica(&self, index: usize) -> usize {
+    /// Whether the server will refresh this session's claims on its next
+    /// request: the IdP confirmed them too long ago, or the server never
+    /// stored a confirmation the IdP gave, because the request crashed.
+    pub(crate) fn needs_refresh(&self, session: &Session) -> bool {
+        self.age(session) > REFRESH_AFTER || self.due.contains(&Self::secret_hash(session))
+    }
+
+    fn secret_hash(session: &Session) -> Vec<u8> {
+        mttx_api_backend::crypto::hash_secret(&session.credential.secret).to_vec()
+    }
+
+    /// Whether another request holds the claim to refresh this session's
+    /// claims, as last read from the depot. While it does and the claims are
+    /// due, the server answers `503 session-refreshing`.
+    pub(crate) fn refreshing(&self, session: &Session) -> bool {
+        self.refresh_claims.contains(&Self::secret_hash(session))
+    }
+
+    /// Reads which sessions' claims the server holds as due for a refresh,
+    /// and which of those another request has claimed to refresh.
+    pub(crate) async fn load_refresh_claims(&mut self) -> Result<(), Failure> {
+        let now = self.shared.clock.now();
+        let due: Vec<(Vec<u8>, Option<String>)> = mttx_sql::query_as(
+            "SELECT s.secret_sha256, e.expires_at FROM sessions s LEFT JOIN ephemeral_values e ON e.`key` = s.id AND e.kind = 'session-refresh' WHERE s.claims_checked_at < ?",
+        )
+        .bind(mttx_depot::sql::encode_ts(now.add_seconds(-REFRESH_AFTER)))
+        .fetch_all(self.sqlite.pool())
+        .await
+        .map_err(|error| Failure::new("setup", error.to_string()))?;
+        let now = mttx_depot::sql::encode_ts(now);
+        self.refresh_claims = due
+            .iter()
+            .filter(|(_, expires)| expires.as_ref().is_some_and(|expires| *expires > now))
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        self.due = due.into_iter().map(|(hash, _)| hash).collect();
+        Ok(())
+    }
+
+    pub(crate) fn replica(&self, index: usize) -> usize {
         index % self.replicas.len()
     }
 
@@ -415,15 +754,18 @@ impl World {
             .collect()
     }
 
-    fn first_credential(&self, actor: Actor) -> Option<&Credential> {
+    pub(crate) fn first_credential(&self, actor: Actor) -> Option<&Credential> {
         self.credentials(actor).into_iter().next()
     }
 
-    fn tenant(&self, index: usize) -> Option<usize> {
+    pub(crate) fn tenant(&self, index: usize) -> Option<usize> {
         (index < self.tenants.len()).then_some(index)
     }
 
-    fn role_of(&self, actor: Actor, tenant: usize) -> Option<Role> {
+    pub(crate) fn role_of(&self, actor: Actor, tenant: usize) -> Option<Role> {
+        if !self.tenants[tenant].live() {
+            return None;
+        }
         self.tenants[tenant]
             .active_access()
             .and_then(|access| access.get(&actor))
@@ -434,6 +776,7 @@ impl World {
     pub(crate) fn visible(&self, actor: Actor) -> BTreeSet<String> {
         self.tenants
             .iter()
+            .filter(|tenant| tenant.live())
             .filter(|tenant| {
                 tenant
                     .active_access()
@@ -443,7 +786,7 @@ impl World {
             .collect()
     }
 
-    fn iat(&self) -> i64 {
+    pub(crate) fn iat(&self) -> i64 {
         self.shared
             .clock
             .now()
@@ -451,7 +794,7 @@ impl World {
             .unix_timestamp()
     }
 
-    fn jti(&self) -> String {
+    pub(crate) fn jti(&self) -> String {
         mttx_domain::new_ulid(&*self.shared.clock, &*self.shared.entropy).to_string()
     }
 
@@ -496,7 +839,7 @@ impl World {
     }
 
     /// Sends a browser's request to `replica`, with the headers it carries.
-    async fn browser(
+    pub(crate) async fn browser(
         &self,
         replica: usize,
         method: Method,
@@ -519,17 +862,25 @@ impl World {
 
     /// Sends `request` and judges the response: no 5xx without an injected
     /// outage, and no secret the world issued echoed back.
-    async fn finish(&self, label: &str, request: TestRequest<'_>) -> Result<Reply, Failure> {
+    pub(crate) async fn finish(
+        &self,
+        label: &str,
+        request: TestRequest<'_>,
+    ) -> Result<Reply, Failure> {
         let response = request.send().await;
         let text = response.text();
         let status = response.status.as_u16();
-        let outage = self.shared.idp.is_down()
-            && (status == 502 || status == 503)
-            && serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned))
-                .as_deref()
-                == Some("idp-unavailable");
+        let code = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned));
+        let outage = (status == 502 || status == 503)
+            && (self.outage
+                || (self.shared.idp.is_down() && code.as_deref() == Some("idp-unavailable")));
+        let outage = outage
+            || (self.services.is_down()
+                && status == 503
+                && text.contains("\"services-unavailable\""))
+            || (status == 503 && code.as_deref() == Some("session-refreshing"));
         if status >= 500 && !outage {
             return Err(Failure::new(
                 "no-5xx",
@@ -554,7 +905,7 @@ impl World {
     /// A browser signs in through the server's provider to decide `approval`,
     /// and approves it with `user_code`, after a wrong code first when
     /// `wrong_code_first`. Returns `None` when the IdP refused the sign-in.
-    async fn browser_approve(
+    pub(crate) async fn browser_approve(
         &self,
         replica: usize,
         actor: Actor,
@@ -692,7 +1043,7 @@ impl World {
         Ok(Some(decided))
     }
 
-    fn cli_context(&self, actor: Actor, replica: usize) -> Context {
+    pub(crate) fn cli_context(&self, actor: Actor, replica: usize) -> Context {
         let files = self
             .clis
             .get(&actor)
@@ -731,7 +1082,7 @@ impl World {
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
-    fn cli_errors(&self) -> Result<(), Failure> {
+    pub(crate) fn cli_errors(&self) -> Result<(), Failure> {
         let errors = self.routers.take_errors();
         let unexplained: Vec<&String> = errors
             .iter()
@@ -984,10 +1335,67 @@ impl World {
                 tenant,
                 grants,
                 max_devices,
+                extras,
             } => {
-                self.deploy(*actor, *replica, *tenant, grants, *max_devices)
+                self.deploy(*actor, *replica, *tenant, grants, *max_devices, extras)
                     .await?
             }
+            Action::DeleteTenant {
+                actor,
+                replica,
+                tenant,
+            } => self.delete_tenant(*actor, *replica, *tenant).await?,
+            Action::RestoreTenant {
+                actor,
+                replica,
+                tenant,
+            } => self.restore_tenant(*actor, *replica, *tenant).await?,
+            Action::RotateEnrollmentToken {
+                actor,
+                replica,
+                tenant,
+            } => {
+                self.rotate_enrollment_token(*actor, *replica, *tenant)
+                    .await?
+            }
+            Action::EnrollByDomain {
+                actor,
+                replica,
+                tenant,
+            } => self.enroll_by_domain(*actor, *replica, *tenant).await?,
+            Action::QueueDeviceAction {
+                actor,
+                replica,
+                tenant,
+                device,
+                kind,
+            } => {
+                self.queue_device_action(*actor, *replica, *tenant, *device, *kind)
+                    .await?
+            }
+            Action::CancelDeviceAction {
+                actor,
+                replica,
+                tenant,
+                device,
+            } => {
+                self.cancel_device_action(*actor, *replica, *tenant, *device)
+                    .await?
+            }
+            Action::RunJob { replica, job } => self.run_job(*replica, *job).await?,
+            Action::RestartWithEnv { replica, services } => {
+                self.restart_with_env(*replica, *services)?
+            }
+            Action::Csrf {
+                actor,
+                replica,
+                tenant,
+                target,
+            } => self.csrf(*actor, *replica, *tenant, *target).await?,
+            Action::Services(action) => self.act_services(action).await?,
+            Action::Apple(action) => self.act_apple(action).await?,
+            Action::Ci(action) => self.act_ci(action).await?,
+            Action::Saml(action) => self.act_saml(action).await?,
             Action::CheckIn {
                 replica,
                 tenant,
@@ -1001,7 +1409,7 @@ impl World {
                 shared,
                 twist,
             } => {
-                self.enroll_android(*actor, *replica, *tenant, *shared, *twist)
+                self.enroll_android(*actor, *replica, *tenant, *shared, *twist, false)
                     .await?
             }
             Action::Approve {
@@ -1032,23 +1440,156 @@ impl World {
                 self.cross_site_write(*actor, *replica, *tenant, *index)
                     .await?
             }
+            Action::RefreshRace {
+                actor,
+                index,
+                replicas,
+                wait,
+            } => {
+                if *wait > 0 {
+                    tokio::time::advance(Duration::from_secs((*wait).min(MAX_ADVANCE))).await;
+                    self.load_refresh_claims().await?;
+                }
+                self.refresh_race(*actor, *index, *replicas).await?
+            }
             Action::Restart { replica } => {
-                let index = self.replica(*replica);
-                let state = self.shared.state()?;
-                self.replicas[index] = Replica::new(state);
-                self.routers
-                    .set(index, Arc::clone(&self.replicas[index].router));
+                self.restart_replica(*replica)?;
                 self.coverage.insert("restart");
                 Outcome::Applied
             }
             Action::Advance { seconds } => {
                 tokio::time::advance(Duration::from_secs((*seconds).clamp(1, MAX_ADVANCE))).await;
+                self.load_refresh_claims().await?;
                 Outcome::Applied
             }
         };
         self.shared.background.settle().await;
         self.steps += 1;
         Ok(outcome)
+    }
+
+    /// Rebuilds a replica with empty caches, on the same depot.
+    pub(crate) fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
+        let index = self.replica(replica);
+        let services = self.replicas[index].services;
+        let state = self.shared.state(services)?;
+        self.replicas[index] = Replica::new(state, services);
+        self.routers
+            .set(index, Arc::clone(&self.replicas[index].router));
+        Ok(())
+    }
+
+    /// Two requests with one session reach two replicas at once. When the
+    /// session's claims need a refresh, both race to refresh them with the
+    /// IdP; each answer must still be what the IdP and the clock say.
+    async fn refresh_race(
+        &mut self,
+        actor: Actor,
+        index: usize,
+        replicas: (usize, usize),
+    ) -> Result<Outcome, Failure> {
+        let candidates: Vec<usize> = self
+            .actors
+            .get(&actor)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, session)| self.age(session) <= MAX_SESSION_AGE)
+            .map(|(position, _)| position)
+            .collect();
+        if candidates.is_empty() {
+            return Ok(Outcome::Skipped);
+        }
+        let position = candidates[index % candidates.len()];
+        let Some(session) = self
+            .actors
+            .get(&actor)
+            .and_then(|sessions| sessions.get(position))
+            .cloned()
+        else {
+            return Ok(Outcome::Skipped);
+        };
+        let age = self.age(&session);
+        let refresh = self.needs_refresh(&session);
+        let down = self.shared.idp.is_down();
+        let held = self.refreshing(&session);
+        let expected = match (
+            refresh,
+            held,
+            down,
+            self.shared.idp.is_active(&actor.email()),
+        ) {
+            (false, ..) => 200,
+            (true, true, ..) => 503,
+            (true, false, true, _) => 503,
+            (true, false, false, true) => 200,
+            (true, false, false, false) => 401,
+        };
+        let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
+        let replies = self
+            .sched
+            .run(vec![
+                (
+                    format!("list tenants on replica-{a}"),
+                    Box::pin(self.call(
+                        a,
+                        Method::GET,
+                        "/api/v1/tenants",
+                        Auth::Bearer(&session.credential),
+                        None,
+                    )) as crate::faults::Task<'_, Result<Reply, Failure>>,
+                ),
+                (
+                    format!("list tenants on replica-{b}"),
+                    Box::pin(self.call(
+                        b,
+                        Method::GET,
+                        "/api/v1/tenants",
+                        Auth::Bearer(&session.credential),
+                        None,
+                    )),
+                ),
+            ])
+            .await?;
+        let mut answered = false;
+        for reply in replies {
+            let reply = reply?;
+            let lost = refresh && refreshing(&reply);
+            if lost {
+                self.coverage.insert("session-refreshing");
+            }
+            let wanted =
+                reply.status == expected && (expected != 503 || held == refreshing(&reply));
+            answered |= wanted;
+            if !wanted && !lost {
+                return Err(Failure::new(
+                    "sessions-follow-idp",
+                    format!(
+                        "racing requests of {actor:?} with claims {age}s old (IdP down: {down}, claim held: {held}) got {} {}, the IdP says {expected}",
+                        reply.status, reply.body
+                    ),
+                ));
+            }
+        }
+        if !answered {
+            return Err(Failure::new(
+                "sessions-follow-idp",
+                format!(
+                    "neither racing request of {actor:?} refreshed claims {age}s old; both were told another was refreshing"
+                ),
+            ));
+        }
+        if refresh && !down {
+            self.coverage.insert("refresh-race");
+        }
+        if expected == 401
+            && !held
+            && let Some(sessions) = self.actors.get_mut(&actor)
+        {
+            let ended = sessions.remove(position);
+            self.ended.push((actor, ended.credential));
+        }
+        Ok(Outcome::Applied)
     }
 
     async fn sign_out(
@@ -1096,6 +1637,9 @@ impl World {
         replica: usize,
         tenant: usize,
     ) -> Result<Outcome, Failure> {
+        if self.replicas[self.replica(replica)].services {
+            return self.services_create_tenant(actor, replica, tenant).await;
+        }
         let existing = self.tenant(tenant);
         let id = match existing {
             Some(index) => self.tenants[index].id.clone(),
@@ -1122,18 +1666,14 @@ impl World {
                 expect(&reply, "tenant-create", |status| {
                     (200..300).contains(&status)
                 })?;
-                self.tenants.push(TenantModel {
-                    id,
-                    creator: actor,
-                    deployments: vec![DeploymentModel {
-                        version: 1,
-                        access: BTreeMap::from([(actor, Role::Administrator)]),
-                        android: false,
-                        max_devices: None,
-                    }],
-                    active: Some(1),
-                    devices: Vec::new(),
-                });
+                self.tenants.push(TenantModel::genesis(id, actor));
+            }
+            Some(index) if self.tenants[index].purged => {
+                expect(&reply, "tenant-create", |status| {
+                    (200..300).contains(&status)
+                })?;
+                self.tenants[index] = TenantModel::genesis(id, actor);
+                self.coverage.insert("purged-id-reused");
             }
             Some(index) if self.tenants[index].creator == actor => {
                 expect(&reply, "tenant-create", |status| {
@@ -1156,29 +1696,28 @@ impl World {
         tenant: usize,
         grants: &[Grant],
         max_devices: Option<u32>,
+        extras: &Extras,
     ) -> Result<Outcome, Failure> {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
         };
         let creator = self.tenants[tenant].creator;
-        let mut access = BTreeMap::from([(creator, Role::Administrator)]);
-        for grant in grants {
-            if grant.actor != creator {
-                access.insert(grant.actor, grant.role);
-            }
-        }
+        let access = deploy_access(creator, grants);
         let allowed = self.role_of(actor, tenant) == Some(Role::Administrator);
         let Some(credential) = self.first_credential(actor).cloned() else {
             return Ok(Outcome::Skipped);
         };
         let id = self.tenants[tenant].id.clone();
+        if extras.domain {
+            self.dns.publish(&id);
+        }
         let reply = self
             .call(
                 replica,
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Bearer(&credential),
-                Some(json!({ "config": config_json(&id, &access, max_devices, true), "message": "simulation" })),
+                Some(json!({ "config": self.config_with(&id, &access, max_devices, true, extras), "message": "simulation" })),
             )
             .await?;
         if allowed {
@@ -1194,6 +1733,7 @@ impl World {
                 access,
                 android: true,
                 max_devices,
+                extras: extras.clone(),
             });
         } else {
             expect_denied(&reply, "effective-access")?;
@@ -1202,7 +1742,7 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    async fn approve_request(
+    pub(crate) async fn approve_request(
         &self,
         replica: usize,
         tenant: usize,
@@ -1259,7 +1799,7 @@ impl World {
         if !keeps_access {
             // The approver would lose `deployments:approve`, and `force` can't override that.
             if reply.status == 409 && code == Some("approver-locked-out") {
-                self.coverage.insert("approver-locked-out");
+                self.coverage.insert("lockout-refused");
                 return Ok(Outcome::Applied);
             }
             return Err(Failure::new(
@@ -1270,8 +1810,37 @@ impl World {
                 ),
             ));
         }
+        let claims_domain = self.tenants[tenant]
+            .deployment(version)
+            .is_some_and(|deployment| deployment.extras.domain);
+        let domain_held_elsewhere = self
+            .tenants
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != tenant && other.domain && !other.purged);
         if (200..300).contains(&reply.status) {
+            if claims_domain && domain_held_elsewhere {
+                return Err(Failure::new(
+                    "domains",
+                    format!(
+                        "v{version} of {} claimed a domain another tenant holds",
+                        self.tenants[tenant].id
+                    ),
+                ));
+            }
             self.tenants[tenant].active = Some(version);
+            self.tenants[tenant].domain = claims_domain;
+            self.coverage.insert("deployment-activated");
+        } else if reply.status == 409 && code == Some("domain-taken") {
+            if !(claims_domain && domain_held_elsewhere) {
+                return Err(Failure::new(
+                    "domains",
+                    format!(
+                        "approving v{version} was refused as domain-taken, but nobody else holds it"
+                    ),
+                ));
+            }
+            self.coverage.insert("domain-taken");
         } else if reply.status == 409
             && self.tenants[tenant].active == Some(version)
             && code == Some("already-active")
@@ -1302,7 +1871,8 @@ impl World {
             return Ok(Outcome::Skipped);
         };
         let model = &self.tenants[tenant];
-        if first == second
+        if !model.live()
+            || first == second
             || model.deployment(first).is_none()
             || model.deployment(second).is_none()
         {
@@ -1313,17 +1883,59 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
-        let (one, two) = tokio::join!(
-            self.approve_request(a, tenant, first, creator, true),
-            self.approve_request(b, tenant, second, creator, true),
-        );
+        let replies = self
+            .sched
+            .run(vec![
+                (
+                    format!("approve v{first} on replica {a}"),
+                    Box::pin(self.approve_request(a, tenant, first, creator, true))
+                        as crate::faults::Task<'_, _>,
+                ),
+                (
+                    format!("approve v{second} on replica {b}"),
+                    Box::pin(self.approve_request(b, tenant, second, creator, true)),
+                ),
+            ])
+            .await?;
+        let mut replies = replies.into_iter();
+        let (Some(one), Some(two)) = (replies.next(), replies.next()) else {
+            return Err(Failure::new(
+                "scheduler",
+                "a racing approval never finished",
+            ));
+        };
         let (one, two) = (one?, two?);
         let active_before = self.tenants[tenant].active;
+        let held_elsewhere = self
+            .tenants
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != tenant && other.domain && !other.purged);
+        let mut possible = Vec::new();
         for (reply, version) in [(&one, first), (&two, second)] {
+            let code = reply.body.get("code").and_then(Value::as_str);
             let already = reply.status == 409
                 && active_before == Some(version)
-                && reply.body.get("code").and_then(Value::as_str) == Some("already-active");
-            if !(200..300).contains(&reply.status) && !already {
+                && code == Some("already-active");
+            let claims = self.tenants[tenant]
+                .deployment(version)
+                .is_some_and(|deployment| deployment.extras.domain);
+            let taken = reply.status == 409 && code == Some("domain-taken");
+            if taken && !(claims && held_elsewhere) {
+                return Err(Failure::new(
+                    "domains",
+                    format!(
+                        "racing approval of v{version} was refused as domain-taken, but nobody else holds it"
+                    ),
+                ));
+            }
+            if (200..300).contains(&reply.status) || already {
+                possible.push(Some(version));
+            } else if taken {
+                self.coverage.insert("domain-taken");
+            } else if refreshing(reply) {
+                self.coverage.insert("session-refreshing");
+            } else {
                 return Err(Failure::new(
                     "concurrent-approve",
                     format!(
@@ -1333,9 +1945,12 @@ impl World {
                 ));
             }
         }
+        if possible.is_empty() {
+            possible.push(active_before);
+        }
         self.coverage.insert("concurrent-approve");
         let observed = self.observed_active(a, tenant).await?;
-        if observed != Some(first) && observed != Some(second) {
+        if !possible.contains(&observed) {
             return Err(Failure::new(
                 "activation-atomic",
                 format!(
@@ -1343,11 +1958,28 @@ impl World {
                 ),
             ));
         }
+        let claims = observed
+            .and_then(|version| self.tenants[tenant].deployment(version))
+            .is_some_and(|deployment| deployment.extras.domain);
+        if claims && held_elsewhere {
+            return Err(Failure::new(
+                "domains",
+                format!(
+                    "racing approvals left {} on v{observed:?}, which claims a domain another tenant holds",
+                    self.tenants[tenant].id
+                ),
+            ));
+        }
         self.tenants[tenant].active = observed;
+        self.tenants[tenant].domain = claims;
         Ok(Outcome::Applied)
     }
 
-    async fn observed_active(&self, replica: usize, tenant: usize) -> Result<Option<u32>, Failure> {
+    pub(crate) async fn observed_active(
+        &self,
+        replica: usize,
+        tenant: usize,
+    ) -> Result<Option<u32>, Failure> {
         let creator = self.tenants[tenant].creator;
         let Some(credential) = self.first_credential(creator) else {
             return Err(Failure::new("setup", "creator has no sessions"));
@@ -1408,331 +2040,45 @@ impl World {
         self.coverage.insert("cross-site-refused");
         Ok(Outcome::Applied)
     }
-
-    /// The properties checked after every step. They read the world through the
-    /// same request path as any client, so the answers are the server's.
-    pub async fn check(&mut self) -> Result<(), Failure> {
-        self.check_sessions().await?;
-        self.check_devices(self.steps % self.replicas.len()).await?;
-        for replica in 0..self.replicas.len() {
-            for actor in Actor::ALL {
-                let Some(credential) = self.first_credential(actor) else {
-                    continue;
-                };
-                let reply = self
-                    .call(
-                        replica,
-                        Method::GET,
-                        "/api/v1/tenants",
-                        Auth::Bearer(credential),
-                        None,
-                    )
-                    .await?;
-                expect(&reply, "tenant-list", |status| status == 200)?;
-                let listed: BTreeSet<String> = reply
-                    .body
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| item.pointer("/tenant/id").and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .collect();
-                let expected = self.visible(actor);
-                if listed != expected {
-                    return Err(Failure::new(
-                        "tenant-list",
-                        format!(
-                            "replica {replica} lists {listed:?} to {actor:?}, the active configurations grant {expected:?}"
-                        ),
-                    ));
-                }
-            }
-        }
-        let denied_replica = self.steps % self.replicas.len();
-        for tenant in 0..self.tenants.len() {
-            let model = &self.tenants[tenant];
-            for replica in 0..self.replicas.len() {
-                for actor in Actor::ALL {
-                    let is_admin = self.role_of(actor, tenant) == Some(Role::Administrator);
-                    if !is_admin && replica != denied_replica {
-                        continue;
-                    }
-                    let Some(credential) = self.first_credential(actor) else {
-                        continue;
-                    };
-                    let reply = self
-                        .call(
-                            replica,
-                            Method::GET,
-                            &format!("/api/v1/tenants/{}", model.id),
-                            Auth::Bearer(credential),
-                            None,
-                        )
-                        .await?;
-                    if is_admin {
-                        expect(&reply, "activation-atomic", |status| status == 200)?;
-                        let observed = reply
-                            .body
-                            .pointer("/tenant/active_deployment")
-                            .and_then(Value::as_u64)
-                            .and_then(|version| u32::try_from(version).ok());
-                        if observed != model.active {
-                            return Err(Failure::new(
-                                "activation-atomic",
-                                format!(
-                                    "replica {replica} reports tenant {} on {observed:?}, the model expects {:?}",
-                                    model.id, model.active
-                                ),
-                            ));
-                        }
-                    } else {
-                        expect_denied(&reply, "effective-access")?;
-                    }
-                }
-                let creator = model.creator;
-                if let Some(credential) = self.first_credential(creator) {
-                    let reply = self
-                        .call(
-                            replica,
-                            Method::GET,
-                            &format!("/api/v1/tenants/{}/deployments", model.id),
-                            Auth::Bearer(credential),
-                            None,
-                        )
-                        .await?;
-                    expect(&reply, "deployments-agree", |status| status == 200)?;
-                    let listed = reply
-                        .body
-                        .get("items")
-                        .and_then(Value::as_array)
-                        .map(Vec::len);
-                    if listed != Some(model.deployments.len()) {
-                        return Err(Failure::new(
-                            "deployments-agree",
-                            format!(
-                                "replica {replica} lists {listed:?} deployments of tenant {}, the model has {}",
-                                model.id,
-                                model.deployments.len()
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        for tenant in &self.tenants {
-            let (Some(version), Some(credential), Some(access)) = (
-                tenant.active,
-                self.first_credential(tenant.creator),
-                tenant.active_access(),
-            ) else {
-                continue;
-            };
-            let reply = self
-                .call(
-                    denied_replica,
-                    Method::GET,
-                    &format!("/api/v1/tenants/{}/deployments/{version}/config", tenant.id),
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            expect(&reply, "config-agrees", |status| status == 200)?;
-            let stored: BTreeMap<String, String> = reply
-                .body
-                .pointer("/tenant/access")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|entry| entry.get("provider").and_then(Value::as_str) == Some("server"))
-                .filter_map(|entry| {
-                    // The server stores a server-provider email as either `email` or `subject`.
-                    let email = ["email", "subject"]
-                        .iter()
-                        .find_map(|field| entry.get(*field).and_then(Value::as_str))?
-                        .to_owned();
-                    let role = entry.get("role")?.as_str()?.to_owned();
-                    Some((email, role))
-                })
-                .collect();
-            let expected: BTreeMap<String, String> = access
-                .iter()
-                .map(|(actor, role)| (actor.email(), role.name().to_owned()))
-                .collect();
-            if stored != expected {
-                return Err(Failure::new(
-                    "config-agrees",
-                    format!(
-                        "the stored configuration of {} v{version} grants {stored:?}, the model expects {expected:?}; the server said {}",
-                        tenant.id, reply.body
-                    ),
-                ));
-            }
-            if !stored
-                .values()
-                .any(|role| role == Role::Administrator.name())
-            {
-                return Err(Failure::new(
-                    "always-administrable",
-                    format!(
-                        "the active configuration of {} has no administrator",
-                        tenant.id
-                    ),
-                ));
-            }
-        }
-        for (actor, credential) in &self.signed_out {
-            for replica in 0..self.replicas.len() {
-                let reply = self
-                    .call(
-                        replica,
-                        Method::GET,
-                        "/api/v1/tenants",
-                        Auth::Bearer(credential),
-                        None,
-                    )
-                    .await?;
-                if reply.status != 401 {
-                    return Err(Failure::new(
-                        "sign-out-immediate",
-                        format!(
-                            "a session of {actor:?} signed out returned {} on replica {replica}",
-                            reply.status
-                        ),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl World {
-    /// Sessions the server shouldn't accept as they stand: each is probed once,
-    /// and the answer must match what the IdP and the clock say. A session too
-    /// old, or one the IdP refused, has ended for good; one that needs a refresh
-    /// while the IdP is down is a `503` and survives the outage.
-    async fn check_sessions(&mut self) -> Result<(), Failure> {
-        let replica = self.steps % self.replicas.len();
-        let mut probes = Vec::new();
-        for (actor, sessions) in &self.actors {
-            for (position, session) in sessions.iter().enumerate() {
-                if !self.usable(*actor, session) {
-                    probes.push((*actor, position, self.age(session)));
-                }
-            }
-        }
-        let mut ending = Vec::new();
-        for (actor, position, age) in probes {
-            let Some(session) = self
-                .actors
-                .get(&actor)
-                .and_then(|sessions| sessions.get(position))
-            else {
-                continue;
-            };
-            let reply = self
-                .call(
-                    replica,
-                    Method::GET,
-                    "/api/v1/tenants",
-                    Auth::Bearer(&session.credential),
-                    None,
-                )
-                .await?;
-            let code = reply.body.get("code").and_then(Value::as_str);
-            if age > MAX_SESSION_AGE {
-                if reply.status != 401 {
-                    return Err(Failure::new(
-                        "session-too-old",
-                        format!(
-                            "a session of {actor:?} {age}s old returned {} on replica {replica}",
-                            reply.status
-                        ),
-                    ));
-                }
-                self.coverage.insert("session-too-old");
-                ending.push((actor, position));
-            } else if self.shared.idp.is_down() {
-                if reply.status != 503 || code != Some("idp-unavailable") {
-                    return Err(Failure::new(
-                        "idp-outage",
-                        format!(
-                            "a session of {actor:?} needing a refresh ({age}s) returned {} {} while the IdP is down",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
-                self.coverage.insert("idp-unavailable");
-            } else {
-                if reply.status != 401 {
-                    return Err(Failure::new(
-                        "sessions-follow-idp",
-                        format!(
-                            "a session of {actor:?}, whom the IdP removed, returned {} after {age}s on replica {replica}",
-                            reply.status
-                        ),
-                    ));
-                }
-                self.coverage.insert("idp-refused");
-                ending.push((actor, position));
-            }
-        }
-        let (refreshes, refusals) = self.shared.idp.counts();
-        if refreshes > 0 {
-            self.coverage.insert("session-refreshed");
-        }
-        if refusals > 0 {
-            self.coverage.insert("refresh-refused");
-        }
-        for (actor, position) in ending.into_iter().rev() {
-            if let Some(sessions) = self.actors.get_mut(&actor) {
-                let session = sessions.remove(position);
-                self.ended.push((actor, session.credential));
-            }
-        }
-        for (actor, credential) in &self.ended {
-            let reply = self
-                .call(
-                    replica,
-                    Method::GET,
-                    "/api/v1/tenants",
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            if reply.status != 401 {
-                return Err(Failure::new(
-                    "session-ended",
-                    format!(
-                        "an ended session of {actor:?} returned {} on replica {replica}",
-                        reply.status
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 impl World {
     /// Sends an unauthenticated request to a replica's Android management routes.
-    async fn mdm(&self, replica: usize, path: &str, body: &Value) -> Result<Reply, Failure> {
+    pub(crate) async fn mdm(
+        &self,
+        replica: usize,
+        path: &str,
+        body: &Value,
+    ) -> Result<Reply, Failure> {
         self.mdm_bytes(replica, path, bytes::Bytes::from(body.to_string()), None)
             .await
     }
 
     /// Sends `body` to a replica's management routes. With `opener`, a sealed
     /// response is opened with the request's response key first.
-    async fn mdm_bytes(
+    pub(crate) async fn mdm_bytes(
         &self,
         replica: usize,
         path: &str,
         body: bytes::Bytes,
         opener: Option<(&[u8; 32], &[u8; 32])>,
     ) -> Result<Reply, Failure> {
+        self.mdm_send(replica, Method::POST, path, body, opener)
+            .await
+    }
+
+    /// Sends a request to the management routes the server mounts outside the
+    /// admin API, as the `mattrax` binary does.
+    pub(crate) async fn mdm_send(
+        &self,
+        replica: usize,
+        method: Method,
+        path: &str,
+        body: bytes::Bytes,
+        opener: Option<(&[u8; 32], &[u8; 32])>,
+    ) -> Result<Reply, Failure> {
         let replica = self.replica(replica);
-        let label = format!("POST {path} on replica {replica} (management)");
+        let label = format!("{method} {path} on replica {replica} (management)");
         let uri: http::Uri = format!("https://mdm.test{path}")
             .parse()
             .map_err(|error| Failure::new("setup", format!("{error}")))?;
@@ -1743,7 +2089,7 @@ impl World {
         );
         let response = mttx_api_backend::management::handle_request(
             &self.replicas[replica].state,
-            &Method::POST,
+            &method,
             &uri,
             &headers,
             body,
@@ -1785,7 +2131,7 @@ impl World {
         })
     }
 
-    async fn complete(
+    pub(crate) async fn complete(
         &self,
         replica: usize,
         tenant: &str,
@@ -1811,18 +2157,22 @@ impl World {
     /// approves in a browser, and it completes. Each answer is judged against
     /// the active configuration: whether enrollment is on, whether the approver
     /// may enroll (and enroll shared devices), and `max_devices`.
-    async fn enroll_android(
+    pub(crate) async fn enroll_android(
         &mut self,
         actor: Actor,
         replica: usize,
         tenant: usize,
         shared: bool,
         twist: EnrollTwist,
+        by_email: bool,
     ) -> Result<Outcome, Failure> {
         let Some(tenant) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
         };
         let model = &self.tenants[tenant];
+        if model.purged {
+            return Ok(Outcome::Skipped);
+        }
         let id = model.id.clone();
         let tenant_id =
             TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
@@ -1839,12 +2189,20 @@ impl World {
             .active
             .and_then(|version| model.deployment(version))
             .cloned();
-        let enrolled = model.devices.len();
+        let enrolled = model
+            .devices
+            .iter()
+            .filter(|device| !device.unenrolled)
+            .count()
+            + self.apple_counted(tenant);
+        let live = model.live();
+        let email = Email::parse(actor.email())
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         let start = EnrollmentStart {
             key: DeviceKey::generate_from(&*self.shared.entropy),
             mode: ManagementMode::DeviceOwner,
-            token: Some(token),
-            email: None,
+            token: (!by_email).then_some(token),
+            email: by_email.then_some(email),
             device: DeviceDescriptor {
                 model: "Pixel".to_owned(),
                 os: "Android 15 (SDK 35)".to_owned(),
@@ -1855,6 +2213,32 @@ impl World {
         let started = self
             .mdm(replica, &format!("{MDM_PREFIX}/enroll/sessions"), &request)
             .await?;
+        if !live {
+            if started.status != 404 {
+                return Err(Failure::new(
+                    "enrollment",
+                    format!(
+                        "starting an enrollment in a deleted tenant returned {} {}",
+                        started.status, started.body
+                    ),
+                ));
+            }
+            self.coverage.insert("enroll-deleted-refused");
+            return Ok(Outcome::Applied);
+        }
+        if by_email
+            && started.body.get("tenant_id").and_then(Value::as_str) != Some(id.as_str())
+            && started.status == 200
+        {
+            return Err(Failure::new(
+                "domains",
+                format!(
+                    "enrollment by {} reached {:?}, but {id} holds the domain",
+                    actor.email(),
+                    started.body.get("tenant_id")
+                ),
+            ));
+        }
         if !active.as_ref().is_some_and(|deployment| deployment.android) {
             if started.status != 409
                 || started.body.get("code").and_then(Value::as_str)
@@ -1967,12 +2351,22 @@ impl World {
         let other = (replica + 1) % self.replicas.len();
         let replies = match twist {
             EnrollTwist::ConcurrentComplete => {
-                let (one, two) = tokio::join!(
-                    self.complete(replica, &id, &session, &start.key),
-                    self.complete(other, &id, &session, &start.key),
-                );
+                let replies = self
+                    .sched
+                    .run(vec![
+                        (
+                            format!("complete on replica {replica}"),
+                            Box::pin(self.complete(replica, &id, &session, &start.key))
+                                as crate::faults::Task<'_, _>,
+                        ),
+                        (
+                            format!("complete on replica {other}"),
+                            Box::pin(self.complete(other, &id, &session, &start.key)),
+                        ),
+                    ])
+                    .await?;
                 self.coverage.insert("concurrent-completion");
-                vec![one?, two?]
+                replies.into_iter().collect::<Result<Vec<_>, _>>()?
             }
             EnrollTwist::CompleteTwice => {
                 let one = self.complete(replica, &id, &session, &start.key).await?;
@@ -1980,10 +2374,27 @@ impl World {
                 self.coverage.insert("completion-retried");
                 vec![one, two]
             }
+            EnrollTwist::AgentCrashAfterPersist => {
+                let lost = self.complete(replica, &id, &session, &start.key).await?;
+                self.coverage.insert("agent-crash-after-persist");
+                let fresh = DeviceKey::generate_from(&*self.shared.entropy);
+                let again = self.complete(other, &id, &session, &fresh).await?;
+                if (200..300).contains(&again.status) {
+                    return Err(Failure::new(
+                        "single-use",
+                        format!(
+                            "an approval completed again with a new key after the agent abandoned it: {}",
+                            again.body
+                        ),
+                    ));
+                }
+                vec![lost]
+            }
             EnrollTwist::None | EnrollTwist::CompleteEarly => {
                 vec![self.complete(replica, &id, &session, &start.key).await?]
             }
         };
+        let abandoned = twist == EnrollTwist::AgentCrashAfterPersist;
         if full {
             for reply in &replies {
                 if reply.status != 409
@@ -2035,6 +2446,11 @@ impl World {
             enrolled,
             sequence: 0,
             checked_in: false,
+            actions: Vec::new(),
+            acks: Vec::new(),
+            executed: BTreeMap::new(),
+            unenrolled: false,
+            abandoned,
         });
         self.coverage.insert(if shared {
             "enrolled-shared"
@@ -2047,7 +2463,7 @@ impl World {
     /// An enrolled Android device syncs with an authenticated envelope. With
     /// `replay`, the same envelope is sent again to another replica, which
     /// must refuse it.
-    async fn check_in(
+    pub(crate) async fn check_in(
         &mut self,
         replica: usize,
         tenant: usize,
@@ -2063,6 +2479,10 @@ impl World {
         }
         let index = device % count;
         let model = self.tenants[tenant].devices[index].clone();
+        if model.unenrolled || model.abandoned {
+            return Ok(Outcome::Skipped);
+        }
+        let live = self.tenants[tenant].live();
         let sequence = model.sequence + 1;
         let path = format!("{MDM_PREFIX}/sync");
         let request = SyncRequest {
@@ -2075,7 +2495,7 @@ impl World {
                 management_mode: Some(ManagementMode::DeviceOwner),
                 capabilities: Default::default(),
             },
-            command_acks: Vec::new(),
+            command_acks: model.acks.clone(),
         };
         let plaintext = serde_json::to_vec(&request)
             .map_err(|error| Failure::new("setup", error.to_string()))?;
@@ -2101,6 +2521,20 @@ impl World {
         );
         let opener = Some((&prepared.response_key, &prepared.context_hash));
         let reply = self.mdm_bytes(replica, &path, body.clone(), opener).await?;
+        if !live {
+            if reply.status == 200 {
+                return Err(Failure::new(
+                    "deleted-is-gone",
+                    format!(
+                        "a device of deleted tenant {} synced",
+                        self.tenants[tenant].id
+                    ),
+                ));
+            }
+            self.tenants[tenant].devices[index].sequence = sequence;
+            self.coverage.insert("deleted-device-refused");
+            return Ok(Outcome::Applied);
+        }
         if reply.status != 200 {
             return Err(Failure::new(
                 "check-in",
@@ -2120,114 +2554,94 @@ impl World {
             }
             self.coverage.insert("replay-refused");
         }
+        let response: android_dm_protocol::SyncResponse =
+            serde_json::from_value(reply.body.clone()).map_err(|error| {
+                Failure::new(
+                    "check-in",
+                    format!("the sync response doesn't decode: {error}: {}", reply.body),
+                )
+            })?;
+        for command in &response.commands {
+            self.judge_command(tenant, index, command.id().as_str())?;
+        }
         let stored = &mut self.tenants[tenant].devices[index];
         stored.sequence = sequence;
         stored.checked_in = true;
-        self.coverage.insert("check-in");
-        Ok(Outcome::Applied)
-    }
-
-    /// The devices each tenant lists match the model: the same IDs, recorded
-    /// against the approver or nobody.
-    async fn check_devices(&self, replica: usize) -> Result<(), Failure> {
-        for model in &self.tenants {
-            let Some(admin) = model.active_access().and_then(|access| {
-                access
-                    .iter()
-                    .find(|(_, role)| **role == Role::Administrator)
-                    .map(|(actor, _)| *actor)
-            }) else {
-                continue;
-            };
-            let Some(credential) = self.first_credential(admin) else {
-                continue;
-            };
-            let reply = self
-                .call(
-                    replica,
-                    Method::GET,
-                    &format!("/api/v1/tenants/{}/devices", model.id),
-                    Auth::Bearer(credential),
-                    None,
-                )
-                .await?;
-            expect(&reply, "devices-agree", |status| status == 200)?;
-            let listed: BTreeSet<String> = reply
-                .body
-                .get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|item| item.get("state").and_then(Value::as_str) == Some("enrolled"))
-                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
-                .collect();
-            let expected: BTreeSet<String> = model
-                .devices
-                .iter()
-                .map(|device| device.id.clone())
-                .collect();
-            if listed != expected {
-                return Err(Failure::new(
-                    "devices-agree",
-                    format!(
-                        "replica {replica} lists devices {listed:?} in {}, the model has {expected:?}",
-                        model.id
-                    ),
-                ));
-            }
-            for device in &model.devices {
-                let detail = self
-                    .call(
-                        replica,
-                        Method::GET,
-                        &format!("/api/v1/tenants/{}/devices/{}", model.id, device.id),
-                        Auth::Bearer(credential),
-                        None,
-                    )
-                    .await?;
-                expect(&detail, "devices-agree", |status| status == 200)?;
-                let user = detail.body.get("user").filter(|user| !user.is_null());
-                let matches = match (device.user, user) {
-                    (None, None) => true,
-                    (Some(actor), Some(user)) => user.to_string().contains(&actor.email()),
-                    _ => false,
-                };
-                let checked_in = detail
-                    .body
-                    .get("last_check_in_at")
-                    .is_some_and(|at| !at.is_null());
-                if checked_in != device.checked_in {
-                    return Err(Failure::new(
-                        "check-in",
-                        format!(
-                            "device {} shows last_check_in_at {:?}, the model says checked in: {}",
-                            device.id,
-                            detail.body.get("last_check_in_at"),
-                            device.checked_in
-                        ),
-                    ));
-                }
-                if !matches {
-                    return Err(Failure::new(
-                        "device-user",
-                        format!(
-                            "device {} is recorded against {user:?}, the model expects {:?}",
-                            device.id, device.user
-                        ),
-                    ));
-                }
+        for ack in std::mem::take(&mut stored.acks) {
+            if let Some(action) = stored
+                .actions
+                .iter_mut()
+                .find(|action| action.id == ack.id.as_str())
+            {
+                action.state = ActionState::Done;
             }
         }
-        Ok(())
+        let mut unenroll = false;
+        for command in &response.commands {
+            let id = command.id().as_str().to_owned();
+            let count = stored.executed.entry(id.clone()).or_insert(0);
+            if *count == 0 {
+                *count = 1;
+                let ack = if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
+                    android_dm_protocol::CommandAck {
+                        id: command.id().clone(),
+                        outcome: android_dm_protocol::CommandOutcome::Received,
+                        detail: None,
+                    }
+                } else {
+                    crate::lifecycle::completed(command.id())
+                };
+                stored.acks.push(ack);
+            } else {
+                self.coverage.insert("command-redelivered");
+            }
+            if let Some(action) = stored.actions.iter_mut().find(|action| action.id == id)
+                && action.state == ActionState::Queued
+            {
+                action.state = ActionState::Delivered;
+            }
+            if matches!(command, android_dm_protocol::Command::Unenroll { .. }) {
+                unenroll = true;
+            }
+        }
+        self.coverage.insert("check-in");
+        if !response.commands.is_empty() {
+            self.coverage.insert("command-delivered");
+        }
+        if unenroll {
+            self.device_leaves(replica, tenant, index).await?;
+        }
+        Ok(Outcome::Applied)
     }
+}
+
+/// The access a deployment grants: the creator stays an administrator.
+pub(crate) fn deploy_access(creator: Actor, grants: &[Grant]) -> BTreeMap<Actor, Role> {
+    let mut access = BTreeMap::from([(creator, Role::Administrator)]);
+    for grant in grants {
+        if grant.actor != creator {
+            access.insert(grant.actor, grant.role);
+        }
+    }
+    access
 }
 
 /// Whether an approval decision approved.
-fn approved(reply: &Reply) -> bool {
+/// Whether the server said another request is refreshing the session.
+pub(crate) fn refreshing(reply: &Reply) -> bool {
+    reply.status == 503
+        && reply.body.get("code").and_then(Value::as_str) == Some("session-refreshing")
+}
+
+pub(crate) fn approved(reply: &Reply) -> bool {
     (200..300).contains(&reply.status) && reply.body == json!("approved")
 }
 
-fn expect(reply: &Reply, property: &'static str, ok: impl Fn(u16) -> bool) -> Result<(), Failure> {
+pub(crate) fn expect(
+    reply: &Reply,
+    property: &'static str,
+    ok: impl Fn(u16) -> bool,
+) -> Result<(), Failure> {
     if ok(reply.status) {
         Ok(())
     } else {
@@ -2238,7 +2652,7 @@ fn expect(reply: &Reply, property: &'static str, ok: impl Fn(u16) -> bool) -> Re
     }
 }
 
-fn expect_denied(reply: &Reply, property: &'static str) -> Result<(), Failure> {
+pub(crate) fn expect_denied(reply: &Reply, property: &'static str) -> Result<(), Failure> {
     expect(reply, property, |status| status == 403 || status == 404)
 }
 
@@ -2257,8 +2671,31 @@ fn expect_error(reply: &Reply, status: StatusCode, code: &str) -> Result<(), Fai
     }
 }
 
+impl World {
+    /// A configuration whose access grants `access` on the server's provider,
+    /// with each module's part from `extras`.
+    pub(crate) fn config_with(
+        &self,
+        tenant: &str,
+        access: &BTreeMap<Actor, Role>,
+        max_devices: Option<u32>,
+        android: bool,
+        extras: &Extras,
+    ) -> Value {
+        let mut config = config_json(tenant, access, max_devices, android);
+        if extras.domain {
+            config["tenant"]["domain"] = json!("example.test");
+        }
+        crate::services::extend_config(self, tenant, extras, &mut config);
+        crate::apple::extend_config(self, tenant, extras, &mut config);
+        crate::ci::extend_config(self, tenant, extras, &mut config);
+        crate::saml::extend_config(self, tenant, extras, &mut config);
+        config
+    }
+}
+
 /// A configuration whose access grants `access`, on the server's provider.
-fn config_json(
+pub(crate) fn config_json(
     tenant: &str,
     access: &BTreeMap<Actor, Role>,
     max_devices: Option<u32>,

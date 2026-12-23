@@ -4,6 +4,7 @@ packages:
   - packages/*
 
 catalog:
+  "@anomaly/tear": 0.4.0
   "@better-auth/oauth-provider": 1.7.31
   "@better-auth/passkey": 1.7.31
   "@better-auth/stripe": 1.7.31

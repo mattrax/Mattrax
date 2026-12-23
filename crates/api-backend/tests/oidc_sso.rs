@@ -121,6 +121,33 @@ fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit:
 }
 
 #[tokio::test]
+async fn the_sign_in_page_form_post_signs_a_browser_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let started = server
+        .post("/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .form(&[("provider", "server"), ("return_to", "/")])
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let location = started.header("location").unwrap();
+    assert!(
+        location.starts_with(&format!("{}/authorize?", fake.issuer())),
+        "{location}"
+    );
+    let email = unique_email("form");
+    let finished = finish(&server, &fake, &started, email.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
@@ -382,6 +409,57 @@ async fn a_refresh_the_identity_provider_refuses_ends_the_session() {
         .send()
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn a_request_that_finds_the_refresh_claimed_never_uses_stale_claims() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let session = server
+        .depot()
+        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
+        .await
+        .unwrap()
+        .unwrap();
+    let issued = fake.token_forms().len();
+
+    clock.advance(301);
+    let claimed = server
+        .depot()
+        .ephemeral_insert(
+            "session-refresh",
+            session.id.as_str(),
+            &[],
+            clock.now().add_seconds(30),
+            clock.now(),
+        )
+        .await
+        .unwrap();
+    assert!(claimed);
+    let response = session_request(&server, &secret).send().await;
+    assert_eq!(
+        response
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    response.assert_error(StatusCode::SERVICE_UNAVAILABLE, "session-refreshing");
+    assert_eq!(
+        fake.token_forms().len(),
+        issued,
+        "the loser never asks the IdP"
+    );
+
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(fake.token_forms().len(), issued + 1);
 }
 
 #[tokio::test]

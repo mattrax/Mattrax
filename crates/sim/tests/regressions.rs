@@ -5,29 +5,33 @@
 
 //! Recorded traces replay under `cargo test` without any search tool. Each file
 //! in `regressions/` is a trial that once failed, or one that pins behaviour
-//! worth keeping, and must pass against the current code.
+//! worth keeping, and must pass against the current code. A file is either a
+//! labelled choice trace (`steps`, from a tear failure's `choice trace:`),
+//! replayed through `machine::sim` and healed, or a seed and its actions.
 
 use std::path::Path;
 
-use mttx_sim::{Trace, replay};
+use mttx_sim::{Recorded, Trace};
 
 #[test]
 fn every_recorded_trace_replays() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("regressions");
     let mut replayed = 0;
+    let mut failures = Vec::new();
     for entry in std::fs::read_dir(&dir).expect("regressions directory exists") {
         let path = entry.expect("directory entry").path();
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("trace file reads");
-        let trace: Trace = serde_json::from_str(&text).expect("trace file parses");
-        if let Err(failure) = replay(trace.seed, &trace.actions) {
-            panic!("{} no longer replays: {failure}", path.display());
+        let trace: Recorded = serde_json::from_str(&text).expect("trace file parses");
+        if let Err(failure) = trace.replay().result {
+            failures.push(format!("{} no longer replays: {failure}", path.display()));
         }
         replayed += 1;
     }
     assert!(replayed > 0, "no traces in {}", dir.display());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Writes a trial's trace to `MTTX_SIM_RECORD`. Run it deliberately:

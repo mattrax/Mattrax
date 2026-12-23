@@ -165,6 +165,7 @@ struct ServerState {
     request_status: bool,
     sync_status: Option<u16>,
     discovery: Option<DiscoveryDocument>,
+    enrollment_token: Option<String>,
     sse_enabled: bool,
     unenroll_report_count: usize,
     unenroll_request_count: usize,
@@ -264,6 +265,7 @@ impl TestServer {
             request_status: false,
             sync_status: None,
             discovery: None,
+            enrollment_token: None,
             sse_enabled: false,
             unenroll_report_count: 0,
             unenroll_request_count: 0,
@@ -333,6 +335,45 @@ impl TestServer {
 
     fn sync_requests(&self) -> Vec<SyncRequest> {
         self.state().sync_requests.clone()
+    }
+
+    /// Serves token discovery for `token`, as a tenant enrolling in `modes`.
+    fn enroll_by_url(&self, token: &str, modes: Vec<ManagementMode>) {
+        let mut state = self.state();
+        state.enrollment_token = Some(token.to_owned());
+        state.discovery = Some(DiscoveryDocument {
+            tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
+            tenant_name: "Acme".into(),
+            domain: None,
+            server_url: self.origin.clone(),
+            server_key_id: self.key_id.clone(),
+            server_public_key_spki_b64: self.public_key_spki_b64.clone(),
+            supported_modes: modes,
+            enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", self.origin),
+        });
+    }
+
+    /// The link the `/enroll/:token` page opens the app with.
+    fn url_link(&self, token: &str, key: Option<&str>, mode: Option<&str>) -> String {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("v", "2")
+            .append_pair("url", &format!("{}/enroll/{token}", self.origin));
+        if let Some(key) = key {
+            serializer.append_pair("key", key);
+        }
+        if let Some(mode) = mode {
+            serializer.append_pair("mode", mode);
+        }
+        format!("mattrax://enroll?{}", serializer.finish())
+    }
+
+    fn start_requests(&self) -> Vec<EnrollmentStartRequest> {
+        self.requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path == "/mdm/v1/enroll/sessions")
+            .map(|request| serde_json::from_slice(&request.body).expect("start request"))
+            .collect()
     }
 
     fn token_uri(&self, token: &str, mode: ManagementMode) -> String {
@@ -563,8 +604,15 @@ fn route(
 ) -> (u16, Vec<u8>) {
     if method == "GET" && path == "/.well-known/mattrax-android-enrollment" {
         if let Some(discovery) = &state.discovery {
-            let expected = format!("domain={}", discovery.domain);
-            if query == expected {
+            let by_domain = discovery
+                .domain
+                .as_ref()
+                .map(|domain| format!("domain={domain}"));
+            let by_token = state
+                .enrollment_token
+                .as_ref()
+                .map(|token| format!("token={token}"));
+            if by_domain.as_deref() == Some(query) || by_token.as_deref() == Some(query) {
                 return json_response(200, discovery);
             }
         }
@@ -1680,6 +1728,7 @@ fn provisioning_extras_enroll() {
     let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
         extras: ProvisioningExtras {
             uri: None,
+            url: None,
             server: Some(server.origin.clone()),
             token: Some("provision-token".into()),
             key: Some(server.key_pin.clone()),
@@ -1784,7 +1833,7 @@ fn email_discovery_and_browser_callback_enroll() {
     let discovery = DiscoveryDocument {
         tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
         tenant_name: "Acme".into(),
-        domain: "example.com".into(),
+        domain: Some("example.com".into()),
         server_url: server.origin.clone(),
         server_key_id: server.key_id.clone(),
         server_public_key_spki_b64: server.public_key_spki_b64.clone(),
@@ -2058,5 +2107,166 @@ fn wrong_key_pin_refuses_enrollment() {
     assert!(!snapshot.enrolled());
     assert_eq!(snapshot.last_error().as_deref(), Some("key_pin_mismatch"));
     assert_eq!(platform.key_count(), 0);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_url", vec![ManagementMode::DeviceOwner]);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::DeviceOwner);
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_url", Some(&server.key_pin), None),
+    });
+    assert!(
+        snapshot.last_error().is_none(),
+        "error: {:?}",
+        snapshot.last_error()
+    );
+    let Snapshot::Enrolling { progress, .. } = &snapshot else {
+        panic!("expected an enrollment awaiting approval, got {snapshot:?}");
+    };
+    assert_eq!(progress.flow, "token");
+    assert_eq!(progress.mode, Some(ManagementMode::DeviceOwner));
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.method == "GET"
+                && request.path == "/.well-known/mattrax-android-enrollment?token=mtenr_url")
+    );
+    let starts = server.start_requests();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].token.as_deref(), Some("mtenr_url"));
+    assert_eq!(starts[0].email, None);
+    assert_eq!(starts[0].mode, ManagementMode::DeviceOwner);
+
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_without_a_pin_or_mode_uses_the_tenants_only_mode() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_wp", vec![ManagementMode::WorkProfile]);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::WorkProfile);
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_wp", None, None),
+    });
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    assert_eq!(server.start_requests()[0].mode, ManagementMode::WorkProfile);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_refusals_stop_before_a_key_or_start_request() {
+    let wrong_pin = "A".repeat(43);
+    let cases = [
+        (
+            "mtenr_rotated",
+            None,
+            None,
+            ManagementRole::DeviceOwner,
+            "enrollment_not_found",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            Some("work_profile"),
+            ManagementRole::WorkProfile,
+            "mode_not_supported",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            None,
+            ManagementRole::WorkProfile,
+            "management_role_mismatch",
+        ),
+        (
+            "mtenr_ok",
+            Some(wrong_pin.as_str()),
+            None,
+            ManagementRole::DeviceOwner,
+            "key_pin_mismatch",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            None,
+            ManagementRole::None,
+            "management_role_required",
+        ),
+    ];
+    for (token, key, mode, role, expected) in cases {
+        let server = TestServer::new();
+        server.enroll_by_url("mtenr_ok", vec![ManagementMode::DeviceOwner]);
+        let platform = Arc::new(FakePlatform::new());
+        platform.set_role(role);
+        let engine = Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>)
+            .expect("engine");
+        let snapshot = engine.submit_intent(Intent::EnrollUri {
+            uri: server.url_link(token, key, mode),
+        });
+        assert!(!snapshot.enrolled());
+        assert_eq!(
+            snapshot.last_error().as_deref(),
+            Some(expected),
+            "{token} {mode:?}"
+        );
+        assert_eq!(platform.key_count(), 0);
+        assert!(server.start_requests().is_empty());
+        engine.stop().expect("stop");
+    }
+}
+
+#[test]
+fn enrollment_url_refuses_a_server_that_describes_another_origin() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_moved", vec![ManagementMode::DeviceOwner]);
+    if let Some(discovery) = server.state().discovery.as_mut() {
+        discovery.server_url = "https://elsewhere.example".into();
+        discovery.enrollment_session_url =
+            "https://elsewhere.example/mdm/v1/enroll/sessions".into();
+    }
+    let platform = Arc::new(FakePlatform::new());
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_moved", None, None),
+    });
+    assert_eq!(snapshot.last_error().as_deref(), Some("server_mismatch"));
+    assert!(server.start_requests().is_empty());
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn provisioning_extras_with_the_enrollment_url_enroll() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_qr", vec![ManagementMode::DeviceOwner]);
+    let platform = Arc::new(FakePlatform::new());
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
+        extras: ProvisioningExtras {
+            url: Some(format!("{}/enroll/mtenr_qr", server.origin)),
+            key: Some(server.key_pin.clone()),
+            ..ProvisioningExtras::default()
+        },
+    });
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    assert_eq!(
+        server.start_requests()[0].token.as_deref(),
+        Some("mtenr_qr")
+    );
     engine.stop().expect("stop");
 }

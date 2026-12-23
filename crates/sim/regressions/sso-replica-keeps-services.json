@@ -1,0 +1,21 @@
+{
+  "seed": 50,
+  "property": "devices-agree",
+  "actions": [
+    {
+      "op": "restart_with_env",
+      "replica": 1,
+      "services": false
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2
+    }
+  ]
+}

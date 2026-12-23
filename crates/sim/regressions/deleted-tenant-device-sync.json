@@ -1,0 +1,54 @@
+{
+  "seed": 57,
+  "property": "no-5xx",
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": false
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": true,
+      "twist": "complete_early"
+    },
+    {
+      "op": "delete_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "check_in",
+      "replica": 1,
+      "tenant": 0,
+      "device": 0,
+      "replay": false
+    }
+  ]
+}

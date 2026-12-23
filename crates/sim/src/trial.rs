@@ -81,12 +81,12 @@ impl Prng {
 /// Chooses the next action from what the world allows. The choices are weighted
 /// toward valid actions, and valid-looking invalid ones (stale versions, other
 /// people's tenants, signed-out sessions) come up on purpose.
-fn generate(prng: &mut Prng, world: &World) -> Action {
+pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     let actor = prng.pick(&Actor::ALL);
     let replica = prng.below(world.replicas());
     let tenants = world.tenants.len();
     let create = |prng: &mut Prng| {
-        let tenant = if tenants == 0 || prng.chance(60) {
+        let tenant = if tenants == 0 || (tenants < 3 && prng.chance(60)) {
             tenants
         } else {
             prng.below(tenants)
@@ -99,6 +99,17 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
     };
     if world.credentials(actor).is_empty() && prng.chance(70) {
         return Action::SignIn { actor };
+    }
+    let module: fn(&mut Prng, &World) -> Option<Action> = match prng.below(100) {
+        0..=7 => crate::services::generate,
+        8..=11 => crate::apple::generate,
+        12..=16 => crate::ci::generate,
+        17..=20 => crate::saml::generate,
+        21..=34 => crate::lifecycle::generate,
+        _ => |_, _| None,
+    };
+    if let Some(action) = module(prng, world) {
+        return action;
     }
     let roll = prng.below(100);
     if tenants == 0 && roll >= 8 {
@@ -129,7 +140,20 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
         };
     }
     if tenants > 0 && prng.chance(12) {
-        let tenant = prng.below(tenants);
+        let enrollable: Vec<usize> = (0..tenants)
+            .filter(|&tenant| {
+                let model = &world.tenants[tenant];
+                model.live()
+                    && model
+                        .active_deployment()
+                        .is_some_and(|deployment| deployment.android)
+            })
+            .collect();
+        let tenant = if !enrollable.is_empty() && prng.chance(70) {
+            prng.pick(&enrollable)
+        } else {
+            prng.below(tenants)
+        };
         let actor = if prng.chance(50) {
             world.tenants[tenant].creator
         } else {
@@ -146,7 +170,17 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
                 EnrollTwist::CompleteEarly,
                 EnrollTwist::CompleteTwice,
                 EnrollTwist::ConcurrentComplete,
+                EnrollTwist::AgentCrashAfterPersist,
             ]),
+        };
+    }
+    if prng.chance(5) {
+        let first = prng.below(world.replicas());
+        return Action::RefreshRace {
+            actor,
+            index: prng.below(4),
+            replicas: (first, (first + 1) % world.replicas()),
+            wait: prng.pick(&[0, 0, 400]),
         };
     }
     if prng.chance(10) {
@@ -181,29 +215,46 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
                     grants.push(Grant { actor: other, role });
                 }
             }
-            let actor = if prng.chance(50) { creator } else { actor };
+            let actor = if prng.chance(75) { creator } else { actor };
+            let max_devices = prng.pick(&[None, None, Some(1), Some(2)]);
             Action::Deploy {
                 actor,
                 replica,
                 tenant,
                 grants,
-                max_devices: prng.pick(&[None, None, Some(1), Some(2)]),
+                max_devices,
+                extras: generate_extras(prng, world, tenant),
             }
         }
         50..=73 => {
-            let tenant = prng.below(tenants);
+            let waiting: Vec<usize> = (0..tenants)
+                .filter(|&tenant| {
+                    let model = &world.tenants[tenant];
+                    model.live()
+                        && model
+                            .deployments
+                            .iter()
+                            .any(|deployment| Some(deployment.version) > model.active)
+                })
+                .collect();
+            let tenant = if !waiting.is_empty() && prng.chance(70) {
+                prng.pick(&waiting)
+            } else {
+                prng.below(tenants)
+            };
             let model = &world.tenants[tenant];
             let versions: Vec<u32> = model
                 .deployments
                 .iter()
                 .map(|deployment| deployment.version)
                 .collect();
-            let version = if prng.chance(15) {
-                versions.iter().max().copied().unwrap_or(0) + 1
-            } else {
-                prng.pick(&versions)
+            let newest = versions.iter().max().copied().unwrap_or(0);
+            let version = match prng.below(100) {
+                0..=14 => newest + 1,
+                15..=54 => newest,
+                _ => prng.pick(&versions),
             };
-            let actor = if prng.chance(60) {
+            let actor = if prng.chance(80) {
                 model.creator
             } else {
                 actor
@@ -265,6 +316,19 @@ fn generate(prng: &mut Prng, world: &World) -> Action {
     }
 }
 
+/// Draws the parts of a generated configuration each module owns: the domain
+/// claim, Apple enrollment, token providers and a SAML provider.
+fn generate_extras(prng: &mut Prng, world: &World, tenant: usize) -> crate::actions::Extras {
+    let mut extras = crate::actions::Extras {
+        domain: prng.chance(20),
+        ..crate::actions::Extras::default()
+    };
+    crate::apple::generate_extras(prng, world, tenant, &mut extras);
+    crate::ci::generate_extras(prng, world, tenant, &mut extras);
+    crate::saml::generate_extras(prng, world, tenant, &mut extras);
+    extras
+}
+
 /// Runs steps until `next` returns `None`, checking the properties after each.
 async fn drive(seed: u64, mut next: impl FnMut(&World, usize) -> Option<Action>) -> Explored {
     let mut world = match World::new(seed, REPLICAS).await {
@@ -287,7 +351,10 @@ async fn drive(seed: u64, mut next: impl FnMut(&World, usize) -> Option<Action>)
         actions.push(action.clone());
         let acted = tokio::time::timeout(STEP_DEADLINE, world.act(&action)).await;
         result = match acted {
-            Ok(Ok(_)) => world.check().await,
+            Ok(Ok(_)) => match world.quiet().await {
+                Ok(()) => world.check().await,
+                Err(failure) => Err(failure),
+            },
             Ok(Err(failure)) => Err(failure),
             Err(_) => Err(Failure::new(
                 "no-quiet",

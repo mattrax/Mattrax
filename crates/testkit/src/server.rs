@@ -373,6 +373,7 @@ impl TestServer {
                 },
                 &genesis_actor(),
                 &access.index_rows(),
+                None,
             )
             .await
             .expect("create tenant");

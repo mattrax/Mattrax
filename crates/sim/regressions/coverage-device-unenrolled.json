@@ -1,0 +1,77 @@
+{
+  "seed": 1152,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "apple": false,
+        "domain": false,
+        "ci": [
+          {
+            "issuer": "github",
+            "audience": "custom",
+            "subject": "branch",
+            "claim": false,
+            "role": "self_enrollment"
+          },
+          {
+            "issuer": "aws",
+            "audience": "default",
+            "subject": "other",
+            "claim": true,
+            "role": "administrator"
+          }
+        ]
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "enroll_android",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "shared": true,
+      "twist": "none"
+    },
+    {
+      "op": "queue_device_action",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "device": 3,
+      "kind": "unenroll"
+    },
+    {
+      "op": "check_in",
+      "replica": 1,
+      "tenant": 1,
+      "device": 2,
+      "replay": false
+    }
+  ]
+}

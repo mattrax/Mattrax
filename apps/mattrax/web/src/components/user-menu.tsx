@@ -13,7 +13,8 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, ChevronsUpDown, LogOut, User } from "~/components/icons";
 import { api } from "~/lib/api";
-import type { Identity, ServicesMode } from "~/lib/api";
+import type { ServicesMode, Session } from "~/lib/api";
+import { displayName, signInLabel } from "~/lib/identity";
 import { setShell } from "~/lib/shell";
 
 function initials(name: string | undefined | null) {
@@ -23,12 +24,8 @@ function initials(name: string | undefined | null) {
   return parts[0]?.[0]?.toUpperCase() ?? "?";
 }
 
-export function displayName(identity: Identity) {
-  return identity.name || identity.email || identity.subject;
-}
-
 export default function UserMenu(props: {
-  identity: Identity;
+  identity: Session;
   services: ServicesMode;
   variant?: "sidebar" | "bar";
   collapsed?: boolean;
@@ -77,7 +74,7 @@ export default function UserMenu(props: {
             <IdentityRow
               media={avatar()}
               label={displayName(props.identity)}
-              subtitle={props.identity.provider_name}
+              subtitle={signInLabel(props.identity)}
             />
           </div>
         </DropdownMenuGroup>

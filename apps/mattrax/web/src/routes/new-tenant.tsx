@@ -6,6 +6,7 @@ import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/compone
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
+import { renderGenesisConfig } from "~/lib/genesis";
 import { loadShell, shell } from "~/lib/shell";
 import { newUlid } from "~/lib/ulid";
 import { rememberTenant } from "~/lib/tenants";
@@ -15,7 +16,11 @@ function GenesisConfig(props: { tenantId: string }) {
   const [error, setError] = createSignal<unknown>(null);
 
   onSettled(() => {
-    api.genesisYaml(props.tenantId).then(setYaml, setError);
+    api.genesisYaml(props.tenantId).then((exported) => {
+      const rendered = renderGenesisConfig(exported, props.tenantId, window.location.origin);
+      if (rendered === null) setError(new Error("The server's configuration has no tenant block."));
+      else setYaml(rendered);
+    }, setError);
   });
 
   const download = () => {
@@ -95,9 +100,9 @@ function CreateTenantForm() {
         window.location.href = result.approve_url;
         return;
       }
-      rememberTenant(result.tenant_id);
+      rememberTenant(result.tenant.id);
       await loadShell();
-      navigate(`/new?tenant=${result.tenant_id}`);
+      navigate(`/new?tenant=${result.tenant.id}`);
     } catch (error_) {
       if (isStatus(error_, 409, "tenant-id-taken")) {
         setTenantId(newUlid());

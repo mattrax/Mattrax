@@ -107,6 +107,10 @@ jobs:
       - name: Test
         run: pnpm --filter @mattrax/landing test
 
+      # The Cloud Services model test under tear (plans/refactor/13-testing.md).
+      - name: Services model test
+        run: pnpm --filter @mattrax/landing test:tear
+
       # Build the landing page and Rspress docs, then copy docs into the
       # Worker's static assets under /docs/.
       - name: Build landing page
@@ -158,8 +162,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Keeps the Stripe products, prices and Cloud device meter in sync and gives
-      # the build both price IDs.
+      # Keeps the Stripe products, prices and Cloud device meter in sync. The
+      # Worker finds the prices by lookup key at runtime.
       - name: Sync Stripe price
         env:
           STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
@@ -285,8 +289,18 @@ jobs:
         # a new compiler adds lints.
         run: cargo clippy --workspace --all-targets --locked
 
+      # crates/sim/tests/bounded.rs runs the bounded model search when tear is
+      # on PATH. Same commit as the tear-host dependency in crates/sim/Cargo.toml.
+      - name: Install tear
+        env:
+          TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
+        run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
+
       - name: Test
         env:
           MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+          # Ubuntu restricts unprivileged user namespaces; tear keeps Ring 1
+          # without unshare().
+          TEAR_NO_NAMESPACES: "1"
         run: cargo test --workspace --locked
 

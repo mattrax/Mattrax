@@ -26,7 +26,7 @@ pub use client::{CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, no
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredCredential, StoredKey};
 pub use deployment::ApproveDeploymentError;
-pub use dpop::{DpopKey, KeyProtection};
+pub use dpop::{DpopKey, KeyProtection, KeyStore, NewKey, create_key, create_key_with};
 pub use error::{ApiError, ApiFailure, CallError, Error};
 pub use files::{Files, Mode};
 pub use wait::Polled;

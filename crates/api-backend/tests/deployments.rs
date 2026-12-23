@@ -521,7 +521,7 @@ async fn deployments_are_isolated_between_tenants() {
         .json(json!({}))
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     let first_globex = server
         .create_deployment(&globex, &base_config(&globex))

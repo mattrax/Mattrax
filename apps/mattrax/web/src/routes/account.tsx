@@ -7,7 +7,7 @@ import ThemeSwitcher from "~/components/theme-switcher";
 import { api } from "~/lib/api";
 import { setShell, shell } from "~/lib/shell";
 import { dashboardTenants, readLastTenant, rememberTenant } from "~/lib/tenants";
-import { displayName } from "~/components/user-menu";
+import { displayName, signInLabel } from "~/lib/identity";
 
 export default function AccountPage() {
   const navigate = useNavigate();
@@ -41,7 +41,7 @@ export default function AccountPage() {
               <Panel title="Identity">
                 <dl class="grid gap-3 text-sm sm:grid-cols-2">
                   <div>
-                    <dt class="text-xs text-muted-foreground">Name</dt>
+                    <dt class="text-xs text-muted-foreground">Account</dt>
                     <dd>{displayName(current().session)}</dd>
                   </div>
                   <div>
@@ -50,7 +50,10 @@ export default function AccountPage() {
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Sign-in provider</dt>
-                    <dd>{current().session.provider_name}</dd>
+                    <dd>{signInLabel(current().session)}</dd>
+                    <dd class="break-all font-mono text-xs text-muted-foreground">
+                      {current().session.provider}
+                    </dd>
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Subject</dt>

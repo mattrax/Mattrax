@@ -82,6 +82,9 @@ pub enum Action {
         /// The configuration's `max_devices`.
         #[serde(default)]
         max_devices: Option<u32>,
+        /// Parts of the configuration owned by other modules.
+        #[serde(default, skip_serializing_if = "Extras::is_empty")]
+        extras: Extras,
     },
     /// Approve a deployment version.
     Approve {
@@ -90,6 +93,16 @@ pub enum Action {
         tenant: usize,
         version: u32,
         force: bool,
+    },
+    /// Two requests with one of the actor's sessions race on two replicas,
+    /// both refreshing its claims when they're due.
+    RefreshRace {
+        actor: Actor,
+        index: usize,
+        replicas: (usize, usize),
+        /// Seconds the clock moves first, so the claims can come due.
+        #[serde(default)]
+        wait: u64,
     },
     /// Two forced approvals of different versions race on two replicas.
     ConcurrentApprove {
@@ -145,6 +158,128 @@ pub enum Action {
     IdpRestore { actor: Actor },
     /// The IdP goes down, or comes back.
     IdpOutage { down: bool },
+    /// Soft-delete a tenant.
+    DeleteTenant {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// Restore a soft-deleted tenant.
+    RestoreTenant {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// Rotate a tenant's enrollment token. The old token stops working.
+    RotateEnrollmentToken {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// An Android device enrolls by its user's work email: the server finds the
+    /// tenant by the email's domain.
+    EnrollByDomain {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// Queue an action on an enrolled device.
+    QueueDeviceAction {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        device: usize,
+        kind: DeviceActionKind,
+    },
+    /// Cancel a device's oldest queued action.
+    CancelDeviceAction {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        device: usize,
+    },
+    /// Run a periodic job now on a replica.
+    RunJob { replica: usize, job: Job },
+    /// Restart a replica with different environment: Cloud Services on or off.
+    RestartWithEnv { replica: usize, services: bool },
+    /// An attacker's page makes the actor's browser send a state-changing
+    /// request, or tries to sign the browser in as someone else.
+    Csrf {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        target: CsrfTarget,
+    },
+    /// Cloud Services: links, organisations, billing and its own outages.
+    Services(crate::services::ServicesAction),
+    /// An Apple device and its enrollment.
+    Apple(crate::apple::AppleAction),
+    /// CI calling tenant routes with workload tokens.
+    Ci(crate::ci::CiAction),
+    /// A tenant's SAML sign-in provider.
+    Saml(crate::saml::SamlAction),
+}
+
+/// Parts of a generated configuration that other modules own and test.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Extras {
+    /// Turn on Apple enrollment.
+    #[serde(default)]
+    pub apple: bool,
+    /// Claim `example.test` as the tenant's domain, for enrollment by email.
+    #[serde(default)]
+    pub domain: bool,
+    /// Token providers and the roles they grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ci: Vec<crate::ci::CiGrant>,
+    /// A SAML sign-in provider and the roles it grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saml: Option<crate::saml::SamlGrant>,
+}
+
+impl Extras {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A device action an administrator can queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceActionKind {
+    Sync,
+    Restart,
+    Lock,
+    Unenroll,
+}
+
+/// A periodic job the server runs under a lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Job {
+    /// Purge tenants deleted more than 30 days ago.
+    Purge,
+    /// Heartbeat every active Cloud Services link.
+    Heartbeat,
+    /// Re-run lost post-commit effects.
+    Sweep,
+    /// The background worker pass.
+    Worker,
+}
+
+/// What a cross-site page tries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CsrfTarget {
+    /// Approve the tenant's newest deployment with the victim's cookie.
+    Approve,
+    /// Delete the tenant with the victim's cookie.
+    DeleteTenant,
+    /// Sign the victim out with their cookie.
+    SignOut,
+    /// Land the victim's browser on an SSO callback the attacker started, so
+    /// it would sign in as the attacker.
+    LoginAsAttacker,
 }
 
 /// What else happens around an enrollment.
@@ -159,4 +294,8 @@ pub enum EnrollTwist {
     CompleteTwice,
     /// Two completions of the same approval race on two replicas.
     ConcurrentComplete,
+    /// The agent persists its completing state, sends the completion and
+    /// crashes before the reply. On restart it abandons the enrollment and
+    /// deletes its key, as the engine's agent does.
+    AgentCrashAfterPersist,
 }

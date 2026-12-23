@@ -1,6 +1,14 @@
 import { Effect } from "effect";
 import { DAY, nowSeconds } from "./common";
-import { BILLABLE_HEARTBEAT_WINDOW, FREE_DEVICES_PER_SERVER, METER_EVENT_NAME, LIVE_SUBSCRIPTION_STATUSES, setLinkStatus, syncSelfHostedItem } from "./billing";
+import {
+  BILLABLE_HEARTBEAT_WINDOW,
+  FREE_DEVICES_PER_SERVER,
+  LIVE_SUBSCRIPTION_STATUSES,
+  METER_EVENT_NAME,
+  setLinkStatus,
+  syncSelfHostedItem,
+  syncSubscriptionsFromStripe,
+} from "./billing";
 import { LinkStore } from "./link-store";
 import { sendApnsExpiryEmail, sendDeviceLimitEmail } from "./email";
 import { ServicesConfig } from "./platform";
@@ -12,6 +20,8 @@ import { checkVendorKeyActivity } from "./alerts";
 export const SELF_HOSTED_HEARTBEAT_GRACE = 72 * 60 * 60;
 export const DEVICE_LIMIT_NOTICE_EVENT = "device_limit_email";
 export const APNS_NOTICE_DAYS = [30, 7] as const;
+/** Notices are remembered per expiry date, so a certificate that comes back with the same expiry is not noticed again. */
+const APNS_NOTICES_KEPT = 16;
 export const AUDIT_RETENTION = 730 * DAY;
 
 const meterDate = (now: number) => new Date(now * 1000).toISOString().slice(0, 10);
@@ -74,9 +84,10 @@ const apnsNotices = (now: number) =>
     const links = yield* LinkStore;
     for (const link of yield* links.activeLinksWithApnsExpiry()) {
       const expires = link.apnsExpiresAt ?? 0;
+      const sent = [...link.apnsNoticeSent];
       for (const days of APNS_NOTICE_DAYS) {
-        const key = `${days}d`;
-        if (link.apnsNoticeSent.includes(key) || expires - now > days * DAY) continue;
+        const key = `${expires}:${days}d`;
+        if (sent.includes(key) || expires - now > days * DAY) continue;
         const recipients = yield* links.membersWithRoles(link.organizationId, ["owner", "admin"]);
         for (const recipient of recipients) {
           yield* sendApnsExpiryEmail(recipient.email, {
@@ -86,7 +97,8 @@ const apnsNotices = (now: number) =>
             url: `${config.publicUrl}/services/o/${link.organizationId}/servers/${link.id}`,
           }).pipe(Effect.catch((error) => Effect.logWarning("Could not send the APNs expiry email", error)));
         }
-        yield* links.setApnsNoticeSent(link.id, [...link.apnsNoticeSent, key]);
+        sent.push(key);
+        yield* links.setApnsNoticeSent(link.id, sent.slice(-APNS_NOTICES_KEPT));
       }
     }
   });
@@ -99,10 +111,21 @@ const revokeStale = (now: number) =>
     }
   });
 
+const resyncSubscriptions = () =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const organizations = new Set((yield* links.subscriptionCustomers()).map((customer) => customer.reference_id));
+    for (const organizationId of organizations) {
+      yield* syncSubscriptionsFromStripe(organizationId).pipe(
+        Effect.catch((error) => Effect.logWarning("Could not resync Stripe subscriptions", error)),
+      );
+    }
+  });
+
 const resync = () =>
   Effect.gen(function* () {
     const links = yield* LinkStore;
-    for (const organizationId of yield* links.organizationsWithActiveLinks()) {
+    for (const organizationId of yield* links.organizationsToBill()) {
       yield* syncSelfHostedItem(organizationId).pipe(
         Effect.catch((error) => Effect.logWarning("Could not resync the self-hosted item", error)),
       );
@@ -122,6 +145,7 @@ export const dailyCron = Effect.fn("cron.daily")(function* () {
   const now = yield* nowSeconds;
   yield* renewVendorCertificate().pipe(Effect.catch((error) => Effect.logError("Vendor certificate renewal failed", error)));
   yield* checkVendorKeyActivity().pipe(Effect.catch((error) => Effect.logError("Vendor key check failed", error)));
+  yield* resyncSubscriptions();
   yield* resync();
   yield* reportMeters(now);
   yield* deviceLimitNotices(now);

@@ -1,0 +1,24 @@
+{
+  "seed": 1106,
+  "property": null,
+  "actions": [
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "approval": {
+        "approver": "mallory",
+        "org": "evil",
+        "checkout": "abandon",
+        "twist": "concurrent_callback"
+      }
+    },
+    {
+      "op": "services",
+      "kind": "outage",
+      "down": true
+    }
+  ]
+}

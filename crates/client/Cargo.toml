@@ -17,6 +17,7 @@ mttx-api.workspace = true
 mttx-config.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
+mttx-hardware-key.workspace = true
 mttx-machine.workspace = true
 p256 = { version = "0.14", features = ["ecdsa"] }
 ruse.workspace = true

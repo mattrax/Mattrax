@@ -24,7 +24,7 @@ object UserErrors {
                 "Check your work email" to
                     "Enter your full work email address, like name@company.com, and try again."
             "discovery_domain_mismatch", "invalid_discovery", "invalid_host",
-            "key_pin_mismatch", "server_key_mismatch", "invalid_server_key",
+            "key_pin_mismatch", "server_key_mismatch", "server_mismatch", "invalid_server_key",
             "invalid_envelope", "invalid_proof", "invalid_device_key", "tls_config",
             "tls_handshake" ->
                 "We couldn't verify your organisation's Mattrax server" to
@@ -49,6 +49,12 @@ object UserErrors {
             "tenant_mismatch", "mode_mismatch" ->
                 "We couldn't finish setting up this device" to
                     "Start again from the beginning."
+            "enrollment_not_found" ->
+                "This enrollment link isn't valid any more" to
+                    "Ask your administrator for the current enrollment link or QR code."
+            "android_enrollment_disabled" ->
+                "Your organisation hasn't turned on Android enrollment" to
+                    "Ask your administrator to turn it on, then try again."
             "invalid_enroll_uri", "invalid_provisioning_extras" ->
                 "This enrollment link isn't valid" to
                     "You'll need a fresh enrollment link or QR code."

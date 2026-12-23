@@ -19,13 +19,16 @@ use std::fmt::{self, Debug, Display};
 use time::{Duration, OffsetDateTime};
 
 mod network;
+mod schedule;
 mod trace;
 
 pub use network::{Message, MsgId, Network, Timer, TimerId, Timers};
-pub use trace::{Replay, Step, Trace};
+pub use schedule::{FirstReady, Picker, Recording, Scripted, interleave, pick_label};
+pub use trace::{Replay, RoundPart, Step, Trace};
 
 /// What an awaited call from a handler does, fixed when its delivery is offered.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CallFate {
     /// The call is answered within the step.
     #[default]
@@ -35,14 +38,20 @@ pub enum CallFate {
 }
 
 /// The fate of one delivery, chosen with the offer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Delivery {
     /// The fate of each awaited call, in the order the handler makes them.
     /// Calls past the end are answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<CallFate>,
     /// Abort after this many commits by the receiver. Each model decides what a
     /// commit is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_after_commit: Option<u32>,
+    /// The receiver handles the message, but its response is lost on the way
+    /// back: the sender never learns what happened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_response: bool,
 }
 
 impl Delivery {
@@ -97,9 +106,24 @@ pub struct Env<'a, M: Model> {
     net: &'a mut Network<M::Node, M::Msg>,
     timers: &'a mut Timers<M::Timer>,
     seq: &'a mut Sequencer<M::Node>,
+    copy: u32,
 }
 
 impl<M: Model> Env<'_, M> {
+    /// Which copy of its message the delivery being handled is: 0 for the
+    /// original, 1, 2, … for network duplicates.
+    pub fn copy(&self) -> u32 {
+        self.copy
+    }
+
+    /// Moves the clock forward to `at`, for models whose own clock moved
+    /// while they handled something. An earlier time is ignored.
+    pub fn advance_to(&mut self, at: OffsetDateTime) {
+        if at > self.now {
+            self.now = at;
+        }
+    }
+
     /// Sends `body` from `from` to `to`. It's in flight until delivered.
     pub fn send(&mut self, from: M::Node, to: M::Node, body: M::Msg) -> MsgId {
         let seq = self.seq.next(&from);
@@ -160,11 +184,48 @@ pub trait Model: Sized {
     /// Handles a fired timer.
     fn fire(&mut self, env: &mut Env<'_, Self>, timer: Self::Timer);
 
-    /// Handles an injected input.
-    fn apply_input(&mut self, env: &mut Env<'_, Self>, input: Self::Input);
+    /// Handles an injected input. `payload` is what the driver drew for it,
+    /// in a model-defined encoding, so a trace replays it.
+    fn apply_input(&mut self, env: &mut Env<'_, Self>, input: Self::Input, payload: Option<&str>);
+
+    /// Handles a concurrent step: deliveries and inputs that happen together.
+    /// A model that can run them at once overrides this; the default handles
+    /// them one at a time, in order.
+    fn round(&mut self, env: &mut Env<'_, Self>, work: Vec<Work<Self>>) {
+        for item in work {
+            match item {
+                Work::Deliver {
+                    from,
+                    to,
+                    msg,
+                    delivery,
+                    copy,
+                } => {
+                    env.copy = copy;
+                    self.deliver(env, from, to, msg, &delivery);
+                    env.copy = 0;
+                }
+                Work::Input { input, payload } => {
+                    self.apply_input(env, input, payload.as_deref());
+                }
+            }
+        }
+    }
+
+    /// Scheduler picks recorded for the next step, to replay its interleaving.
+    fn replay_picks(&mut self, _picks: Vec<(String, usize)>) {}
+
+    /// The scheduler picks the last step made, to record in the trace.
+    fn take_picks(&mut self) -> Vec<(String, usize)> {
+        Vec::new()
+    }
 
     /// Restarts a node: drops its in-memory state and rebuilds from what it saved.
     fn restart(&mut self, env: &mut Env<'_, Self>, node: &Self::Node);
+
+    /// Stops injected faults before healing delivers messages and runs timers.
+    /// Models clear outages and other injected failure state here.
+    fn heal(&mut self, _env: &mut Env<'_, Self>) {}
 
     /// Safety: checked after every step.
     ///
@@ -213,6 +274,31 @@ pub enum Action<N, I> {
     Heal,
 }
 
+/// One part of a concurrent step.
+#[derive(Debug)]
+pub enum Work<M: Model> {
+    /// A message handed to its receiver.
+    Deliver {
+        /// The sender.
+        from: M::Node,
+        /// The receiver.
+        to: M::Node,
+        /// The body.
+        msg: M::Msg,
+        /// Its fate.
+        delivery: Delivery,
+        /// 0 for the original, 1, 2, … for network duplicates.
+        copy: u32,
+    },
+    /// An injected input.
+    Input {
+        /// The input.
+        input: M::Input,
+        /// What the driver drew for it.
+        payload: Option<String>,
+    },
+}
+
 /// A possible next action, with a stable label.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer<N, I> {
@@ -230,6 +316,24 @@ pub struct Choice {
     pub index: usize,
     /// The fate of the delivery. Defaults to answering every call, with no crash.
     pub fate: Option<Delivery>,
+    /// The payload drawn for an input.
+    pub payload: Option<String>,
+    /// Scheduler picks to replay inside the step.
+    pub picks: Vec<(String, usize)>,
+    /// Further offers that happen together with this one, making the step
+    /// concurrent. Only deliveries and inputs can share a step.
+    pub with: Vec<Part>,
+}
+
+/// Another offer in a concurrent step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Part {
+    /// The index into the offers.
+    pub index: usize,
+    /// The fate of the delivery.
+    pub fate: Option<Delivery>,
+    /// The payload drawn for an input.
+    pub payload: Option<String>,
 }
 
 /// Chooses the next offer. Returning `None` stops the trial early.
@@ -253,7 +357,7 @@ pub struct Config {
     pub seed: u64,
     /// Steps before healing becomes the only offer.
     pub step_limit: u64,
-    /// How far past the start healing runs.
+    /// How long healing runs, from the moment it starts.
     pub horizon: Duration,
 }
 
@@ -318,12 +422,15 @@ impl<M: Model> World<M> {
         &self.trace
     }
 
-    /// Records a scheduler pick made inside a step, so replay can follow it.
-    pub fn record_pick(&mut self, label: impl Into<String>, index: usize) {
-        self.trace.steps.push(Step::Pick {
-            label: label.into(),
-            index,
-        });
+    /// Sets a timer for `delay` from now, such as a periodic job the model
+    /// runs from the start.
+    pub fn after(
+        &mut self,
+        delay: Duration,
+        label: impl Into<String>,
+        payload: M::Timer,
+    ) -> TimerId {
+        self.timers.set(self.now + delay, label.into(), payload)
     }
 }
 
@@ -399,20 +506,81 @@ pub fn run<M: Model, D: Driver<M>>(
             }
             Err(reason) => return Err(failure(world, FailureKind::Driver, reason)),
         };
-        let Some(offer) = offers.get(choice.index) else {
-            let reason = format!("choice {} is out of range", choice.index);
-            return Err(failure(world, FailureKind::Driver, reason));
-        };
-        let fate = match offer.action {
-            Action::Deliver(_) => Some(choice.fate.unwrap_or_default()),
-            _ => None,
+        let mut parts = vec![Part {
+            index: choice.index,
+            fate: choice.fate,
+            payload: choice.payload,
+        }];
+        parts.extend(choice.with);
+        let mut taken = Vec::with_capacity(parts.len());
+        for part in parts {
+            let Some(offer) = offers.get(part.index) else {
+                let reason = format!("choice {} is out of range", part.index);
+                return Err(failure(world, FailureKind::Driver, reason));
+            };
+            let fate = match offer.action {
+                Action::Deliver(_) => Some(part.fate.unwrap_or_default()),
+                _ => None,
+            };
+            let payload = match offer.action {
+                Action::Input(_) => part.payload,
+                _ => None,
+            };
+            taken.push((offer, fate, payload));
+        }
+        if taken.len() > 1 {
+            if let Some((offer, _, _)) = taken.iter().find(|(offer, _, _)| {
+                !matches!(offer.action, Action::Deliver(_) | Action::Input(_))
+            }) {
+                let reason = format!("{:?} can't share a concurrent step", offer.label);
+                return Err(failure(world, FailureKind::Driver, reason));
+            }
+            let mut delivered = std::collections::BTreeSet::new();
+            for (offer, _, _) in &taken {
+                if let Action::Deliver(id) = offer.action
+                    && !delivered.insert(id)
+                {
+                    let reason = format!("{:?} is delivered twice in one step", offer.label);
+                    return Err(failure(world, FailureKind::Driver, reason));
+                }
+            }
+        }
+        let mut rest = taken.split_off(1);
+        let Some((offer, fate, payload)) = taken.pop() else {
+            return Err(failure(
+                world,
+                FailureKind::Driver,
+                "no offer chosen".to_owned(),
+            ));
         };
         world.trace.steps.push(Step::Offer {
             label: offer.label.clone(),
             fate: fate.clone(),
+            payload: payload.clone(),
+            with: rest
+                .iter()
+                .map(|(offer, fate, payload)| RoundPart {
+                    label: offer.label.clone(),
+                    fate: fate.clone(),
+                    payload: payload.clone(),
+                })
+                .collect(),
         });
-        let action = offer.action.clone();
-        if let Err(reason) = apply(world, action, fate) {
+        world.model.replay_picks(choice.picks);
+        let applied = if rest.is_empty() {
+            apply(world, offer.action.clone(), fate, payload.as_deref())
+        } else {
+            let mut items = vec![(offer.action.clone(), fate, payload)];
+            items.extend(
+                rest.drain(..)
+                    .map(|(offer, fate, payload)| (offer.action.clone(), fate, payload)),
+            );
+            apply_round(world, items)
+        };
+        for (label, index) in world.model.take_picks() {
+            world.trace.steps.push(Step::Pick { label, index });
+        }
+        if let Err(reason) = applied {
             return Err(failure(world, FailureKind::Driver, reason));
         }
         world.steps += 1;
@@ -486,7 +654,7 @@ pub fn offers<M: Model>(world: &World<M>) -> Vec<Offer<M::Node, M::Input>> {
         .min()
     {
         out.push(Offer {
-            label: format!("advance {}", next.unix_timestamp_nanos()),
+            label: "advance".to_owned(),
             action: Action::Advance(next),
         });
     }
@@ -523,6 +691,7 @@ fn apply<M: Model>(
     world: &mut World<M>,
     action: Action<M::Node, M::Input>,
     fate: Option<Delivery>,
+    payload: Option<&str>,
 ) -> Result<(), String> {
     match action {
         Action::Deliver(id) => {
@@ -531,15 +700,11 @@ fn apply<M: Model>(
                 .take(id)
                 .ok_or_else(|| format!("message {id:?} is not in flight"))?;
             let delivery = fate.unwrap_or_default();
-            let mut env = Env {
-                now: world.now,
-                net: &mut world.net,
-                timers: &mut world.timers,
-                seq: &mut world.seq,
-            };
-            world
-                .model
-                .deliver(&mut env, message.from, message.to, message.body, &delivery);
+            let copy = message.copy;
+            with_env(world, |model, env| {
+                env.copy = copy;
+                model.deliver(env, message.from, message.to, message.body, &delivery);
+            });
         }
         Action::Drop(id) => {
             world
@@ -558,13 +723,7 @@ fn apply<M: Model>(
                 .timers
                 .take(id)
                 .ok_or_else(|| format!("timer {id:?} is not pending"))?;
-            let mut env = Env {
-                now: world.now,
-                net: &mut world.net,
-                timers: &mut world.timers,
-                seq: &mut world.seq,
-            };
-            world.model.fire(&mut env, timer.payload);
+            with_env(world, |model, env| model.fire(env, timer.payload));
         }
         Action::Advance(to) => {
             if to < world.now {
@@ -573,44 +732,84 @@ fn apply<M: Model>(
             world.now = to;
         }
         Action::Restart(node) => {
-            let mut env = Env {
-                now: world.now,
-                net: &mut world.net,
-                timers: &mut world.timers,
-                seq: &mut world.seq,
-            };
-            world.model.restart(&mut env, &node);
+            with_env(world, |model, env| model.restart(env, &node));
         }
         Action::Partition(node) => world.net.partition(node),
         Action::Reconnect(node) => world.net.reconnect(&node),
         Action::Input(input) => {
-            let mut env = Env {
-                now: world.now,
-                net: &mut world.net,
-                timers: &mut world.timers,
-                seq: &mut world.seq,
-            };
-            world.model.apply_input(&mut env, input);
+            with_env(world, |model, env| model.apply_input(env, input, payload));
         }
         Action::Heal => heal(world)?,
     }
     Ok(())
 }
 
+/// An offer taken in a concurrent step, with its fate and payload.
+type Taken<N, I> = (Action<N, I>, Option<Delivery>, Option<String>);
+
+/// Applies a concurrent step's deliveries and inputs together.
+fn apply_round<M: Model>(
+    world: &mut World<M>,
+    items: Vec<Taken<M::Node, M::Input>>,
+) -> Result<(), String> {
+    let mut work = Vec::with_capacity(items.len());
+    for (action, fate, payload) in items {
+        match action {
+            Action::Deliver(id) => {
+                let message = world
+                    .net
+                    .take(id)
+                    .ok_or_else(|| format!("message {id:?} is not in flight"))?;
+                work.push(Work::Deliver {
+                    from: message.from,
+                    to: message.to,
+                    msg: message.body,
+                    delivery: fate.unwrap_or_default(),
+                    copy: message.copy,
+                });
+            }
+            Action::Input(input) => work.push(Work::Input { input, payload }),
+            other => return Err(format!("{other:?} can't share a concurrent step")),
+        }
+    }
+    with_env(world, |model, env| model.round(env, work));
+    Ok(())
+}
+
+/// Runs `f` with the model and an environment over the world, then keeps any
+/// clock move the model made.
+fn with_env<M: Model>(world: &mut World<M>, f: impl FnOnce(&mut M, &mut Env<'_, M>)) {
+    let mut env = Env {
+        now: world.now,
+        net: &mut world.net,
+        timers: &mut world.timers,
+        seq: &mut world.seq,
+        copy: 0,
+    };
+    f(&mut world.model, &mut env);
+    let now = env.now;
+    if now > world.now {
+        world.now = now;
+    }
+}
+
 /// Stops faults, delivers everything in flight with default fates, and fires
-/// timers, advancing the clock from one event to the next until the horizon.
-/// Its inner steps aren't traced: replaying the `heal` step runs them again.
+/// timers, advancing the clock from one event to the next until the horizon
+/// past the moment healing started. Its inner steps aren't traced: replaying
+/// the `heal` step runs them again.
 fn heal<M: Model>(world: &mut World<M>) -> Result<(), String> {
     world.healed = true;
+    world.horizon = world.now + world.config.horizon;
+    with_env(world, |model, env| model.heal(env));
     world.net.reconnect_all();
     for _ in 0..HEAL_STEP_LIMIT {
         if let Some(id) = world.net.first_id() {
-            apply(world, Action::Deliver(id), None)?;
+            apply(world, Action::Deliver(id), None, None)?;
             continue;
         }
         let due = world.timers.due(world.now).next().map(|(id, _)| id);
         if let Some(id) = due {
-            apply(world, Action::Fire(id), None)?;
+            apply(world, Action::Fire(id), None, None)?;
             continue;
         }
         let next = world

@@ -264,12 +264,15 @@ async fn a_server_session_lasts_exactly_the_server_max_session_age() {
         .await
         .assert_status(StatusCode::OK);
     clock.advance(1);
-    server
+    let expired = server
         .get("/auth/session")
         .header("cookie", cookie(&secret))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
+        .json_value();
+    assert_eq!(expired.get("provider"), Some(&json!("server")));
+    assert_eq!(expired.get("tenant"), None);
 }
 
 #[tokio::test]
@@ -299,12 +302,15 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
         .await
         .assert_status(StatusCode::OK);
     clock.advance(1);
-    server
+    let expired = server
         .get(devices)
         .header("cookie", cookie(&entra))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
+        .json_value();
+    assert_eq!(expired.get("provider"), Some(&json!(origin)));
+    assert_eq!(expired.get("tenant"), Some(&json!(tenant.id.as_str())));
 
     let owner = cookie_session_through(
         &server,
@@ -320,6 +326,47 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
         .send()
         .await
         .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_tenant_names_its_own_matching_provider_when_its_session_age_runs_out() {
+    let clock = TestClock::start();
+    let server = TestServer::builder().clock(clock.clone()).build().await;
+    let home = server.tenant().await;
+    let other = server.tenant().await;
+    let alice = unique_email("alice");
+    let home_config = entra_config(&home.id, &home.owner, &alice, None);
+    server.activate_config(&home.id, &home_config).await;
+    let other_config = entra_config(&other.id, &other.owner, &alice, Some("1h"));
+    server.activate_config(&other.id, &other_config).await;
+    let entra = cookie_session_through(
+        &server,
+        &entra_identity(&home_config),
+        &format!("{}/entra", home.id),
+        alice.as_str(),
+        alice.as_str(),
+    )
+    .await;
+
+    clock.advance(3601);
+    server
+        .get(format!("/api/v1/tenants/{}/devices", home.id))
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let expired = server
+        .get(format!("/api/v1/tenants/{}/devices", other.id))
+        .header("cookie", cookie(&entra))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
+        .json_value();
+    assert_eq!(expired.get("tenant"), Some(&json!(other.id.as_str())));
+    assert_eq!(
+        expired.get("provider"),
+        Some(&json!(format!("{}/entra", other.id)))
+    );
 }
 
 #[tokio::test]
@@ -356,10 +403,13 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
     .expect("configuration");
     server.activate_config(&tenant.id, &without_entra).await;
 
-    server
+    let expired = server
         .get(devices)
         .header("cookie", cookie(&entra))
         .send()
         .await
-        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
+        .json_value();
+    assert_eq!(expired.get("tenant"), Some(&json!(tenant.id.as_str())));
+    assert_eq!(expired.get("provider"), None);
 }

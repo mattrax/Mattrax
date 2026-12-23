@@ -16,7 +16,7 @@ use mttx_client::machines::{
     Init, InitContext, InitEffect, InitError, InitEvent, InitState, SignInEffect, SignInEvent,
 };
 use mttx_client::signin::Performed;
-use mttx_client::{CLOUD_URL, Client, Context, normalise_server};
+use mttx_client::{CLOUD_URL, Client, Context, KeyStore, normalise_server};
 use mttx_domain::{DeploymentVersion, Tenant};
 use mttx_machine::{Cx, run as run_machine};
 
@@ -325,11 +325,20 @@ async fn run_signin_effect(
     server: &str,
     effect: SignInEffect,
 ) -> Result<Option<SignInEvent>, Error> {
-    match mttx_client::signin::perform(context, server, effect)
+    match mttx_client::signin::perform(context, server, KeyStore::Hardware, effect)
         .await
         .map_err(crate::error::client)?
     {
         Performed::Event(event) => Ok(Some(event)),
+        Performed::KeyCreated {
+            key,
+            hardware_unavailable,
+        } => {
+            if let Some(reason) = &hardware_unavailable {
+                signin::warn_software_key(reason);
+            }
+            Ok(Some(SignInEvent::KeyCreated(Ok(key))))
+        }
         Performed::Announce {
             user_code,
             approve_url,

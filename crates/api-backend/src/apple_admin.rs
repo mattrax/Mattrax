@@ -101,6 +101,13 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                         "this tenant is not linked to Mattrax Cloud Services. Link it to sign APNs requests, or sign the request with your own Apple MDM vendor certificate and import it with `mttx apple apns import`",
                     ));
                 }
+                Err(SignError::Revoked) => {
+                    return Err(problem(
+                        StatusCode::CONFLICT,
+                        "services-link-revoked",
+                        "Mattrax Cloud Services revoked this tenant's link. Link it again to sign APNs requests, or sign the request with your own Apple MDM vendor certificate and import it with `mttx apple apns import`",
+                    ));
+                }
                 Err(SignError::BillingRequired(billing_url)) => {
                     let problem_body = Problem::new(
                         StatusCode::PAYMENT_REQUIRED,

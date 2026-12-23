@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 /// The issuer the server's provider names.
 pub const ISSUER: &str = "https://sso.example.test";
-const HOST: &str = "sso.example.test";
+/// The host the default IdP's endpoints live on.
+pub const HOST: &str = "sso.example.test";
 /// The client ID the server's provider is configured with.
 pub const CLIENT_ID: &str = "mattrax";
 /// How long an ID token is valid for, in the world's time.
@@ -35,6 +36,9 @@ struct Grant {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Claims added to every ID token for a subject, such as Mattrax SSO's
+    /// organisation claim.
+    extra: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
     down: bool,
     grants: BTreeMap<String, Grant>,
@@ -47,6 +51,9 @@ struct State {
 
 /// The fake IdP. Calls to any other host fail, because the world has no other network.
 pub struct SimIdp {
+    issuer: String,
+    host: String,
+    client_id: String,
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
     jwks: Value,
@@ -55,7 +62,25 @@ pub struct SimIdp {
 
 impl SimIdp {
     pub fn new(clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>) -> Self {
+        Self::with_issuer(ISSUER, CLIENT_ID, clock, entropy)
+    }
+
+    /// An IdP answering as `issuer` for one client, such as Mattrax SSO on
+    /// Cloud Services' host.
+    pub fn with_issuer(
+        issuer: &str,
+        client_id: &str,
+        clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
+    ) -> Self {
+        let host = url::Url::parse(issuer)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
         Self {
+            issuer: issuer.trim_end_matches('/').to_owned(),
+            host,
+            client_id: client_id.to_owned(),
             clock,
             entropy,
             jwks: mttx_testkit::test_jwks(),
@@ -151,12 +176,23 @@ impl SimIdp {
         (state.refreshes, state.refusals)
     }
 
+    /// The issuer this IdP answers as.
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// Sets claims added to every ID token issued for `subject` from now on.
+    /// Each key replaces the claim of the same name.
+    pub fn set_extra_claims(&self, subject: &str, claims: Value) {
+        self.state().extra.insert(subject.to_owned(), claims);
+    }
+
     fn id_token(&self, subject: &str, nonce: Option<&str>) -> String {
         let now = self.now();
         let mut claims = json!({
-            "iss": ISSUER,
+            "iss": self.issuer,
             "sub": subject,
-            "aud": CLIENT_ID,
+            "aud": self.client_id,
             "email": subject,
             "email_verified": true,
             "iat": now,
@@ -164,6 +200,11 @@ impl SimIdp {
         });
         if let Some(nonce) = nonce {
             claims["nonce"] = json!(nonce);
+        }
+        if let Some(Value::Object(extra)) = self.state().extra.get(subject).cloned() {
+            for (key, value) in extra {
+                claims[key] = value;
+            }
         }
         mttx_testkit::sign_test_token(&claims)
     }
@@ -226,8 +267,9 @@ impl SimIdp {
         }
     }
 
-    fn answer(&self, request: &Request) -> Result<(StatusCode, Value), mttx_egress::Error> {
-        if request.url.host_str() != Some(HOST) {
+    /// Answers one request to the IdP's host.
+    pub fn answer(&self, request: &Request) -> Result<(StatusCode, Value), mttx_egress::Error> {
+        if request.url.host_str() != Some(self.host.as_str()) {
             return Err(mttx_egress::Error::new(format!(
                 "the simulation has no network: {} {}",
                 request.method, request.url
@@ -240,10 +282,10 @@ impl SimIdp {
             (&Method::GET, "/.well-known/openid-configuration") => (
                 StatusCode::OK,
                 json!({
-                    "issuer": ISSUER,
-                    "authorization_endpoint": format!("{ISSUER}/authorize"),
-                    "token_endpoint": format!("{ISSUER}/token"),
-                    "jwks_uri": format!("{ISSUER}/jwks"),
+                    "issuer": self.issuer,
+                    "authorization_endpoint": format!("{}/authorize", self.issuer),
+                    "token_endpoint": format!("{}/token", self.issuer),
+                    "jwks_uri": format!("{}/jwks", self.issuer),
                     "response_types_supported": ["code"],
                     "subject_types_supported": ["public"],
                     "id_token_signing_alg_values_supported": ["RS256"],

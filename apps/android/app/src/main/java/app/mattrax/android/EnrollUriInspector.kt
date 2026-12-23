@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 /**
  * Pure, non-authoritative classification of mattrax:// URIs for UI decisions
  * (showing a confirmation dialog, routing callbacks). The Rust parser remains
@@ -16,12 +17,13 @@ data class EnrollUriSummary(
     val email: String? = null,
     val reason: String? = null,
 ) {
-    enum class Kind { BARE, EMAIL, TOKEN, CALLBACK, INVALID }
-    val requiresConfirmation: Boolean get() = kind == Kind.EMAIL || kind == Kind.TOKEN
+    enum class Kind { BARE, EMAIL, TOKEN, URL, CALLBACK, INVALID }
+    val requiresConfirmation: Boolean get() = kind == Kind.EMAIL || kind == Kind.TOKEN || kind == Kind.URL
     val display: String get() = when (kind) {
         Kind.BARE -> "Open Mattrax enrollment setup"
         Kind.CALLBACK -> "Enrollment callback"
         Kind.TOKEN -> "Administrator enrollment link" + describe()
+        Kind.URL -> "Organisation enrollment link" + describe()
         Kind.EMAIL -> "Enrollment link" + describe()
         Kind.INVALID -> "Invalid enrollment link"
     }
@@ -37,8 +39,12 @@ data class EnrollUriSummary(
     }
 }
 object EnrollUriInspector {
-    private val RECOGNISED = setOf("v", "email", "token", "server", "key", "mode", "session", "state", "code", "error")
+    private val RECOGNISED = setOf("v", "email", "token", "server", "key", "mode", "id", "url")
+    private val MODES = setOf("work_profile", "device_owner")
+    private const val MAX_PARAM_LEN = 4096
+
     fun isCallbackUri(raw: String): Boolean = inspect(raw).kind == Kind.CALLBACK
+
     fun inspect(raw: String): EnrollUriSummary {
         val schemeEnd = raw.indexOf("://")
         if (schemeEnd <= 0 || !raw.substring(0, schemeEnd).equals("mattrax", ignoreCase = true)) {
@@ -50,38 +56,92 @@ object EnrollUriInspector {
         val host = authorityPath.substringBefore('/')
         val path = authorityPath.substringAfter('/', "")
         if (!host.equals("enroll", ignoreCase = true)) return invalid("Unsupported enrollment host")
-        val params = parseParams(query)
+        val params = parseParams(query) ?: return invalid("Malformed enrollment link")
         val pathName = path.trim('/')
         if (pathName == "callback") return EnrollUriSummary(Kind.CALLBACK)
         if (pathName.isNotEmpty()) return invalid("Unknown enrollment path")
         if (params.isEmpty()) return EnrollUriSummary(Kind.BARE)
-        val version = params["v"]
-        if (version != "2") {
-            return EnrollUriSummary(Kind.INVALID, reason = "Unsupported enrollment link version; update the app")
+        if (params["v"] != "2") return invalid("Unsupported enrollment link version; update the app")
+        val mode = params["mode"]
+        if (mode != null && mode !in MODES) return invalid("Unknown management mode")
+        val email = params["email"]
+        val token = params["token"]
+        val url = params["url"]
+        if (url != null) {
+            if (email != null || token != null || params.containsKey("server")) {
+                return invalid("The enrollment URL can't be combined with an email, token or server")
+            }
+            val server = enrollmentUrlServer(url) ?: return invalid("Invalid enrollment URL")
+            val key = params["key"]
+            if (key != null && !isKeyPin(key)) return invalid("Invalid server key pin")
+            return EnrollUriSummary(Kind.URL, server = server, mode = mode)
         }
-        val mode = params["mode"]?.takeIf { it == "work_profile" || it == "device_owner" }
-        val email = params["email"]?.takeIf { it.isNotBlank() }
-        if (params.containsKey("token")) {
-            return EnrollUriSummary(
-                Kind.TOKEN, server = params["server"]?.takeIf { it.startsWith("https://") }, mode = mode,
-            )
+        if (email != null && token != null) return invalid("Email and token are mutually exclusive")
+        if (token != null) {
+            val server = params["server"]
+            val key = params["key"]
+            if (mode == null || server == null || key == null) {
+                return invalid("Missing enrollment parameters")
+            }
+            if (!isHttpsOrigin(server)) return invalid("Server must be an https origin")
+            if (!isKeyPin(key)) return invalid("Invalid server key pin")
+            if (!isToken(token)) return invalid("Invalid enrollment token")
+            return EnrollUriSummary(Kind.TOKEN, server = server, mode = mode)
         }
-        if (email != null) return EnrollUriSummary(Kind.EMAIL, email = email, mode = mode)
-        return invalid("Missing enrollment parameters")
+        if (email == null) return invalid("Missing enrollment parameters")
+        if (params.containsKey("server") || params.containsKey("key")) {
+            return invalid("Server and key are only valid with a token")
+        }
+        if (!email.contains('@') || email.any { it.isWhitespace() }) return invalid("Invalid email address")
+        return EnrollUriSummary(Kind.EMAIL, email = email, mode = mode)
     }
+
     private fun invalid(reason: String): EnrollUriSummary = EnrollUriSummary(Kind.INVALID, reason = reason)
-    private fun parseParams(query: String): Map<String, String> {
+
+    private fun isHttpsOrigin(server: String): Boolean {
+        val rest = server.removePrefix("https://")
+        if (rest == server || rest.isEmpty()) return false
+        return rest.none { it == '/' || it == '?' || it == '#' || it == '@' || it.isWhitespace() }
+    }
+
+    private fun enrollmentUrlServer(url: String): String? {
+        val rest = url.removePrefix("https://")
+        if (rest == url) return null
+        val host = rest.substringBefore('/')
+        val server = "https://$host"
+        if (!isHttpsOrigin(server)) return null
+        val token = rest.substringAfter('/', "").removePrefix("enroll/")
+        if (token == rest.substringAfter('/', "") || token.any { it in "/?#%" } || !isToken(token)) return null
+        return server
+    }
+
+    private fun isToken(token: String): Boolean =
+        token.isNotEmpty() && token.toByteArray(StandardCharsets.UTF_8).size <= 512 &&
+            token.none { it.isISOControl() || it.isWhitespace() }
+
+    private fun isKeyPin(key: String): Boolean {
+        if (key.contains('=')) return false
+        return try {
+            Base64.getUrlDecoder().decode(key).size == 32
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun parseParams(query: String): Map<String, String>? {
         val result = LinkedHashMap<String, String>()
         for (pair in query.split('&')) {
             if (pair.isEmpty()) continue
             val equals = pair.indexOf('=')
-            val key = percentDecode(if (equals >= 0) pair.substring(0, equals) else pair) ?: continue
-            if (key !in RECOGNISED || result.containsKey(key)) continue
-            val value = percentDecode(if (equals >= 0) pair.substring(equals + 1) else "") ?: continue
-            result[key] = value
+            val key = percentDecode(if (equals >= 0) pair.substring(0, equals) else pair) ?: return null
+            val value = percentDecode(if (equals >= 0) pair.substring(equals + 1) else "") ?: return null
+            if (value.toByteArray(StandardCharsets.UTF_8).size > MAX_PARAM_LEN) return null
+            if (key !in RECOGNISED) continue
+            if (result.put(key, value) != null) return null
         }
         return result
     }
+
     private fun percentDecode(input: String): String? {
         val bytes = ByteArrayOutputStream()
         var index = 0

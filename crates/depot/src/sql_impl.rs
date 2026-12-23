@@ -1028,6 +1028,31 @@ where
     Ok(())
 }
 
+async fn insert_service_link(
+    tx: &mut $tx,
+    link: &mttx_depot::services::TenantServiceLink,
+    operation: &'static str,
+) -> Result<(), Error> {
+    mttx_sql::query(
+        "INSERT INTO tenant_service_links
+            (tenant_id, link_id, status, encrypted_private_key, billing_status,
+             billing_url, last_heartbeat_at, last_error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(link.tenant_id.as_str())
+    .bind(link.link_id.as_str())
+    .bind(link.status.as_str())
+    .bind(link.encrypted_private_key.as_slice())
+    .bind(link.billing_status.as_deref())
+    .bind(link.billing_url.as_deref())
+    .bind(link.last_heartbeat_at.map(encode_ts))
+    .bind(link.last_error.as_deref())
+    .execute(&mut **tx)
+    .await
+    .db(operation)?;
+    Ok(())
+}
+
 async fn replace_grant_rows(
     tx: &mut $tx,
     tenant: &TenantId,
@@ -1623,6 +1648,7 @@ impl Depot for $depot {
         genesis: NewDeployment,
         created_by: &Actor,
         grants: &[[u8; 32]],
+        link: Option<&mttx_depot::services::TenantServiceLink>,
     ) -> Result<TenantCreate, Error> {
         const OP: &str = "create tenant";
         let NewTenant {
@@ -1689,6 +1715,13 @@ impl Depot for $depot {
         .db(OP)?;
         append_activation(&mut tx, &id, 1, &created_by_json, &now_text, OP).await?;
         replace_grant_rows(&mut tx, &id, grants, OP).await?;
+        if let Some(link) = link {
+            if link.tenant_id != id {
+                tx.rollback().await.db(OP)?;
+                return Err(data_error(OP, "the link belongs to another tenant".to_owned()));
+            }
+            insert_service_link(&mut tx, link, OP).await?;
+        }
         tx.commit().await.db(OP)?;
 
         Ok(TenantCreate::Created(Tenant {
@@ -4314,7 +4347,9 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(AppleAuthenticateOutcome::SerialNumberMismatch);
         }
-        if existing.is_none()
+        if existing
+            .as_ref()
+            .is_none_or(|device| !device.state.is_active())
             && let Some(max) = input.tenant_max_devices
         {
             let active = count_tenant_devices(&mut *tx, &input.tenant_id, OP).await?;
@@ -5438,23 +5473,7 @@ impl Depot for $depot {
             .await
             .db(OP)?;
         } else {
-            mttx_sql::query(
-                "INSERT INTO tenant_service_links
-                    (tenant_id, link_id, status, encrypted_private_key, billing_status,
-                     billing_url, last_heartbeat_at, last_error)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(link.tenant_id.as_str())
-            .bind(link.link_id.as_str())
-            .bind(link.status.as_str())
-            .bind(link.encrypted_private_key.as_slice())
-            .bind(link.billing_status.as_deref())
-            .bind(link.billing_url.as_deref())
-            .bind(link.last_heartbeat_at.map(encode_ts))
-            .bind(link.last_error.as_deref())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
+            insert_service_link(&mut tx, link, OP).await?;
         }
         tx.commit().await.db(OP)?;
         Ok(())

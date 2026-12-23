@@ -159,20 +159,22 @@ pub(super) async fn load_declaration(
     }
 }
 
+/// The manifest of the tenant's active deployment, or `None` when the tenant
+/// is deleted.
 pub(super) async fn desired_manifest(
     state: &ApiState,
     tenant: &mttx_domain::TenantId,
-) -> Result<Manifest, String> {
+) -> Result<Option<Manifest>, String> {
     let Some(tenant_record) = state
         .depot
         .tenant_get(tenant)
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Err("tenant not found".to_owned());
+        return Ok(None);
     };
     let Some(version) = tenant_record.active_deployment else {
-        return Ok(Manifest::new(Vec::new()));
+        return Ok(Some(Manifest::new(Vec::new())));
     };
     let Some(token) = state
         .depot
@@ -180,10 +182,11 @@ pub(super) async fn desired_manifest(
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Ok(Manifest::new(Vec::new()));
+        return Ok(Some(Manifest::new(Vec::new())));
     };
     load_manifest(state, tenant, &token)
         .await?
+        .map(Some)
         .ok_or_else(|| "active deployment manifest is missing".to_owned())
 }
 
@@ -210,7 +213,14 @@ async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> Api
     let tenant = device.tenant_id.clone();
     let desired = desired_manifest(state, &tenant)
         .await
-        .map_err(internal_error)?;
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            problem(
+                StatusCode::NOT_FOUND,
+                "tenant-not-found",
+                "the device's tenant was deleted",
+            )
+        })?;
 
     let old_manifest = match &request.manifest_token {
         Some(token) => load_manifest(state, &tenant, token)

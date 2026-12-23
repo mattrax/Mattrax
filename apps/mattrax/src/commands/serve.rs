@@ -10,8 +10,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, android_admin, apple_device, management, purge, router, sweep,
-    validate_access_control, worker,
+    ApiState, apple_device, management, purge, router, sweep, validate_access_control, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -244,51 +243,20 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
         "getWellKnownAndroidEnrollment",
         "/.well-known/mattrax-android-enrollment",
     )
-    .responses(
-        Response::<status::Code<200>, Body>::new().content_type("application/json"),
-    )
+    .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
     .handle(move |request| {
         let state = Arc::clone(&state);
         async move {
-            let query = request.raw().uri.query().unwrap_or("");
-            let mut domain = None;
-            for pair in query.split('&') {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                if key == "domain" {
-                    domain = Some(value.replace("%40", "@"));
-                }
-            }
-            let Some(domain) = domain else {
-                let response = http::Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .header(http::header::CONTENT_TYPE, "application/problem+json")
-                    .body(Body::from(
-                        serde_json::json!({"code":"missing-domain","detail":"the domain query parameter is required"}).to_string(),
-                    ))
-                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                return Ok(Responses::raw(response));
-            };
-            match android_admin::discovery_document_for(&state, &domain).await {
-                Ok(document) => {
-                    let body = serde_json::to_vec(&document).unwrap_or_default();
-                    let response = http::Response::builder()
-                        .status(StatusCode::OK)
-                        .header(http::header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(body))
-                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                    Ok(Responses::raw(response))
-                }
-                Err(_) => {
-                    let response = http::Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .header(http::header::CONTENT_TYPE, "application/problem+json")
-                        .body(Body::from(
-                            serde_json::json!({"code":"tenant-not-found","detail":"no tenant is configured for this domain"}).to_string(),
-                        ))
-                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                    Ok(Responses::raw(response))
-                }
-            }
+            let raw = request.raw();
+            let response = management::handle_request(
+                &state,
+                &raw.method,
+                &raw.uri,
+                &raw.headers,
+                Default::default(),
+            )
+            .await;
+            Ok(Responses::raw(response))
         }
     })
 }

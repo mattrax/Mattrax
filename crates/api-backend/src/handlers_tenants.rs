@@ -175,7 +175,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 );
             }
 
-            match create_genesis(&state, &tenant_id, &name, &requester, None)
+            match create_genesis(&state, &tenant_id, &name, &requester, None, None)
                 .await
                 .map_err(internal)?
             {
@@ -280,6 +280,7 @@ pub(crate) enum TenantCreated {
 
 /// Creates a tenant whose genesis deployment grants the creator `administrator` by
 /// subject. With `organization`, it also grants that organisation's owners and admins.
+/// With `link`, the tenant's Cloud Services link is stored in the same transaction.
 /// The configuration goes through the same validation and compilation as a deployment.
 pub(crate) async fn create_genesis(
     state: &ApiState,
@@ -287,6 +288,7 @@ pub(crate) async fn create_genesis(
     name: &str,
     creator: &Actor,
     organization: Option<&str>,
+    link: Option<&mttx_depot::TenantServiceLink>,
 ) -> Result<TenantCreated, String> {
     let mut access: Vec<Value> = vec![json!({
         "role": "administrator",
@@ -346,6 +348,7 @@ pub(crate) async fn create_genesis(
             },
             creator,
             &access.index_rows(),
+            link,
         )
         .await
         .map_err(|error| error.to_string())?;

@@ -84,9 +84,9 @@ impl AgentState {
 /// The steps of an enrollment. Each variant carries what that step needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Kind)]
 pub(crate) enum EnrollFlow {
-    /// Email discovery is running in the shell.
+    /// Discovery is running in the shell.
     Discovering {
-        email: Email,
+        target: DiscoveryTarget,
         requested: Option<ManagementMode>,
         device: DeviceDescriptor,
         role: Option<ManagementMode>,
@@ -103,6 +103,28 @@ pub(crate) enum EnrollFlow {
     Approved(Pending),
     /// The completion request is in flight.
     Completing(Pending),
+}
+
+/// What an enrollment discovers its tenant, server key and mode from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum DiscoveryTarget {
+    /// A work email, through its domain's DNS record.
+    Email(Email),
+    /// The tenant's enrollment URL, from the server it names.
+    EnrollmentUrl {
+        server_url: String,
+        token: String,
+        key_pin: Option<String>,
+    },
+}
+
+/// The discovery request the shell sends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DiscoveryQuery {
+    /// Look up `androidenrollment.<domain>`, then ask that server.
+    Domain(String),
+    /// Ask `server_url` which tenant enrolls with `token`.
+    Token { server_url: String, token: String },
 }
 
 /// What an enrollment will do, decided before the first request.
@@ -150,6 +172,13 @@ pub(crate) enum EnrollRequest {
         token: String,
         mode: ManagementMode,
     },
+    /// The tenant's enrollment URL, split into its server and token.
+    Url {
+        server_url: String,
+        token: String,
+        key_pin: Option<String>,
+        mode: Option<ManagementMode>,
+    },
     Email {
         email: Email,
         mode: Option<ManagementMode>,
@@ -167,7 +196,7 @@ pub(crate) enum Event {
         role: Option<ManagementMode>,
         online: bool,
     },
-    /// Email discovery finished, or failed.
+    /// Discovery finished, or failed.
     Discovered(Result<DiscoveryDocument, EngineError>),
     /// The device key was created, or failed.
     KeyReady(Result<KeyFacts, EngineError>),
@@ -196,10 +225,8 @@ pub(crate) enum Event {
 pub(crate) enum Effect {
     /// Create a device key. Answers [`Event::KeyReady`].
     GenerateKey,
-    /// Find the tenant for an email domain. Answers [`Event::Discovered`].
-    Discover {
-        domain: String,
-    },
+    /// Find the tenant. Answers [`Event::Discovered`].
+    Discover(DiscoveryQuery),
     /// Sign with a device key. Answers [`Event::Signed`].
     Sign {
         alias: String,
@@ -391,6 +418,27 @@ fn start_enrollment(
                 vec![Effect::GenerateKey],
             ))
         }
+        EnrollRequest::Url {
+            server_url,
+            token,
+            key_pin,
+            mode,
+        } => Ok(next(
+            AgentState::Enrolling(EnrollFlow::Discovering {
+                target: DiscoveryTarget::EnrollmentUrl {
+                    server_url: server_url.clone(),
+                    token: token.clone(),
+                    key_pin,
+                },
+                requested: mode,
+                device,
+                role,
+            }),
+            vec![Effect::Discover(DiscoveryQuery::Token {
+                server_url,
+                token,
+            })],
+        )),
         EnrollRequest::Email { email, mode } => {
             let domain = email
                 .as_str()
@@ -401,12 +449,12 @@ fn start_enrollment(
                 })?;
             Ok(next(
                 AgentState::Enrolling(EnrollFlow::Discovering {
-                    email,
+                    target: DiscoveryTarget::Email(email),
                     requested: mode,
                     device,
                     role,
                 }),
-                vec![Effect::Discover { domain }],
+                vec![Effect::Discover(DiscoveryQuery::Domain(domain))],
             ))
         }
     }
@@ -422,7 +470,7 @@ fn step_enrollment(
     match (flow, event) {
         (
             EnrollFlow::Discovering {
-                email,
+                target,
                 requested,
                 device,
                 role,
@@ -430,20 +478,27 @@ fn step_enrollment(
             Event::Discovered(result),
         ) => {
             let (discovery, mode) = match result.and_then(|discovery| {
+                check_discovered(&target, &discovery)?;
                 select_mode(requested, role, &discovery).map(|mode| (discovery, mode))
             }) {
                 Ok(selected) => selected,
                 Err(error) => return Ok(abort(None, error)),
+            };
+            let (key_pin, token, email) = match target {
+                DiscoveryTarget::Email(email) => (None, None, Some(email)),
+                DiscoveryTarget::EnrollmentUrl { token, key_pin, .. } => {
+                    (key_pin, Some(token), None)
+                }
             };
             let plan = Plan {
                 mode,
                 device,
                 server_url: discovery.server_url.clone(),
                 start_url: discovery.enrollment_session_url.clone(),
-                key_pin: None,
+                key_pin,
                 discovery: Some(discovery),
-                token: None,
-                email: Some(email),
+                token,
+                email,
             };
             enrolling(EnrollFlow::GeneratingKey(plan), vec![Effect::GenerateKey])
         }
@@ -653,14 +708,47 @@ fn select_mode(
     Ok(mode)
 }
 
+/// Checks that a discovery document found by enrollment URL is for the server
+/// the URL named, with the key the link pinned.
+fn check_discovered(
+    target: &DiscoveryTarget,
+    discovery: &DiscoveryDocument,
+) -> Result<(), EngineError> {
+    let DiscoveryTarget::EnrollmentUrl {
+        server_url,
+        key_pin,
+        ..
+    } = target
+    else {
+        return Ok(());
+    };
+    let session_url = join_mdm(server_url, "/enroll/sessions");
+    if discovery.server_url.trim_end_matches('/') != server_url.trim_end_matches('/')
+        || discovery.enrollment_session_url != session_url
+    {
+        return Err(EngineError::new(
+            "server_mismatch",
+            format!(
+                "The server at {server_url} described itself as {}.",
+                discovery.server_url
+            ),
+        ));
+    }
+    check_key_pin(key_pin.as_deref(), &discovery.server_public_key_spki_b64)
+}
+
 /// Checks the server key against the enrollment's key pin, when it has one.
 fn check_pin(plan: &Plan, server_public_key_spki_b64: &str) -> Result<(), EngineError> {
-    let Some(pin) = &plan.key_pin else {
+    check_key_pin(plan.key_pin.as_deref(), server_public_key_spki_b64)
+}
+
+fn check_key_pin(pin: Option<&str>, server_public_key_spki_b64: &str) -> Result<(), EngineError> {
+    let Some(pin) = pin else {
         return Ok(());
     };
     let actual = envelope::spki_pin_b64(server_public_key_spki_b64)
         .map_err(|error| EngineError::new("invalid_server_key", error.to_string()))?;
-    if &actual != pin {
+    if actual != pin {
         return Err(EngineError::new(
             "key_pin_mismatch",
             "server management key does not match the enrollment pin",
@@ -975,6 +1063,111 @@ mod tests {
         })
     }
 
+    fn url_request(fixture: &Fixture, mode: Option<ManagementMode>) -> EnrollRequest {
+        EnrollRequest::Url {
+            server_url: "https://mdm.example".into(),
+            token: "mtenr_1".into(),
+            key_pin: Some(fixture.pin.clone()),
+            mode,
+        }
+    }
+
+    fn url_discovery(fixture: &Fixture, modes: Vec<ManagementMode>) -> DiscoveryDocument {
+        DiscoveryDocument {
+            tenant_id: tenant(),
+            tenant_name: "Acme".into(),
+            domain: None,
+            server_url: "https://mdm.example".into(),
+            server_key_id: fixture.server_key_id.clone(),
+            server_public_key_spki_b64: fixture.server_spki.clone(),
+            supported_modes: modes,
+            enrollment_session_url: "https://mdm.example/mdm/v1/enroll/sessions".into(),
+        }
+    }
+
+    #[test]
+    fn an_enrollment_url_discovers_then_starts_with_its_token_and_pin() {
+        let fixture = fixture();
+        let mut world = World::new();
+        let effects = world
+            .step(enroll(url_request(&fixture, None)))
+            .expect("enroll");
+        assert_eq!(
+            effects,
+            vec![Effect::Discover(DiscoveryQuery::Token {
+                server_url: "https://mdm.example".into(),
+                token: "mtenr_1".into(),
+            })]
+        );
+        let effects = world
+            .step(Event::Discovered(Ok(url_discovery(
+                &fixture,
+                vec![ManagementMode::DeviceOwner],
+            ))))
+            .expect("discovered");
+        assert_eq!(effects, vec![Effect::GenerateKey]);
+        let AgentState::Enrolling(EnrollFlow::GeneratingKey(plan)) = world.state() else {
+            panic!("expected key generation, got {:?}", world.state());
+        };
+        assert_eq!(plan.token.as_deref(), Some("mtenr_1"));
+        assert_eq!(plan.key_pin.as_deref(), Some(fixture.pin.as_str()));
+        assert_eq!(plan.email, None);
+        assert_eq!(plan.mode, ManagementMode::DeviceOwner);
+        let effects = world.step(Event::KeyReady(Ok(key(&fixture)))).expect("key");
+        let effects = world.step(sign(&fixture, &effects)).expect("signed");
+        let [Effect::Start { url, request }] = effects.as_slice() else {
+            panic!("expected the start request, got {effects:?}");
+        };
+        assert_eq!(url, "https://mdm.example/mdm/v1/enroll/sessions");
+        assert_eq!(request.token.as_deref(), Some("mtenr_1"));
+        world
+            .step(Event::Started(Ok(started(&fixture))))
+            .expect("started");
+        assert!(matches!(
+            world.state(),
+            AgentState::Enrolling(EnrollFlow::AwaitingApproval(_))
+        ));
+    }
+
+    #[test]
+    fn an_enrollment_url_stops_when_discovery_disagrees_with_the_link() {
+        let fixture = fixture();
+        let other = self::fixture();
+        let moved = DiscoveryDocument {
+            server_url: "https://other.example".into(),
+            enrollment_session_url: "https://other.example/mdm/v1/enroll/sessions".into(),
+            ..url_discovery(&fixture, vec![ManagementMode::DeviceOwner])
+        };
+        for (mode, discovery, expected) in [
+            (None, moved, "server_mismatch"),
+            (
+                None,
+                url_discovery(&other, vec![ManagementMode::DeviceOwner]),
+                "key_pin_mismatch",
+            ),
+            (
+                Some(ManagementMode::WorkProfile),
+                url_discovery(&fixture, vec![ManagementMode::DeviceOwner]),
+                "mode_not_supported",
+            ),
+            (
+                None,
+                url_discovery(&fixture, vec![ManagementMode::WorkProfile]),
+                "management_role_mismatch",
+            ),
+        ] {
+            let mut world = World::new();
+            world
+                .step(enroll(url_request(&fixture, mode)))
+                .expect("enroll");
+            let effects = world
+                .step(Event::Discovered(Ok(discovery)))
+                .expect("a refusal is a step");
+            assert_eq!(abort_error(&effects), Some(expected));
+            assert_eq!(world.state(), &AgentState::Unenrolled);
+        }
+    }
+
     #[test]
     fn scripted_runs_reach_every_row_of_the_table() {
         let fixture = fixture();
@@ -1007,7 +1200,7 @@ mod tests {
         let discovery = DiscoveryDocument {
             tenant_id: tenant(),
             tenant_name: "Acme".into(),
-            domain: "example.com".into(),
+            domain: Some("example.com".into()),
             server_url: "https://mdm.example".into(),
             server_key_id: fixture.server_key_id.clone(),
             server_public_key_spki_b64: fixture.server_spki.clone(),
@@ -1022,9 +1215,9 @@ mod tests {
             .expect("email enroll");
         assert_eq!(
             effects,
-            vec![Effect::Discover {
-                domain: "example.com".into()
-            }]
+            vec![Effect::Discover(DiscoveryQuery::Domain(
+                "example.com".into()
+            ))]
         );
         let effects = world
             .step(Event::Discovered(Ok(discovery)))

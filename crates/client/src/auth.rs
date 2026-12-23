@@ -30,10 +30,13 @@ pub async fn store_sign_in(
     let replaced = previous.is_some();
     let mut previous_sign_out_error = None;
     if let Some(previous) = previous {
+        let key = previous.key.clone();
         let client = Client::with_credential(&server, context.clone(), Some(previous));
         if let Err(error) = client.sign_out_stored().await {
             previous_sign_out_error = Some(error);
         }
+        drop(client);
+        let _ = key.delete();
     }
     credentials.insert(server.clone(), credential);
     credentials.save(context).map_err(Error::Credentials)?;
@@ -68,9 +71,12 @@ pub async fn sign_out(context: &Context, server: &str) -> Result<SignOut, Error>
         });
     };
 
+    let key = stored.key.clone();
     let client = Client::with_credential(&server, context.clone(), Some(stored));
     let logout_error = client.sign_out_stored().await.err();
+    drop(client);
     credentials.save(context).map_err(Error::Credentials)?;
+    let _ = key.delete();
     Ok(SignOut {
         server,
         was_signed_in: true,

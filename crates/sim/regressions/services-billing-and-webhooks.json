@@ -1,0 +1,73 @@
+{
+  "seed": 3,
+  "property": null,
+  "actions": [
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0,
+      "approval": {
+        "approver": "alice",
+        "org": "alice",
+        "checkout": "succeed",
+        "twist": "none"
+      }
+    },
+    {
+      "op": "services",
+      "kind": "set_subscription",
+      "org": "alice",
+      "status": "past_due"
+    },
+    {
+      "op": "services",
+      "kind": "set_subscription",
+      "org": "alice",
+      "status": "canceled"
+    },
+    {
+      "op": "services",
+      "kind": "deliver_webhooks",
+      "org": "alice",
+      "reversed": true,
+      "duplicate": true
+    },
+    {
+      "op": "services",
+      "kind": "sign_apns",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "set_subscription",
+      "org": "alice",
+      "status": "unpaid"
+    },
+    {
+      "op": "services",
+      "kind": "deliver_webhooks",
+      "org": "alice",
+      "reversed": false,
+      "duplicate": false
+    },
+    {
+      "op": "services",
+      "kind": "sign_apns",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 0
+    }
+  ]
+}

@@ -149,13 +149,26 @@ fn authorization() -> DeviceAuthorization {
     }
 }
 
+fn key_created() -> SignInEvent {
+    SignInEvent::KeyCreated(Ok(crate::DpopKey::generate_with(|dst| {
+        Fixed.fill_bytes(dst)
+    })
+    .expect("key")))
+}
+
 fn start_signin(cx: &Cx<'_>, coverage: &mut Coverage) -> SignInState {
     let (state, effects) = step::<SignIn>(None, SignInEvent::Begin { tenant: None }, cx, coverage);
+    assert!(matches!(effects.as_slice(), [SignInEffect::CreateKey]));
+    assert!(matches!(
+        state,
+        Some(SignInState::CreatingKey { tenant: None })
+    ));
+    let (state, effects) = step::<SignIn>(state.as_ref(), key_created(), cx, coverage);
     assert!(matches!(
         effects.as_slice(),
         [SignInEffect::RequestAuthorization { tenant: None }]
     ));
-    assert!(matches!(state, Some(SignInState::Starting)));
+    assert!(matches!(state, Some(SignInState::Starting { .. })));
     let (state, _) = step::<SignIn>(
         state.as_ref(),
         SignInEvent::Authorized(Ok(authorization())),
@@ -255,6 +268,7 @@ fn sign_in_denial_expiry_and_timeout_end_gone() {
         &cx,
         &mut coverage,
     );
+    let (state, _) = step::<SignIn>(state.as_ref(), key_created(), &cx, &mut coverage);
     let mut auth = authorization();
     auth.expires_in = 0;
     let (state, _) = step::<SignIn>(
@@ -380,6 +394,24 @@ fn health() -> Health {
     }
 }
 
+#[test]
+fn sign_in_fails_when_no_key_can_be_made() {
+    let cx = cx_at(0);
+    let mut coverage = Coverage::new::<SignIn>();
+    let (state, _) = step::<SignIn>(
+        None,
+        SignInEvent::Begin { tenant: None },
+        &cx,
+        &mut coverage,
+    );
+    let result = run::<SignIn>(
+        state.as_ref(),
+        SignInEvent::KeyCreated(Err("no entropy".to_owned())),
+        &cx,
+    );
+    assert!(matches!(result, Err(SignInError::Key(message)) if message == "no entropy"));
+}
+
 fn grant() -> SignInEvent {
     SignInEvent::Polled(Ok(DeviceGrant {
         access_token: "tok".to_owned(),
@@ -392,8 +424,9 @@ fn finish_signin(
     coverage: &mut Coverage,
     cx: &Cx<'_>,
 ) -> (Option<InitState>, Vec<InitEffect>) {
+    let (state, _) = step::<Init>(Some(&state), InitEvent::SignIn(key_created()), cx, coverage);
     let (state, _) = step::<Init>(
-        Some(&state),
+        state.as_ref(),
         InitEvent::SignIn(SignInEvent::Authorized(Ok(authorization()))),
         cx,
         coverage,
@@ -452,9 +485,7 @@ fn init_fresh_run_creates_waits_and_writes() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::SignIn(
-            SignInEffect::RequestAuthorization { .. }
-        )]
+        [InitEffect::SignIn(SignInEffect::CreateKey)]
     ));
     let (state, effects) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
     assert!(matches!(
@@ -700,9 +731,7 @@ fn init_reports_config_already_done_and_wrong_identity() {
     let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Continue, &cx, &mut coverage);
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::SignIn(
-            SignInEffect::RequestAuthorization { .. }
-        )]
+        [InitEffect::SignIn(SignInEffect::CreateKey)]
     ));
     assert!(matches!(state, Some(InitState::SigningIn { .. })));
 }

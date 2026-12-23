@@ -9,6 +9,7 @@ class ProvisioningExtrasTest {
     fun extractsOnlyAllowListedNonBlankValues() {
         val extras = ProvisioningExtras.extract(
             mapOf(
+                "url" to "https://mdm.example/enroll/mtenr_1",
                 "server" to "https://mdm.example",
                 "token" to "tok",
                 "key" to "pin",
@@ -17,7 +18,7 @@ class ProvisioningExtrasTest {
                 "email" to "",
             ),
         )
-        assertEquals(listOf("server", "token", "key", "mode"), extras.keys.toList())
+        assertEquals(listOf("url", "server", "token", "key", "mode"), extras.keys.toList())
         assertEquals("https://mdm.example", extras["server"])
         assertTrue("ignored" !in extras)
     }

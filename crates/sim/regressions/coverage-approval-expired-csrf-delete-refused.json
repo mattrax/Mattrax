@@ -1,0 +1,60 @@
+{
+  "seed": 1226,
+  "property": null,
+  "actions": [
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 3,
+      "approval": {
+        "approver": "alice",
+        "org": "acme",
+        "checkout": "succeed",
+        "twist": "expire"
+      }
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 3,
+      "approval": {
+        "approver": "bob",
+        "org": "bob",
+        "checkout": "succeed",
+        "twist": "retry_callback"
+      }
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 4,
+      "approval": {
+        "approver": "bob",
+        "org": "bob",
+        "checkout": "abandon",
+        "twist": "none"
+      }
+    },
+    {
+      "op": "csrf",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "target": "delete_tenant"
+    }
+  ]
+}

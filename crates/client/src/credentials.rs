@@ -6,6 +6,9 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use mttx_hardware_key::Protection;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
@@ -35,34 +38,67 @@ impl StoredCredential {
 
 /// Where a session's DPoP key lives.
 ///
-/// The `protection` tag says how the private key is held. Only software keys
-/// exist today: hardware-backed keys (Secure Enclave, TPM) add variants here,
-/// with a `reference` in place of `private_key`, and the signer that reads
-/// them.
+/// The `protection` tag says how the private key is held. A software key is
+/// stored in this file. A hardware key stores only a `reference`, which this
+/// machine's Secure Enclave or TPM needs to use the key; it is useless
+/// anywhere else.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "protection", rename_all = "kebab-case")]
 pub enum StoredKey {
     /// The key is stored in this file, which only its owner can read.
     Software { private_key: String },
+    /// The Secure Enclave's wrapped key.
+    SecureEnclave { reference: String },
+    /// The TPM key's name or derivation value.
+    Tpm { reference: String },
 }
 
 impl StoredKey {
     pub fn from_key(key: &DpopKey) -> Self {
-        Self::Software {
-            private_key: key.encode_private(),
+        match key {
+            DpopKey::Software(secret) => Self::Software {
+                private_key: URL_SAFE_NO_PAD.encode(secret.to_bytes().as_slice()),
+            },
+            DpopKey::Hardware(hardware) => {
+                let reference = URL_SAFE_NO_PAD.encode(hardware.reference());
+                match hardware.protection() {
+                    Protection::SecureEnclave => Self::SecureEnclave { reference },
+                    Protection::Tpm => Self::Tpm { reference },
+                }
+            }
         }
     }
 
     pub fn protection(&self) -> KeyProtection {
         match self {
             Self::Software { .. } => KeyProtection::Software,
+            Self::SecureEnclave { .. } => KeyProtection::SecureEnclave,
+            Self::Tpm { .. } => KeyProtection::Tpm,
         }
     }
 
     pub fn load(&self) -> Result<DpopKey, String> {
         match self {
             Self::Software { private_key } => DpopKey::software_from_private(private_key),
+            Self::SecureEnclave { reference } => {
+                DpopKey::hardware_from_reference(Protection::SecureEnclave, reference)
+            }
+            Self::Tpm { reference } => DpopKey::hardware_from_reference(Protection::Tpm, reference),
         }
+    }
+
+    /// Deletes the key from hardware that keeps keys (a Windows TPM). Called
+    /// once its record is removed; a software key goes with the record.
+    pub fn delete(&self) -> Result<(), String> {
+        let (protection, reference) = match self {
+            Self::Software { .. } => return Ok(()),
+            Self::SecureEnclave { reference } => (Protection::SecureEnclave, reference),
+            Self::Tpm { reference } => (Protection::Tpm, reference),
+        };
+        let reference = URL_SAFE_NO_PAD
+            .decode(reference)
+            .map_err(|error| format!("stored key reference is not base64url: {error}"))?;
+        mttx_hardware_key::delete(protection, &reference).map_err(|error| error.to_string())
     }
 }
 

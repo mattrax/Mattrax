@@ -159,16 +159,24 @@ Billing mirrors Stripe through Better Auth's Stripe plugin (`billing.ts`,
 organisation:
 
 - `services-self-hosted`: the $10 per tenant per month licensed price
-  (`STRIPE_PRICE_SELF_HOSTED`). Its quantity is kept equal to the number of
+  (lookup key `mattrax_self_hosted_monthly`). Its quantity is kept equal to the number of
   active self-hosted links, on a best-effort basis; the daily cron repairs drift.
 - `services`: hosted Mattrax Cloud devices, on the flat $3 per unit metered
-  price (`STRIPE_PRICE_CLOUD_DEVICE`). Usage goes to the
+  price (lookup key `mattrax_cloud_device_monthly`). Usage goes to the
   `mattrax_cloud_active_devices` meter with identifier `{org}:{date}`. The
   billable quantity is, per hosted tenant, the maximum of zero and its active
   devices minus 5, over a 35-day window.
 
+The Worker finds both price IDs at runtime by their lookup keys, once per
+isolate, with its own `STRIPE_API_KEY` (`stripePriceIds` in `stripe.ts`), so
+the build needs no price IDs. It recognises a subscription's self-hosted item
+by the price's product, so items still on a retired price are updated rather
+than duplicated.
+
 Stripe webhooks arrive at `/services/auth/stripe/webhook`. The plugin keeps
-the `subscription` rows in D1 up to date from them.
+the `subscription` rows in D1 up to date from them. Webhook bodies can arrive
+late or out of order, so the daily cron also sets each row's status from
+Stripe.
 
 ### Cron
 
@@ -211,15 +219,14 @@ Bindings are declared in `cloudflare.config.ts`:
   and a standard base64 raw ML-DSA-65 public key. The Cloud server holds the
   private half.
 - `BURST_LIMIT`, `AUTH_STRICT` and `AUTH_LIMIT`: rate limiters.
-- `STRIPE_PRICE_SELF_HOSTED` and `STRIPE_PRICE_CLOUD_DEVICE`: price IDs that the
-  deploy workflow sets from Stripe.
 
 Secrets are set as Worker secrets, or in `.dev.vars` for development:
 
 - `BETTER_AUTH_SECRET`: signs sessions, OAuth codes and state. Generate it with
   `openssl rand -base64 32`.
 - `STRIPE_API_KEY`: the runtime restricted key. It needs Customers, Checkout
-  Sessions, Subscriptions, Billing Meter Events and Customer Portal write.
+  Sessions, Subscriptions, Billing Meter Events and Customer Portal write, and
+  Prices read.
 - `STRIPE_WEBHOOK_SECRET`: the webhook signing secret.
 
 The sender address, operator address and Apple Team ID are constants in
@@ -234,7 +241,10 @@ Billing Meters and Webhook Endpoints write access. It runs in two modes:
 
 - `price` ensures the self-hosted product and $10 per month price, the Cloud
   device product, the `mattrax_cloud_active_devices` meter and the flat $3
-  metered price. It passes both price IDs into the build.
+  metered price, each with its lookup key. When a price changes, it creates the
+  new price with `transfer_lookup_key`, so a lookup never finds none, then
+  archives the old one. The deploy that follows restarts the Worker, which then
+  resolves the new ID.
 - `webhook` ensures the endpoint at `https://mattrax.app/services/auth/stripe/webhook`
   exists, subscribed to `checkout.session.completed` and
   `customer.subscription.created`, `customer.subscription.updated` and
@@ -254,12 +264,22 @@ run the tests:
 ```sh
 pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id> --local
 pnpm --filter @mattrax/landing test
+pnpm --filter @mattrax/landing test:tear
 ```
 
 The tests run against a migrated in-memory SQLite database (`test-d1.ts`) and
 drive the real Effect programs and HTTP routes: the link flow, signature and
 origin gates, attestation, and the OpenAPI paths. Rules that hold for every
 input are property tests (`fast-check`).
+
+The Services model test (`test/services-world.ts`) runs the whole Worker app
+(`app.ts`) with the trial's clock and randomness, Stripe stood in at its HTTP
+boundary (`test/fake-stripe.ts`) and SES at its `fetch`. Seeded sequences of
+approvals, Checkouts, completions, heartbeats, webhooks out of order, Stripe
+outages, price changes and daily crons check drafts, links, billing, metering
+and notices after every step. `test` runs it with `fast-check`; `test:tear`
+runs the same world under `tear`. Shrunk failures are kept as named steps in
+`test/services.regressions.test.ts`.
 
 Apply migrations to production before deploying code that needs them:
 `pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id>`.

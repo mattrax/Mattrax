@@ -146,7 +146,7 @@ Each property has an owning part and lives in `sim/src/properties/`. A failure n
 | **No secret echoes.** No response body, header or captured log contains a generated secret value: session secrets, IdP refresh tokens, client secrets, link keys, `!Secret` values. `Entropy` records every secret it minted, and the request wrapper scans for them. | all | request path |
 | **Legal transitions.** Every transition the depot applied, as logged by the sim's depot wrapper, is a row of its machine's `transitions!` table. | 14 | request path (the apply log) |
 | **Stored state is a machine state.** Every row in the snapshot parses into its machine's enum. | 14 | `check` |
-| **No 5xx without a cause.** A 500 is a failure unless the step injected an outage, and an outage yields a 503 with the documented error code. | all | request path |
+| **No 5xx without a cause.** A 500 is a failure unless the step injected an outage, and an outage yields a 503 with the documented error code. The one other 503 is `session-refreshing`, for a request whose session another request is refreshing. | all | request path |
 
 ### Healing and liveness
 

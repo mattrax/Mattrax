@@ -1,0 +1,108 @@
+//! Devices (05): at most one per key, within `max_devices`, owned by their
+//! approver or shared.
+
+use crate::actions::Role;
+use crate::world::{Auth, Failure, World, expect};
+use http::Method;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+impl World {
+    /// The devices each tenant lists match the model: the same IDs, recorded
+    /// against the approver or nobody.
+    pub(super) async fn check_devices(&self, replica: usize) -> Result<(), Failure> {
+        for model in self.tenants.iter().filter(|tenant| tenant.live()) {
+            let Some(admin) = model.active_access().and_then(|access| {
+                access
+                    .iter()
+                    .find(|(_, role)| **role == Role::Administrator)
+                    .map(|(actor, _)| *actor)
+            }) else {
+                continue;
+            };
+            let Some(credential) = self.first_credential(admin) else {
+                continue;
+            };
+            let reply = self
+                .call(
+                    replica,
+                    Method::GET,
+                    &format!(
+                        "/api/v1/tenants/{}/devices?platform=android&limit=100",
+                        model.id
+                    ),
+                    Auth::Bearer(credential),
+                    None,
+                )
+                .await?;
+            expect(&reply, "devices-agree", |status| status == 200)?;
+            let listed: BTreeSet<String> = reply
+                .body
+                .get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|item| item.get("state").and_then(Value::as_str) == Some("enrolled"))
+                .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let expected: BTreeSet<String> = model
+                .devices
+                .iter()
+                .filter(|device| !device.leaving())
+                .map(|device| device.id.clone())
+                .collect();
+            if listed != expected {
+                return Err(Failure::new(
+                    "devices-agree",
+                    format!(
+                        "replica {replica} lists devices {listed:?} in {}, the model has {expected:?}",
+                        model.id
+                    ),
+                ));
+            }
+            for device in &model.devices {
+                let detail = self
+                    .call(
+                        replica,
+                        Method::GET,
+                        &format!("/api/v1/tenants/{}/devices/{}", model.id, device.id),
+                        Auth::Bearer(credential),
+                        None,
+                    )
+                    .await?;
+                expect(&detail, "devices-agree", |status| status == 200)?;
+                let user = detail.body.get("user").filter(|user| !user.is_null());
+                let matches = match (device.user, user) {
+                    (None, None) => true,
+                    (Some(actor), Some(user)) => user.to_string().contains(&actor.email()),
+                    _ => false,
+                };
+                let checked_in = detail
+                    .body
+                    .get("last_check_in_at")
+                    .is_some_and(|at| !at.is_null());
+                if checked_in != device.checked_in {
+                    return Err(Failure::new(
+                        "check-in",
+                        format!(
+                            "device {} shows last_check_in_at {:?}, the model says checked in: {}",
+                            device.id,
+                            detail.body.get("last_check_in_at"),
+                            device.checked_in
+                        ),
+                    ));
+                }
+                if !matches {
+                    return Err(Failure::new(
+                        "device-user",
+                        format!(
+                            "device {} is recorded against {user:?}, the model expects {:?}",
+                            device.id, device.user
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}

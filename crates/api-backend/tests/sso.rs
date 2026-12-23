@@ -89,6 +89,41 @@ async fn sign_in_return_paths_must_stay_on_this_server() {
 }
 
 #[tokio::test]
+async fn form_posted_sign_ins_are_checked_like_json_ones() {
+    let server = TestServer::builder().build().await;
+    let tenant = server.tenant().await;
+    let form = |provider: String, return_to: &'static str| {
+        let server = &server;
+        let tenant = tenant.id.to_string();
+        async move {
+            server
+                .post("/auth/sso/start")
+                .header("origin", PUBLIC_URL)
+                .form(&[
+                    ("provider", provider.as_str()),
+                    ("tenant", tenant.as_str()),
+                    ("return_to", return_to),
+                ])
+                .send()
+                .await
+        }
+    };
+    form("server".into(), "https://evil.example/")
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-return-to");
+    form(format!("{}/undeclared", tenant.id), "/")
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "provider-not-found");
+    server
+        .post("/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .form(&[("provider", "tenant-provider"), ("return_to", "/")])
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "tenant-required");
+}
+
+#[tokio::test]
 async fn sign_in_starts_for_a_provider_the_tenant_declares_only() {
     let server = TestServer::builder().build().await;
     let tenant = server.tenant().await;

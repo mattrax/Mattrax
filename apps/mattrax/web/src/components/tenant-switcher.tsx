@@ -14,7 +14,7 @@ import {
 } from "@mattrax/ui";
 import { Building2, ChevronsUpDown, Plus } from "~/components/icons";
 import type { TenantSummary } from "~/lib/api";
-import { rememberTenant } from "~/lib/tenants";
+import { permissionSummary, rememberTenant } from "~/lib/tenants";
 
 export function tenantInitials(name: string) {
   return name
@@ -107,9 +107,7 @@ export default function TenantSwitcher(props: {
                       class="w-full"
                       media={mark(tenant)}
                       label={tenant.name}
-                      subtitle={
-                        tenant.permissions.includes("administrator") ? "Administrator" : "Member"
-                      }
+                      subtitle={permissionSummary(tenant.permissions)}
                     />
                   </DropdownMenuRadioItem>
                 )}

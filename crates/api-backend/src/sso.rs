@@ -725,10 +725,10 @@ pub async fn start(
                     },
                 )
                 .map_err(|error| internal(error.to_string()))?;
+            let mut tracker = result.tracker.to_payload();
+            tracker.issued_at = system_time(state.now());
             sign_in.saml_tracker = Some(
-                result
-                    .tracker
-                    .to_payload()
+                tracker
                     .seal(&saml_tracker_key(state))
                     .map_err(|error| internal(error.to_string()))?,
             );

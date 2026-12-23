@@ -15,8 +15,8 @@ use mttx_domain::{
     UploadTarget,
 };
 use ruse::{
-    Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text, With,
-    response,
+    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text,
+    With, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,12 @@ pub struct Problem {
     /// Where to fix billing, on `402 billing-required` responses.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub billing_url: Option<String>,
+    /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for the server's provider outside a tenant.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tenant: Option<TenantId>,
+    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `server` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provider: Option<String>,
 }
 
 impl Problem {
@@ -91,6 +97,8 @@ impl Problem {
             issues: None,
             attempts_left: None,
             billing_url: None,
+            tenant: None,
+            provider: None,
         }
     }
 
@@ -106,6 +114,12 @@ impl Problem {
 
     pub fn with_billing_url(mut self, billing_url: impl Into<String>) -> Self {
         self.billing_url = Some(billing_url.into());
+        self
+    }
+
+    pub fn with_sign_in(mut self, tenant: Option<TenantId>, provider: Option<String>) -> Self {
+        self.tenant = tenant;
+        self.provider = provider;
         self
     }
 }
@@ -1125,6 +1139,9 @@ pub struct EnrollmentInfo {
     pub providers: Vec<SignInProvider>,
     /// Whether Android enrollment is enabled in the tenant's active deployment.
     pub android: bool,
+    /// Base64url SHA-256 pin of the server's management key, which the Mattrax
+    /// app checks before enrolling. Present when Android enrollment is enabled.
+    pub android_key_pin: Option<String>,
     /// Whether Apple enrollment is enabled in the tenant's active deployment.
     pub apple: bool,
 }
@@ -1355,13 +1372,13 @@ pub const GET_AUTH_PROVIDERS: OkRoute<
 );
 
 pub const POST_SSO_START: OkRoute<
-    Input<(), (), (), Json<SsoStartRequest>>,
+    Input<(), (), (), Accepts<SsoStartRequest, (codec::Form, codec::Json)>>,
     Body,
     With<Auth, (Public,)>,
 > = described(
     Endpoint::post("postSsoStart", "/auth/sso/start"),
     "Start a sign-in",
-    "Redirects the browser to the identity provider. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
+    "Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
     "A redirect to the identity provider.",
 );
 

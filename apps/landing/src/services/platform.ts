@@ -20,10 +20,6 @@ export interface ServicesConfigShape {
   readonly operatorEmail: string;
   /** The KMS key ARN, or the in-memory sentinel during development. */
   readonly vendorKeyArn: string;
-  /** The per-unit metered price for billable Cloud devices. */
-  readonly stripePriceCloudDevice: string;
-  /** The $10 a month licensed price for each self-hosted link. */
-  readonly stripePriceSelfHosted: string;
   /** Platform origins (Mattrax Cloud) and the key that attests links from each. */
   readonly platformKeys: Readonly<Record<string, PlatformKey>>;
 }

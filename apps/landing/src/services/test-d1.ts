@@ -16,7 +16,13 @@ export function migratedDatabase(): DatabaseSync {
   return db;
 }
 
-export function sqliteD1(db: DatabaseSync): D1Database {
+/**
+ * The D1 surface over SQLite. Every call first awaits `roundTrip`, which
+ * stands in for the network: a test that yields there lets concurrent requests
+ * run between each other's statements. A batch runs as one transaction.
+ */
+export function sqliteD1(db: DatabaseSync, options: { readonly roundTrip?: () => Promise<void> } = {}): D1Database {
+  const roundTrip = options.roundTrip ?? (() => Promise.resolve());
   const unsupported = () => {
     throw new Error("Not supported by the test database.");
   };
@@ -29,26 +35,48 @@ export function sqliteD1(db: DatabaseSync): D1Database {
     changed_db: changes > 0,
     changes,
   });
-  const statement = (sql: string, values: unknown[] = []) => ({
-    bind: (...args: unknown[]) => statement(sql, args),
-    raw: unsupported,
-    first: async <T>() => (db.prepare(sql).get(...(values as never[])) ?? null) as T | null,
-    all: async <T>() => ({ results: db.prepare(sql).all(...(values as never[])) as T[], success: true, meta: meta(0, 0) }),
-    run: async () => {
+  interface Statement {
+    readonly bind: (...args: unknown[]) => Statement;
+    readonly raw: () => never;
+    readonly first: <T>() => Promise<T | null>;
+    readonly all: <T>() => Promise<D1Result<T>>;
+    readonly run: () => Promise<D1Result>;
+    readonly execute: () => D1Result;
+  }
+  const statement = (sql: string, values: unknown[] = []): Statement => {
+    const execute = (): D1Result => {
       const result = db.prepare(sql).run(...(values as never[]));
       return { success: true, results: [], meta: meta(Number(result.changes), Number(result.lastInsertRowid)) };
-    },
-  });
+    };
+    return {
+      bind: (...args: unknown[]) => statement(sql, args),
+      raw: unsupported,
+      first: async <T>() => {
+        await roundTrip();
+        return (db.prepare(sql).get(...(values as never[])) ?? null) as T | null;
+      },
+      all: async <T>() => {
+        await roundTrip();
+        return { results: db.prepare(sql).all(...(values as never[])) as T[], success: true as const, meta: meta(0, 0) };
+      },
+      run: async () => {
+        await roundTrip();
+        return execute();
+      },
+      execute,
+    };
+  };
   return {
     prepare: (sql: string) => statement(sql),
     exec: unsupported,
     withSession: unsupported,
     dump: unsupported,
-    batch: async (statements: { run: () => Promise<D1Result> }[]) => {
+    batch: async (statements: Statement[]) => {
+      await roundTrip();
       db.exec("BEGIN");
       try {
         const results = [];
-        for (const item of statements) results.push(await item.run());
+        for (const item of statements) results.push(item.execute());
         db.exec("COMMIT");
         return results;
       } catch (error) {
@@ -66,8 +94,6 @@ export const testConfig = {
   appleTeamId: "TEAM123456",
   operatorEmail: "ops@mattrax.app",
   vendorKeyArn: "in-memory",
-  stripePriceCloudDevice: "price_cloud",
-  stripePriceSelfHosted: "price_self",
   platformKeys: {},
 };
 

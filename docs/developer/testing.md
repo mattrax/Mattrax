@@ -55,8 +55,24 @@ implementation, or that check an external library's behaviour.
 
 The generator offers only actions that are valid in the current state. It also
 offers invalid-looking ones on purpose: stale IDs, wrong codes and expired
-approvals. Concurrent steps interleave only at `.await` points, in an order the
-scheduler records, so a race replays exactly.
+approvals.
+
+A concurrent step runs several actions together: `tear`'s `round`, or a
+choice-trace step that lists other offers under `with`. Their requests run on
+the trial's runtime at once and interleave only at real `.await` points (the
+depot, egress, timers). Whenever more than one can make progress, `tear`'s
+`StepScheduler` picks which, by the action's kind, and each pick is recorded,
+so a race replays exactly. Afterwards the world reads back what the depot holds
+and judges each reply against what any order of the race could have given.
+
+After every step the world drains `ApiState::spawn` work and checks that no
+task is still alive on the runtime. A task or timer that outlives its step
+fails the run as `no-quiet`.
+
+Trials under `tear` are short, and some events need a long chain of the right
+actions first. So each trial also picks a goal from its seed, such as locking
+an administrator out or two tenants claiming one domain, and a `goal` choice
+generates the next action toward it from the current state.
 
 ### Where a property is checked
 
@@ -79,15 +95,20 @@ scheduler records, so a race replays exactly.
    choices for the states where it's valid.
 4. If the rule is about a notable event that the run must reach, add a coverage
    label. A run that never reaches a required label fails, so the property can't
-   pass by never being exercised.
+   pass by never being exercised. The labels every bounded run needs are
+   `mttx_sim::REQUIRED`; `tear` requires them of its trials, and
+   `cargo test` of its random trials and recorded traces together. A label
+   chance rarely reaches can be steered to with a goal, or pinned by a recorded
+   trace.
 5. Run `cargo test`, then the bounded model run:
 
    ```sh
-   tear test crates/sim --test mattrax --runs 200 --twice
+   tear test crates/sim --test mattrax --runs 200
    ```
 
-   `--twice` runs the same seed in two separate processes, so any nondeterminism
-   fails the run.
+   To check a run is deterministic, replay its token with `--twice`, which
+   replays it in two separate processes and fails on any difference.
+   `cargo test` also runs the same seed twice in one process.
 
 ## When a run fails
 
@@ -109,8 +130,12 @@ token. A trace is the list of choices in the run, recorded by label, such as
 rather than indices keep a trace valid when the model later offers new choices.
 
 1. After fixing the bug, copy the labelled choices from the shrunk run into
-   `crates/sim/regressions/<bug-name>.json`.
-2. `cargo test` replays every trace through `machine::sim`. It doesn't need `tear`.
+   `crates/sim/regressions/<bug-name>.json`. A `tear` failure prints them after
+   `choice trace:`, including the offers of each concurrent step and the
+   scheduler's picks.
+2. `cargo test` replays every trace through `machine::sim`, then heals and
+   checks liveness, whether or not the trace recorded the `heal` step. It
+   doesn't need `tear`.
 3. If the fix is local to one function, add a short unit test for the shrunk
    case as well.
 
@@ -143,7 +168,7 @@ honest:
 | Command | When |
 | --- | --- |
 | `cargo test` | Unit, example, property and choice-trace tests. Every PR. |
-| `tear test crates/sim --test mattrax --runs 200 --twice` | Every PR, within a time budget. |
+| `tear test crates/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`) | Every PR. |
 | `tear test crates/sim --test mattrax --runs 5000 --concurrency 3` | Nightly. |
 | `vp test` (in `apps/landing`), and `tear test apps/landing/test/services.tear.ts --runs 200` | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |

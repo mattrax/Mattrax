@@ -108,8 +108,9 @@ pub struct AppleAuthenticateInput {
     pub new_device_id: String,
     pub udid: String,
     pub certificate_id: String,
-    /// The tenant's device limit. A new device is refused once the tenant has
-    /// this many enrolling or enrolled devices. Read under the tenant row lock.
+    /// The tenant's device limit. A device that doesn't count yet (new,
+    /// unenrolling or unenrolled) is refused once the tenant has this many
+    /// enrolling or enrolled devices. Read under the tenant row lock.
     pub tenant_max_devices: Option<u32>,
     pub device_name: Option<String>,
     pub model: Option<String>,

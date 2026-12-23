@@ -9,6 +9,23 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::Issue;
+use mttx_domain::TenantId;
+
+trait FieldIssues {
+    fn field_issues(&self) -> Option<&[Issue]>;
+}
+
+impl FieldIssues for Vec<Issue> {
+    fn field_issues(&self) -> Option<&[Issue]> {
+        Some(self)
+    }
+}
+
+impl<T> FieldIssues for Option<T> {
+    fn field_issues(&self) -> Option<&[Issue]> {
+        None
+    }
+}
 
 macro_rules! endpoint_error {
     ($name:ident { $( $code:literal => $variant:ident $({ $($field:ident : $ty:ty),* $(,)? })? ),* $(,)? }) => {
@@ -16,7 +33,7 @@ macro_rules! endpoint_error {
             [ $( $code => $variant { $($($field : $ty),*)? } ),* ]
             [
                 "unauthorized" => Unauthorized {},
-                "session-expired" => SessionExpired {},
+                "session-expired" => SessionExpired { tenant: Option<TenantId>, provider: Option<String> },
                 "session-revoked" => SessionRevoked {},
                 "session-required" => SessionRequired {},
                 "origin-mismatch" => OriginMismatch {},
@@ -35,8 +52,6 @@ macro_rules! endpoint_error {
             ]
         );
     };
-    (@issues) => { &[] };
-    (@issues $issues:ident) => { $issues };
     (@define $name:ident
         [ $( $code:literal => $variant:ident { $($field:ident : $ty:ty),* } ),* ]
         [ $( $common_code:literal => $common:ident { $($common_field:ident : $common_ty:ty),* } ),* ]
@@ -91,8 +106,18 @@ macro_rules! endpoint_error {
             /// The issue list on a validation or warning error, when present.
             pub fn issues(&self) -> &[Issue] {
                 match self {
-                    $( Self::$variant { $($field,)* .. } => endpoint_error!(@issues $($field)*), )*
-                    $( Self::$common { $($common_field,)* .. } => endpoint_error!(@issues $($common_field)*), )*
+                    $(
+                        Self::$variant { $($field,)* .. } => {
+                            $( if let Some(issues) = FieldIssues::field_issues($field) { return issues; } )*
+                            &[]
+                        }
+                    )*
+                    $(
+                        Self::$common { $($common_field,)* .. } => {
+                            $( if let Some(issues) = FieldIssues::field_issues($common_field) { return issues; } )*
+                            &[]
+                        }
+                    )*
                     Self::Unrecognised => &[],
                 }
             }
@@ -493,4 +518,31 @@ fn error_spec(operation: &str) -> Option<(&'static str, &'static [&'static str],
         _ => return None,
     };
     Some((schema, statuses, "A typed error response."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Problem;
+    use ruse::StatusCode;
+
+    #[test]
+    fn a_session_expired_problem_decodes_with_where_to_sign_in_again() {
+        let tenant = TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id");
+        let provider = format!("{tenant}/entra");
+        let problem = Problem::new(StatusCode::UNAUTHORIZED, "session-expired", "expired")
+            .with_sign_in(Some(tenant.clone()), Some(provider.clone()));
+        let body = serde_json::to_vec(&problem).expect("problem");
+        let decoded: GetTenantError = serde_json::from_slice(&body).expect("typed error");
+        assert_eq!(
+            decoded,
+            GetTenantError::SessionExpired {
+                detail: "expired".to_owned(),
+                tenant: Some(tenant),
+                provider: Some(provider),
+            }
+        );
+        assert!(decoded.is_session_expired());
+        assert!(decoded.issues().is_empty());
+    }
 }

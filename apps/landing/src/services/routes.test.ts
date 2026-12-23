@@ -21,7 +21,6 @@ const build = () => {
     secret: "0123456789abcdef0123456789abcdef0123",
     stripe: new Stripe("sk_test_unused"),
     stripeWebhookSecret: "whsec_test",
-    prices: { cloudDevice: "price_cloud", selfHosted: "price_self" },
     run,
     rateLimit: async () => true,
     waitUntil: () => {},

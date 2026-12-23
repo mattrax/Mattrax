@@ -1,0 +1,98 @@
+{
+  "seed": 1110,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "heartbeat",
+      "replica": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": 2
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "approval": {
+        "approver": "mallory",
+        "org": "evil",
+        "checkout": "succeed",
+        "twist": "abandon"
+      }
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": null
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "version": 3,
+      "force": true
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": true,
+      "twist": "complete_twice"
+    },
+    {
+      "op": "enroll_android",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "services",
+      "kind": "create",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 1,
+      "approval": {
+        "approver": "mallory",
+        "org": "evil",
+        "checkout": "succeed",
+        "twist": "wrong_code"
+      }
+    },
+    {
+      "op": "queue_device_action",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "device": 0,
+      "kind": "lock"
+    },
+    {
+      "op": "check_in",
+      "replica": 1,
+      "tenant": 0,
+      "device": 2,
+      "replay": false
+    }
+  ]
+}

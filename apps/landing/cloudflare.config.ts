@@ -12,6 +12,16 @@ export default defineConfig((ctx) => ({
     observability: {
       enabled: true,
       issues: { enabled: true },
+      logs: {
+        enabled: true,
+        persist: false,
+        destinations: ["axiom-mattrax-production-logs"],
+      },
+      traces: {
+        enabled: true,
+        persist: false,
+        destinations: ["axiom-mattrax-production-traces"],
+      },
     },
     // The site is prerendered into static assets. Cloudflare serves matching
     // pages and files from its edge cache; the Solid Start handler runs for the
@@ -49,17 +59,9 @@ export default defineConfig((ctx) => ({
       // Stripe billing for organisations and tenant links. Set as Worker secrets, or in .dev.vars
       // for development. STRIPE_API_KEY is the runtime restricted key;
       // STRIPE_WEBHOOK_SECRET is the webhook signing secret (Better Auth's Stripe plugin receives events at /services/auth/stripe/webhook).
+      // Prices are found at runtime by their lookup keys (src/services/stripe.ts).
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
-      // The $10/month self-hosted price and the metered Cloud device price. The
-      // deploy workflow syncs Stripe and passes their IDs here; local builds
-      // fall back to placeholders.
-      STRIPE_PRICE_SELF_HOSTED: bindings.text(
-        process.env.STRIPE_PRICE_SELF_HOSTED ?? "price_REPLACE_WITH_SELF_HOSTED_PRICE_ID",
-      ),
-      STRIPE_PRICE_CLOUD_DEVICE: bindings.text(
-        process.env.STRIPE_PRICE_CLOUD_DEVICE ?? "price_REPLACE_WITH_CLOUD_DEVICE_PRICE_ID",
-      ),
       // JSON map of platform origin to its attestation key: the key ID and the
       // standard base64 raw ML-DSA-65 public key. The Cloud server holds the
       // private half in MATTRAX_CLOUD_PLATFORM_KEY. Links from these origins are hosted.

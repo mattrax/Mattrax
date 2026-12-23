@@ -63,7 +63,7 @@ export default function Nav() {
   const cancelPress = () => clearTimeout(pressTimer);
   onCleanup(() => {
     cancelPress();
-    closeBrandMenu();
+    if (typeof document !== "undefined") closeBrandMenu();
   });
 
   const onPointerDown = (event: PointerEvent) => {

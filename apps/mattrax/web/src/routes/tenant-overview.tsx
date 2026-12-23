@@ -1,20 +1,26 @@
 import { Button, Alert } from "@mattrax/ui";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { useParams } from "@solidjs/router";
+import { useNavigate, useParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/layout";
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
-import type { TenantDetail } from "~/lib/api";
+import type { TenantDetail, TenantLink } from "~/lib/api";
 import { shell } from "~/lib/shell";
 
 function has(detail: TenantDetail, permission: string) {
   return detail.permissions.includes(permission);
 }
 
+function linkStatus(link: TenantLink | null) {
+  if (!link) return "Not linked";
+  return link.status === "active" ? "Linked" : "Revoked";
+}
+
 export default function TenantOverviewPage() {
   const params = useParams<{ tenant: string }>();
+  const navigate = useNavigate();
   const [detail, setDetail] = createSignal<TenantDetail | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
   const [linking, setLinking] = createSignal(false);
@@ -25,7 +31,10 @@ export default function TenantOverviewPage() {
   const load = (id: string) => {
     setError(null);
     setDetail(undefined);
-    api.tenant(id).then(setDetail, setError);
+    api.tenant(id).then(setDetail, (error_: unknown) => {
+      if (isStatus(error_, 401)) navigate(`/login/${encodeURIComponent(id)}`, { replace: true });
+      else setError(error_);
+    });
   };
 
   createEffect(
@@ -51,9 +60,10 @@ export default function TenantOverviewPage() {
     setActionError(null);
     setRotating(true);
     try {
-      await api.rotateEnrollmentToken(params.tenant);
+      const { url } = await api.rotateEnrollmentToken(params.tenant);
       setRotateOpen(false);
-      load(params.tenant);
+      const current = detail();
+      if (current) setDetail({ ...current, enrollment_url: url });
     } catch (error_) {
       setActionError(error_);
     } finally {
@@ -85,10 +95,10 @@ export default function TenantOverviewPage() {
             {(current) => (
               <>
                 <PageHeader
-                  title={current().name}
+                  title={current().tenant.name}
                   description={
                     <>
-                      Tenant ID <CopyValue value={current().id} label="tenant ID" />
+                      Tenant ID <CopyValue value={current().tenant.id} label="tenant ID" />
                     </>
                   }
                 />
@@ -100,11 +110,11 @@ export default function TenantOverviewPage() {
                   <dl class="grid gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <dt class="text-xs text-muted-foreground">Signed in with</dt>
-                      <dd>{current().identity.provider_name}</dd>
+                      <dd class="break-all font-mono text-xs">{current().actor.provider}</dd>
                     </div>
                     <div>
                       <dt class="text-xs text-muted-foreground">Account</dt>
-                      <dd>{current().identity.email ?? current().identity.subject}</dd>
+                      <dd>{current().actor.email ?? current().actor.subject}</dd>
                     </div>
                     <div class="sm:col-span-2">
                       <dt class="text-xs text-muted-foreground">Permissions</dt>
@@ -119,55 +129,61 @@ export default function TenantOverviewPage() {
                   </dl>
                 </Panel>
 
-                <Show when={current().link}>
-                  {(link) => (
-                    <Panel
-                      title="Mattrax Cloud Services"
-                      description="The link that signs this tenant's Apple requests and reports its billing."
-                      actions={
-                        <Show
-                          when={
-                            has(current(), "tenants:write") &&
-                            link().status !== "active" &&
-                            shell()?.services === "self-hosted"
-                          }
+                <Show
+                  when={
+                    current().link ||
+                    (has(current(), "tenants:write") && shell()?.services === "self-hosted")
+                  }
+                >
+                  <Panel
+                    title="Mattrax Cloud Services"
+                    description="The link that signs this tenant's Apple requests and reports its billing."
+                    actions={
+                      <Show
+                        when={
+                          has(current(), "tenants:write") &&
+                          current().link?.status !== "active" &&
+                          shell()?.services === "self-hosted"
+                        }
+                      >
+                        <Button
+                          size="sm"
+                          disabled={linking()}
+                          onClick={() => void linkToServices()}
                         >
-                          <Button
-                            size="sm"
-                            disabled={linking()}
-                            onClick={() => void linkToServices()}
-                          >
-                            {linking() ? "Opening…" : "Link to Cloud Services"}
-                          </Button>
-                        </Show>
-                      }
-                    >
-                      <p class="text-sm">
-                        {link().status === "active"
-                          ? "Linked"
-                          : link().status === "revoked"
-                            ? "Revoked"
-                            : "Not linked"}
-                        <Show when={link().billing_status}>
-                          {(status) => (
-                            <span class="text-muted-foreground"> · billing {status()}</span>
-                          )}
-                        </Show>
-                      </p>
-                      <Show when={link().billing_url}>
-                        {(url) => (
-                          <a
-                            class="mt-2 inline-block text-xs underline underline-offset-2"
-                            href={url()}
-                            target="_blank"
-                            rel="noopener"
-                          >
-                            Manage billing
-                          </a>
+                          {linking() ? "Opening…" : "Link to Cloud Services"}
+                        </Button>
+                      </Show>
+                    }
+                  >
+                    <p class="text-sm">
+                      {linkStatus(current().link)}
+                      <Show when={current().link?.billing_status}>
+                        {(status) => (
+                          <span class="text-muted-foreground"> · billing {status()}</span>
                         )}
                       </Show>
-                    </Panel>
-                  )}
+                    </p>
+                    <Show when={current().link?.last_error}>
+                      {(error_) => (
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          Last call failed: {error_().message}
+                        </p>
+                      )}
+                    </Show>
+                    <Show when={current().link?.billing_url}>
+                      {(url) => (
+                        <a
+                          class="mt-2 inline-block text-xs underline underline-offset-2"
+                          href={url()}
+                          target="_blank"
+                          rel="noopener"
+                        >
+                          Manage billing
+                        </a>
+                      )}
+                    </Show>
+                  </Panel>
                 </Show>
 
                 <Show when={has(current(), "devices:manage") && current().enrollment_url}>

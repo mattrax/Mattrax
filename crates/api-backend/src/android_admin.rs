@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use android_dm_declarations::DeclarationState as EngineDeclarationState;
 use android_dm_policy::ManagementMode;
-use android_dm_protocol::{DeviceId, DiscoveryDocument, EnrollmentSessionId};
+use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState,
     DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList,
@@ -821,42 +821,6 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
                 )),
             }
         }
-    })
-}
-
-pub async fn discovery_document_for(
-    state: &ApiState,
-    domain: &str,
-) -> Result<DiscoveryDocument, ruse::Errors<()>> {
-    let Some(domain) = crate::android_deploy::valid_discovery_domain(domain) else {
-        return Err(problem(
-            StatusCode::BAD_REQUEST,
-            "invalid-domain",
-            "domain must be a valid host name",
-        ));
-    };
-    let Some(tenant) = state
-        .depot
-        .tenant_find_by_domain(&domain)
-        .await
-        .or_internal()?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "tenant-not-found",
-            "no tenant is configured for this domain",
-        ));
-    };
-    let key = state.management_key.info().await.or_internal()?;
-    Ok(DiscoveryDocument {
-        tenant_id: tenant.id.clone(),
-        tenant_name: tenant.name,
-        domain,
-        server_url: state.base_url().to_owned(),
-        server_key_id: key.key_id,
-        server_public_key_spki_b64: key.public_key_spki_b64,
-        supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
-        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.base_url()),
     })
 }
 

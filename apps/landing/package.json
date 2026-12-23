@@ -10,7 +10,8 @@
     "preview": "vp preview",
     "typecheck": "tsc --noEmit",
     "deploy": "cf deploy",
-    "test": "vp test run"
+    "test": "vp test run",
+    "test:tear": "tear test test/services.tear.ts --runs 200"
   },
   "dependencies": {
     "@better-auth/oauth-provider": "catalog:",
@@ -31,6 +32,7 @@
     "tailwindcss": "catalog:"
   },
   "devDependencies": {
+    "@anomaly/tear": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@fontsource/geist": "catalog:",
     "@fontsource/jetbrains-mono": "catalog:",

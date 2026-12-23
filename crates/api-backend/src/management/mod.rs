@@ -9,7 +9,7 @@ use std::time::Duration;
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
 use android_dm_protocol::{
     EncryptedRequest, MDM_PREFIX, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
-    UnenrollResponse, UserUnenrollRequest, WakeEvent, envelope, pem_b64,
+    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
@@ -83,6 +83,9 @@ pub async fn handle_request(
 ) -> Response<RespBody> {
     let path = uri.path();
     match (method.as_str(), path) {
+        ("GET", WELL_KNOWN_ENROLLMENT) => match discovery(state, uri.query().unwrap_or("")).await {
+            Ok(response) | Err(response) => response,
+        },
         ("POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
             match enroll_start(state, &body).await {
                 Ok(response) | Err(response) => response,
