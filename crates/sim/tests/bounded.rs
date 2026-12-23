@@ -153,16 +153,29 @@ fn tear_trials_hold_every_property() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => panic!("could not run tear: {error}"),
     }
+    let host = std::env::var("MTTX_SIM_HOST")
+        .map(|path| {
+            std::fs::canonicalize(&path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or(path)
+        })
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_mattrax-sim").to_owned());
     let tear = |args: &[&str]| {
         std::process::Command::new("tear")
-            .args(["test", "--host", env!("CARGO_BIN_EXE_mattrax-sim")])
+            .args(["test", "--host", &host])
             .args(["--test", "mattrax", "--json"])
             .args(args)
             .stderr(std::process::Stdio::inherit())
             .output()
             .expect("tear runs")
     };
-    let batch = tear(&["--runs", "100"]);
+    let runs = std::env::var("MTTX_SIM_TEAR_RUNS")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|runs| *runs > 0)
+        .unwrap_or(100);
+    let runs = runs.to_string();
+    let batch = tear(&["--runs", &runs]);
     let report = String::from_utf8_lossy(&batch.stdout);
     assert!(
         batch.status.success(),

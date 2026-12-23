@@ -1,0 +1,67 @@
+name: Sim
+
+# Deep nightly run of the deterministic Mattrax world. Every PR runs the
+# bounded seeds and 10 tear trials through cargo test; this job deepens the
+# search with 5000 concurrent tear trials.
+
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+  RUST_BACKTRACE: "1"
+  # Pin the release toolchain so checks match published binaries.
+  RUST_TOOLCHAIN: "1.100.1"
+  # Ubuntu 24.04 restricts unprivileged user namespaces; tear keeps Ring 1
+  # without unshare().
+  TEAR_NO_NAMESPACES: "1"
+  # Same commit as the tear-host dependency in crates/sim/Cargo.toml.
+  TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
+
+jobs:
+  deep:
+    name: Deep simulator
+    if: github.repository == 'mattrax/Mattrax' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: sim
+          cache-bin: true
+
+      - name: Install tear
+        run: |
+          set -euo pipefail
+          cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
+          tear --version
+
+      - name: Build simulator host
+        run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
+
+      - name: Deep tear run
+        run: tear test --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3

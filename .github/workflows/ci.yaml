@@ -299,9 +299,13 @@ jobs:
           TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
         run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
 
+      - name: Build simulator host
+        run: cargo build --release --locked -p mttx-sim --bin mattrax-sim
+
       - name: Test
         env:
           MATTRAX_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/mattrax_test
+          MTTX_SIM_HOST: ${{ github.workspace }}/target/release/mattrax-sim
           # Ubuntu restricts unprivileged user namespaces; tear keeps Ring 1
           # without unshare().
           TEAR_NO_NAMESPACES: "1"
