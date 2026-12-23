@@ -1,8 +1,16 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "tests stamp fixtures with the wall clock, run a local server and write fixtures to a temporary directory"
+)]
 #![allow(clippy::unwrap_used)]
+
 //! Engine tests use `FakePlatform` for Android capabilities and a small
 //! local rustls HTTP server to exercise the real enrollment, encrypted sync and
 //! unenroll exchanges.
 
+use crate::model::{CommonSnapshot, DeclarationSnapshot, DeviceKeySnapshot, ManagedSnapshot};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,7 +28,7 @@ use android_dm_protocol::{
     EnrollmentStartRequest, EnrollmentStartResponse, ManifestChange, SyncRequest, SyncResponse,
     UnenrollReportRequest, UnenrollResponse, UserUnenrollRequest,
 };
-use mttx_domain::{Sha256, TenantId, Timestamp};
+use mttx_domain::{EntropyRng, Sha256, SystemEntropy, TenantId, Timestamp};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -39,6 +47,10 @@ use crate::platform::{
     DpmScope, FakePlatform, GoogleAdapterRequest, ManagementRole, PackageInstallRequest,
     PackageProvider, Platform,
 };
+
+fn test_rng() -> EntropyRng<'static> {
+    EntropyRng::new(&SystemEntropy)
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -123,7 +135,8 @@ struct RecordedRequest {
 #[derive(Clone)]
 struct ServerPendingEnrollment {
     request: EnrollmentStartRequest,
-    code: String,
+    user_code: String,
+    approved: bool,
 }
 
 #[derive(Clone)]
@@ -152,6 +165,7 @@ struct ServerState {
     request_status: bool,
     sync_status: Option<u16>,
     discovery: Option<DiscoveryDocument>,
+    enrollment_token: Option<String>,
     sse_enabled: bool,
     unenroll_report_count: usize,
     unenroll_request_count: usize,
@@ -251,12 +265,13 @@ impl TestServer {
             request_status: false,
             sync_status: None,
             discovery: None,
+            enrollment_token: None,
             sse_enabled: false,
             unenroll_report_count: 0,
             unenroll_request_count: 0,
         }));
         let state_for_thread = Arc::clone(&state);
-        let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -265,19 +280,20 @@ impl TestServer {
             runtime.block_on(async move {
                 let listener = TcpListener::from_std(listener).expect("tokio listener");
                 let acceptor = TlsAcceptor::from(Arc::new(config));
-                loop {
-                    tokio::select! {
-                        _ = &mut shutdown_rx => break,
-                        accepted = listener.accept() => {
-                            let Ok((stream, _)) = accepted else { continue };
-                            let acceptor = acceptor.clone();
-                            let state = Arc::clone(&state_for_thread);
-                            tokio::spawn(async move {
-                                let _ = handle_connection(acceptor, stream, state).await;
-                            });
-                        }
+                let accept_loop = tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = listener.accept().await else {
+                            continue;
+                        };
+                        let acceptor = acceptor.clone();
+                        let state = Arc::clone(&state_for_thread);
+                        tokio::spawn(async move {
+                            let _ = handle_connection(acceptor, stream, state).await;
+                        });
                     }
-                }
+                });
+                let _ = shutdown_rx.await;
+                accept_loop.abort();
             });
         });
         Self {
@@ -319,6 +335,45 @@ impl TestServer {
 
     fn sync_requests(&self) -> Vec<SyncRequest> {
         self.state().sync_requests.clone()
+    }
+
+    /// Serves token discovery for `token`, as a tenant enrolling in `modes`.
+    fn enroll_by_url(&self, token: &str, modes: Vec<ManagementMode>) {
+        let mut state = self.state();
+        state.enrollment_token = Some(token.to_owned());
+        state.discovery = Some(DiscoveryDocument {
+            tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
+            tenant_name: "Acme".into(),
+            domain: None,
+            server_url: self.origin.clone(),
+            server_key_id: self.key_id.clone(),
+            server_public_key_spki_b64: self.public_key_spki_b64.clone(),
+            supported_modes: modes,
+            enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", self.origin),
+        });
+    }
+
+    /// The link the `/enroll/:token` page opens the app with.
+    fn url_link(&self, token: &str, key: Option<&str>, mode: Option<&str>) -> String {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("v", "2")
+            .append_pair("url", &format!("{}/enroll/{token}", self.origin));
+        if let Some(key) = key {
+            serializer.append_pair("key", key);
+        }
+        if let Some(mode) = mode {
+            serializer.append_pair("mode", mode);
+        }
+        format!("mattrax://enroll?{}", serializer.finish())
+    }
+
+    fn start_requests(&self) -> Vec<EnrollmentStartRequest> {
+        self.requests()
+            .iter()
+            .filter(|request| request.method == "POST" && request.path == "/mdm/v1/enroll/sessions")
+            .map(|request| serde_json::from_slice(&request.body).expect("start request"))
+            .collect()
     }
 
     fn token_uri(&self, token: &str, mode: ManagementMode) -> String {
@@ -417,6 +472,7 @@ async fn handle_connection(
                     };
                     let plaintext = serde_json::to_vec(&event).unwrap_or_default();
                     let sealed = envelope::seal_response(
+                        &mut test_rng(),
                         &opened.response_key,
                         &opened.context_hash,
                         &plaintext,
@@ -548,8 +604,15 @@ fn route(
 ) -> (u16, Vec<u8>) {
     if method == "GET" && path == "/.well-known/mattrax-android-enrollment" {
         if let Some(discovery) = &state.discovery {
-            let expected = format!("domain={}", discovery.domain);
-            if query == expected {
+            let by_domain = discovery
+                .domain
+                .as_ref()
+                .map(|domain| format!("domain={domain}"));
+            let by_token = state
+                .enrollment_token
+                .as_ref()
+                .map(|token| format!("token={token}"));
+            if by_domain.as_deref() == Some(query) || by_token.as_deref() == Some(query) {
                 return json_response(200, discovery);
             }
         }
@@ -565,8 +628,7 @@ fn route(
         let transcript = envelope::enrollment_start_transcript(
             request.mode,
             &request.device_public_key_spki_b64,
-            &request.pkce_challenge,
-            &request.state,
+            &request.device,
             request.token.as_deref(),
             request.email.as_ref().map(|email| email.as_str()),
         );
@@ -580,22 +642,24 @@ fn route(
         }
         state.next_session += 1;
         let session_id = format!("ens_{}", state.next_session);
-        let code = format!("code_{}", state.next_session);
+        let user_code = format!("CODE-{}", state.next_session);
         let response = EnrollmentStartResponse {
             session_id: EnrollmentSessionId::new(session_id.clone()),
-            state: request.state.clone(),
+            tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
+            user_code: user_code.clone(),
+            authorization_url: format!("{}/approvals/{session_id}", state.origin),
             expires_at: Timestamp::now().add_minutes(10),
-            authorization_url: request
-                .email
-                .as_ref()
-                .map(|_| format!("{}/authorize?session={session_id}", state.origin)),
-            code: request.token.as_ref().map(|_| code.clone()),
             server_key_id: state.key_id.clone(),
             server_public_key_spki_b64: state.public_key_spki_b64.clone(),
         };
-        state
-            .pending
-            .insert(session_id, ServerPendingEnrollment { request, code });
+        state.pending.insert(
+            session_id,
+            ServerPendingEnrollment {
+                request,
+                user_code,
+                approved: false,
+            },
+        );
         return json_response(200, &response);
     }
     if method == "POST"
@@ -608,32 +672,14 @@ fn route(
         let Some(pending) = state.pending.get(session_id).cloned() else {
             return json_response(404, &serde_json::json!({"error": "unknown session"}));
         };
-        if request.code != pending.code {
-            return json_response(403, &serde_json::json!({"error": "bad code"}));
+        if !pending.approved {
+            return json_response(409, &serde_json::json!({"code": "approval-pending"}));
         }
-        use sha2::{Digest, Sha256 as Sha256Digest};
-        let challenge = android_dm_protocol::b64url::encode(&Sha256Digest::digest(
-            request.pkce_verifier.as_bytes(),
-        ));
-        if challenge != pending.request.pkce_challenge {
-            return json_response(403, &serde_json::json!({"error": "bad pkce"}));
-        }
-        let transcript = envelope::enrollment_complete_transcript(
-            &EnrollmentSessionId::new(session_id.to_owned()),
-            &request.code,
-            &request.pkce_verifier,
-        );
-        let Ok(proof) = android_dm_protocol::pem_b64::decode(&request.proof) else {
+        let Ok(device_key) = envelope::verify_enrollment_proof(&request.proof, session_id) else {
             return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
         };
-        if envelope::verify_signature(
-            &pending.request.device_public_key_spki_b64,
-            &transcript,
-            &proof,
-        )
-        .is_err()
-        {
-            return json_response(400, &serde_json::json!({"code": "invalid-proof"}));
+        if device_key != pending.request.device_public_key_spki_b64 {
+            return json_response(403, &serde_json::json!({"code": "wrong-key"}));
         }
         state.next_device += 1;
         let device_id = android_dm_protocol::DeviceId::new(format!("dev_{}", state.next_device));
@@ -672,7 +718,12 @@ fn route(
         recorded.plaintext = Some(plaintext.clone());
     }
     let (status, plain_response) = route_authenticated(state, path, &plaintext);
-    match envelope::seal_response(&opened.response_key, &opened.context_hash, &plain_response) {
+    match envelope::seal_response(
+        &mut test_rng(),
+        &opened.response_key,
+        &opened.context_hash,
+        &plain_response,
+    ) {
         Ok(sealed) => json_response(status, &sealed),
         Err(_) => json_response(500, &serde_json::json!({"code": "seal-failed"})),
     }
@@ -768,17 +819,123 @@ fn enroll_with_token(
     let snapshot = engine.submit_intent(Intent::EnrollUri {
         uri: server.token_uri(token, mode),
     });
+    let session_id = awaiting_session(&snapshot);
+    approve_pending(server, &session_id);
+    let snapshot = engine.submit_intent(Intent::EnrollCallback {
+        uri: format!("mattrax://enroll/callback?id={session_id}"),
+    });
     assert!(
-        snapshot.enrolled,
+        snapshot.enrolled(),
         "enrollment failed: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     engine
 }
 
+/// The session the device is waiting on, read from the approval URL the
+/// snapshot shows.
+fn awaiting_session(snapshot: &Snapshot) -> String {
+    let Snapshot::Enrolling { progress, .. } = snapshot else {
+        panic!("expected an enrollment awaiting approval, got {snapshot:?}");
+    };
+    assert_eq!(progress.step, "awaiting_approval");
+    assert!(progress.user_code.is_some(), "the user code is shown");
+    progress
+        .authorization_url
+        .as_deref()
+        .and_then(|url| url.rsplit('/').next())
+        .expect("session in the approval URL")
+        .to_owned()
+}
+
+/// Approves the enrollment the snapshot is waiting on, then delivers the
+/// browser callback.
+fn complete_approval(server: &TestServer, engine: &Engine, snapshot: &Snapshot) -> Snapshot {
+    let session_id = awaiting_session(snapshot);
+    approve_pending(server, &session_id);
+    engine.submit_intent(Intent::EnrollCallback {
+        uri: format!("mattrax://enroll/callback?id={session_id}"),
+    })
+}
+
+/// Stands in for the person approving the enrollment in the browser.
+fn approve_pending(server: &TestServer, session_id: &str) {
+    server
+        .state()
+        .pending
+        .get_mut(session_id)
+        .expect("pending session")
+        .approved = true;
+}
+
+impl Snapshot {
+    fn enrolled(&self) -> bool {
+        matches!(self, Self::Enrolled { .. })
+    }
+
+    fn managed(&self) -> Option<&ManagedSnapshot> {
+        match self {
+            Self::Enrolled { managed, .. } | Self::Unenrolling { managed, .. } => Some(managed),
+            _ => None,
+        }
+    }
+
+    fn common(&self) -> &CommonSnapshot {
+        match self {
+            Self::Unenrolled { common }
+            | Self::Enrolling { common, .. }
+            | Self::Enrolled { common, .. }
+            | Self::Unenrolling { common, .. }
+            | Self::Wiped { common } => common,
+        }
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.common().last_error.clone()
+    }
+
+    fn last_error_detail(&self) -> Option<String> {
+        self.common().last_error_detail.clone()
+    }
+
+    fn device_id(&self) -> Option<String> {
+        self.managed().map(|managed| managed.device_id.clone())
+    }
+
+    fn tenant_name(&self) -> Option<String> {
+        self.managed()
+            .and_then(|managed| managed.tenant_name.clone())
+    }
+
+    fn mode(&self) -> Option<ManagementMode> {
+        self.managed().map(|managed| managed.mode)
+    }
+
+    fn user_unenroll_allowed(&self) -> bool {
+        self.managed()
+            .is_none_or(|managed| managed.user_unenroll_allowed)
+    }
+
+    fn desired(&self) -> Vec<DeclarationSnapshot> {
+        self.managed()
+            .map(|managed| managed.desired.clone())
+            .unwrap_or_default()
+    }
+
+    fn declarations(&self) -> Vec<DeclarationStatusSnapshot> {
+        self.managed()
+            .map(|managed| managed.declarations.clone())
+            .unwrap_or_default()
+    }
+
+    fn device_key(&self) -> Option<DeviceKeySnapshot> {
+        self.managed().map(|managed| managed.device_key.clone())
+    }
+}
+
 fn declaration_state(snapshot: &Snapshot, id: &str) -> Option<DeclarationStatusSnapshot> {
     snapshot
-        .declarations
+        .declarations()
         .iter()
         .find(|entry| entry.id == id)
         .cloned()
@@ -861,16 +1018,16 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
-    assert_eq!(snapshot.device_id.as_deref(), Some("dev_1"));
-    assert_eq!(snapshot.mode, Some(ManagementMode::DeviceOwner));
+    assert_eq!(snapshot.device_id().as_deref(), Some("dev_1"));
+    assert_eq!(snapshot.mode(), Some(ManagementMode::DeviceOwner));
     assert_eq!(
-        snapshot.device_key.as_ref().map(|c| c.backing.as_str()),
+        snapshot.device_key().as_ref().map(|c| c.backing.as_str()),
         Some("strongbox")
     );
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "unexpected error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
 
     let applied = platform.applied_settings();
@@ -896,19 +1053,19 @@ fn token_enrollment_syncs_manifest_merges_policies_and_reports_status() {
 
     let snapshot = engine.snapshot();
     let config_id = "pol_01ARZ3NDEKTSV4RRFFQ69G5FAV:configuration";
-    let active_config = snapshot
-        .declarations
+    let declarations_list = snapshot.declarations();
+    let active_config = declarations_list
         .iter()
         .find(|entry| entry.id == "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW:configuration")
         .expect("second configuration declaration");
     assert_eq!(active_config.state, "applied");
     assert!(
         snapshot
-            .declarations
+            .declarations()
             .iter()
             .any(|entry| entry.id == config_id)
     );
-    assert!(snapshot.desired.iter().any(|entry| entry.id
+    assert!(snapshot.desired().iter().any(|entry| entry.id
         == "pol_01ARZ3NDEKTSV4RRFFQ69G5FAW:configuration"
         && entry.state == "active"));
 
@@ -970,7 +1127,7 @@ fn offline_fact_change_reconciles_activation_without_server() {
     let snapshot = engine.on_event(OsEvent::ProfileChanged);
     assert!(
         snapshot
-            .declarations
+            .declarations()
             .iter()
             .any(|entry| { entry.state == "inactive" || entry.state == "released" })
     );
@@ -1013,9 +1170,9 @@ fn removing_policy_releases_unmanaged_settings() {
     server.set_manifest(empty_manifest, empty_decls);
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     assert!(platform.applied_settings().is_empty());
     assert!(
@@ -1085,9 +1242,9 @@ fn unsupported_declaration_leaves_previous_state_intact() {
     server.set_manifest(new_manifest, new_decls);
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "sync error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     assert_eq!(
         platform.applied_settings().get("cameraDisabled"),
@@ -1134,7 +1291,7 @@ fn server_unenroll_acknowledges_releases_reports_and_deletes_key() {
         id: CommandId::new("cmd-unenroll-1"),
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(!snapshot.enrolled);
+    assert!(!snapshot.enrolled());
     assert!(platform.applied_settings().is_empty());
     assert!(platform.key_count() == 0);
     let operations = platform.operations();
@@ -1197,9 +1354,9 @@ fn server_sync_reapplies_settings_and_completes_with_statuses() {
     server.queue_command(Command::Sync { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     assert_eq!(
         platform.apply_log().len(),
@@ -1271,11 +1428,11 @@ fn server_restart_acknowledges_before_reboot_and_completes() {
     server.queue_command(Command::Restart { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
-    assert!(snapshot.enrolled);
+    assert!(snapshot.enrolled());
     assert!(
         observed.load(Ordering::SeqCst),
         "Received ack must reach the server before reboot"
@@ -1311,9 +1468,9 @@ fn server_lock_acknowledges_before_lock_and_completes() {
     server.queue_command(Command::Lock { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     assert!(observed.load(Ordering::SeqCst));
     assert!(platform.operations().contains(&"device_lock".to_owned()));
@@ -1349,11 +1506,11 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
-    assert!(snapshot.enrolled);
+    assert!(snapshot.enrolled());
     assert!(!platform.operations().iter().any(|op| op == "device_reboot"));
     let acks = command_acks(&server, restart_id.as_str());
     assert_eq!(acks.len(), 1);
@@ -1369,9 +1526,9 @@ fn work_profile_restart_is_unsupported_and_lock_works() {
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     assert!(platform.operations().contains(&"device_lock".to_owned()));
     let acks = command_acks(&server, lock_id.as_str());
@@ -1401,7 +1558,7 @@ fn server_wipe_acknowledges_before_wipe_and_reports_unenroll() {
 
     server.queue_command(Command::Wipe { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(!snapshot.enrolled);
+    assert!(!snapshot.enrolled());
     assert!(platform.applied_settings().is_empty());
     assert_eq!(platform.key_count(), 0);
     assert!(
@@ -1452,7 +1609,7 @@ fn work_profile_wipe_removes_profile_and_unenrolls() {
         id: CommandId::new("cmd-wp-wipe"),
     });
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(!snapshot.enrolled);
+    assert!(!snapshot.enrolled());
     assert!(platform.operations().contains(&"device_wipe".to_owned()));
     assert_eq!(server.state().unenroll_report_count, 1);
     engine.stop().expect("stop");
@@ -1474,11 +1631,11 @@ fn device_action_failure_is_acknowledged_failed() {
     let id = CommandId::new("cmd-lock-failure");
     server.queue_command(Command::Lock { id: id.clone() });
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(snapshot.enrolled);
+    assert!(snapshot.enrolled());
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
     let acks = command_acks(&server, id.as_str());
     assert!(
@@ -1508,7 +1665,7 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
     );
 
     let snapshot = engine.snapshot();
-    assert!(snapshot.user_unenroll_allowed);
+    assert!(snapshot.user_unenroll_allowed());
 
     let (manifest, declarations) = compile_single(
         serde_json::json!({
@@ -1519,11 +1676,11 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
     );
     server.set_manifest(manifest, declarations);
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(!snapshot.user_unenroll_allowed);
+    assert!(!snapshot.user_unenroll_allowed());
     let snapshot = engine.submit_intent(Intent::Unenroll);
-    assert!(snapshot.enrolled);
+    assert!(snapshot.enrolled());
     assert_eq!(
-        snapshot.last_error.as_deref(),
+        snapshot.last_error().as_deref(),
         Some("user_unenroll_disabled")
     );
     assert_eq!(platform.applied_settings().len(), 1);
@@ -1534,9 +1691,9 @@ fn user_unenroll_is_policy_controlled_and_notifies_before_key_delete() {
         compile_single(serde_json::json!({"cameraDisabled": true}), None);
     server.set_manifest(manifest, declarations);
     let snapshot = engine.submit_intent(Intent::SyncNow);
-    assert!(snapshot.user_unenroll_allowed);
+    assert!(snapshot.user_unenroll_allowed());
     let snapshot = engine.submit_intent(Intent::Unenroll);
-    assert!(!snapshot.enrolled);
+    assert!(!snapshot.enrolled());
     assert!(platform.applied_settings().is_empty());
     assert_eq!(platform.key_count(), 0);
     assert_eq!(server.state().unenroll_request_count, 1);
@@ -1571,13 +1728,15 @@ fn provisioning_extras_enroll() {
     let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
         extras: ProvisioningExtras {
             uri: None,
+            url: None,
             server: Some(server.origin.clone()),
             token: Some("provision-token".into()),
             key: Some(server.key_pin.clone()),
             mode: Some(ManagementMode::DeviceOwner),
         },
     });
-    assert!(snapshot.enrolled, "error: {:?}", snapshot.last_error);
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     assert_eq!(platform.applied_settings().len(), 0);
     engine.stop().expect("stop");
 }
@@ -1600,8 +1759,8 @@ fn capability_failures_are_explicit() {
         ManagementMode::DeviceOwner,
     );
     let snapshot = engine.snapshot();
-    let status = snapshot
-        .declarations
+    let declarations_list = snapshot.declarations();
+    let status = declarations_list
         .iter()
         .find(|entry| entry.id.ends_with(":management"))
         .expect("management declaration status");
@@ -1674,7 +1833,7 @@ fn email_discovery_and_browser_callback_enroll() {
     let discovery = DiscoveryDocument {
         tenant_id: TenantId::parse("tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV").expect("tenant id"),
         tenant_name: "Acme".into(),
-        domain: "example.com".into(),
+        domain: Some("example.com".into()),
         server_url: server.origin.clone(),
         server_key_id: server.key_id.clone(),
         server_public_key_spki_b64: server.public_key_spki_b64.clone(),
@@ -1695,74 +1854,74 @@ fn email_discovery_and_browser_callback_enroll() {
         mode: Some(ManagementMode::WorkProfile),
     });
     assert!(
-        snapshot.last_error.is_none(),
+        snapshot.last_error().is_none(),
         "error: {:?}",
-        snapshot.last_error
+        snapshot.last_error()
     );
-    assert!(!snapshot.enrolled);
+    assert!(!snapshot.enrolled());
+    let session_id = awaiting_session(&snapshot);
+    let Snapshot::Enrolling { progress, .. } = &snapshot else {
+        panic!("expected an enrollment awaiting approval");
+    };
+    assert_eq!(progress.flow, "email");
     assert_eq!(
-        snapshot
+        progress
             .discovery
             .as_ref()
             .map(|value| value.tenant_name.as_str()),
         Some("Acme")
     );
-    let progress = snapshot
-        .enrollment_in_progress
-        .expect("enrollment progress");
-    assert_eq!(progress.flow, "email");
-    assert!(progress.authorization_url.is_some());
 
-    let (session_id, _state_value, code) = {
-        let state = server.state();
-        let (session_id, pending) = state.pending.iter().next().expect("pending session");
-        (
-            session_id.clone(),
-            pending.request.state.clone(),
-            pending.code.clone(),
-        )
-    };
-    let bad_callback =
-        format!("mattrax://enroll/callback?v=2&session={session_id}&state=wrong&code={code}");
-    let failed = engine.submit_intent(Intent::EnrollCallback { uri: bad_callback });
-    assert!(!failed.enrolled);
-    assert_eq!(
-        failed.last_error.as_deref(),
-        Some("enrollment_state_mismatch"),
-        "error: {:?}",
-        failed.last_error
-    );
-
-    let snapshot = engine.submit_intent(Intent::EnrollEmail {
-        email: "alice@example.com".into(),
-        mode: Some(ManagementMode::WorkProfile),
+    let failed = engine.submit_intent(Intent::EnrollCallback {
+        uri: "mattrax://enroll/callback?id=ens_unknown".into(),
     });
-    assert!(
-        snapshot.enrollment_in_progress.is_some(),
+    assert!(matches!(failed, Snapshot::Enrolling { .. }));
+    assert_eq!(
+        failed.last_error().as_deref(),
+        Some("enrollment_session_mismatch"),
         "error: {:?}",
-        snapshot.last_error
+        failed.last_error()
     );
-    let (session_id, state_value, code) = {
-        let state = server.state();
-        let (session_id, pending) = state.pending.iter().next_back().expect("pending session");
-        (
-            session_id.clone(),
-            pending.request.state.clone(),
-            pending.code.clone(),
-        )
-    };
-    let callback = format!(
-        "mattrax://enroll/callback?v=2&session={session_id}&state={state_value}&code={code}"
-    );
-    let snapshot = engine.submit_intent(Intent::EnrollCallback { uri: callback });
-    assert!(snapshot.enrolled, "error: {:?}", snapshot.last_error);
-    assert_eq!(snapshot.mode, Some(ManagementMode::WorkProfile));
-    assert_eq!(snapshot.tenant_name.as_deref(), Some("Acme"));
-    assert!(snapshot.discovery.is_some());
+
+    approve_pending(&server, &session_id);
+    let snapshot = engine.submit_intent(Intent::EnrollCallback {
+        uri: format!("mattrax://enroll/callback?id={session_id}"),
+    });
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    assert_eq!(snapshot.mode(), Some(ManagementMode::WorkProfile));
+    assert_eq!(snapshot.tenant_name().as_deref(), Some("Acme"));
     assert_eq!(
         platform.applied_in_scope(DpmScope::Profile, "cameraDisabled"),
         None
     );
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn token_enrollment_shows_the_code_the_server_issued() {
+    let server = TestServer::new();
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::DeviceOwner);
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.token_uri("token-code", ManagementMode::DeviceOwner),
+    });
+    let session_id = awaiting_session(&snapshot);
+    let Snapshot::Enrolling { progress, .. } = &snapshot else {
+        panic!("expected an enrollment awaiting approval");
+    };
+    let issued = server
+        .state()
+        .pending
+        .get(&session_id)
+        .expect("pending session")
+        .user_code
+        .clone();
+    assert_eq!(progress.user_code.as_deref(), Some(issued.as_str()));
+    assert_eq!(progress.flow, "token");
+    assert!(!snapshot.enrolled());
+    assert_eq!(platform.key_count(), 1, "the key waits for the approval");
     engine.stop().expect("stop");
 }
 
@@ -1775,9 +1934,12 @@ fn email_discovery_failure_exposes_admin_detail() {
         email: "alice@missing.example".into(),
         mode: Some(ManagementMode::WorkProfile),
     });
-    assert_eq!(snapshot.last_error.as_deref(), Some("discovery_not_found"));
     assert_eq!(
-        snapshot.last_error_detail.as_deref(),
+        snapshot.last_error().as_deref(),
+        Some("discovery_not_found")
+    );
+    assert_eq!(
+        snapshot.last_error_detail().as_deref(),
         Some("No DNS record was found for androidenrollment.missing.example.")
     );
     engine.stop().expect("stop");
@@ -1801,7 +1963,7 @@ fn unsupported_predicate_does_not_apply_declaration() {
     let snapshot = engine.snapshot();
     assert!(platform.applied_settings().is_empty());
     assert!(platform.apply_log().is_empty());
-    assert!(snapshot.declarations.iter().any(|entry| {
+    assert!(snapshot.declarations().iter().any(|entry| {
         entry.state == "unsupported" && entry.error.as_deref().unwrap_or("").contains("magic_fact")
     }));
     engine.stop().expect("stop");
@@ -1851,11 +2013,11 @@ fn conflicting_settings_are_reported_not_applied() {
     let snapshot = engine.snapshot();
     assert!(platform.applied_settings().is_empty());
     assert!(
-        snapshot.declarations.iter().any(|entry| {
+        snapshot.declarations().iter().any(|entry| {
             entry.state == "failed" && entry.error.as_deref() == Some("conflicting-settings")
         }),
         "snapshot declarations: {:?}",
-        snapshot.declarations
+        snapshot.declarations()
     );
     engine.stop().expect("stop");
 }
@@ -1873,20 +2035,21 @@ fn state_persists_across_engine_restart() {
     let snapshot = engine.submit_intent(Intent::EnrollUri {
         uri: server.token_uri("token-persist", ManagementMode::DeviceOwner),
     });
-    assert!(snapshot.enrolled);
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled());
     assert_eq!(platform.applied_settings().len(), 1);
     engine.stop().expect("stop");
     drop(engine);
 
     let restarted = Engine::new(dir, Arc::clone(&platform) as Arc<dyn Platform>).expect("restart");
     let snapshot = restarted.snapshot();
-    assert!(snapshot.enrolled);
-    assert_eq!(snapshot.device_id.as_deref(), Some("dev_1"));
+    assert!(snapshot.enrolled());
+    assert_eq!(snapshot.device_id().as_deref(), Some("dev_1"));
     assert_eq!(
-        snapshot.device_key.as_ref().map(|c| c.alias.as_str()),
+        snapshot.device_key().as_ref().map(|c| c.alias.as_str()),
         Some("dev-key-1")
     );
-    assert!(!snapshot.declarations.is_empty());
+    assert!(!snapshot.declarations().is_empty());
     restarted.stop().expect("stop");
 }
 
@@ -1901,7 +2064,8 @@ fn sse_stream_syncs_on_connect_and_on_wake_event() {
     let snapshot = engine.submit_intent(Intent::EnrollUri {
         uri: server.token_uri("token-sse", ManagementMode::DeviceOwner),
     });
-    assert!(snapshot.enrolled, "error: {:?}", snapshot.last_error);
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         let requests = server.requests();
@@ -1940,8 +2104,169 @@ fn wrong_key_pin_refuses_enrollment() {
         .append_pair("mode", "device_owner");
     let uri = format!("mattrax://enroll?{}", serializer.finish());
     let snapshot = engine.submit_intent(Intent::EnrollUri { uri });
-    assert!(!snapshot.enrolled);
-    assert_eq!(snapshot.last_error.as_deref(), Some("key_pin_mismatch"));
+    assert!(!snapshot.enrolled());
+    assert_eq!(snapshot.last_error().as_deref(), Some("key_pin_mismatch"));
     assert_eq!(platform.key_count(), 0);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_link_enrolls_with_the_tenants_token_mode_and_approval() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_url", vec![ManagementMode::DeviceOwner]);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::DeviceOwner);
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_url", Some(&server.key_pin), None),
+    });
+    assert!(
+        snapshot.last_error().is_none(),
+        "error: {:?}",
+        snapshot.last_error()
+    );
+    let Snapshot::Enrolling { progress, .. } = &snapshot else {
+        panic!("expected an enrollment awaiting approval, got {snapshot:?}");
+    };
+    assert_eq!(progress.flow, "token");
+    assert_eq!(progress.mode, Some(ManagementMode::DeviceOwner));
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|request| request.method == "GET"
+                && request.path == "/.well-known/mattrax-android-enrollment?token=mtenr_url")
+    );
+    let starts = server.start_requests();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].token.as_deref(), Some("mtenr_url"));
+    assert_eq!(starts[0].email, None);
+    assert_eq!(starts[0].mode, ManagementMode::DeviceOwner);
+
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_without_a_pin_or_mode_uses_the_tenants_only_mode() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_wp", vec![ManagementMode::WorkProfile]);
+    let platform = Arc::new(FakePlatform::new());
+    platform.set_role(ManagementRole::WorkProfile);
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_wp", None, None),
+    });
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    assert_eq!(server.start_requests()[0].mode, ManagementMode::WorkProfile);
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn enrollment_url_refusals_stop_before_a_key_or_start_request() {
+    let wrong_pin = "A".repeat(43);
+    let cases = [
+        (
+            "mtenr_rotated",
+            None,
+            None,
+            ManagementRole::DeviceOwner,
+            "enrollment_not_found",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            Some("work_profile"),
+            ManagementRole::WorkProfile,
+            "mode_not_supported",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            None,
+            ManagementRole::WorkProfile,
+            "management_role_mismatch",
+        ),
+        (
+            "mtenr_ok",
+            Some(wrong_pin.as_str()),
+            None,
+            ManagementRole::DeviceOwner,
+            "key_pin_mismatch",
+        ),
+        (
+            "mtenr_ok",
+            None,
+            None,
+            ManagementRole::None,
+            "management_role_required",
+        ),
+    ];
+    for (token, key, mode, role, expected) in cases {
+        let server = TestServer::new();
+        server.enroll_by_url("mtenr_ok", vec![ManagementMode::DeviceOwner]);
+        let platform = Arc::new(FakePlatform::new());
+        platform.set_role(role);
+        let engine = Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>)
+            .expect("engine");
+        let snapshot = engine.submit_intent(Intent::EnrollUri {
+            uri: server.url_link(token, key, mode),
+        });
+        assert!(!snapshot.enrolled());
+        assert_eq!(
+            snapshot.last_error().as_deref(),
+            Some(expected),
+            "{token} {mode:?}"
+        );
+        assert_eq!(platform.key_count(), 0);
+        assert!(server.start_requests().is_empty());
+        engine.stop().expect("stop");
+    }
+}
+
+#[test]
+fn enrollment_url_refuses_a_server_that_describes_another_origin() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_moved", vec![ManagementMode::DeviceOwner]);
+    if let Some(discovery) = server.state().discovery.as_mut() {
+        discovery.server_url = "https://elsewhere.example".into();
+        discovery.enrollment_session_url =
+            "https://elsewhere.example/mdm/v1/enroll/sessions".into();
+    }
+    let platform = Arc::new(FakePlatform::new());
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollUri {
+        uri: server.url_link("mtenr_moved", None, None),
+    });
+    assert_eq!(snapshot.last_error().as_deref(), Some("server_mismatch"));
+    assert!(server.start_requests().is_empty());
+    engine.stop().expect("stop");
+}
+
+#[test]
+fn provisioning_extras_with_the_enrollment_url_enroll() {
+    let server = TestServer::new();
+    server.enroll_by_url("mtenr_qr", vec![ManagementMode::DeviceOwner]);
+    let platform = Arc::new(FakePlatform::new());
+    let engine =
+        Engine::new(temp_data_dir(), Arc::clone(&platform) as Arc<dyn Platform>).expect("engine");
+    let snapshot = engine.submit_intent(Intent::EnrollProvisioning {
+        extras: ProvisioningExtras {
+            url: Some(format!("{}/enroll/mtenr_qr", server.origin)),
+            key: Some(server.key_pin.clone()),
+            ..ProvisioningExtras::default()
+        },
+    });
+    let snapshot = complete_approval(&server, &engine, &snapshot);
+    assert!(snapshot.enrolled(), "error: {:?}", snapshot.last_error());
+    assert_eq!(
+        server.start_requests()[0].token.as_deref(),
+        Some("mtenr_qr")
+    );
     engine.stop().expect("stop");
 }

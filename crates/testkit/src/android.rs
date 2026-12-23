@@ -2,22 +2,20 @@
 //! configured, simulated devices with real Keystore-like keys, and envelope
 //! requests to the management routes.
 
+use crate::util::test_rng;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::envelope;
 use android_dm_protocol::{
-    DeviceId, EncryptedResponse, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
-    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX, SyncRequest,
-    pem_b64,
+    DeviceDescriptor, DeviceId, EncryptedResponse, EnrollmentCompleteRequest,
+    EnrollmentCompleteResponse, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
+    SyncRequest, pem_b64,
 };
-use base64::Engine as _;
 use bytes::Bytes;
 use http::{Method, StatusCode};
-use mttx_api_backend::crypto::hash_secret;
-use mttx_depot::NewEnrollmentToken;
-use mttx_domain::{Email, TenantId, Timestamp};
+use mttx_domain::{Email, EntropyRng, SystemEntropy, TenantId};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
 use p256::elliptic_curve::Generate as _;
@@ -25,7 +23,26 @@ use p256::pkcs8::EncodePublicKey as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::server::{TestServer, TestTenant};
+use crate::server::{PUBLIC_URL, TestServer, TestTenant};
+use mttx_api_backend::approvals::APPROVAL_COOKIE;
+use mttx_api_backend::sso::BINDING_COOKIE;
+use ruse::test::TestResponse;
+
+/// The value of query parameter `key` in a response's `Location`.
+fn location_query(response: &TestResponse, key: &str) -> String {
+    let location = response.header("location").expect("redirect location");
+    let query = location
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("");
+    query
+        .split('&')
+        .find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then(|| value.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{key} missing from {location}"))
+}
 
 /// The policy every [`TestServer::android_tenant`] deploys: three settings,
 /// active on Android 11 and later.
@@ -65,10 +82,9 @@ pub fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<V
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "domain": android_domain(&tenant.id),
-            "android": { "enrollment": { "mode": mode.as_str(), "token_ttl_minutes": 30 } },
+            "android": { "enrollment": { "mode": mode.as_str() } },
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
-        "accounts": [{ "email": tenant.owner.as_str() }],
         "policies": policies,
     })
 }
@@ -90,7 +106,12 @@ impl std::fmt::Debug for DeviceKey {
 
 impl DeviceKey {
     pub fn generate() -> Self {
-        let signing_key = SigningKey::generate();
+        Self::generate_from(&SystemEntropy)
+    }
+
+    /// A key drawn from `entropy`, so a seeded world gets the same keys every run.
+    pub fn generate_from(entropy: &dyn mttx_domain::Entropy) -> Self {
+        let signing_key = SigningKey::generate_from_rng(&mut EntropyRng::new(entropy));
         let der = signing_key
             .verifying_key()
             .to_public_key_der()
@@ -105,66 +126,52 @@ impl DeviceKey {
     }
 
     pub fn sign(&self, message: &[u8]) -> String {
+        envelope::encode_signature(&self.sign_der(message))
+    }
+
+    /// DER ECDSA signature over `message`.
+    pub fn sign_der(&self, message: &[u8]) -> Vec<u8> {
         let signature: p256::ecdsa::Signature = self.signing_key.sign(message);
-        envelope::encode_signature(signature.to_der().as_bytes())
+        signature.to_der().as_bytes().to_vec()
+    }
+
+    pub fn public_key(&self) -> p256::PublicKey {
+        p256::PublicKey::from_sec1_bytes(
+            self.signing_key
+                .verifying_key()
+                .to_sec1_point(false)
+                .as_bytes(),
+        )
+        .expect("P-256 point")
     }
 }
 
-/// The base64url SHA-256 PKCE challenge for `verifier`.
-pub fn pkce_challenge(verifier: &str) -> String {
-    use sha2::Digest as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier))
-}
-
-/// Everything a device holds while it enrolls.
+/// What a device holds while it enrolls: its key, the enrollment it asks for and
+/// the device it describes.
 #[derive(Clone, Debug)]
 pub struct EnrollmentStart {
     pub key: DeviceKey,
-    pub verifier: String,
-    pub state: String,
     pub mode: ManagementMode,
-    pub pkce_challenge: String,
     pub token: Option<String>,
     pub email: Option<Email>,
-    pub request: EnrollmentStartRequest,
+    pub device: DeviceDescriptor,
 }
 
 impl EnrollmentStart {
     fn new(mode: ManagementMode, token: Option<String>, email: Option<Email>) -> Self {
-        let key = DeviceKey::generate();
-        let verifier = format!("verifier-{}", ulid::Ulid::generate());
-        let state = format!("state-{}", ulid::Ulid::generate());
-        let challenge = pkce_challenge(&verifier);
-        let transcript = envelope::enrollment_start_transcript(
-            mode,
-            &key.spki_b64,
-            &challenge,
-            &state,
-            token.as_deref(),
-            email.as_ref().map(|email| email.as_str()),
-        );
-        let request = EnrollmentStartRequest {
-            mode,
-            device_public_key_spki_b64: key.spki_b64.clone(),
-            proof: key.sign(&transcript),
-            pkce_challenge: challenge.clone(),
-            state: state.clone(),
-            token: token.clone(),
-            email: email.clone(),
-        };
         Self {
-            key,
-            verifier,
-            state,
+            key: DeviceKey::generate(),
             mode,
-            pkce_challenge: challenge,
             token,
             email,
-            request,
+            device: DeviceDescriptor {
+                model: "Google Pixel 8".to_owned(),
+                os: "Android 15 (SDK 35)".to_owned(),
+            },
         }
     }
 
-    /// Start with an administrator's enrollment token.
+    /// Start with an administrator's tenant enrollment token.
     pub fn token(token: &str, mode: ManagementMode) -> Self {
         Self::new(mode, Some(token.to_owned()), None)
     }
@@ -174,30 +181,24 @@ impl EnrollmentStart {
         Self::new(mode, None, Some(Email::parse(email).expect("email")))
     }
 
-    pub fn complete_request(
-        &self,
-        session: &EnrollmentSessionId,
-        code: &str,
-    ) -> EnrollmentCompleteRequest {
-        let transcript = envelope::enrollment_complete_transcript(session, code, &self.verifier);
-        EnrollmentCompleteRequest {
-            code: code.to_owned(),
-            pkce_verifier: self.verifier.clone(),
-            proof: self.key.sign(&transcript),
-        }
-    }
-
-    pub fn resign_complete(
-        &self,
-        session: &EnrollmentSessionId,
-        request: &mut EnrollmentCompleteRequest,
-    ) {
-        let transcript = envelope::enrollment_complete_transcript(
-            session,
-            &request.code,
-            &request.pkce_verifier,
+    /// The start request, with the proof signed by the device key over the canonical transcript.
+    pub fn request(&self) -> EnrollmentStartRequest {
+        let spki = self.key.spki_b64.clone();
+        let transcript = envelope::enrollment_start_transcript(
+            self.mode,
+            &spki,
+            &self.device,
+            self.token.as_deref(),
+            self.email.as_ref().map(|email| email.as_str()),
         );
-        request.proof = self.key.sign(&transcript);
+        EnrollmentStartRequest {
+            mode: self.mode,
+            device_public_key_spki_b64: spki,
+            device: self.device.clone(),
+            proof: self.key.sign(&transcript),
+            token: self.token.clone(),
+            email: self.email.clone(),
+        }
     }
 }
 
@@ -284,6 +285,7 @@ impl MdmRequest<'_> {
             let issued_at = self.server.state.now();
             let sequence = device.next_sequence();
             let mut prepared = envelope::prepare_device_request(
+                &mut test_rng(),
                 &device.enrolled.server_public_key_spki_b64,
                 &device.tenant,
                 &device.id,
@@ -429,62 +431,112 @@ impl TestServer {
         tenant
     }
 
-    pub async fn enrollment_token(
-        &self,
-        tenant: &TenantId,
-        mode: Option<ManagementMode>,
-    ) -> String {
-        self.enrollment_token_expiring(tenant, mode, Timestamp::now().add_minutes(15))
-            .await
-    }
-
-    pub async fn enrollment_token_expiring(
-        &self,
-        tenant: &TenantId,
-        mode: Option<ManagementMode>,
-        expires_at: Timestamp,
-    ) -> String {
-        let token = format!("mtenr_test_{}", ulid::Ulid::generate());
+    /// The tenant's enrollment token, as its enrollment URL carries it.
+    pub async fn enrollment_token(&self, tenant: &TenantId) -> String {
         self.depot()
-            .enrollment_token_create(NewEnrollmentToken {
-                token_sha256: hash_secret(&token),
-                tenant_id: tenant.clone(),
-                mode,
-                expires_at,
-                created_at: Timestamp::now(),
-            })
+            .tenant_enrollment_token(tenant)
             .await
-            .expect("create enrollment token");
-        token
+            .expect("read enrollment token")
+            .expect("tenant has an enrollment token")
     }
 
+    /// Start an enrollment. The device's proof is checked against its own key.
     pub async fn start_enrollment(&self, start: &EnrollmentStart) -> MdmResponse {
         self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions"))
-            .json(&start.request)
+            .json(start.request())
             .send()
             .await
     }
 
+    /// Approve an enrollment in the browser: sign in as `email` through the fake
+    /// issuer, then approve with the code the device shows. `device_user` is
+    /// `"self"` or `"shared"`. Needs [`TestServerBuilder::fake_oidc`].
+    pub async fn approve_enrollment(
+        &self,
+        approval: &str,
+        user_code: &str,
+        email: &Email,
+        device_user: &str,
+    ) -> TestResponse {
+        let fake = self
+            .oidc
+            .as_ref()
+            .expect("build the server with fake_oidc() to approve enrollments");
+        let start = self
+            .post("/auth/sso/start")
+            .header("origin", PUBLIC_URL)
+            .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
+            .send()
+            .await
+            .assert_status(StatusCode::SEE_OTHER);
+        let binding = start
+            .cookie(BINDING_COOKIE)
+            .expect("sign-in binding cookie");
+        let nonce = location_query(&start, "nonce");
+        let state = location_query(&start, "state");
+        fake.set_claims(json!({ "aud": "client-123", "sub": email.as_str(), "name": "Person" }));
+        fake.set_identity(Some(&nonce), email.as_str(), true);
+        let callback = self
+            .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+            .header("cookie", format!("{BINDING_COOKIE}={binding}"))
+            .send()
+            .await
+            .assert_status(StatusCode::SEE_OTHER);
+        let approval_cookie = callback.cookie(APPROVAL_COOKIE).expect("approval cookie");
+        self.post(format!("/auth/approvals/{approval}"))
+            .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
+            .header("origin", PUBLIC_URL)
+            .json(json!({ "decision": "approve", "user_code": user_code, "device_user": device_user }))
+            .send()
+            .await
+    }
+
+    /// Complete an approved enrollment with a proof signed by `key`.
     pub async fn complete_enrollment(
         &self,
-        session: &EnrollmentSessionId,
-        request: &EnrollmentCompleteRequest,
+        tenant: &TenantId,
+        session_id: &str,
+        key: &DeviceKey,
     ) -> MdmResponse {
-        self.mdm_post(format!("{MDM_PREFIX}/enroll/sessions/{session}/complete"))
-            .json(request)
-            .send()
-            .await
+        let signing_input = envelope::enrollment_proof_signing_input(session_id, &key.public_key())
+            .expect("proof signing input");
+        let proof = envelope::assemble_enrollment_proof(
+            &signing_input,
+            &key.sign_der(signing_input.as_bytes()),
+        )
+        .expect("assemble proof");
+        self.mdm_post(format!(
+            "{MDM_PREFIX}/enroll/sessions/{session_id}/complete"
+        ))
+        .json(EnrollmentCompleteRequest {
+            tenant_id: tenant.clone(),
+            proof,
+        })
+        .send()
+        .await
     }
 
-    pub async fn finish_enrollment(
-        &self,
-        start: &EnrollmentStart,
-        session: &EnrollmentSessionId,
-        code: &str,
-    ) -> AndroidDevice {
-        let request = start.complete_request(session, code);
+    /// Enroll an Android device in `tenant` with `mode`, through the full flow:
+    /// start with the tenant's token, approve as its owner, and complete.
+    /// Needs [`TestServerBuilder::fake_oidc`].
+    pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
+        let token = self.enrollment_token(&tenant.id).await;
+        let start = EnrollmentStart::token(&token, mode);
+        let started: EnrollmentStartResponse = self
+            .start_enrollment(&start)
+            .await
+            .assert_status(StatusCode::OK)
+            .json();
+        self.approve_enrollment(
+            started.session_id.as_str(),
+            &started.user_code,
+            &tenant.owner,
+            "self",
+        )
+        .await
+        .assert_status(StatusCode::OK);
         let enrolled: EnrollmentCompleteResponse = self
-            .complete_enrollment(session, &request)
+            .complete_enrollment(&tenant.id, started.session_id.as_str(), &start.key)
             .await
             .assert_status(StatusCode::OK)
             .json();
@@ -492,23 +544,10 @@ impl TestServer {
             id: enrolled.device_id.clone(),
             tenant: enrolled.tenant_id.clone(),
             mode: enrolled.mode,
-            key: start.key.clone(),
+            key: start.key,
             enrolled,
             sequence: Arc::new(AtomicU64::new(0)),
         }
-    }
-
-    pub async fn enroll_android(&self, tenant: &TestTenant, mode: ManagementMode) -> AndroidDevice {
-        let token = self.enrollment_token(&tenant.id, Some(mode)).await;
-        let start = EnrollmentStart::token(&token, mode);
-        let started: EnrollmentStartResponse = self
-            .start_enrollment(&start)
-            .await
-            .assert_status(StatusCode::CREATED)
-            .json();
-        let code = started.code.expect("token enrollment returns a code");
-        self.finish_enrollment(&start, &started.session_id, &code)
-            .await
     }
 
     pub async fn sync(&self, device: &AndroidDevice, request: &SyncRequest) -> MdmResponse {

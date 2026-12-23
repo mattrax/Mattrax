@@ -1,0 +1,57 @@
+{
+  "seed": 1014,
+  "property": "domains",
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1,
+      "extras": {
+        "domain": true
+      }
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 0,
+      "first": 2,
+      "second": 3,
+      "replicas": [
+        0,
+        2
+      ]
+    },
+    {
+      "op": "enroll_by_domain",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    }
+  ]
+}

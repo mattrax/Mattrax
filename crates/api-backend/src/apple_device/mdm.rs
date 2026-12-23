@@ -103,11 +103,14 @@ pub(super) async fn handle_checkin(
                     "the certificate was issued to a different device",
                 );
             }
-            let (config, _) = match enrollment_config(&state, &tenant).await {
+            let config = match enrollment_config(&state, &tenant).await {
                 Ok(config) => config,
                 Err(response) => return response,
             };
-            let new_device_id = format!("apd_{}", ulid::Ulid::generate());
+            let new_device_id = format!(
+                "apd_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            );
             let device = match state
                 .depot
                 .apple_device_authenticate(AppleAuthenticateInput {
@@ -115,9 +118,7 @@ pub(super) async fn handle_checkin(
                     new_device_id,
                     udid: udid.clone(),
                     certificate_id: verified.certificate.id.clone(),
-                    enrollment_link_id: binding.enrollment_id.clone(),
-                    tenant_max_devices: tenant_max_devices(&config),
-                    enrollment_id: message.enrollment_id.clone(),
+                    tenant_max_devices: tenant_max_devices(&config.config),
                     device_name: message.device_name.clone(),
                     model: message.model.clone().or(message.model_name.clone()),
                     model_identifier: message.model.clone(),
@@ -148,7 +149,7 @@ pub(super) async fn handle_checkin(
                     return problem(
                         StatusCode::FORBIDDEN,
                         "device-limit-reached",
-                        "the enrollment link or tenant has reached its Apple device limit",
+                        "the tenant has reached its device limit",
                     );
                 }
                 Err(error) => return internal_error(error),
@@ -250,10 +251,6 @@ pub(super) async fn handle_checkin(
                         tenant_id: tenant.clone(),
                         device_id: device.id.clone(),
                         user_id: user_id.clone(),
-                        enrollment_id: message
-                            .enrollment_id
-                            .clone()
-                            .or(message.enrollment_user_id.clone()),
                         user_short_name: message.user_short_name.clone(),
                         user_long_name: message.user_long_name.clone(),
                         topic: Some(message.topic.clone()),
@@ -268,11 +265,11 @@ pub(super) async fn handle_checkin(
                     .await
                 {
                     Ok(channel) => {
-                        let state = Arc::clone(&state);
+                        let task_state = Arc::clone(&state);
                         let tenant = tenant.clone();
-                        tokio::spawn(async move {
+                        state.spawn(async move {
                             apple_push::push_user_channel(
-                                &state,
+                                &task_state,
                                 &tenant,
                                 &channel.device_id,
                                 &channel.user_id,
@@ -316,10 +313,10 @@ pub(super) async fn handle_checkin(
                         {
                             tracing::error!(%error, "apple device information queue failed");
                         }
-                        let state = Arc::clone(&state);
+                        let task_state = Arc::clone(&state);
                         let tenant = tenant.clone();
-                        tokio::spawn(async move {
-                            let _ = apple_push::push_device(&state, &tenant, &updated).await;
+                        state.spawn(async move {
+                            let _ = apple_push::push_device(&task_state, &tenant, &updated).await;
                         });
                         ok()
                     }
@@ -456,8 +453,8 @@ pub(super) async fn declarative_management(
                 .map(|tenant| tenant.name)
                 .unwrap_or_default();
             let facts = facts_from_record(device);
-            let origin = state.public_url.clone().unwrap_or_default();
-            build_manifest(&Default::default(), &facts, &tenant_name, &origin)
+            let origin = state.base_url();
+            build_manifest(&Default::default(), &facts, &tenant_name, origin)
         }
         Err(error) => {
             return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal-error", error);
@@ -701,8 +698,8 @@ pub(super) async fn handle_command_results(
                 .map(|tenant| tenant.name)
                 .unwrap_or_default();
             let facts = facts_from_record(&device);
-            let origin = state.public_url.clone().unwrap_or_default();
-            build_manifest(&Default::default(), &facts, &tenant_name, &origin)
+            let origin = state.base_url();
+            build_manifest(&Default::default(), &facts, &tenant_name, origin)
         }
     };
     let payload = serde_json::json!({
@@ -712,7 +709,10 @@ pub(super) async fn handle_command_results(
         }
     });
     let output = Command {
-        command_uuid: format!("cmd_{}", ulid::Ulid::generate()),
+        command_uuid: format!(
+            "cmd_{}",
+            mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+        ),
         command: CommandCommand {
             request_type: "DeclarativeManagement".to_owned(),
             data: Some(plist::Data::new(

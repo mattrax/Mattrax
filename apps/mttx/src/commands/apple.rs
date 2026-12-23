@@ -3,19 +3,15 @@
 //! The APNs certificate is server state, not configuration. Importing a
 //! certificate makes it active immediately, so renewals need no deployment.
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use lexopt::prelude::*;
-use mttx_api::{
-    AppleApnsCertificateSummary, AppleApnsRequestState, ImportAppleApnsRequest, ServiceOutboxState,
-};
+use mttx_api::{AppleApnsCertificateSummary, ImportAppleApnsRequest};
 use mttx_config::{PolicyEntry, ResolvedConfig};
 
 use super::{Action, Command, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
-use crate::signin::open_browser;
 
 pub const COMMAND: Command = Command {
     name: "apple",
@@ -65,22 +61,20 @@ fn apns(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
 
 fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     let mut apple_id_arg = None;
-    let mut no_open = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
-                println!("Usage: mttx apple apns setup [--apple-id <id>] [--no-open]");
+                println!("Usage: mttx apple apns setup [--apple-id <id>]");
                 println!();
                 println!("Creates or renews the tenant's APNs certificate. Run it again to renew.");
                 return Ok(());
             }
             Long("apple-id") => apple_id_arg = Some(parser.value()?.string()?),
-            Long("no-open") => no_open = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
     let output_path = PathBuf::from("apple-apns-csr.plist");
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let active = client.get_apple_apns(tenant).await?.active;
         if let Some(active) = &active {
             println!(
@@ -88,99 +82,33 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 active.topic, active.not_after
             );
         }
-        let apple_id =
-            match apple_id_arg.or_else(|| active.as_ref().map(|active| active.apple_id.clone())) {
-                Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-                _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
-            };
+        let apple_id = match apple_id_arg
+            .clone()
+            .or_else(|| active.as_ref().map(|active| active.apple_id.clone()))
+        {
+            Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => prompt::ask("Apple ID used for the Push Certificates Portal: ")?,
+        };
         if apple_id.trim().is_empty() {
             return Err(Usage::new("an Apple ID is required").into());
         }
         let created = client.start_apple_apns_request(tenant, &apple_id).await?;
         println!("Request: {}", created.id);
         println!("CSR fingerprint: {}", created.csr_fingerprint);
-        if let Some(outbox_id) = &created.outbox_id {
-            println!("Waiting for Mattrax Services to sign the CSR...");
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(24 * 60 * 60);
-            loop {
-                if tokio::time::Instant::now() > deadline {
-                    return Err("timed out waiting for the signing request".into());
-                }
-                let item = client.get_tenant_service_outbox(tenant, outbox_id).await?;
-                match item.state {
-                    ServiceOutboxState::Done => {
-                        let plist = item.result.ok_or_else(|| {
-                            crate::error::msg(
-                                "the signing request finished without a plist".to_owned(),
-                            )
-                        })?;
-                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
-                        return Ok::<(), Error>(());
-                    }
-                    ServiceOutboxState::Failed => {
-                        return Err(format!(
-                            "the signing request failed: {}",
-                            item.last_error
-                                .unwrap_or_else(|| "unknown error".to_owned())
-                        )
-                        .into());
-                    }
-                    ServiceOutboxState::Pending => {}
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-        println!("Open this URL to verify your email and approve the CSR:");
-        println!("  {}", created.verification_url);
-        if !no_open {
-            open_browser(&created.verification_url);
-        }
-        println!("Waiting for approval...");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
-        loop {
-            if tokio::time::Instant::now() > deadline {
-                return Err("timed out waiting for the signing request".into());
-            }
-            let status = client.get_apple_apns(tenant).await?;
-            let Some(pending) = status.pending else {
-                return Err("the signing request is no longer pending".into());
-            };
-            if pending.id != created.id {
-                return Err("the pending signing request was replaced".into());
-            }
-            match pending.state {
-                AppleApnsRequestState::Signed => {
-                    if let Some(plist) = pending.plist {
-                        finish_plist(&output_path, &plist, &apple_id, active.as_ref())?;
-                        return Ok::<(), Error>(());
-                    }
-                }
-                AppleApnsRequestState::Expired | AppleApnsRequestState::Denied => {
-                    return Err(pending
-                        .error
-                        .unwrap_or_else(|| "the signing request failed".to_owned())
-                        .into());
-                }
-                AppleApnsRequestState::Pending => {}
-                AppleApnsRequestState::Imported => {
-                    return Err("the signing request was already imported".into());
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+        finish_plist(&output_path, &created.plist, &apple_id, active.as_ref())?;
+        Ok::<(), Error>(())
     })
 }
 
 fn finish_plist(
-    output_path: &PathBuf,
+    output_path: &Path,
     plist: &str,
     apple_id: &str,
     active: Option<&AppleApnsCertificateSummary>,
 ) -> Result<(), Error> {
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, plist)
         .map_err(|error| format!("invalid plist encoding: {error}"))?;
-    std::fs::write(output_path, bytes)
-        .map_err(|error| format!("could not write '{}': {error}", output_path.display()))?;
+    crate::host::write_file(output_path, &bytes)?;
     println!("Wrote {}", output_path.display());
     println!("Sign in to https://identity.apple.com/pushcert as {apple_id} and upload it.");
     if let Some(active) = active {
@@ -194,8 +122,8 @@ fn finish_plist(
     Ok(())
 }
 
-fn read(path: &PathBuf) -> Result<String, Error> {
-    std::fs::read_to_string(path)
+fn read(path: &Path) -> Result<String, Error> {
+    String::from_utf8(crate::host::read_file(path)?)
         .map_err(|error| format!("could not read '{}': {error}", path.display()).into())
 }
 
@@ -230,18 +158,19 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         }
     }
     let file = file_arg.ok_or_else(|| Usage::new(USAGE))?;
-    let private_key = key_arg.as_ref().map(read).transpose()?;
+    let private_key = key_arg.as_deref().map(read).transpose()?;
     let apple_id = match (&private_key, apple_id_arg) {
         (Some(_), None) => Some(prompt::ask("Apple ID the certificate was created with: ")?),
         (_, apple_id) => apple_id,
     };
-    let mut request = ImportAppleApnsRequest {
+    let request = ImportAppleApnsRequest {
         certificate: read(&file)?,
         private_key,
         apple_id,
         force,
     };
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
+        let mut request = request.clone();
         let imported = match client.import_apple_apns(tenant, &request).await {
             Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
                 eprintln!("warning: {}", api.problem.detail);
@@ -281,7 +210,7 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(None, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         let status = client.get_apple_apns(tenant).await?;
         match &status.active {
             Some(active) => {
@@ -295,12 +224,7 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             println!("  Id: {}", pending.id);
             println!("  State: {}", pending.state.as_str());
             println!("  Apple ID: {}", pending.apple_id);
-            if !pending.verification_url.is_empty() {
-                println!("  Verification URL: {}", pending.verification_url);
-            }
-            if let Some(error) = pending.error {
-                println!("  Error: {error}");
-            }
+            println!("  Created: {}", pending.created_at);
         }
         if status.history.len() > 1 {
             println!("Certificate history:");

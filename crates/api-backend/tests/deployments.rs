@@ -1,10 +1,17 @@
-//! Creating, approving, promoting and listing deployments.
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
+//! Creating, approving and listing deployments. Approval is the only way a deployment becomes active.
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::{Deployment, DeploymentDetail, DeploymentStatus, Email, Tenant};
+use mttx_domain::{Deployment, DeploymentDetail, DeploymentStatus, Email};
 use mttx_testkit::{
-    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, config_json, file_ref,
+    StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
+    minimal_config, secret_ref, unique_email,
 };
 use serde_json::{Value, json};
 
@@ -12,10 +19,31 @@ fn deployments_path(tenant: &TestTenant) -> String {
     format!("/api/v1/tenants/{}/deployments", tenant.id)
 }
 
+fn base_config(tenant: &TestTenant) -> Value {
+    serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).expect("configuration JSON")
+}
+
+/// Deploys the owner's configuration with custom `roles` and one access entry
+/// per `(email, role)` grant, and returns the configuration that was deployed.
+async fn deploy_with_roles(
+    server: &TestServer,
+    tenant: &TestTenant,
+    roles: Value,
+    grants: &[(&Email, &str)],
+) -> Value {
+    let mut config = base_config(tenant);
+    config["tenant"]["roles"] = roles;
+    let access = config["tenant"]["access"].as_array_mut().unwrap();
+    for (email, role) in grants {
+        access.push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+    }
+    server.deploy(tenant, &config).await;
+    config
+}
+
 async fn try_create(server: &TestServer, tenant: &TestTenant, config: &Value) -> TestResponse {
     server
-        .post(deployments_path(tenant))
-        .bearer(&tenant.token)
+        .post_as(deployments_path(tenant), &tenant.token)
         .json(json!({ "config": config, "message": "change" }))
         .send()
         .await
@@ -28,25 +56,25 @@ async fn try_approve(
     force: bool,
 ) -> TestResponse {
     server
-        .post(format!("{}/{version}/approve", deployments_path(tenant)))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("{}/{version}/approve", deployments_path(tenant)),
+            &tenant.token,
+        )
         .json(json!({ "force": force }))
         .send()
         .await
 }
 
-async fn try_promote(server: &TestServer, tenant: &TestTenant, version: u32) -> TestResponse {
-    server
-        .post(format!("{}/{version}/promote", deployments_path(tenant)))
-        .bearer(&tenant.token)
-        .send()
-        .await
+async fn try_activate(server: &TestServer, tenant: &TestTenant, version: u32) -> TestResponse {
+    try_approve(server, tenant, version, false).await
 }
 
 async fn get_detail(server: &TestServer, tenant: &TestTenant, version: u32) -> DeploymentDetail {
     server
-        .get(format!("{}/{version}", deployments_path(tenant)))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("{}/{version}", deployments_path(tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -54,24 +82,27 @@ async fn get_detail(server: &TestServer, tenant: &TestTenant, version: u32) -> D
 }
 
 async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<u32> {
-    let tenant: Tenant = server
-        .get(format!("/api/v1/tenants/{}", tenant.id))
-        .bearer(&tenant.token)
+    let view = server
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
-        .json();
-    tenant.active_deployment.map(|version| version.get())
+        .json_value();
+    view["tenant"]["active_deployment"]
+        .as_u64()
+        .map(|version| version as u32)
 }
 
-/// A configuration whose accounts are exactly `emails`.
-fn config_with_accounts(tenant: &TestTenant, emails: &[&str]) -> Value {
-    let mut config = config_json(tenant);
-    config["accounts"] = emails
-        .iter()
-        .map(|email| json!({ "email": email }))
-        .collect();
-    config
+async fn list_page(server: &TestServer, tenant: &TestTenant, query: &str) -> Value {
+    server
+        .get_as(
+            format!("{}?{query}", deployments_path(tenant)),
+            &tenant.token,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value()
 }
 
 #[tokio::test]
@@ -80,38 +111,34 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     let tenant = server.tenant().await;
     let icon = server.upload_file(&tenant, b"icon bytes").await;
     let domain = server.put_secret(&tenant, "domain", "acme.example").await;
-    let mut config = config_json(&tenant);
+    let mut config = base_config(&tenant);
     config["tenant"]["icon"] = file_ref(&icon);
-    config["tenant"]["domain"] = mttx_testkit::secret_ref(&domain.name, domain.version);
+    config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
 
     let created: Deployment = try_create(&server, &tenant, &config)
         .await
         .assert_status(StatusCode::CREATED)
         .json();
 
-    assert_eq!(created.version.get(), 1);
+    assert_eq!(created.version.get(), 2);
     assert_eq!(created.status, DeploymentStatus::Pending);
-    assert!(!created.active);
-    assert_eq!(created.base, None);
+    assert_eq!(created.base.map(|version| version.get()), Some(1));
     assert_eq!(created.message.as_deref(), Some("change"));
-    assert_eq!(
-        created.created_by,
-        mttx_domain::Actor::Account {
-            email: tenant.owner.clone()
-        }
-    );
-    let detail = get_detail(&server, &tenant, 1).await;
+    assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
+    let detail = get_detail(&server, &tenant, 2).await;
     assert_eq!(detail.secrets, [domain.reference()]);
     assert_eq!(detail.files, [icon]);
-    assert_eq!(active_deployment(&server, &tenant).await, None);
+    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
 
     let stored: Value = server
-        .get(format!("{}/1/config", deployments_path(&tenant)))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("{}/2/config", deployments_path(&tenant)),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
-        .json();
+        .json_value();
     assert_eq!(stored["tenant"]["icon"], config["tenant"]["icon"]);
     assert_eq!(stored["tenant"]["domain"], config["tenant"]["domain"]);
 }
@@ -122,13 +149,13 @@ async fn configuration_for_another_tenant_is_rejected() {
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
 
-    let problem = try_create(&server, &acme, &config_json(&globex))
+    let problem = try_create(&server, &acme, &base_config(&globex))
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
         .json_value();
     assert_eq!(problem["issues"][0]["code"], "tenant-mismatch");
 
-    let mut unlinked = config_json(&acme);
+    let mut unlinked = base_config(&acme);
     unlinked["tenant"].as_object_mut().unwrap().remove("id");
     try_create(&server, &acme, &unlinked)
         .await
@@ -139,55 +166,28 @@ async fn configuration_for_another_tenant_is_rejected() {
 async fn tenant_name_in_configuration_must_not_be_blank() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let mut config = config_json(&tenant);
+    let mut config = base_config(&tenant);
     config["tenant"]["name"] = json!("   ");
 
     let problem = try_create(&server, &tenant, &config)
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
         .json_value();
+    assert_eq!(problem["issues"][0]["code"], "missing-name");
     assert_eq!(problem["issues"][0]["pointer"], "/tenant/name");
 }
 
 #[tokio::test]
-async fn sso_provider_with_only_blank_allowed_domains_is_rejected() {
-    // Blank entries are ignored and an empty list allows every domain, so this
-    // provider would accept any email address.
+async fn access_entries_must_narrow_the_people_they_grant() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let mut config = config_json(&tenant);
-    config["tenant"]["sso"] = json!({ "providers": [{
-        "id": "okta",
-        "protocol": "oidc",
-        "allowed_domains": [""],
-        "oidc": { "issuer": "https://idp.example.com", "client_id": "mattrax" },
-    }]});
+    let mut config = base_config(&tenant);
+    config["tenant"]["access"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "provider": "server", "role": "administrator" }));
 
-    let body = try_create(&server, &tenant, &config)
-        .await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
-        .json_value();
-    assert_eq!(body["issues"][0]["code"], "sso-invalid-domain");
-    assert_eq!(
-        body["issues"][0]["pointer"],
-        "/tenant/sso/providers/0/allowed_domains/0"
-    );
-}
-#[tokio::test]
-async fn account_emails_must_be_valid_literals() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    let secret = server
-        .put_secret(&tenant, "email", "admin@example.test")
-        .await;
-
-    let mut invalid = config_json(&tenant);
-    invalid["accounts"] = json!([
-        { "email": tenant.owner.as_str() },
-        { "email": "not-an-email" },
-        { "email": mttx_testkit::secret_ref(&secret.name, 1) },
-    ]);
-    let problem = try_create(&server, &tenant, &invalid)
+    let problem = try_create(&server, &tenant, &config)
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
         .json_value();
@@ -195,10 +195,10 @@ async fn account_emails_must_be_valid_literals() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|issue| issue["code"] == "invalid-account")
+        .filter(|issue| issue["code"] == "server-entry-not-narrowed")
         .map(|issue| issue["pointer"].as_str().unwrap())
         .collect();
-    assert_eq!(pointers, ["/accounts/1/email", "/accounts/2/email"]);
+    assert_eq!(pointers, ["/tenant/access/1"]);
 }
 
 #[tokio::test]
@@ -208,7 +208,7 @@ async fn referenced_files_must_be_uploaded_to_this_tenant() {
     let globex = server.tenant_named("Globex").await;
     let icon = server.upload_file(&acme, b"acme icon").await;
 
-    let mut config = config_json(&globex);
+    let mut config = base_config(&globex);
     config["tenant"]["icon"] = file_ref(&icon);
     let problem = try_create(&server, &globex, &config)
         .await
@@ -226,40 +226,40 @@ async fn referenced_files_must_be_uploaded_to_this_tenant() {
 async fn approving_makes_the_deployment_active() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server
-        .create_deployment(&tenant, &config_json(&tenant))
+    let created = server
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
 
-    let approved: Deployment = try_approve(&server, &tenant, 1, false)
+    let approved: Deployment = try_approve(&server, &tenant, created.version.get(), false)
         .await
         .assert_status(StatusCode::OK)
         .json();
 
-    assert_eq!(approved.status, DeploymentStatus::Approved);
-    assert!(approved.active);
+    assert_eq!(approved.status, DeploymentStatus::Active);
     assert_eq!(
-        approved.approved_by,
-        Some(mttx_domain::Actor::Account {
-            email: tenant.owner.clone()
-        })
+        approved
+            .activations
+            .last()
+            .and_then(|activation| activation.actor.email.as_ref()),
+        Some(&tenant.owner)
     );
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     let next = server
-        .create_deployment(&tenant, &config_json(&tenant))
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
-    assert_eq!(next.base.map(|version| version.get()), Some(1));
+    assert_eq!(next.base.map(|version| version.get()), Some(2));
 }
 
 #[tokio::test]
 async fn approving_twice_conflicts() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server.deploy(&tenant, &config_json(&tenant)).await;
+    server.deploy(&tenant, &base_config(&tenant)).await;
 
     for force in [false, true] {
-        try_approve(&server, &tenant, 1, force)
+        try_approve(&server, &tenant, 2, force)
             .await
-            .assert_error(StatusCode::CONFLICT, "not-pending");
+            .assert_error(StatusCode::CONFLICT, "already-active");
     }
 }
 
@@ -268,10 +268,10 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let first = server
-        .create_deployment(&tenant, &config_json(&tenant))
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
     let second = server
-        .create_deployment(&tenant, &config_json(&tenant))
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
     server.approve_deployment(&tenant, &first, false).await;
 
@@ -280,129 +280,107 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
         .assert_error(StatusCode::CONFLICT, "unacknowledged-warnings")
         .json_value();
     assert_eq!(problem["issues"][0]["code"], "stale-base");
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     assert_eq!(
-        get_detail(&server, &tenant, 2).await.deployment.status,
+        get_detail(&server, &tenant, 3).await.deployment.status,
         DeploymentStatus::Pending
     );
 
     let forced = server.approve_deployment(&tenant, &second, true).await;
-    assert!(forced.active);
-    assert_eq!(forced.warnings[0].code, "stale-base");
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
-    assert_eq!(
-        get_detail(&server, &tenant, 2).await.deployment.warnings,
-        forced.warnings
-    );
-}
-
-#[tokio::test]
-async fn only_approved_deployments_can_be_promoted() {
-    let server = TestServer::new().await;
-    let tenant = server.tenant().await;
-    server
-        .create_deployment(&tenant, &config_json(&tenant))
-        .await;
-
-    try_promote(&server, &tenant, 1)
-        .await
-        .assert_error(StatusCode::CONFLICT, "not-approved");
-    assert_eq!(active_deployment(&server, &tenant).await, None);
+    assert_eq!(forced.status, DeploymentStatus::Active);
+    assert_eq!(active_deployment(&server, &tenant).await, Some(3));
 }
 
 #[tokio::test]
 async fn promoting_an_earlier_deployment_rolls_back_to_it() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let mut first_config = config_json(&tenant);
+    let mut first_config = base_config(&tenant);
     first_config["tenant"]["name"] = json!("First");
     server.deploy(&tenant, &first_config).await;
-    server.deploy(&tenant, &config_json(&tenant)).await;
-    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
+    server.deploy(&tenant, &base_config(&tenant)).await;
+    assert_eq!(active_deployment(&server, &tenant).await, Some(3));
 
-    let promoted: Deployment = try_promote(&server, &tenant, 1)
+    let rolled_back: Deployment = try_activate(&server, &tenant, 2)
         .await
         .assert_status(StatusCode::OK)
         .json();
 
-    assert!(promoted.active);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+    assert_eq!(rolled_back.status, DeploymentStatus::Active);
+    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     let list = server
-        .get(deployments_path(&tenant))
-        .bearer(&tenant.token)
+        .get_as(deployments_path(&tenant), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(list["active"], 1);
-    let active_flags: Vec<(u64, bool)> = list["items"]
+    let statuses: Vec<(u64, String)> = list["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|item| {
             (
                 item["version"].as_u64().unwrap(),
-                item["active"].as_bool().unwrap(),
+                item["status"].as_str().unwrap().to_owned(),
             )
         })
         .collect();
-    assert_eq!(active_flags, [(2, false), (1, true)]);
+    assert_eq!(
+        statuses,
+        [
+            (3, "superseded".to_owned()),
+            (2, "active".to_owned()),
+            (1, "superseded".to_owned()),
+        ]
+    );
 
-    try_promote(&server, &tenant, 1)
+    try_activate(&server, &tenant, 2)
         .await
-        .assert_status(StatusCode::OK);
-    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+        .assert_error(StatusCode::CONFLICT, "already-active");
+    assert_eq!(active_deployment(&server, &tenant).await, Some(2));
 }
 
 #[tokio::test]
-async fn accounts_in_the_active_deployment_control_access() {
+async fn access_entries_in_the_active_deployment_control_access() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let admin = Email::parse("admin@example.test").unwrap();
-    let admin_token = server.token_for(&admin, &mttx_testkit::all_scopes()).await;
+    let admin = unique_email("admin");
+    let admin_token = server.session_for(&admin).await;
     let tenant_path = format!("/api/v1/tenants/{}", tenant.id);
 
     server
-        .get(&tenant_path)
-        .bearer(&admin_token)
+        .get_as(&tenant_path, &admin_token)
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
+    let mut granted = base_config(&tenant);
+    granted["tenant"]["access"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "provider": "server", "email": admin.as_str(), "role": "administrator" }));
+    let granted = server.deploy(&tenant, &granted).await;
     server
-        .deploy(
-            &tenant,
-            &config_with_accounts(&tenant, &[tenant.owner.as_str(), "Admin@Example.TEST"]),
-        )
-        .await;
-    server
-        .get(&tenant_path)
-        .bearer(&admin_token)
+        .get_as(&tenant_path, &admin_token)
         .send()
         .await
         .assert_status(StatusCode::OK);
 
     let removal = server
-        .create_deployment(
-            &tenant,
-            &config_with_accounts(&tenant, &[tenant.owner.as_str()]),
-        )
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
-    assert_eq!(removal.warnings[0].code, "accounts-removed");
-    server.approve_deployment(&tenant, &removal, true).await;
+    server.approve_deployment(&tenant, &removal, false).await;
     server
-        .get(&tenant_path)
-        .bearer(&admin_token)
+        .get_as(&tenant_path, &admin_token)
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
-    try_promote(&server, &tenant, 1)
+    try_activate(&server, &tenant, granted.version.get())
         .await
         .assert_status(StatusCode::OK);
     server
-        .get(&tenant_path)
-        .bearer(&admin_token)
+        .get_as(&tenant_path, &admin_token)
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -412,25 +390,26 @@ async fn accounts_in_the_active_deployment_control_access() {
 async fn pending_deployments_do_not_change_access() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let admin = Email::parse("pending-admin@example.test").unwrap();
-    let admin_token = server.token_for(&admin, &mttx_testkit::all_scopes()).await;
+    let admin = unique_email("pending-admin");
+    let admin_token = server.session_for(&admin).await;
+
+    let mut pending = base_config(&tenant);
+    pending["tenant"]["access"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "provider": "server", "email": admin.as_str(), "role": "administrator" }));
+    server.create_deployment(&tenant, &pending).await;
 
     server
-        .create_deployment(&tenant, &config_with_accounts(&tenant, &[admin.as_str()]))
-        .await;
-
-    server
-        .get(format!("/api/v1/tenants/{}", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .get(format!("/api/v1/tenants/{}", tenant.id))
-        .bearer(&admin_token)
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &admin_token)
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -439,24 +418,18 @@ async fn list_pages_through_deployments_newest_first() {
     let tenant = server.tenant().await;
     for _ in 0..5 {
         server
-            .create_deployment(&tenant, &config_json(&tenant))
+            .create_deployment(&tenant, &base_config(&tenant))
             .await;
     }
 
     let mut pages = Vec::new();
     let mut cursor: Option<u64> = None;
     loop {
-        let path = match cursor {
-            Some(cursor) => format!("{}?limit=2&cursor={cursor}", deployments_path(&tenant)),
-            None => format!("{}?limit=2", deployments_path(&tenant)),
+        let query = match cursor {
+            Some(cursor) => format!("limit=2&cursor={cursor}"),
+            None => "limit=2".to_owned(),
         };
-        let page = server
-            .get(path)
-            .bearer(&tenant.token)
-            .send()
-            .await
-            .assert_status(StatusCode::OK)
-            .json_value();
+        let page = list_page(&server, &tenant, &query).await;
         let versions: Vec<u64> = page["items"]
             .as_array()
             .unwrap()
@@ -469,40 +442,27 @@ async fn list_pages_through_deployments_newest_first() {
             break;
         }
     }
-    assert_eq!(pages, [vec![5, 4], vec![3, 2], vec![1]]);
+    assert_eq!(pages, [vec![6, 5], vec![4, 3], vec![2, 1]]);
 }
 
 #[tokio::test]
 async fn list_limit_is_clamped_and_exact_pages_have_no_next_cursor() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    for _ in 0..2 {
-        server
-            .create_deployment(&tenant, &config_json(&tenant))
-            .await;
-    }
+    server
+        .create_deployment(&tenant, &base_config(&tenant))
+        .await;
 
-    let list = |query: &'static str| list_page(&server, &tenant, query);
-    let zero = list("limit=0").await;
+    let zero = list_page(&server, &tenant, "limit=0").await;
     assert_eq!(zero["items"].as_array().unwrap().len(), 1);
     assert_eq!(zero["next_cursor"], 2);
-    let exact = list("limit=2").await;
+    let exact = list_page(&server, &tenant, "limit=2").await;
     assert_eq!(exact["items"].as_array().unwrap().len(), 2);
     assert!(exact["next_cursor"].is_null());
-    let huge = list("limit=4294967295").await;
+    let huge = list_page(&server, &tenant, "limit=4294967295").await;
     assert_eq!(huge["items"].as_array().unwrap().len(), 2);
-    let past_the_end = list("cursor=1").await;
+    let past_the_end = list_page(&server, &tenant, "cursor=1").await;
     assert!(past_the_end["items"].as_array().unwrap().is_empty());
-}
-
-async fn list_page(server: &TestServer, tenant: &TestTenant, query: &str) -> Value {
-    server
-        .get(format!("{}?{query}", deployments_path(tenant)))
-        .bearer(&tenant.token)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value()
 }
 
 #[tokio::test]
@@ -510,26 +470,27 @@ async fn unknown_deployments_are_not_found() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     server
-        .create_deployment(&tenant, &config_json(&tenant))
+        .create_deployment(&tenant, &base_config(&tenant))
         .await;
 
-    for path in ["2", "2/config"] {
+    for path in ["3", "3/config"] {
         server
-            .get(format!("{}/{path}", deployments_path(&tenant)))
-            .bearer(&tenant.token)
+            .get_as(
+                format!("{}/{path}", deployments_path(&tenant)),
+                &tenant.token,
+            )
             .send()
             .await
             .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
     }
-    try_approve(&server, &tenant, 2, true)
+    try_approve(&server, &tenant, 3, true)
         .await
         .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
-    try_promote(&server, &tenant, 2)
+    try_activate(&server, &tenant, 3)
         .await
         .assert_error(StatusCode::NOT_FOUND, "deployment-not-found");
     let zero = server
-        .get(format!("{}/0", deployments_path(&tenant)))
-        .bearer(&tenant.token)
+        .get_as(format!("{}/0", deployments_path(&tenant)), &tenant.token)
         .send()
         .await;
     assert!(zero.status.is_client_error(), "{}", zero.status);
@@ -540,86 +501,117 @@ async fn deployments_are_isolated_between_tenants() {
     let server = TestServer::new().await;
     let acme = server.tenant_named("Acme").await;
     let globex = server.tenant_named("Globex").await;
-    server.create_deployment(&acme, &config_json(&acme)).await;
+    server.create_deployment(&acme, &base_config(&acme)).await;
 
     for path in [
-        format!("/api/v1/tenants/{}/deployments/1", acme.id),
-        format!("/api/v1/tenants/{}/deployments/1/config", acme.id),
-        format!("/api/v1/tenants/{}/deployments/1", globex.id),
+        format!("/api/v1/tenants/{}/deployments/2", acme.id),
+        format!("/api/v1/tenants/{}/deployments/2/config", acme.id),
     ] {
         server
-            .get(&path)
-            .bearer(&globex.token)
+            .get_as(&path, &globex.token)
             .send()
             .await
-            .assert_status(StatusCode::NOT_FOUND);
+            .assert_error(StatusCode::FORBIDDEN, "no-access");
     }
     server
-        .post(format!("/api/v1/tenants/{}/deployments/1/approve", acme.id))
-        .bearer(&globex.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/deployments/2/approve", acme.id),
+            &globex.token,
+        )
         .json(json!({}))
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 
     let first_globex = server
-        .create_deployment(&globex, &config_json(&globex))
+        .create_deployment(&globex, &base_config(&globex))
         .await;
-    assert_eq!(first_globex.version.get(), 1);
+    assert_eq!(first_globex.version.get(), 2);
 }
 
 #[tokio::test]
-async fn each_step_needs_its_own_scope() {
+async fn each_step_needs_its_own_permission() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let reader = server.token_for(&tenant.owner, "deployments:read").await;
-    let writer = server.token_for(&tenant.owner, "deployments:write").await;
-    let approver = server.token_for(&tenant.owner, "deployments:approve").await;
+    let reader = unique_email("reader");
+    let writer = unique_email("writer");
+    let approver = unique_email("approver");
+    let config = deploy_with_roles(
+        &server,
+        &tenant,
+        json!({
+            "reader": ["deployments:read"],
+            "writer": ["deployments:write"],
+            "approver": ["deployments:approve"],
+        }),
+        &[
+            (&reader, "reader"),
+            (&writer, "writer"),
+            (&approver, "approver"),
+        ],
+    )
+    .await;
+    let reader_token = server.session_for(&reader).await;
+    let writer_token = server.session_for(&writer).await;
+    let approver_token = server.session_for(&approver).await;
+    let approve = |version: u32| format!("{}/{version}/approve", deployments_path(&tenant));
 
     server
-        .post(deployments_path(&tenant))
-        .bearer(&reader)
-        .json(json!({ "config": config_json(&tenant) }))
+        .get_as(deployments_path(&tenant), &reader_token)
         .send()
         .await
-        .assert_status(StatusCode::FORBIDDEN);
+        .assert_status(StatusCode::OK);
     server
-        .post(deployments_path(&tenant))
-        .bearer(&writer)
-        .json(json!({ "config": config_json(&tenant) }))
+        .post_as(deployments_path(&tenant), &reader_token)
+        .json(json!({ "config": config }))
         .send()
         .await
-        .assert_status(StatusCode::CREATED);
-    for token in [&reader, &writer] {
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+
+    let pending: Deployment = server
+        .post_as(deployments_path(&tenant), &writer_token)
+        .json(json!({ "config": config }))
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json();
+    assert_eq!(pending.version.get(), 3);
+
+    for token in [&reader_token, &writer_token] {
         server
-            .post(format!("{}/1/approve", deployments_path(&tenant)))
-            .bearer(token)
+            .post_as(approve(3), token)
             .json(json!({}))
             .send()
             .await
-            .assert_status(StatusCode::FORBIDDEN);
+            .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     }
     server
-        .post(format!("{}/1/approve", deployments_path(&tenant)))
-        .bearer(&approver)
+        .post_as(approve(3), &approver_token)
+        .json(json!({}))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+
+    server
+        .post_as(approve(2), &approver_token)
         .json(json!({}))
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .post(format!("{}/1/promote", deployments_path(&tenant)))
-        .bearer(&approver)
+        .post_as(approve(2), &reader_token)
+        .json(json!({}))
         .send()
         .await
-        .assert_status(StatusCode::FORBIDDEN);
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
 }
 
 #[tokio::test]
-async fn a_configuration_without_accounts_is_rejected() {
+async fn a_configuration_without_an_administrator_is_rejected() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let mut config = config_json(&tenant);
-    config["accounts"] = json!([]);
+    let mut config = base_config(&tenant);
+    config["tenant"]["access"] = json!([]);
     try_create(&server, &tenant, &config)
         .await
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config");
@@ -629,9 +621,9 @@ async fn a_configuration_without_accounts_is_rejected() {
 async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let deployment = server
-        .create_deployment(&tenant, &config_json(&tenant))
-        .await;
+    let mut changed = base_config(&tenant);
+    changed["tenant"]["name"] = json!("Changed");
+    let deployment = server.create_deployment(&tenant, &changed).await;
     let sha = server
         .depot()
         .deployment_config(&tenant.id, deployment.version)
@@ -647,5 +639,40 @@ async fn approval_is_refused_when_the_configuration_cannot_be_loaded() {
     try_approve(&server, &tenant, deployment.version.get(), false)
         .await
         .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(active_deployment(&server, &tenant).await, None);
+    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+}
+#[tokio::test]
+async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let other = unique_email("other");
+    let mut config = base_config(&tenant);
+    config["tenant"]["access"] =
+        json!([{ "provider": "server", "email": other.as_str(), "role": "administrator" }]);
+    let created = server.create_deployment(&tenant, &config).await;
+
+    try_approve(&server, &tenant, created.version.get(), true)
+        .await
+        .assert_error(StatusCode::CONFLICT, "approver-locked-out");
+    assert_eq!(active_deployment(&server, &tenant).await, Some(1));
+}
+
+#[tokio::test]
+async fn deployment_exports_as_yaml_without_tenant_identity_or_empty_values() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+
+    let yaml = server
+        .get_as(
+            format!("{}/1/config.yaml", deployments_path(&tenant)),
+            &tenant.token,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .text();
+
+    assert!(yaml.contains("name: Acme"), "{yaml}");
+    assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");
+    assert!(!yaml.contains("null"), "{yaml}");
 }

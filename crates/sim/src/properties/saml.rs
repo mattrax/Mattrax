@@ -1,0 +1,106 @@
+//! SAML sign-in (02): single-use assertions and session lifetime.
+
+use crate::saml::{Expected, SamlAge};
+use crate::world::{Failure, SESSION_COOKIE, World};
+use http::Method;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+impl World {
+    /// Probes every SAML session the model holds: each tenant's deployments,
+    /// and the tenant list, against the active configurations. Only the SAML
+    /// provider's entries count, in tenants declaring the same identity, each
+    /// within its own `max_session_age`.
+    pub(crate) async fn check_saml(&mut self) -> Result<(), Failure> {
+        if self.saml.sessions.is_empty() {
+            return Ok(());
+        }
+        let replica = self.steps % self.replicas.len();
+        let mut deleted = Vec::new();
+        for tenant in 0..self.tenants.len() {
+            deleted.push(self.tenant_deleted(tenant).await?);
+        }
+        let sessions = self.saml.sessions.clone();
+        let mut ended = Vec::new();
+        for (position, session) in sessions.iter().enumerate() {
+            let cookie = [("cookie", format!("{SESSION_COOKIE}={}", session.secret))];
+            let mut listed_expected = BTreeSet::new();
+            let mut alive = false;
+            for tenant in 0..self.tenants.len() {
+                let expected = self.saml_expected(session, tenant, &deleted);
+                let id = self.tenants[tenant].id.clone();
+                let reply = self
+                    .browser(
+                        replica,
+                        Method::GET,
+                        &format!("/api/v1/tenants/{id}/deployments"),
+                        &cookie,
+                        None,
+                    )
+                    .await?;
+                if !expected.matches(&reply) {
+                    return Err(Failure::new(
+                        "effective-access",
+                        format!(
+                            "a SAML session of {:?} (origin {}, key {}, {}s old) got {} {} from tenant {tenant}, expected {expected:?}",
+                            session.actor,
+                            session.origin,
+                            session.key,
+                            self.now_unix() - session.signed_in_at,
+                            reply.status,
+                            reply.body
+                        ),
+                    ));
+                }
+                match expected {
+                    Expected::Allowed | Expected::Insufficient | Expected::NoAccess => {
+                        alive = true;
+                        if expected != Expected::NoAccess {
+                            listed_expected.insert(id);
+                        }
+                        if expected == Expected::Allowed {
+                            self.coverage.insert("saml-session-allowed");
+                        }
+                        if tenant != session.origin {
+                            self.coverage.insert("saml-session-other-tenant");
+                        }
+                    }
+                    Expected::Expired => {
+                        self.coverage.insert("saml-session-expired");
+                    }
+                    Expected::NotFound => {}
+                }
+            }
+            let list = self
+                .browser(replica, Method::GET, "/api/v1/tenants", &cookie, None)
+                .await?;
+            if alive {
+                let listed: BTreeSet<String> = list
+                    .body
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item.pointer("/tenant/id").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect();
+                if list.status != 200 || listed != listed_expected {
+                    return Err(Failure::new(
+                        "tenant-list",
+                        format!(
+                            "a SAML session of {:?} lists {} {listed:?}, the active configurations grant {listed_expected:?}",
+                            session.actor, list.status
+                        ),
+                    ));
+                }
+                self.coverage.insert("saml-tenant-list");
+            } else if self.now_unix() - session.signed_in_at > SamlAge::Day.seconds() {
+                ended.push(position);
+            }
+        }
+        for position in ended.into_iter().rev() {
+            self.saml.sessions.remove(position);
+        }
+        Ok(())
+    }
+}

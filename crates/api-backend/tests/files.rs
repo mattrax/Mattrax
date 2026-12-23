@@ -1,10 +1,18 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Uploading and downloading files through signed blob URLs on filesystem
 //! storage.
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::{FileInfo, Sha256};
-use mttx_testkit::{StatusCode, TestResponseExt as _, TestServer, TestTenant};
+use mttx_domain::{Email, FileInfo, Sha256};
+use mttx_testkit::{
+    StatusCode, TestResponseExt as _, TestServer, TestTenant, minimal_config, unique_email,
+};
 use serde_json::{Value, json};
 
 fn info(bytes: &[u8]) -> FileInfo {
@@ -16,13 +24,32 @@ fn info(bytes: &[u8]) -> FileInfo {
 
 async fn request_uploads(server: &TestServer, tenant: &TestTenant, files: Value) -> Value {
     server
-        .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "files": files }))
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value()
+}
+
+/// Deploys the owner's configuration with custom `roles` and one access entry
+/// per `(email, role)` grant.
+async fn deploy_with_roles(
+    server: &TestServer,
+    tenant: &TestTenant,
+    roles: Value,
+    grants: &[(&Email, &str)],
+) {
+    let mut config = serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).unwrap();
+    config["tenant"]["roles"] = roles;
+    let access = config["tenant"]["access"].as_array_mut().unwrap();
+    for (email, role) in grants {
+        access.push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+    }
+    server.deploy(tenant, &config).await;
 }
 
 #[tokio::test]
@@ -98,8 +125,10 @@ async fn upload_with_different_content_is_rejected_and_not_recorded() {
 
     assert!(server.upload_url(&tenant, &expected).await.is_some());
     server
-        .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "sha256": [expected.sha256.as_hex()] }))
         .send()
         .await
@@ -122,20 +151,24 @@ async fn files_are_stored_per_tenant() {
     let file = server.upload_file(&acme, b"acme only").await;
 
     server
-        .post(format!("/api/v1/tenants/{}/files/downloads", globex.id))
-        .bearer(&globex.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", globex.id),
+            &globex.token,
+        )
         .json(json!({ "sha256": [file.sha256.as_hex()] }))
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "file-not-found");
     assert!(server.upload_url(&globex, &file).await.is_some());
     server
-        .post(format!("/api/v1/tenants/{}/files/downloads", acme.id))
-        .bearer(&globex.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", acme.id),
+            &globex.token,
+        )
         .json(json!({ "sha256": [file.sha256.as_hex()] }))
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -146,8 +179,10 @@ async fn download_fails_if_any_requested_file_is_missing() {
     let missing = info(b"missing");
 
     let problem = server
-        .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "sha256": [stored.sha256.as_hex(), missing.sha256.as_hex()] }))
         .send()
         .await
@@ -191,7 +226,6 @@ async fn tampered_or_garbage_blob_tokens_are_rejected() {
     let download = server.download_url(&tenant, &stored.sha256).await;
     let token = download.rsplit('/').next().unwrap();
     let (payload, mac) = token.split_once('.').unwrap();
-    // Flip the last payload character so the signature no longer matches.
     let mut tampered_payload = payload.to_owned();
     let last = tampered_payload.pop().unwrap();
     tampered_payload.push(if last == 'A' { 'B' } else { 'A' });
@@ -219,8 +253,7 @@ async fn blob_urls_stop_working_when_the_tenant_is_deleted() {
     let upload = server.upload_url(&tenant, &info(b"pending")).await.unwrap();
 
     server
-        .delete(format!("/api/v1/tenants/{}", tenant.id))
-        .bearer(&tenant.token)
+        .delete_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK);
@@ -251,8 +284,10 @@ async fn at_most_1000_files_per_upload_request() {
 
     request_uploads(&server, &tenant, json!(files[..1000])).await;
     server
-        .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
-        .bearer(&tenant.token)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+            &tenant.token,
+        )
         .json(json!({ "files": files }))
         .send()
         .await
@@ -266,47 +301,72 @@ async fn multipart_endpoints_reject_unsigned_upload_ids() {
     let base = format!("/api/v1/tenants/{}/files/uploads/not-a-token", tenant.id);
 
     server
-        .post(format!("{base}/parts"))
-        .bearer(&tenant.token)
+        .post_as(format!("{base}/parts"), &tenant.token)
         .json(json!({ "parts": [1] }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
     server
-        .post(format!("{base}/complete"))
-        .bearer(&tenant.token)
+        .post_as(format!("{base}/complete"), &tenant.token)
         .json(json!({ "parts": [] }))
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
     server
-        .delete(&base)
-        .bearer(&tenant.token)
+        .delete_as(&base, &tenant.token)
         .send()
         .await
         .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
 }
 
 #[tokio::test]
-async fn file_routes_need_deployment_scopes() {
+async fn file_routes_need_deployment_permissions() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let reader = server.token_for(&tenant.owner, "deployments:read").await;
+    let reader = unique_email("files-reader");
+    let secrets_reader = unique_email("secrets-reader");
+    deploy_with_roles(
+        &server,
+        &tenant,
+        json!({
+            "files-reader": ["deployments:read"],
+            "secrets-reader": ["secrets:read"],
+        }),
+        &[
+            (&reader, "files-reader"),
+            (&secrets_reader, "secrets-reader"),
+        ],
+    )
+    .await;
+    let reader_token = server.session_for(&reader).await;
+    let secrets_token = server.session_for(&secrets_reader).await;
     let file = info(b"bytes");
 
     server
-        .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
-        .bearer(&reader)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+            &reader_token,
+        )
         .json(json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
         .send()
         .await
-        .assert_status(StatusCode::FORBIDDEN);
-    let secrets_only = server.token_for(&tenant.owner, "secrets:read").await;
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     server
-        .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
-        .bearer(&secrets_only)
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+            &secrets_token,
+        )
         .json(json!({ "sha256": [] }))
         .send()
         .await
-        .assert_status(StatusCode::FORBIDDEN);
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    server
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+            &reader_token,
+        )
+        .json(json!({ "sha256": [] }))
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 }

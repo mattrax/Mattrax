@@ -1,6 +1,6 @@
 # Mattrax configuration
 
-This repository is the configuration for one Mattrax tenant. Mattrax is an open-source device management (MDM) system for Apple, Android and Windows devices. The files here describe the desired state of the tenant: its settings, the administrators who can manage it and the policies applied to devices.
+This repository is the configuration for one Mattrax tenant. Mattrax is an open-source device management (MDM) system for Apple, Android and Windows devices. The files here describe the desired state of the tenant: its settings, who can administer it, how people and CI sign in, and the policies applied to devices.
 
 Full documentation is at <https://mattrax.app/docs/>.
 
@@ -9,22 +9,23 @@ Full documentation is at <https://mattrax.app/docs/>.
 1. Edit the files in this repository.
 2. Run `mttx validate` and fix every error it reports.
 3. Run `mttx deployment create -m "<what changed>"`. This uploads an immutable snapshot of the configuration as a pending deployment.
-4. A person approves it with `mttx deployment approve`. Approval makes the deployment active and devices start syncing to it.
+4. A person approves it with `mttx deployment approve <version>`. Approval makes the deployment active and devices start syncing to it.
 
-Never approve or promote a deployment yourself. Approval is the human review step. Stop after creating the deployment and tell the person which version to review.
+Never approve a deployment yourself. Approval is the human review step. Stop after creating the deployment and tell the person which version to review.
 
-To roll back, a person promotes an earlier approved deployment with `mttx deployment promote <version>`.
+To roll back, a person approves an earlier deployment with `mttx deployment approve <earlier-version>`.
 
 ## Files
 
-`mattrax.yaml` is the root of the configuration. It has three top-level keys:
+`mattrax.yaml` is the root of the configuration. Its main keys:
 
 ```yaml
 tenant:
   id: tnt_...            # Links this repository to the tenant. Do not change.
   server: https://...    # Self-hosted server URL. Absent for Mattrax Cloud.
   name: Acme Inc.
-  domain: acme.example   # Used for Android email enrollment discovery.
+  domain: acme.example   # Used for Android work email enrollment.
+  max_devices: 500       # Optional. Most devices across Apple and Android.
   support:
     name: IT Help Desk
     email: it@acme.example
@@ -32,12 +33,23 @@ tenant:
     enrollment:
       mode: device_owner # or work_profile
   apple:
-    enrollment:
-      code: !Secret apple-enrollment-code@1
-
-accounts:                # People who can administer the tenant.
-  - name: Jane Admin
-    email: jane@acme.example
+    enrollment: {}
+  providers:             # How people and CI sign in. See "Access" below.
+    - id: entra
+      saml:
+        metadata_url: https://login.microsoftonline.com/...
+    - id: github
+      oidc:
+        issuer: https://token.actions.githubusercontent.com
+  roles:                 # Your own named sets of permissions.
+    helpdesk: [devices:read, devices:manage]
+  access:                # Who gets which role. See "Access" below.
+    - role: administrator
+      provider: server
+      subject: ...
+    - role: helpdesk
+      provider: entra
+      email: alice@acme.example
 
 policies:                # Device settings, one file per policy.
   - policies/android-baseline.yaml
@@ -49,13 +61,31 @@ policies:                # Device settings, one file per policy.
 
 Unknown keys are errors.
 
-- `extends: [other.yaml]` merges another file into this one. The same key must not be defined in two files, and lists are never merged, so keep each list (such as `policies`) in one file.
+- `extends: [other.yaml]` merges another file into this one. A key must not be defined in two files, and lists are never merged, so keep each list (such as `policies`) in one file.
 - `!File path` inlines a text file. For `tenant.icon` it uploads the file as an asset instead.
 - `!Secret name@version` references a secret stored on the server.
 
 Paths are relative to the file that contains them.
 
-### Policies
+## Access
+
+Permissions decide what a person or CI run can do. They're set here, never on the server.
+
+- **Permissions** include `deployments:read`, `deployments:write`, `deployments:approve`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `devices:self-enroll`, `apns:read`, `apns:write` and `tenants:write`.
+- **Roles** are named sets of permissions. `administrator` has all of them, and `self-enrollment` has `devices:self-enroll`. Define your own in `tenant.roles`.
+- **Access entries** in `tenant.access` give a role to someone. `provider` is a provider's `id` in `tenant.providers`, or `server` for the server's sign-in. An entry can narrow the match with `subject`, `claims`, `email` or `email_domain`.
+- A person's permissions are the union of every entry that matches them.
+
+Rules that `mttx validate` checks:
+
+- Every tenant keeps at least one `administrator` entry on `provider: server`, so an identity provider outage can't lock everyone out.
+- Every `provider: server` entry must narrow the match. On Mattrax SSO, use the organisation claim `https://mattrax.app/orgs`.
+- Entries for a token provider (such as CI) must set `subject`, the exact subject of the token.
+- Each role an entry grants must be built in or defined in `tenant.roles`, and each permission must exist.
+
+Never widen access to make a deployment pass. Tell the person which entry blocks it.
+
+## Policies
 
 The file extension decides the policy type:
 
@@ -87,27 +117,28 @@ Never write passwords, keys or other sensitive values into this repository.
 1. Ask the person to run `mttx secret create <name>`, or pipe the value in with `printf '%s' "$VALUE" | mttx secret create <name>`.
 2. Reference the printed version in configuration, for example `!Secret wifi-password@2`.
 
-A deployment can only reference the latest version of each secret. Secrets work in text fields of `mattrax.yaml`, such as `tenant.support.email`, `tenant.apple.enrollment.code` or SSO settings. They can't be used inside policy files.
+A deployment can only reference the latest version of each secret. Secrets work in text fields of `mattrax.yaml`, such as `tenant.support.email` or a provider's `client_secret`. They can't be used inside policy files.
 
 ## Useful commands
 
 | Command | Does |
 | --- | --- |
-| `mttx validate` | Resolve and check the configuration. `--offline` skips server checks. |
+| `mttx validate` | Resolve and check the configuration, including roles and access. `--offline` skips server checks. |
 | `mttx policies validate <file>` | Check one policy file. Add `--kind declaration` or `--kind certificate` for Apple files whose extension doesn't say. |
 | `mttx deployment create -m <message>` | Upload a pending deployment. |
 | `mttx deployment list` / `get <version>` | Show deployments and their status. |
 | `mttx deployment export <version> <dir>` | Download what a deployment contained. |
+| `mttx deployment approve <version>` | Approve and activate a deployment. Person only. |
 | `mttx secret list` | List secrets and their latest versions. |
 | `mttx devices list` / `get <id>` | Show devices and what they report. |
-| `mttx enrollment show` | Show enrollment status and required DNS records. |
+| `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services link and warnings. |
 | `mttx apple apns status` | Show the Apple push certificate and its expiry. |
-| `mttx auth status` | Show who is signed in. |
+| `mttx auth status` | Show who is signed in and what they can do in this tenant. |
 
 Device actions such as `mttx devices wipe` or `mttx devices unenroll` affect real devices. Only run them when the person has asked for that exact action on those exact devices.
 
 ## Checking your work
 
 - Run `mttx validate` after every change. It reports the file and line of each problem.
-- Removing an email from `accounts` removes that person's access when the deployment is approved. The server refuses to let someone approve a deployment that removes their own account.
+- Removing an access entry removes that person's access when the deployment is approved. The server refuses a deployment that would stop its approver from approving it.
 - Before creating a deployment, summarise what will change on devices and who it affects.

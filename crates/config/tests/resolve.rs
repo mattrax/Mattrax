@@ -1,10 +1,14 @@
 #![allow(clippy::expect_used)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests write fixtures to a temporary directory and stamp them with the wall clock"
+)]
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use mttx_config::{Asset, AssetFile, Text, resolve};
+use mttx_config::{Asset, AssetFile, DiskFiles, Text, resolve};
 use mttx_domain::{SecretInfo, SecretName, Sha256, TenantId, Timestamp};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -62,24 +66,19 @@ fn yaml_tags_and_files_resolve() {
     let config_path = dir.write(
         "mattrax.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
   icon: !File ./logo.bin
   domain: !Secret acme-domain@1
   support:
     name: !File ./support-name.txt
-    email: !Secret support-email@1
-  ci:
-    github:
-      - repository: acme/mdm
-        ref: refs/heads/main
-        environment: production
-accounts:
-  - email: !Secret admin-email@1
-    name: Admin
-"#,
+    email: !Secret support-email@1"#,
     );
 
-    let resolved = resolve(&config_path).expect("config should resolve");
+    let resolved = resolve(&config_path, &DiskFiles).expect("config should resolve");
 
     assert_eq!(resolved.config.tenant.name, "Acme");
     let icon = resolved
@@ -112,43 +111,12 @@ accounts:
     assert_eq!(support.name.as_plain(), Some("Acme Support\n"));
     assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
 
-    let ci = resolved
-        .config
-        .tenant
-        .ci
-        .as_ref()
-        .expect("ci should resolve");
-    assert_eq!(ci.github.len(), 1);
-    assert_eq!(ci.github[0].repository, "acme/mdm");
-    assert_eq!(ci.github[0].git_ref.as_deref(), Some("refs/heads/main"));
-    assert_eq!(ci.github[0].environment.as_deref(), Some("production"));
-
-    assert_eq!(resolved.config.accounts.len(), 1);
-    assert_eq!(
-        resolved.config.accounts[0].email.secret_name(),
-        Some(&secret("admin-email"))
-    );
-    assert_eq!(
-        resolved.config.accounts[0]
-            .name
-            .as_ref()
-            .and_then(Text::as_plain),
-        Some("Admin")
-    );
-
     let names: Vec<_> = resolved
         .secret_refs
         .iter()
         .map(|site| site.name().clone())
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            secret("acme-domain"),
-            secret("support-email"),
-            secret("admin-email")
-        ]
-    );
+    assert_eq!(names, vec![secret("acme-domain"), secret("support-email")]);
     assert!(resolved.secret_refs.iter().all(|site| site.version() == 1));
     assert_eq!(resolved.sources.len(), 1);
 
@@ -161,7 +129,7 @@ accounts:
         deleted_at: None,
     }];
     let missing = resolved.check_secrets(&known);
-    assert_eq!(missing.len(), 2);
+    assert_eq!(missing.len(), 1);
     assert!(missing.iter().all(|d| d.code == "missing-secret"));
     let rendered = missing.render();
     assert!(rendered.contains("missing-secret"));
@@ -174,13 +142,14 @@ fn extends_merges_and_reports_conflicts() {
     dir.write(
         "base.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
   support:
     name: Base Support
-    email: support@example.com
-accounts:
-  - email: admin@example.com
-"#,
+    email: support@example.com"#,
     );
     let merged_path = dir.write(
         "mattrax.yaml",
@@ -191,7 +160,7 @@ tenant:
 "#,
     );
 
-    let resolved = resolve(&merged_path).expect("merged config should resolve");
+    let resolved = resolve(&merged_path, &DiskFiles).expect("merged config should resolve");
     assert_eq!(resolved.config.tenant.name, "Acme");
     assert_eq!(
         resolved.config.tenant.id,
@@ -206,7 +175,6 @@ tenant:
             .and_then(Text::as_plain),
         Some("example.com")
     );
-    assert_eq!(resolved.config.accounts.len(), 1);
     assert_eq!(resolved.sources.len(), 2);
 
     let conflict_path = dir.write(
@@ -214,10 +182,14 @@ tenant:
         r#"extends:
   - ./base.yaml
 tenant:
+  access:
+    - provider: server
+      email: other@example.com
+      role: administrator
   name: Other
 "#,
     );
-    let diagnostics = resolve(&conflict_path).expect_err("duplicate leaf must fail");
+    let diagnostics = resolve(&conflict_path, &DiskFiles).expect_err("duplicate leaf must fail");
     let conflict = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code == "extends-conflict")
@@ -232,11 +204,13 @@ tenant:
     let array_conflict = dir.write(
         "array-conflict.yaml",
         r#"extends: ./base.yaml
-accounts:
-  - email: other@example.com
-"#,
+tenant:
+  access:
+    - provider: server
+      email: other@example.com
+      role: administrator"#,
     );
-    let diagnostics = resolve(&array_conflict).expect_err("duplicate array must fail");
+    let diagnostics = resolve(&array_conflict, &DiskFiles).expect_err("duplicate array must fail");
     assert!(first_code(&diagnostics, "extends-conflict"));
 }
 
@@ -246,10 +220,11 @@ fn extends_diamond_loads_shared_file_once() {
     dir.write(
         "shared.yaml",
         r#"tenant:
-  name: Acme
-accounts:
-  - email: admin@example.com
-"#,
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
+  name: Acme"#,
     );
     dir.write(
         "left.yaml",
@@ -275,7 +250,7 @@ tenant:
 "#,
     );
 
-    let resolved = resolve(&root).expect("diamond extends should resolve");
+    let resolved = resolve(&root, &DiskFiles).expect("diamond extends should resolve");
     assert_eq!(resolved.config.tenant.name, "Acme");
     assert_eq!(
         resolved
@@ -295,7 +270,7 @@ fn extends_cycle_is_an_error() {
     dir.write("a.yaml", "extends: ./b.yaml\n");
     let b = dir.write("b.yaml", "extends: ./a.yaml\n");
 
-    let diagnostics = resolve(&b).expect_err("cycle must fail");
+    let diagnostics = resolve(&b, &DiskFiles).expect_err("cycle must fail");
     assert!(first_code(&diagnostics, "extends-cycle"));
     let rendered = diagnostics.render();
     assert!(rendered.contains("extends-cycle"));
@@ -312,6 +287,7 @@ fn json_tags_resolve() {
         "mattrax.json",
         r#"{
   "tenant": {
+    "access": [{ "provider": "server", "email": "admin@example.com", "role": "administrator" }],
     "name": "Acme",
     "icon": { "$file": "./logo.bin" },
     "domain": { "$secret": "acme-domain", "version": 1 },
@@ -320,13 +296,10 @@ fn json_tags_resolve() {
       "email": { "$secret": "support-email", "version": 1 }
     }
   },
-  "accounts": [
-    { "email": { "$secret": "admin-email", "version": 1 }, "name": "Admin" }
-  ]
 }"#,
     );
 
-    let resolved = resolve(&config_path).expect("JSON config should resolve");
+    let resolved = resolve(&config_path, &DiskFiles).expect("JSON config should resolve");
     let icon = resolved.config.tenant.icon.as_ref().expect("icon");
     assert_eq!(icon.file.sha256, Sha256::from_bytes(&[9u8, 8, 7]));
     assert_eq!(icon.file.size, 3);
@@ -343,7 +316,7 @@ fn json_tags_resolve() {
     let support = resolved.config.tenant.support.as_ref().expect("support");
     assert_eq!(support.name.as_plain(), Some("Support team"));
     assert_eq!(support.email.secret_name(), Some(&secret("support-email")));
-    assert_eq!(resolved.secret_refs.len(), 3);
+    assert_eq!(resolved.secret_refs.len(), 2);
 
     let value = serde_json::to_value(&resolved.config).expect("serialize config");
     assert_eq!(value["tenant"]["icon"]["$file"]["name"], "logo.bin");
@@ -370,7 +343,7 @@ fn unknown_and_reserved_tags_are_reported() {
   name: !Bogus Acme
 "#,
     );
-    let diagnostics = resolve(&unknown_tag).expect_err("unknown tag must fail");
+    let diagnostics = resolve(&unknown_tag, &DiskFiles).expect_err("unknown tag must fail");
     assert!(first_code(&diagnostics, "unknown-tag"));
     let rendered = diagnostics.render();
     assert!(rendered.contains("unknown-tag"));
@@ -385,7 +358,7 @@ fn unknown_and_reserved_tags_are_reported() {
   }
 }"#,
     );
-    let diagnostics = resolve(&reserved).expect_err("reserved key must fail");
+    let diagnostics = resolve(&reserved, &DiskFiles).expect_err("reserved key must fail");
     assert!(first_code(&diagnostics, "reserved-key"));
     let rendered = diagnostics.render();
     assert!(rendered.contains("reserved-key"));
@@ -398,7 +371,7 @@ fn unknown_and_reserved_tags_are_reported() {
   domain: !Secret INVALID
 "#,
     );
-    let diagnostics = resolve(&bad_secret).expect_err("invalid secret name must fail");
+    let diagnostics = resolve(&bad_secret, &DiskFiles).expect_err("invalid secret name must fail");
     assert!(first_code(&diagnostics, "invalid-tag"));
 }
 
@@ -414,7 +387,7 @@ fn schema_errors_point_at_the_offending_field() {
     emial: support@example.com
 "#,
     );
-    let diagnostics = resolve(&config_path).expect_err("typo must fail");
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("typo must fail");
     let schema = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code == "schema")
@@ -428,7 +401,7 @@ fn schema_errors_point_at_the_offending_field() {
     assert!(diagnostics.render().contains("error[schema]"));
 
     let type_error = dir.write("wrong-type.yaml", "tenant:\n  name: 42\n");
-    let diagnostics = resolve(&type_error).expect_err("wrong type must fail");
+    let diagnostics = resolve(&type_error, &DiskFiles).expect_err("wrong type must fail");
     let schema = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code == "schema")
@@ -446,7 +419,7 @@ fn missing_file_diagnostic_renders_code_file_and_line() {
   icon: !File ./missing.png
 "#,
     );
-    let diagnostics = resolve(&config_path).expect_err("missing file must fail");
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("missing file must fail");
     let missing = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.code == "missing-file")
@@ -471,7 +444,7 @@ fn not_a_file_and_non_utf8_are_reported() {
   icon: !File ./folder
 "#,
     );
-    let diagnostics = resolve(&config_path).expect_err("directory must fail");
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("directory must fail");
     assert!(first_code(&diagnostics, "not-a-file"));
 
     dir.write("text.bin", [0xff, 0xfe, 0xfd]);
@@ -481,7 +454,7 @@ fn not_a_file_and_non_utf8_are_reported() {
   name: !File ./text.bin
 "#,
     );
-    let diagnostics = resolve(&config_path).expect_err("binary text must fail");
+    let diagnostics = resolve(&config_path, &DiskFiles).expect_err("binary text must fail");
     assert!(first_code(&diagnostics, "non-utf8"));
 }
 
@@ -546,6 +519,10 @@ fn apple_policies_conditions_and_warnings() {
     let config_path = dir.write(
         "mattrax.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
 policies:
   - policies/hello_android.yaml
@@ -558,13 +535,10 @@ policies:
   - path: policies/apple/decl.json
     kind: declaration
   - path: policies/apple/root.pem
-    kind: certificate
-accounts:
-  - email: admin@example.com
-"#,
+    kind: certificate"#,
     );
 
-    let resolved = resolve(&config_path).expect("config should resolve");
+    let resolved = resolve(&config_path, &DiskFiles).expect("config should resolve");
     assert_eq!(resolved.config.policies.len(), 5);
     match &resolved.config.policies[0] {
         mttx_config::PolicyEntry::Android(policy) => {
@@ -611,7 +585,7 @@ policies:
       version: "1"
 "#,
     );
-    let diagnostics = resolve(&bad_condition).expect_err("bad conditions must fail");
+    let diagnostics = resolve(&bad_condition, &DiskFiles).expect_err("bad conditions must fail");
     assert!(first_code(&diagnostics, "policy-invalid-condition"));
     assert_eq!(
         diagnostics
@@ -639,14 +613,15 @@ policies:
         "mdm.yaml",
         "tenant:\n  name: Acme\npolicies:\n  - path: policies/apple/mdm.mobileconfig\n    raw: true\n",
     );
-    let diagnostics = resolve(&mdm_path).expect_err("com.apple.mdm must be rejected even with raw");
+    let diagnostics =
+        resolve(&mdm_path, &DiskFiles).expect_err("com.apple.mdm must be rejected even with raw");
     assert!(first_code(&diagnostics, "profile-mdm-payload"));
 
     let unclassified = dir.write(
         "unclassified.yaml",
         "tenant:\n  name: Acme\npolicies:\n  - policies/apple/thing.bin\n",
     );
-    let diagnostics = resolve(&unclassified).expect_err("unknown extension must fail");
+    let diagnostics = resolve(&unclassified, &DiskFiles).expect_err("unknown extension must fail");
     assert!(first_code(&diagnostics, "policy-unclassified"));
 }
 
@@ -656,14 +631,15 @@ fn android_enrollment_config_defaults_and_overrides() {
     let defaults_path = dir.write(
         "defaults.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
   android:
-    enrollment: {}
-accounts:
-  - email: admin@example.com
-"#,
+    enrollment: {}"#,
     );
-    let resolved = resolve(&defaults_path).expect("defaults should resolve");
+    let resolved = resolve(&defaults_path, &DiskFiles).expect("defaults should resolve");
     let enrollment = resolved
         .config
         .tenant
@@ -675,21 +651,20 @@ accounts:
         enrollment.mode,
         mttx_config::AndroidEnrollmentMode::DeviceOwner
     );
-    assert_eq!(enrollment.token_ttl_minutes, None);
 
     let explicit_path = dir.write(
         "explicit.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
   android:
     enrollment:
-      mode: work_profile
-      token_ttl_minutes: 30
-accounts:
-  - email: admin@example.com
-"#,
+      mode: work_profile"#,
     );
-    let resolved = resolve(&explicit_path).expect("explicit config should resolve");
+    let resolved = resolve(&explicit_path, &DiskFiles).expect("explicit config should resolve");
     let enrollment = resolved
         .config
         .tenant
@@ -701,7 +676,6 @@ accounts:
         enrollment.mode,
         mttx_config::AndroidEnrollmentMode::WorkProfile
     );
-    assert_eq!(enrollment.token_ttl_minutes, Some(30));
 }
 
 fn codes(diagnostics: &mttx_config::Diagnostics) -> Vec<&'static str> {
@@ -725,10 +699,10 @@ fn policies_in_an_extended_file_resolve_from_that_file() {
     );
     let root = dir.write(
         "mattrax.yaml",
-        "extends: shared/base.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+        "extends: shared/base.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
 
-    let resolved = resolve(&root).expect("config should resolve");
+    let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
         panic!(
             "expected one Android policy: {:?}",
@@ -749,9 +723,9 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
     dir.write("policies/android.yaml", ANDROID_POLICY);
     let root = dir.write(
         "mattrax.yaml",
-        "tenant:\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml\naccounts:\n  - email: admin@example.com\n",
+        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml",
     );
-    let resolved = resolve(&root).expect("config should resolve");
+    let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
         panic!("expected one Android policy");
     };
@@ -765,10 +739,10 @@ fn files_in_an_extended_file_resolve_from_that_file() {
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
     let root = dir.write(
         "mattrax.yaml",
-        "extends: brand/brand.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+        "extends: brand/brand.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
 
-    let resolved = resolve(&root).expect("config should resolve");
+    let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let icon = resolved.config.tenant.icon.expect("icon");
     assert_eq!(icon.file.sha256, Sha256::from_bytes(&[1, 2, 3]));
     assert_eq!(resolved.asset_paths.len(), 1);
@@ -780,7 +754,7 @@ fn duplicate_keys_are_rejected_instead_of_overwritten() {
     let dir = TempDir::new();
     let yaml = dir.write("dup.yaml", "tenant:\n  name: Acme\n  name: Evil\n");
     assert_eq!(
-        codes(&resolve(&yaml).expect_err("duplicate yaml key")),
+        codes(&resolve(&yaml, &DiskFiles).expect_err("duplicate yaml key")),
         ["parse"]
     );
     let json = dir.write(
@@ -788,7 +762,7 @@ fn duplicate_keys_are_rejected_instead_of_overwritten() {
         r#"{"tenant": {"name": "Acme", "name": "Evil"}}"#,
     );
     assert_eq!(
-        codes(&resolve(&json).expect_err("duplicate json key")),
+        codes(&resolve(&json, &DiskFiles).expect_err("duplicate json key")),
         ["parse"]
     );
 }
@@ -797,23 +771,26 @@ fn duplicate_keys_are_rejected_instead_of_overwritten() {
 fn documents_must_be_a_single_non_empty_mapping() {
     let dir = TempDir::new();
     let empty = dir.write("empty.yaml", "");
-    assert_eq!(codes(&resolve(&empty).expect_err("empty")), ["parse"]);
+    assert_eq!(
+        codes(&resolve(&empty, &DiskFiles).expect_err("empty")),
+        ["parse"]
+    );
     let multi = dir.write(
         "multi.yaml",
         "tenant:\n  name: A\n---\ntenant:\n  name: B\n",
     );
     assert_eq!(
-        codes(&resolve(&multi).expect_err("two documents")),
+        codes(&resolve(&multi, &DiskFiles).expect_err("two documents")),
         ["parse"]
     );
     let list = dir.write("list.yaml", "- tenant\n");
     assert_eq!(
-        codes(&resolve(&list).expect_err("not a mapping")),
+        codes(&resolve(&list, &DiskFiles).expect_err("not a mapping")),
         ["schema"]
     );
     let null_tenant = dir.write("null.yaml", "tenant:\n");
     assert_eq!(
-        codes(&resolve(&null_tenant).expect_err("null tenant")),
+        codes(&resolve(&null_tenant, &DiskFiles).expect_err("null tenant")),
         ["schema"]
     );
 }
@@ -823,9 +800,9 @@ fn extends_problems_point_at_the_extends_entry() {
     let dir = TempDir::new();
     let missing = dir.write(
         "missing.yaml",
-        "extends:\n  - ./nope.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+        "extends:\n  - ./nope.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
-    let diagnostics = resolve(&missing).expect_err("missing extends");
+    let diagnostics = resolve(&missing, &DiskFiles).expect_err("missing extends");
     assert_eq!(codes(&diagnostics), ["io"]);
     let span = &diagnostics.diagnostics()[0].primary;
     assert_eq!(span.file, missing);
@@ -833,19 +810,19 @@ fn extends_problems_point_at_the_extends_entry() {
 
     let not_path = dir.write(
         "bad.yaml",
-        "extends:\n  - 3\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+        "extends:\n  - 3\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
     assert_eq!(
-        codes(&resolve(&not_path).expect_err("bad extends")),
+        codes(&resolve(&not_path, &DiskFiles).expect_err("bad extends")),
         ["schema"]
     );
 
     let self_extend = dir.write(
         "self.yaml",
-        "extends: ./self.yaml\ntenant:\n  name: Acme\naccounts:\n  - email: admin@example.com\n",
+        "extends: ./self.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
     assert_eq!(
-        codes(&resolve(&self_extend).expect_err("self cycle")),
+        codes(&resolve(&self_extend, &DiskFiles).expect_err("self cycle")),
         ["extends-cycle"]
     );
 }
@@ -876,7 +853,7 @@ fn secret_references_must_name_a_valid_positive_version() {
             &format!("case-{index}.yaml"),
             format!("tenant:\n  name: Acme\n  domain: {value}\n"),
         );
-        let diagnostics = resolve(&path).expect_err(value);
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(value);
         assert!(
             codes(&diagnostics).contains(&code),
             "{value}: expected {code}, got {:?}",
@@ -896,21 +873,20 @@ fn secret_references_are_collected_in_source_order_from_every_form() {
         "mattrax.yaml",
         r#"extends: ./base.yaml
 tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
   domain: {"$secret": "domain", "version": 2}
-  sso:
-    providers:
+  providers:
       - id: okta
-        protocol: oidc
         oidc:
           issuer: https://example.okta.com
           client_id: abc
-          client_secret: {"$secret": "okta-secret", "version": 1}
-accounts:
-  - email: admin@example.com
-"#,
+          client_secret: {"$secret": "okta-secret", "version": 1}"#,
     );
-    let resolved = resolve(&root).expect("config should resolve");
+    let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let refs: Vec<String> = resolved
         .secret_refs
         .iter()
@@ -930,14 +906,15 @@ fn file_objects_cannot_be_written_by_hand() {
     let path = dir.write(
         "mattrax.yaml",
         r#"tenant:
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   name: Acme
-  icon: {"$file": {"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "size": 0, "name": "x"}}
-accounts:
-  - email: admin@example.com
-"#,
+  icon: {"$file": {"sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "size": 0, "name": "x"}}"#,
     );
     assert_eq!(
-        codes(&resolve(&path).expect_err("hand-written $file")),
+        codes(&resolve(&path, &DiskFiles).expect_err("hand-written $file")),
         ["invalid-tag"]
     );
 }
@@ -947,14 +924,14 @@ fn binary_files_are_only_allowed_as_assets() {
     let dir = TempDir::new();
     dir.write("logo.png", [0xffu8, 0xfe, 0x00]);
     let path = dir.write("mattrax.yaml", "tenant:\n  name: !File ./logo.png\n");
-    assert!(codes(&resolve(&path).expect_err("binary text")).contains(&"non-utf8"));
+    assert!(codes(&resolve(&path, &DiskFiles).expect_err("binary text")).contains(&"non-utf8"));
 
     let secret_icon = dir.write(
         "secret-icon.yaml",
         "tenant:\n  name: Acme\n  icon: !Secret logo@1\n",
     );
     assert_eq!(
-        codes(&resolve(&secret_icon).expect_err("secret icon")),
+        codes(&resolve(&secret_icon, &DiskFiles).expect_err("secret icon")),
         ["schema"]
     );
 }
@@ -964,15 +941,18 @@ fn apns_is_not_configuration() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  name: Acme\n  apple:\n    enrollment:\n      max_devices: 5\naccounts:\n  - email: admin@example.com\n",
+        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  max_devices: 5\n  apple:\n    enrollment: {}",
     );
-    resolve(&path).expect("apple enrollment needs no apns block");
+    resolve(&path, &DiskFiles).expect("apple enrollment needs no apns block");
 
     let path = dir.write(
         "mattrax.yaml",
         "tenant:\n  name: Acme\n  apple:\n    apns:\n      apple_id: it@acme.example\n",
     );
-    assert_eq!(codes(&resolve(&path).expect_err("apns block")), ["schema"]);
+    assert_eq!(
+        codes(&resolve(&path, &DiskFiles).expect_err("apns block")),
+        ["schema"]
+    );
 }
 
 #[test]
@@ -1000,7 +980,7 @@ fn malformed_policy_entries_are_reported() {
             &format!("case-{index}.yaml"),
             format!("tenant:\n  name: Acme\npolicies:\n  {entry}\n"),
         );
-        let diagnostics = resolve(&path).expect_err(entry);
+        let diagnostics = resolve(&path, &DiskFiles).expect_err(entry);
         assert!(
             codes(&diagnostics).contains(&code),
             "{entry}: expected {code}, got {:?}",
@@ -1027,111 +1007,70 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
         "mattrax.yaml",
         r#"tenant:
   name: Acme
+  access:
+    - provider: server
+      email: admin@example.com
+      role: administrator
   domain: !Secret current@2
   support:
     name: !Secret stale@1
-    email: !Secret deleted@1
-accounts:
-  - email: admin@example.com
-    name: !Secret missing@1
-"#,
+    email: !Secret deleted@1"#,
     );
-    let resolved = resolve(&path).expect("config should resolve");
+    let resolved = resolve(&path, &DiskFiles).expect("config should resolve");
     let diagnostics = resolved.check_secrets(&[
         secret_info("current", 2, false),
         secret_info("stale", 2, false),
         secret_info("deleted", 1, true),
     ]);
-    assert_eq!(
-        codes(&diagnostics),
-        ["stale-secret", "missing-secret", "missing-secret"]
-    );
+    assert_eq!(codes(&diagnostics), ["stale-secret", "missing-secret"]);
     assert!(diagnostics.render().contains("!Secret stale@2"));
 }
 
-fn sso_config(providers: &str) -> String {
+fn providers_config(providers: &str) -> String {
     format!(
-        "tenant:\n  name: Acme\n  sso:\n    providers:\n{providers}accounts:\n  - email: admin@example.com\n"
+        "tenant:\n  name: Acme\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  providers:\n{providers}"
     )
 }
 
-const OIDC: &str = "        protocol: oidc\n        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
+const OIDC: &str =
+    "        oidc:\n          issuer: https://idp.example.com\n          client_id: mattrax\n";
 
 #[test]
-fn blank_allowed_domains_cannot_open_a_provider_to_every_domain() {
-    // The server ignores blank entries and an empty list allows any domain,
-    // so `[""]` would otherwise let every email address sign in.
-    let dir = TempDir::new();
-    for domains in [
-        r#"[""]"#,
-        r#"["  "]"#,
-        r#"["@example.com"]"#,
-        r#"["example.com/"]"#,
-    ] {
-        let path = dir.write(
-            "mattrax.yaml",
-            sso_config(&format!(
-                "      - id: okta\n        allowed_domains: {domains}\n{OIDC}"
-            )),
-        );
-        let diagnostics = resolve(&path).expect_err(domains);
-        assert_eq!(codes(&diagnostics), ["sso-invalid-domain"], "{domains}");
-        assert_eq!(diagnostics.diagnostics()[0].primary.start.line, 6);
-    }
-
-    let path = dir.write(
-        "ok.yaml",
-        sso_config(&format!(
-            "      - id: okta\n        allowed_domains: [Example.COM]\n{OIDC}"
-        )),
-    );
-    assert!(resolve(&path).is_ok());
-}
-
-#[test]
-fn identity_provider_ids_must_be_unique_and_non_empty() {
+fn provider_ids_must_be_unique_and_non_empty() {
     let dir = TempDir::new();
     let duplicate = dir.write(
         "dup.yaml",
-        sso_config(&format!("      - id: okta\n{OIDC}      - id: okta\n{OIDC}")),
+        providers_config(&format!("      - id: okta\n{OIDC}      - id: okta\n{OIDC}")),
     );
     assert_eq!(
-        codes(&resolve(&duplicate).expect_err("duplicate id")),
-        ["sso-duplicate-provider"]
+        codes(&resolve(&duplicate, &DiskFiles).expect_err("duplicate id")),
+        ["provider-duplicate-id", "provider-duplicate-identity"]
     );
 
     let empty = dir.write(
         "empty.yaml",
-        sso_config(&format!("      - id: \" \"\n{OIDC}")),
+        providers_config(&format!("      - id: \" \"\n{OIDC}")),
     );
     assert_eq!(
-        codes(&resolve(&empty).expect_err("empty id")),
-        ["sso-invalid-provider"]
+        codes(&resolve(&empty, &DiskFiles).expect_err("empty id")),
+        ["provider-invalid-id"]
     );
 }
 
 #[test]
-fn identity_providers_need_settings_for_their_protocol() {
+fn providers_need_settings_for_their_protocol() {
     let dir = TempDir::new();
-    let cases = [
-        "      - id: okta\n        protocol: oidc\n",
-        "      - id: adfs\n        protocol: saml\n",
-        "      - id: adfs\n        protocol: saml\n        saml:\n          issuer: https://adfs.example.com\n",
-    ];
-    for (index, provider) in cases.into_iter().enumerate() {
-        let path = dir.write(&format!("case-{index}.yaml"), sso_config(provider));
-        assert_eq!(
-            codes(&resolve(&path).expect_err(provider)),
-            ["sso-missing-settings"],
-            "{provider}"
-        );
-    }
+    let path = dir.write("bare.yaml", providers_config("      - id: okta\n"));
+    assert_eq!(
+        codes(&resolve(&path, &DiskFiles).expect_err("no settings")),
+        ["provider-missing-settings"]
+    );
 
     let metadata = dir.write(
         "metadata.yaml",
-        sso_config("      - id: adfs\n        protocol: saml\n        saml:\n          metadata_url: https://adfs.example.com/metadata\n"),
+        providers_config("      - id: adfs\n        saml:\n          metadata_url: https://adfs.example.com/metadata\n"),
     );
-    assert!(resolve(&metadata).is_ok());
+    assert!(resolve(&metadata, &DiskFiles).is_ok());
 }
 
 #[test]
@@ -1139,46 +1078,20 @@ fn tenant_name_must_not_be_blank() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  name: \"  \"\naccounts:\n  - email: admin@example.com\n",
+        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: \"  \"",
     );
     assert_eq!(
-        codes(&resolve(&path).expect_err("blank name")),
+        codes(&resolve(&path, &DiskFiles).expect_err("blank name")),
         ["missing-name"]
     );
 }
 
 #[test]
-fn a_configuration_must_list_an_account() {
+fn a_configuration_must_grant_an_administrator_on_the_server_provider() {
     let dir = TempDir::new();
-    let path = dir.write("mattrax.yaml", "tenant:\n  name: Acme\naccounts: []\n");
+    let path = dir.write("mattrax.yaml", "tenant:\n  name: Acme\n");
     assert_eq!(
-        codes(&resolve(&path).expect_err("no accounts")),
-        ["missing-accounts"]
+        codes(&resolve(&path, &DiskFiles).expect_err("no administrator")),
+        ["server-admin-required"]
     );
-}
-
-#[test]
-fn github_actions_can_never_be_granted_approve_promote_or_tenant_writes() {
-    let dir = TempDir::new();
-    let path = dir.write(
-        "mattrax.yaml",
-        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [devices:read, deployments:approve, deployments:promote, tenants:write, account:read]\naccounts:\n  - email: admin@example.com\n",
-    );
-    let diagnostics = resolve(&path).expect_err("forbidden scopes");
-    assert_eq!(
-        codes(&diagnostics),
-        [
-            "ci-forbidden-scope",
-            "ci-forbidden-scope",
-            "ci-forbidden-scope",
-            "ci-unknown-scope"
-        ]
-    );
-    assert_eq!(diagnostics.diagnostics()[0].primary.start.line, 6);
-
-    let allowed = dir.write(
-        "allowed.yaml",
-        "tenant:\n  name: Acme\n  ci:\n    github:\n      - repository: acme/mdm\n        scopes: [deployments:write, secrets:read, devices:read]\naccounts:\n  - email: admin@example.com\n",
-    );
-    assert!(resolve(&allowed).is_ok());
 }

@@ -1,0 +1,33 @@
+{
+  "seed": 12685005650932461595,
+  "steps": [
+    {
+      "step": "offer",
+      "label": "advance"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"create_tenant\",\"actor\":\"mallory\",\"replica\":2,\"tenant\":0}"
+        }
+      ]
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#1 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
+      "fate": {},
+      "with": [
+        {
+          "label": "deliver client#2 {\"op\":\"create_tenant\",\"actor\":\"mallory\",\"replica\":2,\"tenant\":0}",
+          "fate": {
+            "crash_after_commit": 1
+          }
+        }
+      ]
+    }
+  ]
+}

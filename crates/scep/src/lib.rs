@@ -6,6 +6,7 @@ use std::fmt;
 use apple_certs::{Certificate, PrivateKey};
 use der::asn1::{ObjectIdentifier, PrintableStringRef};
 use der::{Any, Decode as _, SliceReader, Tag, Tagged as _};
+use rand::CryptoRng;
 use x509_cert::ext::Extensions;
 use x509_cert::request::CertReq;
 
@@ -336,6 +337,7 @@ fn der_tlv_encode(tag: u8, content: &[u8]) -> Vec<u8> {
 
 #[allow(clippy::too_many_arguments)]
 fn cert_rep(
+    rng: &mut impl CryptoRng,
     ca_cert: &Certificate,
     ca_key: &PrivateKey,
     recipient_cert: &Certificate,
@@ -346,9 +348,8 @@ fn cert_rep(
     inner_content: &[u8],
 ) -> Result<Vec<u8>> {
     let mut server_nonce = [0u8; 16];
-    use rand::Rng as _;
-    rand::rng().fill_bytes(&mut server_nonce);
-    let encrypted = apple_certs::cms_enveloped_encrypt(inner_content, recipient_cert)
+    rng.fill_bytes(&mut server_nonce);
+    let encrypted = apple_certs::cms_enveloped_encrypt(rng, inner_content, recipient_cert)
         .map_err(|error| ScepError::new(format!("could not encrypt SCEP response: {error}")))?;
     let mut attributes = vec![
         (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8(transaction_id)),
@@ -366,6 +367,7 @@ fn cert_rep(
 
 /// Build a successful CertRep containing the issued certificate.
 pub fn build_cert_rep_success(
+    rng: &mut impl CryptoRng,
     ca_cert: &Certificate,
     ca_key: &PrivateKey,
     issued_cert: &Certificate,
@@ -376,6 +378,7 @@ pub fn build_cert_rep_success(
     let degenerate = apple_certs::cms_degenerate_certificates(std::slice::from_ref(issued_cert))
         .map_err(|error| ScepError::new(format!("could not build SCEP response: {error}")))?;
     cert_rep(
+        rng,
         ca_cert,
         ca_key,
         recipient_cert,
@@ -389,6 +392,7 @@ pub fn build_cert_rep_success(
 
 /// Build a failed CertRep.
 pub fn build_cert_rep_failure(
+    rng: &mut impl CryptoRng,
     ca_cert: &Certificate,
     ca_key: &PrivateKey,
     recipient_cert: &Certificate,
@@ -397,6 +401,7 @@ pub fn build_cert_rep_failure(
     fail_info: &str,
 ) -> Result<Vec<u8>> {
     cert_rep(
+        rng,
         ca_cert,
         ca_key,
         recipient_cert,
@@ -410,11 +415,17 @@ pub fn build_cert_rep_failure(
 
 #[cfg(test)]
 mod tests {
+    use mttx_domain::{EntropyRng, SystemEntropy};
+
     use super::*;
+
+    fn test_rng() -> EntropyRng<'static> {
+        EntropyRng::new(&SystemEntropy)
+    }
 
     #[test]
     fn challenge_password_types() {
-        let key = PrivateKey::generate_rsa_2048().expect("key");
+        let key = PrivateKey::generate_rsa_2048(&mut test_rng()).expect("key");
         let mut csr =
             apple_certs::generate_csr_with_challenge(&key, Some("Acme"), None, Some("s3cret"))
                 .expect("csr");
@@ -467,14 +478,20 @@ mod tests {
 
     #[test]
     fn pkcs_req_and_cert_rep_roundtrip() {
-        let ca_key = PrivateKey::generate_rsa_2048().expect("ca key");
-        let ca_cert =
-            Certificate::self_signed_ca(&ca_key, "Test Apple CA", 1_700_000_000, 2_000_000_000)
-                .expect("ca cert");
-        let device_key = PrivateKey::generate_rsa_2048().expect("device key");
+        let ca_key = PrivateKey::generate_rsa_2048(&mut test_rng()).expect("ca key");
+        let ca_cert = Certificate::self_signed_ca(
+            &mut test_rng(),
+            &ca_key,
+            "Test Apple CA",
+            1_700_000_000,
+            2_000_000_000,
+        )
+        .expect("ca cert");
+        let device_key = PrivateKey::generate_rsa_2048(&mut test_rng()).expect("device key");
         let csr =
             apple_certs::generate_csr(&device_key, Some("Acme"), Some("tenant")).expect("csr");
         let device_cert = Certificate::sign_csr(
+            &mut test_rng(),
             &csr,
             &ca_cert,
             &ca_key,
@@ -486,8 +503,8 @@ mod tests {
         .expect("device cert");
         assert!(csr_challenge_password(&csr).is_none());
 
-        let encrypted =
-            apple_certs::cms_enveloped_encrypt(&csr, &ca_cert).expect("encrypt request");
+        let encrypted = apple_certs::cms_enveloped_encrypt(&mut test_rng(), &csr, &ca_cert)
+            .expect("encrypt request");
         let nonce = vec![1u8; 16];
         let attributes = vec![
             (OID_SCEP_TRANSACTION_ID.to_vec(), der_utf8("tx-1")),
@@ -511,6 +528,7 @@ mod tests {
         assert_eq!(decrypted, csr);
 
         let issued = Certificate::sign_csr(
+            &mut test_rng(),
             &csr,
             &ca_cert,
             &ca_key,
@@ -520,9 +538,16 @@ mod tests {
             2_000_000_000,
         )
         .expect("issue");
-        let response =
-            build_cert_rep_success(&ca_cert, &ca_key, &issued, &device_cert, "tx-1", &nonce)
-                .expect("cert rep");
+        let response = build_cert_rep_success(
+            &mut test_rng(),
+            &ca_cert,
+            &ca_key,
+            &issued,
+            &device_cert,
+            "tx-1",
+            &nonce,
+        )
+        .expect("cert rep");
         let parsed = apple_certs::cms_parse_signed_data(&response).expect("parse rep");
         assert_eq!(
             attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),
@@ -545,8 +570,16 @@ mod tests {
             .expect("decrypt response");
         assert!(apple_certs::cms_parse_signed_data(&inner).is_ok());
 
-        let failure = build_cert_rep_failure(&ca_cert, &ca_key, &device_cert, "tx-1", &nonce, "2")
-            .expect("failure");
+        let failure = build_cert_rep_failure(
+            &mut test_rng(),
+            &ca_cert,
+            &ca_key,
+            &device_cert,
+            "tx-1",
+            &nonce,
+            "2",
+        )
+        .expect("failure");
         let parsed = apple_certs::cms_parse_signed_data(&failure).expect("parse failure");
         assert_eq!(
             attribute_string(&parsed.attributes, &OID_SCEP_PKI_STATUS).as_deref(),

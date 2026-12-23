@@ -21,6 +21,7 @@ pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
     ActionCapabilities {
         platform: DevicePlatform::Android,
         state: match device.state {
+            mttx_depot::DeviceState::Enrolling => DeviceStatus::Enrolling,
             mttx_depot::DeviceState::Enrolled => DeviceStatus::Enrolled,
             mttx_depot::DeviceState::Unenrolling => DeviceStatus::Unenrolling,
             mttx_depot::DeviceState::Unenrolled => DeviceStatus::Unenrolled,

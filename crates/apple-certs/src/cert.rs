@@ -2,6 +2,7 @@ use std::fmt;
 
 use der::asn1::ObjectIdentifier;
 use der::{Decode as _, SliceReader};
+use rand::CryptoRng;
 use spki::DecodePublicKey;
 
 use crate::ber;
@@ -467,6 +468,7 @@ impl Certificate {
     }
 
     pub fn self_signed_ca(
+        rng: &mut impl CryptoRng,
         key: &PrivateKey,
         common_name: &str,
         not_before: i64,
@@ -479,7 +481,7 @@ impl Certificate {
         }
         let name = single_rdn_name(OID_CN, common_name)?;
         let spki = key.public_key_spki_der()?;
-        let serial = random_serial()?;
+        let serial = random_serial(rng)?;
         let exts = vec![
             extension(
                 OID_BASIC_CONSTRAINTS,
@@ -496,6 +498,7 @@ impl Certificate {
     }
 
     pub fn self_signed_with_uid(
+        rng: &mut impl CryptoRng,
         key: &PrivateKey,
         common_name: &str,
         user_id: &str,
@@ -517,7 +520,7 @@ impl Certificate {
         ])]);
         let name = ber::sequence(&[cn, uid]);
         let spki = key.public_key_spki_der()?;
-        let serial = random_serial()?;
+        let serial = random_serial(rng)?;
         let exts = vec![
             extension(OID_BASIC_CONSTRAINTS, true, &ber::sequence(&[]))?,
             extension(OID_KEY_USAGE, true, &key_usage_value(&[0, 2]))?,
@@ -529,7 +532,12 @@ impl Certificate {
         Certificate::from_der(&cert)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the fields of an issued certificate"
+    )]
     pub fn sign_csr(
+        rng: &mut impl CryptoRng,
         csr_der: &[u8],
         ca_cert: &Certificate,
         ca_key: &PrivateKey,
@@ -555,7 +563,7 @@ impl Certificate {
         let parts = csr::parse_csr(csr_der)?;
         let subject = rewrite_subject(parts.subject_raw, common_name, organizational_unit)?;
         let issuer = ca_cert.subject_raw_der()?;
-        let serial = random_serial()?;
+        let serial = random_serial(rng)?;
         let exts = vec![
             extension(OID_BASIC_CONSTRAINTS, true, &ber::sequence(&[]))?,
             extension(OID_KEY_USAGE, true, &key_usage_value(&[0, 2]))?,
@@ -586,9 +594,10 @@ fn single_rdn_name(oid: &str, value: &str) -> Result<Vec<u8>> {
     Ok(ber::sequence(&[rdn]))
 }
 
-fn random_serial() -> Result<Vec<u8>> {
+fn random_serial(rng: &mut impl CryptoRng) -> Result<Vec<u8>> {
     loop {
-        let mut bytes = crate::key::random_bytes(16)?;
+        let mut bytes = [0u8; 16];
+        rng.fill_bytes(&mut bytes);
         bytes[0] &= 0x7f;
         let Some(start) = bytes.iter().position(|&byte| byte != 0) else {
             continue;

@@ -19,9 +19,9 @@ aes = { version = "0.9", optional = true }
 base64 = "0.23"
 cbc = { version = "0.2", features = ["alloc"], optional = true }
 der = { version = "0.8", features = ["alloc", "pem", "std"] }
-getrandom = { version = "0.4", features = ["std", "sys_rng", "wasm_js"] }
 pkcs1 = { version = "0.8", features = ["alloc", "pem"] }
 pkcs8 = { version = "0.11", features = ["alloc", "pem"] }
+rand = "0.10"
 plist = "1"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 serde = { version = "1", features = ["derive"] }
@@ -29,3 +29,6 @@ sha1 = "0.11"
 sha2 = "0.11"
 spki = { version = "0.8", features = ["alloc", "pem"] }
 x509-cert = "0.3.2"
+
+[dev-dependencies]
+mttx-domain = { workspace = true }

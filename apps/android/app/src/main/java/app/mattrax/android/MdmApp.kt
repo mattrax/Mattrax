@@ -60,7 +60,6 @@ fun MdmApp(model: MdmViewModel) {
     val snapshot = model.snapshot
     var email by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableStateOf("work_profile") }
-    var confirmedDiscoveryKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         model.onScreenOpened()
         while (true) {
@@ -68,36 +67,20 @@ fun MdmApp(model: MdmViewModel) {
             model.refresh()
         }
     }
-    val discovery = snapshot.discovery
-    val enrollment = snapshot.enrollmentInProgress
-    val discoveryKey = discovery?.let {
-        listOf(it.tenantId ?: "", it.serverUrl ?: "", enrollment?.mode ?: mode, enrollment?.authorizationUrl ?: "")
-            .joinToString("|")
-    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         // Keep content clear of the status bar, display cutout and navigation bar.
         Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
-            when {
-                snapshot.enrolled -> EnrolledScreen(snapshot, model::submitSyncNow, model::submitUnenroll)
-                discovery != null && (enrollment == null || confirmedDiscoveryKey != discoveryKey) -> DiscoveryScreen(
+            when (snapshot) {
+                is Snapshot.Enrolled -> EnrolledScreen(
                     snapshot = snapshot,
-                    discovery = discovery,
-                    email = email,
-                    mode = enrollment?.mode ?: mode,
-                    fixedMode = enrollment?.let { it.mode ?: mode },
-                    onEmailChange = { email = it },
-                    onConfirm = if (enrollment == null) { confirmEmail, confirmMode ->
-                        email = confirmEmail
-                        mode = confirmMode
-                        model.submitEnrollEmail(confirmEmail, confirmMode)
-                    } else { _, _ ->
-                        confirmedDiscoveryKey = discoveryKey
-                        email = ""
-                    },
+                    managed = snapshot.managed,
+                    onSyncNow = model::submitSyncNow,
+                    onUnenroll = model::submitUnenroll,
                 )
-                enrollment != null -> EnrollmentScreen(snapshot, enrollment, model::submitEnrollCallback)
-                else -> SetupScreen(
+                is Snapshot.Unenrolling -> UnenrollingScreen()
+                is Snapshot.Enrolling -> EnrollmentScreen(snapshot, snapshot.progress, model::submitEnrollCallback)
+                is Snapshot.Unenrolled, is Snapshot.Wiped -> SetupScreen(
                     snapshot = snapshot,
                     email = email,
                     mode = mode,
@@ -110,6 +93,20 @@ fun MdmApp(model: MdmViewModel) {
     }
     model.pendingLink?.let { PendingLinkDialog(it, model::confirmPendingLink, model::dismissPendingLink) }
 }
+
+@Composable
+private fun UnenrollingScreen() {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator()
+        Spacer(Modifier.height(16.dp))
+        Text("Removing management...", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 private fun ScrollScreen(content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -287,67 +284,6 @@ private fun ActionButton(text: String, onClick: () -> Unit, enabled: Boolean = t
     else Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(text) }
 }
 @Composable
-private fun DiscoveryScreen(
-    snapshot: Snapshot,
-    discovery: DiscoveryUi,
-    email: String,
-    mode: String,
-    fixedMode: String?,
-    onEmailChange: (String) -> Unit,
-    onConfirm: (String, String) -> Unit,
-) {
-    val availableModes = when {
-        fixedMode != null -> listOf(fixedMode)
-        discovery.supportedModes.isEmpty() -> MODES
-        else -> discovery.supportedModes.filter { it in MODES }
-    }
-    val initialMode = listOfNotNull(fixedMode, discovery.selectedMode, mode)
-        .firstOrNull { it in availableModes } ?: availableModes.firstOrNull() ?: "work_profile"
-    var selectedMode by remember(discovery, fixedMode) { mutableStateOf(initialMode) }
-    val confirmEmail = discovery.email ?: email
-    ScrollScreen {
-        Text("Is this your organisation?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(
-            "Check the details below. You'll approve the connection after signing in.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        SectionCard {
-            TenantInfo(discovery.tenantName, discovery.tenantId)
-            InfoRow("Server", discovery.serverUrl ?: "Unknown")
-            discovery.domain?.let { InfoRow("Domain", it) }
-            InfoRow("Mode", EnrollUriSummary.modeLabel(selectedMode))
-        }
-        if (discovery.email != null) Text("Email: " + discovery.email, style = MaterialTheme.typography.bodyMedium)
-        else if (fixedMode == null) EmailField(email, onEmailChange)
-        if (fixedMode == null) {
-            Text(
-                "How will this device be used?",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            for (option in availableModes) {
-                ModeCard(
-                    value = option,
-                    title = modeTitle(option),
-                    description = modeDescription(option),
-                    selected = selectedMode == option,
-                    onSelect = { selectedMode = it },
-                )
-            }
-        }
-        snapshot.lastError?.let { code -> ErrorBanner(code, snapshot.lastErrorDetail) }
-        ActionButton(
-            "Continue to sign in",
-            { onConfirm(confirmEmail, selectedMode) },
-            enabled = fixedMode != null || confirmEmail.isNotBlank(),
-        )
-        Text(
-            "Nothing changes until you approve the connection after signing in.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-}
-@Composable
 private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCallback: (String) -> Unit) {
     val authUrl = enrollment.authorizationUrl?.takeIf { it.startsWith("https://") }
     val context = LocalContext.current
@@ -363,8 +299,14 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Approve enrollment", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(enrollment.status ?: "Waiting for approval in the sign-in flow.", style = MaterialTheme.typography.bodyMedium)
-        enrollment.error?.let { ErrorBanner(it) }
+        Text(
+            when (enrollment.step) {
+                "awaiting_approval" -> "Approve this device in the browser. The browser must show the same code as below."
+                else -> "Contacting your organisation..."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        enrollment.discovery?.tenantName?.let { InfoRow("Tenant", it) }
         snapshot.lastError?.let { ErrorBanner(it, snapshot.lastErrorDetail) }
         if (authUrl != null) {
             AndroidView(
@@ -401,7 +343,12 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
                     }
                 },
             )
-            ActionButton("Open in browser", { openAuthorizationInBrowser(context, authUrl) }, outlined = true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { openAuthorizationInBrowser(context, authUrl) }) { Text("Open in browser") }
+                enrollment.userCode?.let { code ->
+                    Text(code, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+            }
             Text(
                 "If the embedded page is blocked, continue in your browser. The browser will return to Mattrax after approval.",
                 style = MaterialTheme.typography.bodySmall,
@@ -418,6 +365,7 @@ private fun EnrollmentScreen(snapshot: Snapshot, enrollment: EnrollmentUi, onCal
         }
     }
 }
+
 private fun openAuthorizationInBrowser(context: Context, url: String) {
     val uri = Uri.parse(url)
     runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri) }.onFailure {
@@ -432,22 +380,22 @@ private fun openAuthorizationInBrowser(context: Context, url: String) {
     }
 }
 @Composable
-private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll: () -> Unit) {
+private fun EnrolledScreen(snapshot: Snapshot, managed: ManagedUi, onSyncNow: () -> Unit, onUnenroll: () -> Unit) {
     var showUnenrollConfirm by remember { mutableStateOf(false) }
-    val declarations = snapshot.declarations.ifEmpty { snapshot.desired }
+    val declarations = managed.declarations.ifEmpty { managed.desired }
     ScrollScreen {
         Text("Device enrolled", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         snapshot.lastError?.let { ErrorBanner(it, snapshot.lastErrorDetail) }
         NotificationPermissionCard()
         SectionCard {
-            InfoRow("Server", snapshot.serverUrl ?: "Unknown")
-            TenantInfo(snapshot.tenantName, snapshot.tenantId)
-            InfoRow("Device ID", snapshot.deviceId ?: "Unknown")
-            InfoRow("Mode", snapshot.mode?.let { EnrollUriSummary.modeLabel(it) } ?: "Unknown")
-            InfoRow("Last sync", snapshot.lastSyncAt ?: "Never")
-            if (snapshot.syncInProgress) InfoRow("Sync status", "Syncing...")
+            InfoRow("Server", managed.serverUrl ?: "Unknown")
+            TenantInfo(managed.tenantName, managed.tenantId)
+            InfoRow("Device ID", managed.deviceId ?: "Unknown")
+            InfoRow("Mode", managed.mode?.let { EnrollUriSummary.modeLabel(it) } ?: "Unknown")
+            InfoRow("Last sync", managed.lastSyncAt ?: "Never")
+            if (managed.syncInProgress) InfoRow("Sync status", "Syncing...")
         }
-        snapshot.deviceKey?.let { key ->
+        managed.deviceKey?.let { key ->
             SectionCard {
                 Text("Device key", style = MaterialTheme.typography.titleSmall)
                 InfoRow("Key alias", key.alias ?: "Unknown")
@@ -467,12 +415,12 @@ private fun EnrolledScreen(snapshot: Snapshot, onSyncNow: () -> Unit, onUnenroll
                 }
             }
         }
-        ActionButton(if (snapshot.syncInProgress) "Syncing..." else "Sync now", onSyncNow, !snapshot.syncInProgress)
+        ActionButton(if (managed.syncInProgress) "Syncing..." else "Sync now", onSyncNow, !managed.syncInProgress)
         ActionButton(
-            "Unenroll", { if (snapshot.userUnenrollAllowed) showUnenrollConfirm = true },
-            snapshot.userUnenrollAllowed, outlined = true,
+            "Unenroll", { if (managed.userUnenrollAllowed) showUnenrollConfirm = true },
+            managed.userUnenrollAllowed, outlined = true,
         )
-        if (!snapshot.userUnenrollAllowed) {
+        if (!managed.userUnenrollAllowed) {
             Text(
                 "Unenroll is disabled by your administrator. Only the server can unenroll this device.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -631,9 +579,10 @@ private fun PendingLinkDialog(link: PendingLink, onConfirm: () -> Unit, onDismis
                 link.summary.server?.let { Text("Server: " + it) }
                 link.summary.email?.let { Text("Email: " + it) }
                 link.summary.mode?.let { Text("Mode: " + EnrollUriSummary.modeLabel(it)) }
-                if (link.summary.kind == EnrollUriSummary.Kind.TOKEN) {
+                if (link.summary.kind == EnrollUriSummary.Kind.TOKEN || link.summary.kind == EnrollUriSummary.Kind.URL) {
                     Text(
-                        "This link contains a one-time administrator enrollment token. It will not be shown or logged.",
+                        "This link contains your organisation's enrollment token. It will not be shown or logged. " +
+                            "You'll approve the enrollment in your browser.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

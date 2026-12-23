@@ -1,0 +1,156 @@
+{
+  "seed": 2113,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "administrator"
+        },
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1,
+      "extras": {
+        "apple": false,
+        "domain": false,
+        "ci": [
+          {
+            "issuer": "custom",
+            "audience": "custom",
+            "subject": {
+              "person": "mallory"
+            },
+            "claim": true,
+            "role": "self_enrollment"
+          },
+          {
+            "issuer": "github",
+            "audience": "default",
+            "subject": "main",
+            "claim": true,
+            "role": "deployer"
+          }
+        ]
+      }
+    },
+    {
+      "op": "apple",
+      "kind": "install_apns",
+      "tenant": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        },
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 2,
+      "extras": {
+        "apple": true,
+        "domain": false,
+        "ci": [
+          {
+            "issuer": "github",
+            "audience": "default",
+            "subject": "branch",
+            "claim": false,
+            "role": "deployer"
+          },
+          {
+            "issuer": "aws",
+            "audience": "default",
+            "subject": "deploy",
+            "claim": false,
+            "role": "deployer"
+          }
+        ]
+      }
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        },
+        {
+          "actor": "mallory",
+          "role": "administrator"
+        }
+      ],
+      "max_devices": 2,
+      "extras": {
+        "apple": false,
+        "domain": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1,
+      "version": 4,
+      "force": false
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1,
+      "shared": false,
+      "twist": "complete_twice"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 2
+    },
+    {
+      "op": "check_in",
+      "replica": 0,
+      "tenant": 1,
+      "device": 1,
+      "replay": true
+    },
+    {
+      "op": "csrf",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2,
+      "target": "approve"
+    }
+  ]
+}

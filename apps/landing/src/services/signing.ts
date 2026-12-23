@@ -17,7 +17,6 @@ export const HEADER_KEY_ID = "x-mattrax-key-id";
 export const HEADER_REQUEST_ID = "x-mattrax-request-id";
 export const HEADER_TIMESTAMP = "x-mattrax-timestamp";
 export const HEADER_SERVER_VERSION = "x-mattrax-server-version";
-export const HEADER_BILLING_STATUS = "mattrax-billing-status";
 const AUTHORIZATION_PREFIX = "Mattrax-Signature ml-dsa-65=";
 
 export interface SignedFields {

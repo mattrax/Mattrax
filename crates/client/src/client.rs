@@ -1,698 +1,790 @@
-//! Typed-ish HTTP client for the Mattrax API with credential handling.
+//! The Mattrax API client for one server.
+//!
+//! Calls are made through the endpoint constants in `mttx_api`: the constant
+//! supplies the method, path, request encoding and response decoding, and the
+//! error is decoded into that endpoint's typed error enum. Every request
+//! presents one credential, chosen in this order: the OIDC token in
+//! `MTTX_OIDC_TOKEN`, then a token GitHub Actions issues for this job, then
+//! the session stored for the server. A stored session is sent as
+//! `Authorization: DPoP` with a proof made by its key.
 
-use std::time::Duration;
+use std::sync::OnceLock;
 
-use mttx_api::{
-    AppleApnsCertificateSummary, AppleApnsStatus, ApproveDeploymentRequest, CloudRedirectResponse,
-    CompleteFileUploadRequest, CreateDeploymentRequest, CreateEnrollmentRequest,
-    CreateFileDownloadsRequest, CreateFileDownloadsResponse, CreateFileUploadPartsRequest,
-    CreateFileUploadPartsResponse, CreateFileUploadsRequest, CreateFileUploadsResponse,
-    CreateTenantRequest, CreateTenantResponse, DeploymentList, DeviceAction, DeviceActionType,
-    DeviceDetail, DeviceList, DeviceMode, DevicePlatform, DeviceStatus, EnrollmentCreated, Health,
-    ImportAppleApnsRequest, ListDeploymentsQuery, ListTenantsQuery, MeInfo, OAuthTokenGrant,
-    Problem, PutSecretRequest, SecretList, ServiceOutboxItem, StartAppleApnsRequest,
-    StartAppleApnsResponse, StartTenantLinkRequest, StartTenantLinkResponse, TenantList,
-    TenantServices, UploadedPartInput,
-};
+use http::header::{ACCEPT, AUTHORIZATION};
+use http::{HeaderValue, Method, StatusCode};
+use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
-    Deployment, DeploymentDetail, DeploymentVersion, Email, FileInfo, SecretName,
-    SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
+    Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretName, SecretVersionInfo,
+    Sha256, Tenant, TenantId,
 };
-use reqwest::{Method, StatusCode};
-use serde::Deserialize;
-use serde::Serialize;
+use mttx_egress::{Policy, Request, Response};
+use ruse::client::{Args, Client as RuseClient, ClientError};
+use ruse::one_of::{Three, Two};
+use ruse::security::Redacted;
 use serde::de::DeserializeOwned;
+use url::Url;
 
-use crate::credentials::{Credentials, LockGuard, StoredCredential};
-use crate::error::{ApiError, Error};
+use crate::context::{Context, GithubOidc};
+use crate::credentials::{Credentials, StoredCredential};
+use crate::deployment::ApproveDeploymentError;
+use crate::dpop::DpopKey;
+use crate::error::{ApiError, ApiFailure, CallError, Error};
+use crate::transport::{Auth, RuseTransport};
 
-/// Default server URL used when a config omits `tenant.server` (Mattrax Cloud).
-pub const CLOUD_URL: &str = "https://api.mattrax.app";
+pub use mttx_api::DeviceAuthorization as DeviceAuthorizationResponse;
+pub use mttx_api::SessionInfo as Session;
+
+/// Default server URL used when no server is configured (Mattrax Cloud).
+pub const CLOUD_URL: &str = "https://manage.mattrax.app";
 
 /// A Mattrax API client bound to one server.
 pub struct Client {
     /// Normalised server base URL, without a trailing slash.
     server: String,
-    http: reqwest::Client,
-    /// An explicit bearer token (from --token, MTTX_TOKEN, or admin auth) that
-    /// bypasses the stored credential.
-    explicit_token: Option<String>,
-    credentials: Credentials,
-    oidc_token: Option<(String, Timestamp)>,
+    /// The session stored for this server, if any.
+    stored: Option<StoredCredential>,
+    /// The stored session's key, once opened. A hardware key is opened once
+    /// per client rather than once per request.
+    key: OnceLock<DpopKey>,
+    context: Context,
+}
+
+/// A granted device sign-in. The token is bound to the key that polled for it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct DeviceGrant {
+    pub access_token: String,
+    #[serde(default)]
+    pub token_type: String,
+}
+
+/// One poll of the device sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceTokenOutcome {
+    Granted(DeviceGrant),
+    Pending,
+    Denied,
+    Expired,
+}
+
+macro_rules! platform_ruse_client {
+    ($transport:expr, $base:expr) => {{
+        use mttx_api::access::{
+            ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite, DevicesManage,
+            DevicesRead, DevicesSelfEnroll, SecretsRead, SecretsWrite, Session, TenantAdmin,
+            TenantCreator, TenantPermission, TenantPermissionIncludingDeleted, TenantsWrite,
+        };
+        let empty = || Redacted::new(String::new());
+        let session_credentials = || Two::A(empty());
+        let tenant_credentials = || Three::A(empty());
+        RuseClient::new($transport)
+            .base_url($base)
+            .authenticate::<Session>(session_credentials())
+            .authenticate::<TenantCreator>(session_credentials())
+            .authenticate::<TenantAdmin>(tenant_credentials())
+            .authenticate::<TenantPermission<ApnsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<ApnsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesManage>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<TenantPermission<SecretsRead>>(tenant_credentials())
+            .authenticate::<TenantPermission<SecretsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermission<TenantsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<ApnsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<ApnsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsApprove>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DeploymentsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesManage>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<DevicesSelfEnroll>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<SecretsRead>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<SecretsWrite>>(tenant_credentials())
+            .authenticate::<TenantPermissionIncludingDeleted<TenantsWrite>>(tenant_credentials())
+    }};
+}
+
+/// Calls `endpoint` on `base` presenting `auth`, decoding a failure into the
+/// endpoint's typed error.
+macro_rules! call {
+    ($self:ident, $base:expr, $auth:expr, $endpoint:expr, $error:ty, $path:expr, $query:expr, $payload:expr) => {{
+        let transport = RuseTransport {
+            context: $self.context.clone(),
+            auth: $auth,
+        };
+        let client = platform_ruse_client!(transport, $base);
+        $endpoint
+            .call(&client, Args::new($path, $query, (), $payload))
+            .await
+            .map_err(map_ruse_error::<$error, _>)
+    }};
+}
+
+/// Calls an `/api/v1` endpoint presenting the current credential.
+macro_rules! api {
+    ($self:ident, $endpoint:expr, $error:ty, $path:expr, $query:expr, $payload:expr) => {
+        async {
+            let auth = $self.current_auth().await.map_err(CallError::Other)?;
+            call!(
+                $self,
+                $self.api_base(),
+                auth,
+                $endpoint,
+                $error,
+                $path,
+                $query,
+                $payload
+            )
+        }
+        .await
+    };
+    ($self:ident, $endpoint:expr, $error:ty, $path:expr) => {
+        api!($self, $endpoint, $error, $path, (), ruse::NoPayload)
+    };
 }
 
 impl Client {
-    pub fn new(server: impl Into<String>) -> Result<Self, Error> {
+    /// A client for `server` that presents the session stored for it.
+    pub fn new(server: impl Into<String>, context: Context) -> Result<Self, Error> {
         let server = normalise_server(&server.into());
-        let credentials = Credentials::load().map_err(Error::Credentials)?;
-        install_tls_provider();
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()?;
+        let credentials = Credentials::load(&context).map_err(Error::Credentials)?;
+        let stored = credentials.get(&server).cloned();
         Ok(Self {
             server,
-            http,
-            explicit_token: None,
-            credentials,
-            oidc_token: None,
+            stored,
+            key: OnceLock::new(),
+            context,
         })
     }
 
-    /// Create a client using an explicit token instead of stored credentials.
-    pub fn with_token(server: impl Into<String>, token: impl Into<String>) -> Result<Self, Error> {
-        let mut client = Self::new(server)?;
-        client.explicit_token = Some(token.into());
-        Ok(client)
+    /// A client that presents `stored` (or no session) rather than the record on disk.
+    pub fn with_credential(
+        server: impl Into<String>,
+        context: Context,
+        stored: Option<StoredCredential>,
+    ) -> Self {
+        Self {
+            server: normalise_server(&server.into()),
+            stored,
+            key: OnceLock::new(),
+            context,
+        }
     }
 
     pub fn server(&self) -> &str {
         &self.server
     }
 
-    pub fn http(&self) -> &reqwest::Client {
-        &self.http
+    /// The host seams this client sends through and stores files with.
+    pub fn context(&self) -> &Context {
+        &self.context
+    }
+
+    /// The session stored for this server.
+    pub fn stored(&self) -> Option<&StoredCredential> {
+        self.stored.as_ref()
+    }
+
+    fn api_base(&self) -> String {
+        format!("{}/api/v1", self.server)
     }
 
     pub fn api_url(&self, path: &str) -> String {
         format!("{}/api/v1{path}", self.server)
     }
 
-    pub fn explicit_token(&self) -> Option<&str> {
-        self.explicit_token.as_deref()
+    async fn send(&self, request: Request) -> Result<Response, Error> {
+        self.context
+            .egress
+            .send(Policy::Trusted, request)
+            .await
+            .map_err(Error::Http)
     }
 
-    /// The stored credentials as last loaded or refreshed.
-    pub fn credentials(&self) -> &Credentials {
-        &self.credentials
-    }
-
-    pub fn reload_credentials(&mut self) -> Result<(), Error> {
-        self.credentials = Credentials::load().map_err(Error::Credentials)?;
-        Ok(())
-    }
-
-    fn stored_token(&self) -> Option<String> {
-        self.credentials
-            .get(&self.server)
-            .map(|credential| match credential {
-                StoredCredential::Session { access_token, .. } => access_token.clone(),
-            })
-    }
-
-    async fn current_token(&mut self) -> Result<String, Error> {
-        if let Some(token) = &self.explicit_token {
-            return Ok(token.clone());
+    /// The credential the next request presents: `MTTX_OIDC_TOKEN`, then the
+    /// GitHub Actions token, then the stored session.
+    async fn current_auth(&self) -> Result<Auth, Error> {
+        if let Some(token) = &self.context.oidc_token {
+            return Ok(Auth::Bearer(token.clone()));
         }
-        if let Ok(token) = std::env::var("MTTX_TOKEN")
-            && !token.trim().is_empty()
-        {
-            return Ok(token.trim().to_owned());
+        if let Some(github) = &self.context.github_oidc {
+            return Ok(Auth::Bearer(self.github_token(github).await?));
         }
+        self.stored_auth()
+    }
 
-        if let Some(stored) = self.credentials.get(&self.server).cloned() {
-            match stored {
-                StoredCredential::Session { .. } => {
-                    self.ensure_session_fresh(false).await?;
-                    if let Some(token) = self.stored_token() {
-                        return Ok(token);
-                    }
-                }
+    /// The stored session, as its DPoP proof presents it.
+    fn stored_auth(&self) -> Result<Auth, Error> {
+        let Some(stored) = &self.stored else {
+            return Err(Error::NotSignedIn {
+                server: self.server.clone(),
+            });
+        };
+        let key = match self.key.get() {
+            Some(key) => key.clone(),
+            None => {
+                let key = stored.key.load().map_err(Error::Credentials)?;
+                self.key.get_or_init(|| key).clone()
             }
-        }
-
-        if std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").is_ok() {
-            return self.github_oidc_token().await;
-        }
-
-        Err(Error::NotLoggedIn(format!(
-            "not signed in to {}; run `mttx auth login`",
-            self.server
-        )))
+        };
+        Ok(Auth::Dpop {
+            token: stored.token.clone(),
+            key,
+        })
     }
 
-    async fn github_oidc_token(&mut self) -> Result<String, Error> {
-        if let Some((token, expires_at)) = &self.oidc_token
-            && *expires_at > Timestamp::now().add_seconds(30)
-        {
-            return Ok(token.clone());
-        }
-        let url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL")
-            .map_err(|_| Error::Other("ACTIONS_ID_TOKEN_REQUEST_URL is not set".to_owned()))?;
-        let request_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap_or_default();
-        let separator = if url.contains('?') { '&' } else { '?' };
-        let audience = format!("{}{}audience={}", url, separator, self.server);
-        let response = self
-            .http
-            .get(audience)
-            .bearer_auth(request_token)
-            .header("accept", "application/json")
-            .send()
-            .await?;
-        if !response.status().is_success() {
+    /// The OIDC token GitHub Actions issues for this job, for this server.
+    /// Requested for every command, so it never expires mid-run.
+    async fn github_token(&self, oidc: &GithubOidc) -> Result<String, Error> {
+        let separator = if oidc.request_url.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        let url = format!(
+            "{}{separator}audience={}",
+            oidc.request_url,
+            url_escape(&self.server)
+        );
+        let mut request = json_request(Method::GET, &url)?;
+        request.headers.insert(
+            AUTHORIZATION,
+            header_value(&format!("Bearer {}", oidc.request_token))?,
+        );
+        let response = self.send(request).await?;
+        if !response.status.is_success() {
             return Err(Error::Other(format!(
                 "GitHub Actions OIDC request failed with {}",
-                response.status()
+                response.status
             )));
         }
-        let value: serde_json::Value = response.json().await?;
-        let token = value
+        let value: serde_json::Value = parse_json(&response)?;
+        value
             .get("value")
             .and_then(|value| value.as_str())
-            .ok_or_else(|| Error::Other("GitHub OIDC response has no value".to_owned()))?
-            .to_owned();
-        let expires_at = Timestamp::now().add_minutes(5);
-        self.oidc_token = Some((token.clone(), expires_at));
-        Ok(token)
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Other("GitHub OIDC response has no value".to_owned()))
     }
 
-    async fn ensure_session_fresh(&mut self, force: bool) -> Result<(), Error> {
-        let Some(StoredCredential::Session {
-            access_expires_at, ..
-        }) = self.credentials.get(&self.server).cloned()
-        else {
-            return Ok(());
-        };
-        if !force && access_expires_at > Timestamp::now().add_seconds(60) {
-            return Ok(());
-        }
-
-        let _guard = LockGuard::acquire(&self.server).map_err(Error::Credentials)?;
-        let mut disk = Credentials::load().map_err(Error::Credentials)?;
-        let Some(StoredCredential::Session {
-            refresh_token,
-            access_expires_at,
-            ..
-        }) = disk.get(&self.server).cloned()
-        else {
-            self.credentials = disk;
-            return Ok(());
-        };
-        if !force && access_expires_at > Timestamp::now().add_seconds(60) {
-            self.credentials = disk;
-            return Ok(());
-        }
-        if refresh_token.is_empty() {
-            return Err(Error::Credentials(
-                "stored session has no refresh token".to_owned(),
-            ));
-        }
-
-        let response = self
-            .oauth_post(
-                "/oauth/token",
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token.as_str()),
-                    ("client_id", "mttx-cli"),
-                ],
-            )
-            .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let error = parse_oauth_error(response).await;
-            if error.contains("invalid_grant") {
-                disk.remove(&self.server);
-                let _ = disk.save();
-                self.credentials = disk;
-                return Err(Error::NotLoggedIn(format!(
-                    "your session was revoked; sign in again with `mttx auth login --server {}`",
-                    self.server
-                )));
-            }
-            return Err(Error::Other(error));
-        }
-        let tokens: OAuthTokenGrant = response.json().await?;
-        let refresh_token = tokens
-            .refresh_token
-            .ok_or_else(|| Error::Other("the server did not return a refresh token".to_owned()))?;
-        let email = match disk.get(&self.server) {
-            Some(credential) => credential.email().clone(),
-            None => Email::parse("unknown@invalid").map_err(|e| Error::Other(e.to_string()))?,
-        };
-        let now = Timestamp::now();
-        disk.insert(
+    /// Ends the stored session on the server. Always uses the stored key, even
+    /// when another credential is in use for other requests.
+    pub async fn sign_out_stored(&self) -> Result<(), Error> {
+        let auth = self.stored_auth()?;
+        call!(
+            self,
             self.server.clone(),
-            StoredCredential::Session {
-                email,
-                access_token: tokens.access_token,
-                refresh_token,
-                access_expires_at: now.add_seconds(i64::try_from(tokens.expires_in).unwrap_or(900)),
-                refresh_expires_at: now.add_days(30),
-            },
-        );
-        disk.save().map_err(Error::Credentials)?;
-        self.credentials = disk;
-        Ok(())
-    }
-
-    async fn send_json<T: DeserializeOwned, B: Serialize + ?Sized>(
-        &mut self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<T, Error> {
-        let response = self.send_raw(method, path, body).await?;
-        let bytes = response.bytes().await?;
-        if bytes.is_empty() {
-            return serde_json::from_slice(b"null").map_err(Error::Json);
-        }
-        serde_json::from_slice(&bytes).map_err(Error::Json)
-    }
-
-    async fn send_raw<B: Serialize + ?Sized>(
-        &mut self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<reqwest::Response, Error> {
-        let mut retried = false;
-        loop {
-            let token = self.current_token().await?;
-            let mut builder = self
-                .http
-                .request(method.clone(), self.api_url(path))
-                .header("accept", "application/json")
-                .bearer_auth(token);
-            if let Some(body) = body {
-                builder = builder.json(body);
-            }
-            let response = builder.send().await?;
-            if response.status() == StatusCode::UNAUTHORIZED
-                && !retried
-                && self.explicit_token.is_none()
-                && std::env::var("MTTX_TOKEN").is_err()
-                && matches!(
-                    self.credentials.get(&self.server),
-                    Some(StoredCredential::Session { .. })
-                )
-            {
-                retried = true;
-                self.ensure_session_fresh(true).await?;
-                continue;
-            }
-            if response.status().is_success() {
-                return Ok(response);
-            }
-            let status = response.status();
-            let problem = parse_problem(response).await?;
-            return Err(Error::Api(Box::new(ApiError { status, problem })));
-        }
-    }
-
-    async fn send_empty<B: Serialize + ?Sized>(
-        &mut self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<(), Error> {
-        let response = self.send_raw(method, path, body).await?;
-        let _ = response.bytes().await?;
-        Ok(())
+            auth,
+            DELETE_SESSION,
+            DeleteSessionError,
+            (),
+            (),
+            ruse::NoPayload
+        )
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     /// GET /health (no authentication).
     ///
-    /// Returns the report for both `200` and `503`. When `error` is set the
-    /// server is unhealthy.
-    pub async fn health(&mut self) -> Result<Health, Error> {
-        let response = self
-            .http
-            .get(self.api_url("/health"))
-            .header("accept", "application/json")
-            .send()
-            .await?;
-        let status = response.status();
-        let bytes = response.bytes().await?;
-        if status.is_success() {
-            return serde_json::from_slice::<Health>(&bytes).map_err(Error::Json);
-        }
-        if status == StatusCode::SERVICE_UNAVAILABLE
-            && let Ok(health) = serde_json::from_slice::<Health>(&bytes)
-        {
-            return Ok(health);
-        }
-        let problem = parse_problem_bytes(status, &bytes)?;
-        Err(Error::Api(Box::new(ApiError { status, problem })))
-    }
-
-    async fn oauth_post(
-        &self,
-        path: &str,
-        form: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        self.http
-            .post(format!("{}{path}", self.server))
-            .header("accept", "application/json")
-            .form(form)
-            .send()
+    /// Returns the report for both `200` and `503`. A `503` report means a
+    /// dependency is down, and its fields say which.
+    pub async fn health(&self) -> Result<Health, CallError<CommonError>> {
+        let unexpected = || {
+            CallError::Other(Error::Other(
+                "the server returned an unexpected health report".to_owned(),
+            ))
+        };
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth: Auth::None,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
+        match GET_HEALTH
+            .call(&client, Args::new((), (), (), ruse::NoPayload))
             .await
-            .map_err(Error::from)
-    }
-
-    async fn oauth_post_ok(
-        &self,
-        path: &str,
-        form: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        let response = self.oauth_post(path, form).await?;
-        if !response.status().is_success() {
-            return Err(Error::Other(parse_oauth_error(response).await));
+        {
+            Ok(responses) => responses.take::<Health, _>().map_err(|_| unexpected()),
+            Err(ClientError::Declared(errors)) => errors
+                .take::<HealthUnavailable, _>()
+                .map(|HealthUnavailable(health)| health)
+                .map_err(|_| unexpected()),
+            Err(error) => Err(map_ruse_error_other(error)),
         }
-        Ok(response)
     }
 
-    pub async fn oauth_device_authorize(
-        &mut self,
-        client_id: &str,
-        scope: &str,
-    ) -> Result<DeviceAuthorization, Error> {
-        let response = self
-            .oauth_post_ok(
-                "/oauth/device_authorization",
-                &[("client_id", client_id), ("scope", scope)],
-            )
-            .await?;
-        Ok(response.json().await?)
+    /// Starts a device sign-in. With a tenant, the approval offers that tenant's
+    /// sign-in options. Without one, it offers the server's.
+    pub async fn device_authorization(
+        &self,
+        tenant: Option<&TenantId>,
+    ) -> Result<DeviceAuthorizationResponse, CallError<PostOAuthDeviceAuthorizationError>> {
+        let payload = DeviceAuthorizationRequest {
+            tenant: tenant.cloned(),
+        };
+        call!(
+            self,
+            self.server.clone(),
+            Auth::None,
+            POST_OAUTH_DEVICE_AUTHORIZATION,
+            PostOAuthDeviceAuthorizationError,
+            (),
+            (),
+            payload
+        )
+        .and_then(take)
     }
 
-    pub async fn oauth_device_token(
-        &mut self,
-        client_id: &str,
+    /// Polls the device sign-in with the key the session will be bound to.
+    pub async fn device_token_typed(
+        &self,
+        key: &DpopKey,
         device_code: &str,
-    ) -> Result<DeviceTokenOutcome, Error> {
-        let response = self
-            .oauth_post(
-                "/oauth/token",
-                &[
+    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth: Auth::ProofOnly { key: key.clone() },
+        };
+        let client = platform_ruse_client!(transport, self.server.clone());
+        let body = ruse::Body::from(
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ("device_code", device_code),
-                    ("client_id", client_id),
-                ],
-            )
-            .await?;
-        if response.status().is_success() {
-            return Ok(DeviceTokenOutcome::Granted(response.json().await?));
-        }
-        let value: serde_json::Value = response.json().await.unwrap_or_default();
-        match value.get("error").and_then(|v| v.as_str()) {
-            Some("authorization_pending") => Ok(DeviceTokenOutcome::Pending),
-            Some("slow_down") => Ok(DeviceTokenOutcome::SlowDown),
-            Some("access_denied") => Ok(DeviceTokenOutcome::Denied),
-            Some("expired_token") => Ok(DeviceTokenOutcome::Expired),
-            Some(other) => Err(Error::Other(format!(
-                "{}: {}",
-                other,
-                value
-                    .get("error_description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("OAuth error")
-            ))),
-            None => Err(Error::Other("invalid OAuth token response".to_owned())),
-        }
-    }
-
-    pub async fn oauth_exchange_code(
-        &mut self,
-        client_id: &str,
-        code: &str,
-        redirect_uri: &str,
-        code_verifier: &str,
-    ) -> Result<OAuthTokenGrant, Error> {
-        let response = self
-            .oauth_post_ok(
-                "/oauth/token",
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("code", code),
-                    ("redirect_uri", redirect_uri),
-                    ("client_id", client_id),
-                    ("code_verifier", code_verifier),
-                ],
-            )
-            .await?;
-        Ok(response.json().await?)
-    }
-
-    pub async fn oauth_revoke(&mut self, client_id: &str, token: &str) -> Result<(), Error> {
-        self.oauth_post_ok(
-            "/oauth/revoke",
-            &[("token", token), ("client_id", client_id)],
-        )
-        .await?;
-        Ok(())
-    }
-
-    pub async fn get_me(&mut self) -> Result<MeInfo, Error> {
-        self.send_json::<MeInfo, ()>(Method::GET, "/me", None).await
-    }
-
-    pub async fn list_tenants(&mut self, include_deleted: bool) -> Result<TenantList, Error> {
-        let query = ListTenantsQuery {
-            include_deleted: include_deleted.then_some(true),
-        };
-        let mut path = "/tenants".to_owned();
-        if include_deleted {
-            path.push_str("?include_deleted=true");
-        }
-        let _ = query;
-        self.send_json::<TenantList, ()>(Method::GET, &path, None)
+                ])
+                .finish(),
+        );
+        let response = POST_OAUTH_TOKEN
+            .call_raw(&client, Args::new((), (), (), body))
             .await
+            .map_err(map_ruse_error::<PostOAuthTokenError, _>)?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await.map_err(|error| {
+            CallError::Other(Error::Other(format!("could not read response: {error}")))
+        })?;
+        if status.is_success() {
+            return serde_json::from_slice::<DeviceGrant>(&bytes)
+                .map_err(|error| CallError::Other(Error::Json(error)));
+        }
+        let problem = parse_problem_bytes(status, &bytes);
+        let error = serde_json::from_slice::<PostOAuthTokenError>(&bytes)
+            .unwrap_or(PostOAuthTokenError::Unrecognised);
+        Err(CallError::Api(Box::new(ApiFailure {
+            status,
+            problem,
+            error,
+        })))
     }
 
-    pub async fn create_tenant(
-        &mut self,
-        name: String,
-        owner_email: Option<Email>,
-    ) -> Result<CreateTenantResponse, Error> {
-        self.send_json(
-            Method::POST,
-            "/tenants",
-            Some(&CreateTenantRequest { name, owner_email }),
+    /// Polls the device sign-in.
+    pub async fn device_token(
+        &self,
+        key: &DpopKey,
+        device_code: &str,
+    ) -> Result<DeviceTokenOutcome, Error> {
+        match self.device_token_typed(key, device_code).await {
+            Ok(grant) => Ok(DeviceTokenOutcome::Granted(grant)),
+            Err(CallError::Api(failure)) => match failure.error {
+                PostOAuthTokenError::AuthorizationPending => Ok(DeviceTokenOutcome::Pending),
+                PostOAuthTokenError::AccessDenied => Ok(DeviceTokenOutcome::Denied),
+                PostOAuthTokenError::ExpiredToken => Ok(DeviceTokenOutcome::Expired),
+                PostOAuthTokenError::InvalidGrant => Ok(DeviceTokenOutcome::Denied),
+                PostOAuthTokenError::ServerError | PostOAuthTokenError::Unrecognised => {
+                    Err(failure.into_error())
+                }
+            },
+            Err(other) => Err(other.into_error()),
+        }
+    }
+
+    async fn session_as(&self, auth: Auth) -> Result<Session, CallError<GetSessionError>> {
+        call!(
+            self,
+            self.server.clone(),
+            auth,
+            GET_SESSION,
+            GetSessionError,
+            (),
+            (),
+            ruse::NoPayload
         )
+        .and_then(take)
+    }
+
+    /// The signed-in session, as the stored credential presents it.
+    pub async fn session_typed(&self) -> Result<Session, CallError<GetSessionError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        self.session_as(auth).await
+    }
+
+    /// The signed-in session, as the stored credential presents it.
+    pub async fn session(&self) -> Result<Session, Error> {
+        self.session_typed().await.map_err(CallError::into_error)
+    }
+
+    /// The session a token and key would present, before it is stored.
+    pub async fn session_with_key_typed(
+        &self,
+        token: &str,
+        key: &DpopKey,
+    ) -> Result<Session, CallError<GetSessionError>> {
+        self.session_as(Auth::Dpop {
+            token: token.to_owned(),
+            key: key.clone(),
+        })
         .await
     }
 
-    pub async fn get_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(Method::GET, &format!("/tenants/{id}"), None)
+    /// The session a token and key would present, before it is stored.
+    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<Session, Error> {
+        self.session_with_key_typed(token, key)
             .await
+            .map_err(CallError::into_error)
     }
 
-    pub async fn delete_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(Method::DELETE, &format!("/tenants/{id}"), None)
-            .await
+    pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
+        let query = ListTenantsQuery {
+            deleted: deleted.then_some(true),
+        };
+        api!(
+            self,
+            LIST_TENANTS,
+            ListTenantsError,
+            (),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn restore_tenant(&mut self, id: &TenantId) -> Result<Tenant, Error> {
-        self.send_json::<Tenant, ()>(Method::POST, &format!("/tenants/{id}/restore"), None)
+    /// Creates a tenant under the client-chosen `tenant_id`. Retrying with the
+    /// same ID is recognised by the server.
+    pub async fn create_tenant_typed(
+        &self,
+        tenant_id: &TenantId,
+        name: &str,
+    ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
+        let payload = CreateTenantRequest {
+            tenant_id: tenant_id.clone(),
+            name: name.to_owned(),
+            return_to: None,
+        };
+        api!(self, CREATE_TENANT, CreateTenantError, (), (), payload).and_then(take)
+    }
+
+    /// Creates a tenant under the client-chosen `tenant_id`.
+    pub async fn create_tenant(
+        &self,
+        tenant_id: &TenantId,
+        name: &str,
+    ) -> Result<CreateTenantResponse, Error> {
+        self.create_tenant_typed(tenant_id, name)
             .await
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn get_tenant_typed(
+        &self,
+        id: &TenantId,
+    ) -> Result<TenantView, CallError<GetTenantError>> {
+        api!(self, GET_TENANT, GetTenantError, tenant_path(id)).and_then(take)
+    }
+
+    pub async fn get_tenant(&self, id: &TenantId) -> Result<TenantView, Error> {
+        self.get_tenant_typed(id)
+            .await
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn delete_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
+        api!(self, DELETE_TENANT, DeleteTenantError, tenant_path(id))
+            .and_then(take)
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn restore_tenant(&self, id: &TenantId) -> Result<Tenant, Error> {
+        api!(self, RESTORE_TENANT, RestoreTenantError, tenant_path(id))
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
     pub async fn list_secrets(
-        &mut self,
+        &self,
         tenant: &TenantId,
         include_deleted: bool,
     ) -> Result<SecretList, Error> {
-        let path = if include_deleted {
-            format!("/tenants/{tenant}/secrets?include_deleted=true")
-        } else {
-            format!("/tenants/{tenant}/secrets")
+        let query = ListSecretsQuery {
+            include_deleted: include_deleted.then_some(true),
         };
-        self.send_json::<SecretList, ()>(Method::GET, &path, None)
-            .await
+        api!(
+            self,
+            LIST_SECRETS,
+            ListSecretsError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn put_secret(
-        &mut self,
+        &self,
         tenant: &TenantId,
         name: &SecretName,
         value: &str,
     ) -> Result<SecretVersionInfo, Error> {
-        self.send_json(
-            Method::PUT,
-            &format!("/tenants/{tenant}/secrets/{name}"),
-            Some(&PutSecretRequest {
-                value: value.to_owned(),
-            }),
-        )
-        .await
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        let payload = PutSecretRequest {
+            value: value.to_owned(),
+        };
+        api!(self, PUT_SECRET, PutSecretError, path, (), payload)
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
-    pub async fn delete_secret(
-        &mut self,
-        tenant: &TenantId,
-        name: &SecretName,
-    ) -> Result<(), Error> {
-        self.send_empty::<()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/secrets/{name}"),
-            None,
-        )
-        .await
+    pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        api!(self, DELETE_SECRET, DeleteSecretError, path)
+            .map(drop)
+            .map_err(CallError::into_error)
     }
 
     pub async fn create_deployment(
-        &mut self,
+        &self,
         tenant: &TenantId,
         config: ResolvedConfig,
         message: Option<String>,
     ) -> Result<Deployment, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments"),
-            Some(&CreateDeploymentRequest { config, message }),
+        let payload = CreateDeploymentRequest { config, message };
+        api!(
+            self,
+            CREATE_DEPLOYMENT,
+            CreateDeploymentError,
+            tenant_path(tenant),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn list_deployments(
-        &mut self,
+        &self,
         tenant: &TenantId,
         limit: Option<u32>,
         cursor: Option<DeploymentVersion>,
     ) -> Result<DeploymentList, Error> {
-        let mut path = format!("/tenants/{tenant}/deployments");
-        let mut parts = Vec::new();
-        if let Some(limit) = limit {
-            parts.push(format!("limit={limit}"));
-        }
-        if let Some(cursor) = cursor {
-            parts.push(format!("cursor={cursor}"));
-        }
-        if !parts.is_empty() {
-            path.push('?');
-            path.push_str(&parts.join("&"));
-        }
-        let _ = ListDeploymentsQuery { limit, cursor };
-        self.send_json::<DeploymentList, ()>(Method::GET, &path, None)
-            .await
+        let query = ListDeploymentsQuery { limit, cursor };
+        api!(
+            self,
+            LIST_DEPLOYMENTS,
+            ListDeploymentsError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_deployment(
-        &mut self,
+        &self,
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<DeploymentDetail, Error> {
-        self.send_json::<DeploymentDetail, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/deployments/{version}"),
-            None,
+        api!(
+            self,
+            GET_DEPLOYMENT,
+            GetDeploymentError,
+            deployment_path(tenant, version)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_deployment_config(
-        &mut self,
+        &self,
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<ResolvedConfig, Error> {
-        self.send_json::<ResolvedConfig, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/deployments/{version}/config"),
-            None,
+        api!(
+            self,
+            GET_DEPLOYMENT_CONFIG,
+            GetDeploymentConfigError,
+            deployment_path(tenant, version)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn approve_deployment(
-        &mut self,
+    /// The deployment's configuration as the YAML a tenant repository holds.
+    /// The client adds `tenant.id` and `tenant.server`.
+    pub async fn get_deployment_config_yaml_typed(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<String, CallError<GetDeploymentConfigYamlError>> {
+        api!(
+            self,
+            GET_DEPLOYMENT_CONFIG_YAML,
+            GetDeploymentConfigYamlError,
+            deployment_path(tenant, version)
+        )
+        .and_then(take)
+    }
+
+    /// The deployment's configuration as YAML.
+    pub async fn get_deployment_config_yaml(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<String, Error> {
+        self.get_deployment_config_yaml_typed(tenant, version)
+            .await
+            .map_err(CallError::into_error)
+    }
+
+    /// Approves a deployment, returning the endpoint's typed error.
+    pub async fn approve_deployment_typed(
+        &self,
         tenant: &TenantId,
         version: DeploymentVersion,
         force: bool,
-    ) -> Result<Deployment, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments/{version}/approve"),
-            Some(&ApproveDeploymentRequest {
-                force: force.then_some(true),
-            }),
+    ) -> Result<Deployment, CallError<mttx_api::ApproveDeploymentError>> {
+        let payload = ApproveDeploymentRequest {
+            force: force.then_some(true),
+        };
+        api!(
+            self,
+            APPROVE_DEPLOYMENT,
+            mttx_api::ApproveDeploymentError,
+            deployment_path(tenant, version),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
     }
 
-    pub async fn promote_deployment(
-        &mut self,
+    /// Approves a deployment, which activates it. The failures a caller can act
+    /// on are typed; see [`ApproveDeploymentError`].
+    pub async fn approve_deployment(
+        &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Deployment, Error> {
-        self.send_json::<Deployment, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/deployments/{version}/promote"),
-            None,
-        )
-        .await
+        force: bool,
+    ) -> Result<Deployment, ApproveDeploymentError> {
+        match self.approve_deployment_typed(tenant, version, force).await {
+            Ok(deployment) => Ok(deployment),
+            Err(CallError::Api(failure)) => {
+                let failure = *failure;
+                let fallback = Error::Api(Box::new(ApiError {
+                    status: failure.status,
+                    problem: failure.problem,
+                }));
+                Err(ApproveDeploymentError::from_api(failure.error, fallback))
+            }
+            Err(CallError::Other(error)) => Err(ApproveDeploymentError::Failed(error)),
+        }
     }
 
     pub async fn create_file_uploads(
-        &mut self,
+        &self,
         tenant: &TenantId,
-        files: Vec<mttx_api::FileUploadSpec>,
+        files: Vec<FileUploadSpec>,
     ) -> Result<CreateFileUploadsResponse, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads"),
-            Some(&CreateFileUploadsRequest { files }),
+        let payload = CreateFileUploadsRequest { files };
+        api!(
+            self,
+            CREATE_FILE_UPLOADS,
+            CreateFileUploadsError,
+            tenant_path(tenant),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_file_upload_parts(
-        &mut self,
+        &self,
         tenant: &TenantId,
         upload_id: &str,
         parts: Vec<u32>,
     ) -> Result<CreateFileUploadPartsResponse, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}/parts"),
-            Some(&CreateFileUploadPartsRequest { parts }),
+        let payload = CreateFileUploadPartsRequest { parts };
+        api!(
+            self,
+            CREATE_FILE_UPLOAD_PARTS,
+            CreateFileUploadPartsError,
+            upload_path(tenant, upload_id),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn complete_file_upload(
-        &mut self,
+        &self,
         tenant: &TenantId,
         upload_id: &str,
         parts: Vec<UploadedPartInput>,
     ) -> Result<FileInfo, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}/complete"),
-            Some(&CompleteFileUploadRequest { parts }),
+        let payload = CompleteFileUploadRequest { parts };
+        api!(
+            self,
+            COMPLETE_FILE_UPLOAD,
+            CompleteFileUploadError,
+            upload_path(tenant, upload_id),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn abort_file_upload(
-        &mut self,
-        tenant: &TenantId,
-        upload_id: &str,
-    ) -> Result<(), Error> {
-        self.send_empty::<()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/files/uploads/{upload_id}"),
-            None,
+    pub async fn abort_file_upload(&self, tenant: &TenantId, upload_id: &str) -> Result<(), Error> {
+        api!(
+            self,
+            ABORT_FILE_UPLOAD,
+            AbortFileUploadError,
+            upload_path(tenant, upload_id)
         )
-        .await
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_file_downloads(
-        &mut self,
+        &self,
         tenant: &TenantId,
         hashes: Vec<Sha256>,
     ) -> Result<CreateFileDownloadsResponse, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/files/downloads"),
-            Some(&CreateFileDownloadsRequest { sha256: hashes }),
+        let payload = CreateFileDownloadsRequest { sha256: hashes };
+        api!(
+            self,
+            CREATE_FILE_DOWNLOADS,
+            CreateFileDownloadsError,
+            tenant_path(tenant),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn list_devices(
-        &mut self,
+        &self,
         tenant: &TenantId,
         platform: Option<DevicePlatform>,
         mode: Option<DeviceMode>,
@@ -701,252 +793,278 @@ impl Client {
         limit: Option<u32>,
         cursor: Option<String>,
     ) -> Result<DeviceList, Error> {
-        let mut parts = Vec::new();
-        if let Some(platform) = platform {
-            let text = match platform {
-                DevicePlatform::Android => "android",
-                DevicePlatform::Apple => "apple",
-            };
-            parts.push(format!("platform={text}"));
-        }
-        if let Some(mode) = mode {
-            let text = match mode {
-                DeviceMode::DeviceOwner => "device_owner",
-                DeviceMode::WorkProfile => "work_profile",
-            };
-            parts.push(format!("mode={text}"));
-        }
-        if let Some(state) = state {
-            let text = match state {
-                DeviceStatus::Enrolling => "enrolling",
-                DeviceStatus::Enrolled => "enrolled",
-                DeviceStatus::Unenrolling => "unenrolling",
-                DeviceStatus::Unenrolled => "unenrolled",
-                DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-                DeviceStatus::Revoked => "revoked",
-            };
-            parts.push(format!("state={text}"));
-        }
-        if let Some(search) = search {
-            parts.push(format!("search={}", url_escape(&search)));
-        }
-        if let Some(limit) = limit {
-            parts.push(format!("limit={limit}"));
-        }
-        if let Some(cursor) = cursor {
-            parts.push(format!("cursor={}", url_escape(&cursor)));
-        }
-        let mut path = format!("/tenants/{tenant}/devices");
-        if !parts.is_empty() {
-            path.push('?');
-            path.push_str(&parts.join("&"));
-        }
-        self.send_json::<DeviceList, ()>(Method::GET, &path, None)
-            .await
+        let query = ListDevicesQuery {
+            platform,
+            mode,
+            state,
+            search,
+            limit,
+            cursor,
+        };
+        api!(
+            self,
+            LIST_DEVICES,
+            ListDevicesError,
+            tenant_path(tenant),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn get_device(
-        &mut self,
-        tenant: &TenantId,
-        device: &str,
-    ) -> Result<DeviceDetail, Error> {
-        self.send_json::<DeviceDetail, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/devices/{device}"),
-            None,
+    pub async fn get_device(&self, tenant: &TenantId, device: &str) -> Result<DeviceDetail, Error> {
+        api!(
+            self,
+            GET_DEVICE,
+            GetDeviceError,
+            device_path(tenant, device)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn create_device_action(
-        &mut self,
+        &self,
         tenant: &TenantId,
         device: &str,
         action_type: DeviceActionType,
     ) -> Result<DeviceAction, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/devices/{device}/actions"),
-            Some(&action_type),
+        api!(
+            self,
+            CREATE_DEVICE_ACTION,
+            CreateDeviceActionError,
+            device_path(tenant, device),
+            (),
+            action_type
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn get_device_action(
-        &mut self,
+        &self,
         tenant: &TenantId,
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        self.send_json::<DeviceAction, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
-            None,
+        api!(
+            self,
+            GET_DEVICE_ACTION,
+            GetDeviceActionError,
+            device_action_path(tenant, device, action)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn cancel_device_action(
-        &mut self,
+        &self,
         tenant: &TenantId,
         device: &str,
         action: &str,
     ) -> Result<DeviceAction, Error> {
-        self.send_json::<DeviceAction, ()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/devices/{device}/actions/{action}"),
-            None,
+        api!(
+            self,
+            CANCEL_DEVICE_ACTION,
+            CancelDeviceActionError,
+            device_action_path(tenant, device, action)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn delete_device(&mut self, tenant: &TenantId, device: &str) -> Result<(), Error> {
-        self.send_empty::<()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/devices/{device}"),
-            None,
+    pub async fn delete_device(&self, tenant: &TenantId, device: &str) -> Result<(), Error> {
+        api!(
+            self,
+            DELETE_DEVICE,
+            DeleteDeviceError,
+            device_path(tenant, device)
         )
-        .await
-    }
-
-    pub async fn create_enrollment(
-        &mut self,
-        tenant: &TenantId,
-        platform: DevicePlatform,
-        expires_in_seconds: Option<u32>,
-    ) -> Result<EnrollmentCreated, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/enrollments"),
-            Some(&CreateEnrollmentRequest {
-                platform,
-                expires_in_seconds,
-            }),
-        )
-        .await
+        .map(drop)
+        .map_err(CallError::into_error)
     }
 
     pub async fn start_apple_apns_request(
-        &mut self,
+        &self,
         tenant: &TenantId,
         apple_id: &str,
     ) -> Result<StartAppleApnsResponse, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/apple/apns/requests"),
-            Some(&StartAppleApnsRequest {
-                apple_id: apple_id.to_owned(),
-            }),
+        let payload = StartAppleApnsRequest {
+            apple_id: apple_id.to_owned(),
+        };
+        api!(
+            self,
+            START_APPLE_APNS_REQUEST,
+            StartAppleApnsRequestError,
+            tenant_path(tenant),
+            (),
+            payload
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn import_apple_apns(
-        &mut self,
+        &self,
         tenant: &TenantId,
         request: &ImportAppleApnsRequest,
     ) -> Result<AppleApnsCertificateSummary, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/apple/apns/import"),
-            Some(request),
+        api!(
+            self,
+            IMPORT_APPLE_APNS,
+            ImportAppleApnsError,
+            tenant_path(tenant),
+            (),
+            request.clone()
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn get_apple_apns(&mut self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
-        self.send_json::<AppleApnsStatus, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/apple/apns"),
-            None,
-        )
-        .await
+    pub async fn get_apple_apns(&self, tenant: &TenantId) -> Result<AppleApnsStatus, Error> {
+        api!(self, GET_APPLE_APNS, GetAppleApnsError, tenant_path(tenant))
+            .and_then(take)
+            .map_err(CallError::into_error)
     }
 
-    pub async fn get_tenant_services(
-        &mut self,
+    /// Starts linking the tenant to Mattrax Cloud Services.
+    pub async fn start_tenant_services_link_typed(
+        &self,
         tenant: &TenantId,
-    ) -> Result<TenantServices, Error> {
-        self.send_json::<TenantServices, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/services"),
-            None,
+    ) -> Result<StartTenantLinkResponse, CallError<StartTenantServicesLinkError>> {
+        api!(
+            self,
+            START_TENANT_SERVICES_LINK,
+            StartTenantServicesLinkError,
+            tenant_path(tenant),
+            (),
+            StartTenantLinkRequest::default()
         )
-        .await
+        .and_then(take)
     }
 
+    /// Starts linking the tenant to Mattrax Cloud Services.
     pub async fn start_tenant_services_link(
-        &mut self,
+        &self,
         tenant: &TenantId,
-        request: &StartTenantLinkRequest,
     ) -> Result<StartTenantLinkResponse, Error> {
-        self.send_json(
-            Method::POST,
-            &format!("/tenants/{tenant}/services/link"),
-            Some(request),
-        )
-        .await
+        self.start_tenant_services_link_typed(tenant)
+            .await
+            .map_err(CallError::into_error)
     }
 
-    pub async fn get_tenant_service_outbox(
-        &mut self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<ServiceOutboxItem, Error> {
-        self.send_json::<ServiceOutboxItem, ()>(
-            Method::GET,
-            &format!("/tenants/{tenant}/services/outbox/{}", url_escape(id)),
-            None,
+    pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<Tenant, Error> {
+        api!(
+            self,
+            UNLINK_TENANT_SERVICES,
+            UnlinkTenantServicesError,
+            tenant_path(tenant)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
-    pub async fn retry_tenant_services(
-        &mut self,
-        tenant: &TenantId,
-    ) -> Result<TenantServices, Error> {
-        self.send_json::<TenantServices, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/services/retry"),
-            None,
+    pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
+        api!(
+            self,
+            ROTATE_ENROLLMENT_TOKEN,
+            RotateEnrollmentTokenError,
+            tenant_path(tenant)
         )
-        .await
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
+}
 
-    pub async fn unlink_tenant_services(
-        &mut self,
-        tenant: &TenantId,
-    ) -> Result<TenantServices, Error> {
-        self.send_json::<TenantServices, ()>(
-            Method::DELETE,
-            &format!("/tenants/{tenant}/services"),
-            None,
-        )
-        .await
+fn tenant_path(tenant: &TenantId) -> TenantPath {
+    TenantPath {
+        tenant: tenant.clone(),
     }
+}
 
-    pub async fn start_tenant_cloud_checkout(
-        &mut self,
-        tenant: &TenantId,
-    ) -> Result<CloudRedirectResponse, Error> {
-        self.send_json::<CloudRedirectResponse, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/services/cloud/checkout"),
-            None,
-        )
-        .await
+fn deployment_path(tenant: &TenantId, version: DeploymentVersion) -> DeploymentPath {
+    DeploymentPath {
+        tenant: tenant.clone(),
+        version,
     }
+}
 
-    pub async fn start_tenant_cloud_portal(
-        &mut self,
-        tenant: &TenantId,
-    ) -> Result<CloudRedirectResponse, Error> {
-        self.send_json::<CloudRedirectResponse, ()>(
-            Method::POST,
-            &format!("/tenants/{tenant}/services/cloud/portal"),
-            None,
-        )
-        .await
+fn upload_path(tenant: &TenantId, upload_id: &str) -> UploadPath {
+    UploadPath {
+        tenant: tenant.clone(),
+        upload_id: upload_id.to_owned(),
+    }
+}
+
+fn device_path(tenant: &TenantId, device: &str) -> DevicePath {
+    DevicePath {
+        tenant: tenant.clone(),
+        device: device.to_owned(),
+    }
+}
+
+fn device_action_path(tenant: &TenantId, device: &str, action: &str) -> DeviceActionPath {
+    DeviceActionPath {
+        tenant: tenant.clone(),
+        device: device.to_owned(),
+        action: action.to_owned(),
+    }
+}
+
+fn take<T: 'static, E, Out, I>(responses: ruse::Responses<Out>) -> Result<T, CallError<E>>
+where
+    Out: ruse::ResponseSet + ruse::Contains<T, I>,
+{
+    responses.take::<T, _>().map_err(|_| {
+        CallError::Other(Error::Other(
+            "the server returned an unexpected response".to_owned(),
+        ))
+    })
+}
+fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
+    error: ClientError<ruse::Errors<L>>,
+) -> CallError<E> {
+    match error {
+        ClientError::Unexpected { status, body, .. } => {
+            let problem = parse_problem_bytes(status, &body);
+            match serde_json::from_slice::<E>(&body) {
+                Ok(error) => CallError::Api(Box::new(ApiFailure {
+                    status,
+                    problem,
+                    error,
+                })),
+                Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
+            }
+        }
+        other => map_ruse_error_other(other),
+    }
+}
+
+fn map_ruse_error_other<L: ruse::ResponseSet, E>(
+    error: ClientError<ruse::Errors<L>>,
+) -> CallError<E> {
+    match error {
+        ClientError::Unexpected { status, body, .. } => {
+            let problem = parse_problem_bytes(status, &body);
+            CallError::Other(Error::Api(Box::new(ApiError { status, problem })))
+        }
+        ClientError::Transport(error) => match error.downcast::<mttx_egress::Error>() {
+            Ok(error) => CallError::Other(Error::Http(*error)),
+            Err(error) => CallError::Other(Error::Other(format!("request failed: {error}"))),
+        },
+        ClientError::Encode(message)
+        | ClientError::Decode(message)
+        | ClientError::Route(message) => CallError::Other(Error::Other(message)),
+        ClientError::DecodeFailed(error) => {
+            CallError::Other(Error::Other(format!("request decode failed: {error}")))
+        }
+        ClientError::TooLarge { limit } => CallError::Other(Error::Other(format!(
+            "the response is larger than the {limit} byte limit"
+        ))),
+        ClientError::Declared(_) => CallError::Other(Error::Other(
+            "the server returned an unexpected error".to_owned(),
+        )),
     }
 }
 
@@ -963,63 +1081,41 @@ fn url_escape(input: &str) -> String {
     out
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct DeviceAuthorization {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    #[serde(default)]
-    pub verification_uri_complete: Option<String>,
-    pub expires_in: u64,
-    pub interval: u64,
+fn json_request(method: Method, url: &str) -> Result<Request, Error> {
+    let mut request = Request::new(method, parse_url(url)?);
+    request
+        .headers
+        .insert(ACCEPT, HeaderValue::from_static("application/json"));
+    Ok(request)
 }
 
-#[derive(Debug)]
-pub enum DeviceTokenOutcome {
-    Granted(OAuthTokenGrant),
-    Pending,
-    SlowDown,
-    Denied,
-    Expired,
+pub(crate) fn parse_url(url: &str) -> Result<Url, Error> {
+    Url::parse(url).map_err(|error| Error::Other(format!("invalid URL '{url}': {error}")))
 }
 
-async fn parse_oauth_error(response: reqwest::Response) -> String {
-    let status = response.status();
-    match response.json::<serde_json::Value>().await {
-        Ok(value) => {
-            let error = value
-                .get("error")
-                .and_then(|value| value.as_str())
-                .unwrap_or("oauth_error");
-            let detail = value
-                .get("error_description")
-                .or_else(|| value.get("detail"))
-                .and_then(|value| value.as_str())
-                .unwrap_or(status.canonical_reason().unwrap_or("request failed"));
-            format!("oauth:{error}:{detail}")
-        }
-        Err(_) => format!("oauth:http-error:{status}"),
-    }
+fn header_value(value: &str) -> Result<HeaderValue, Error> {
+    HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
 }
 
+fn parse_json<T: DeserializeOwned>(response: &Response) -> Result<T, Error> {
+    serde_json::from_slice(&response.body).map_err(Error::Json)
+}
+
+/// Normalises a server address: trims blanks and trailing slashes, and drops a
+/// trailing `/api/v1`, so `https://mdm.acme.com/api/v1/` and
+/// `https://mdm.acme.com` name the same server.
 pub fn normalise_server(server: &str) -> String {
     let trimmed = server.trim().trim_end_matches('/');
     let base = trimmed.strip_suffix("/api/v1").unwrap_or(trimmed);
     base.to_owned()
 }
 
-async fn parse_problem(response: reqwest::Response) -> Result<Problem, Error> {
-    let status = response.status();
-    let bytes = response.bytes().await?;
-    parse_problem_bytes(status, &bytes)
-}
-
-fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Error> {
+fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Problem {
     if let Ok(problem) = serde_json::from_slice::<Problem>(bytes) {
-        return Ok(problem);
+        return problem;
     }
     let detail = String::from_utf8_lossy(bytes).trim().to_owned();
-    Ok(Problem::new(
+    Problem::new(
         status,
         "http-error",
         if detail.is_empty() {
@@ -1030,10 +1126,5 @@ fn parse_problem_bytes(status: StatusCode, bytes: &[u8]) -> Result<Problem, Erro
         } else {
             detail
         },
-    ))
-}
-
-#[allow(deprecated)]
-fn install_tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    )
 }

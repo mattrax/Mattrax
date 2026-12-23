@@ -1,6 +1,7 @@
 //! Authenticated Android device routes and lifecycle transitions.
 
 use super::*;
+use mttx_domain::EntropyRng;
 
 /// An authenticated, decrypted device request.
 pub(super) struct AuthenticatedRequest {
@@ -48,12 +49,7 @@ pub(super) async fn authenticate_envelope(
             "the device is no longer enrolled",
         ));
     }
-    let Some(public_key) = device.device_public_key_spki.clone() else {
-        return Err(forbidden(
-            "device-key-missing",
-            "the device has no registered public key",
-        ));
-    };
+    let public_key = device.device_public_key_spki.clone();
     let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
         .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
     let fresh = state
@@ -80,6 +76,7 @@ fn parse_envelope_body(body: &[u8]) -> Result<EncryptedRequest, Response<RespBod
 }
 
 async fn seal_http_response(
+    state: &ApiState,
     opened: &envelope::OpenedRequest,
     response: ApiResult,
 ) -> Response<RespBody> {
@@ -88,7 +85,12 @@ async fn seal_http_response(
     };
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap_or_default();
-    match envelope::seal_response(&opened.response_key, &opened.context_hash, &bytes) {
+    match envelope::seal_response(
+        &mut EntropyRng::new(&*state.entropy),
+        &opened.response_key,
+        &opened.context_hash,
+        &bytes,
+    ) {
         Ok(sealed) => json_response(status, &sealed),
         Err(error) => internal_error(error),
     }
@@ -157,20 +159,22 @@ pub(super) async fn load_declaration(
     }
 }
 
+/// The manifest of the tenant's active deployment, or `None` when the tenant
+/// is deleted.
 pub(super) async fn desired_manifest(
     state: &ApiState,
     tenant: &mttx_domain::TenantId,
-) -> Result<Manifest, String> {
+) -> Result<Option<Manifest>, String> {
     let Some(tenant_record) = state
         .depot
         .tenant_get(tenant)
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Err("tenant not found".to_owned());
+        return Ok(None);
     };
     let Some(version) = tenant_record.active_deployment else {
-        return Ok(Manifest::new(Vec::new()));
+        return Ok(Some(Manifest::new(Vec::new())));
     };
     let Some(token) = state
         .depot
@@ -178,46 +182,12 @@ pub(super) async fn desired_manifest(
         .await
         .map_err(|error| error.to_string())?
     else {
-        return Ok(Manifest::new(Vec::new()));
+        return Ok(Some(Manifest::new(Vec::new())));
     };
     load_manifest(state, tenant, &token)
         .await?
+        .map(Some)
         .ok_or_else(|| "active deployment manifest is missing".to_owned())
-}
-
-pub(super) async fn local_discovery_document(
-    state: &ApiState,
-    domain: &str,
-) -> Result<android_dm_protocol::DiscoveryDocument, Response<RespBody>> {
-    let Some(domain) = crate::android_deploy::valid_discovery_domain(domain) else {
-        return Err(bad_request(
-            "invalid-domain",
-            "domain must be a valid host name",
-        ));
-    };
-    let Some(tenant) = state
-        .depot
-        .tenant_find_by_domain(&domain)
-        .await
-        .map_err(internal_error)?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "tenant-not-found",
-            "no tenant is configured for this domain",
-        ));
-    };
-    let key = state.management_key.info().await.map_err(internal_error)?;
-    Ok(android_dm_protocol::DiscoveryDocument {
-        tenant_id: tenant.id.clone(),
-        tenant_name: tenant.name,
-        domain,
-        server_url: state.mdm.server_url.clone(),
-        server_key_id: key.key_id,
-        server_public_key_spki_b64: key.public_key_spki_b64,
-        supported_modes: vec![ManagementMode::DeviceOwner, ManagementMode::WorkProfile],
-        enrollment_session_url: format!("{}/mdm/v1/enroll/sessions", state.mdm.server_url),
-    })
 }
 
 pub(super) async fn sync_device(
@@ -235,7 +205,7 @@ pub(super) async fn sync_device(
         Err(response) => return response,
     };
     let result = sync_inner(state, &authenticated.device, &authenticated.payload).await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> ApiResult {
@@ -243,7 +213,14 @@ async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> Api
     let tenant = device.tenant_id.clone();
     let desired = desired_manifest(state, &tenant)
         .await
-        .map_err(internal_error)?;
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            problem(
+                StatusCode::NOT_FOUND,
+                "tenant-not-found",
+                "the device's tenant was deleted",
+            )
+        })?;
 
     let old_manifest = match &request.manifest_token {
         Some(token) => load_manifest(state, &tenant, token)
@@ -358,7 +335,7 @@ pub(super) async fn user_unenroll_request(
         }))
     })()
     .await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 pub(super) async fn unenroll_report(
@@ -404,7 +381,7 @@ pub(super) async fn unenroll_report(
         }))
     })()
     .await;
-    seal_http_response(&authenticated.opened, result).await
+    seal_http_response(state, &authenticated.opened, result).await
 }
 
 pub(super) async fn events(
@@ -440,11 +417,13 @@ pub(super) async fn events(
         Ok(id) => id,
         Err(error) => return internal_error(error),
     };
+    let entropy = Arc::clone(&state.entropy);
     let stream_state = (depot, device, initial, tokio::time::Instant::now());
     let stream =
         futures_util::stream::unfold(stream_state, move |(depot, device, last_id, heartbeat)| {
             let response_key = response_key;
             let context_hash = context_hash;
+            let entropy = Arc::clone(&entropy);
             async move {
                 loop {
                     let rows = match depot.wake_list_after(&device, last_id, 50).await {
@@ -474,8 +453,12 @@ pub(super) async fn events(
                                     break;
                                 }
                             };
-                            match envelope::seal_response(&response_key, &context_hash, &plaintext)
-                            {
+                            match envelope::seal_response(
+                                &mut EntropyRng::new(&*entropy),
+                                &response_key,
+                                &context_hash,
+                                &plaintext,
+                            ) {
                                 Ok(sealed) => {
                                     if let Ok(json) = serde_json::to_string(&sealed) {
                                         frames.push_str(&format!("event: wake\ndata: {json}\n\n"));

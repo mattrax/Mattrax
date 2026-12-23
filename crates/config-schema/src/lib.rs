@@ -4,7 +4,11 @@
 //! them to produce source diagnostics, and the server validates the resolved
 //! JSON document before storing a deployment.
 
-use mttx_domain::{Issue, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId};
+use std::collections::BTreeMap;
+
+use mttx_domain::{
+    Issue, Permission, PermissionSet, SecretName, SecretRef as DomainSecretRef, Sha256, TenantId,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -13,9 +17,6 @@ use specta::Type;
 #[serde(deny_unknown_fields)]
 pub struct ResolvedConfig {
     pub tenant: TenantConfig,
-    /// People who can administer the tenant.
-    #[serde(default)]
-    pub accounts: Vec<ConfigAccount>,
     /// Device management policies referenced by the configuration.
     #[serde(default)]
     pub policies: Vec<PolicyEntry>,
@@ -30,6 +31,8 @@ pub struct ConfigIssue {
     pub pointer: String,
     /// Human-readable explanation.
     pub message: String,
+    /// A warning reports something risky that doesn't stop a deployment.
+    pub warning: bool,
 }
 
 impl From<ConfigIssue> for Issue {
@@ -42,17 +45,100 @@ impl From<ConfigIssue> for Issue {
     }
 }
 
+/// The server's own sign-in provider, which access entries name as `server`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerProvider {
+    /// Offline (`mttx validate`): the server isn't known, so rules that need it are skipped.
+    Unknown,
+    /// The server is known.
+    Known {
+        kind: ServerProviderKind,
+        /// The server's origin. It is the default token audience.
+        public_url: String,
+    },
+}
+
+/// What the server's sign-in provider is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerProviderKind {
+    /// Mattrax SSO, which signs in any Mattrax account. Its claims are restricted.
+    MattraxSso { issuer: String, client_id: String },
+    /// An OIDC provider set in the environment.
+    Oidc { issuer: String, client_id: String },
+    /// A SAML provider set in the environment.
+    Saml { metadata_url: Option<String> },
+}
+
+/// The claim that Mattrax SSO uses to say which organisations a person belongs to.
+pub const MATTRAX_ORGS_CLAIM: &str = "https://mattrax.app/orgs";
+
+/// The identity key of an OIDC sign-in provider: `oidc:{issuer}#{client_id}`.
+pub fn oidc_identity(issuer: &str, client_id: &str) -> String {
+    format!("oidc:{issuer}#{client_id}")
+}
+
+/// The identity key of an OIDC token provider: `oidc-token:{issuer}#{audience}`.
+pub fn oidc_token_identity(issuer: &str, audience: &str) -> String {
+    format!("oidc-token:{issuer}#{audience}")
+}
+
+/// Parses `max_session_age`, such as `12h`, into seconds. Accepts `s`, `m`, `h` and `d`.
+pub fn parse_max_session_age(value: &str) -> Option<u64> {
+    let (digits, unit) = value.split_at(value.len().checked_sub(1)?);
+    let amount: u64 = digits.parse().ok()?;
+    let seconds_per_unit = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    amount
+        .checked_mul(seconds_per_unit)
+        .filter(|seconds| *seconds > 0)
+}
+
+impl Provider {
+    /// Token providers are OIDC providers without a `client_id`. They accept bearer tokens and can't sign people in.
+    pub fn is_token_provider(&self) -> bool {
+        self.oidc
+            .as_ref()
+            .is_some_and(|oidc| oidc.client_id.is_none())
+    }
+
+    /// The identity key, or `None` when the provider's settings are incomplete.
+    /// SAML keys with the certificate fingerprint, so they're computed on the server.
+    pub fn identity_key(&self, public_url: Option<&str>) -> Option<String> {
+        if let Some(oidc) = &self.oidc {
+            let issuer = oidc.issuer.as_plain()?;
+            return match &oidc.client_id {
+                Some(client_id) => Some(oidc_identity(issuer, client_id.as_plain()?)),
+                None => {
+                    let audience = match &oidc.audience {
+                        Some(audience) => audience.as_plain()?.to_owned(),
+                        None => public_url?.to_owned(),
+                    };
+                    Some(oidc_token_identity(issuer, &audience))
+                }
+            };
+        }
+        let metadata_url = self.saml.as_ref()?.metadata_url.as_ref()?;
+        Some(format!("saml:{}", metadata_url.as_plain()?))
+    }
+}
+
 impl ResolvedConfig {
     /// Check rules the types alone cannot express. The CLI reports these
     /// against the source files and the server refuses deployments that have
-    /// any.
-    pub fn validate(&self) -> Vec<ConfigIssue> {
+    /// any errors (warnings don't block).
+    pub fn validate(&self, server: &ServerProvider) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
         let mut issue = |code, pointer: String, message: String| {
             issues.push(ConfigIssue {
                 code,
                 pointer,
                 message,
+                warning: false,
             })
         };
 
@@ -64,130 +150,328 @@ impl ResolvedConfig {
             );
         }
 
-        if self.accounts.is_empty() {
-            issue(
-                "missing-accounts",
-                "/accounts".to_owned(),
-                "list at least one account; without one nobody can approve deployments".to_owned(),
-            );
-        }
+        let public_url = match server {
+            ServerProvider::Known { public_url, .. } => Some(public_url.as_str()),
+            ServerProvider::Unknown => None,
+        };
 
-        let rules = self
-            .tenant
-            .ci
-            .as_ref()
-            .map(|ci| ci.github.as_slice())
-            .unwrap_or_default();
-        for (index, rule) in rules.iter().enumerate() {
-            for (scope_index, scope) in rule.scopes.iter().flatten().enumerate() {
-                let pointer = format!("/tenant/ci/github/{index}/scopes/{scope_index}");
-                if CI_FORBIDDEN_SCOPES.contains(&scope.as_str()) {
-                    issue(
-                        "ci-forbidden-scope",
-                        pointer,
-                        format!(
-                            "GitHub Actions can't be granted `{scope}`; an account must approve, promote and change the tenant"
-                        ),
-                    );
-                } else if !CI_GRANTABLE_SCOPES.contains(&scope.as_str()) {
-                    issue(
-                        "ci-unknown-scope",
-                        pointer,
-                        format!(
-                            "`{scope}` is not a scope GitHub Actions can have; use one of {}",
-                            CI_GRANTABLE_SCOPES.join(", ")
-                        ),
-                    );
-                }
-            }
-        }
-
-        let providers = self
-            .tenant
-            .sso
-            .as_ref()
-            .map(|sso| sso.providers.as_slice())
-            .unwrap_or_default();
+        // Providers.
+        let providers = self.tenant.providers.as_slice();
         for (index, provider) in providers.iter().enumerate() {
-            let pointer = format!("/tenant/sso/providers/{index}");
+            let pointer = format!("/tenant/providers/{index}");
             if provider.id.trim().is_empty() {
                 issue(
-                    "sso-invalid-provider",
+                    "provider-invalid-id",
                     format!("{pointer}/id"),
-                    "identity provider id must not be empty".to_owned(),
+                    "provider id must not be empty".to_owned(),
                 );
             } else if providers[..index]
                 .iter()
                 .any(|earlier| earlier.id == provider.id)
             {
                 issue(
-                    "sso-duplicate-provider",
+                    "provider-duplicate-id",
                     format!("{pointer}/id"),
-                    format!(
-                        "identity provider id `{}` is used more than once",
-                        provider.id
-                    ),
+                    format!("provider id `{}` is used more than once", provider.id),
+                );
+            }
+            if provider.id == "server" {
+                issue(
+                    "provider-invalid-id",
+                    format!("{pointer}/id"),
+                    "`server` names the server's own provider and can't be a tenant provider id"
+                        .to_owned(),
                 );
             }
 
-            // An empty list allows every domain, so an entry that would be
-            // ignored must not silently widen the provider to everyone.
-            for (domain_index, domain) in provider.allowed_domains.iter().enumerate() {
-                if !is_bare_domain(domain) {
+            match (&provider.saml, &provider.oidc) {
+                (Some(saml), None) => {
+                    if saml.metadata.is_some() == saml.metadata_url.is_some() {
+                        issue(
+                            "provider-missing-settings",
+                            format!("{pointer}/saml"),
+                            "give exactly one of `metadata` or `metadata_url`".to_owned(),
+                        );
+                    }
+                }
+                (None, Some(oidc)) => {
+                    if oidc
+                        .issuer
+                        .as_plain()
+                        .is_some_and(|issuer| issuer.trim().is_empty())
+                    {
+                        issue(
+                            "provider-missing-settings",
+                            format!("{pointer}/oidc/issuer"),
+                            "an OpenID Connect provider needs an `issuer`".to_owned(),
+                        );
+                    }
+                    if oidc.client_id.is_none() && oidc.client_secret.is_some() {
+                        issue(
+                            "provider-missing-settings",
+                            format!("{pointer}/oidc/client_secret"),
+                            "a token provider (no `client_id`) has no client secret".to_owned(),
+                        );
+                    }
+                }
+                _ => issue(
+                    "provider-missing-settings",
+                    pointer.clone(),
+                    "a provider needs exactly one of `saml` or `oidc`".to_owned(),
+                ),
+            }
+
+            if let Some(age) = &provider.max_session_age
+                && parse_max_session_age(age).is_none()
+            {
+                issue(
+                    "provider-invalid-max-session-age",
+                    format!("{pointer}/max_session_age"),
+                    format!(
+                        "`{age}` is not a duration; write a number and s, m, h or d, such as 12h"
+                    ),
+                );
+            }
+        }
+
+        // Identity keys: sign-in providers can't repeat, token providers can't
+        // overlap sign-in providers, and no tenant provider is the server's.
+        let mut sign_in_keys: BTreeMap<String, usize> = BTreeMap::new();
+        let mut token_keys: BTreeMap<String, usize> = BTreeMap::new();
+        for (index, provider) in providers.iter().enumerate() {
+            let pointer = format!("/tenant/providers/{index}");
+            if provider.is_token_provider() {
+                if let Some(key) = provider.identity_key(public_url) {
+                    token_keys.entry(key).or_insert(index);
+                }
+            } else if let Some(key) = provider.identity_key(public_url)
+                && sign_in_keys.insert(key.clone(), index).is_some()
+            {
+                issue(
+                    "provider-duplicate-identity",
+                    pointer.clone(),
+                    "another provider in this tenant has the same identity (issuer and client, or metadata URL)".to_owned(),
+                );
+            }
+        }
+        if let ServerProvider::Known { kind, public_url } = server {
+            let server_identity = match kind {
+                ServerProviderKind::MattraxSso { issuer, client_id }
+                | ServerProviderKind::Oidc { issuer, client_id } => {
+                    Some(oidc_identity(issuer, client_id))
+                }
+                ServerProviderKind::Saml { metadata_url } => {
+                    metadata_url.as_ref().map(|url| format!("saml:{url}"))
+                }
+            };
+            for (index, provider) in providers.iter().enumerate() {
+                let pointer = format!("/tenant/providers/{index}");
+                let identity = provider.identity_key(Some(public_url));
+                if identity.is_some()
+                    && identity == server_identity
+                    && !provider.is_token_provider()
+                {
                     issue(
-                        "sso-invalid-domain",
-                        format!("{pointer}/allowed_domains/{domain_index}"),
-                        format!(
-                            "`{domain}` is not a domain; write a bare domain such as example.com"
-                        ),
+                        "provider-is-server",
+                        pointer.clone(),
+                        "this is the server's own sign-in provider; use `provider: server` instead"
+                            .to_owned(),
                     );
                 }
             }
-
-            match provider.protocol {
-                SsoProtocol::Saml => match &provider.saml {
-                    None => issue(
-                        "sso-missing-settings",
-                        pointer.clone(),
-                        "a SAML identity provider needs a `saml` block".to_owned(),
-                    ),
-                    Some(saml) => {
-                        let has_metadata = saml.metadata.is_some() || saml.metadata_url.is_some();
-                        let has_manual = saml.issuer.is_some()
-                            && saml.sso_url.is_some()
-                            && saml.certificate.is_some();
-                        if !has_metadata && !has_manual {
-                            issue(
-                                "sso-missing-settings",
-                                format!("{pointer}/saml"),
-                                "give the provider's `metadata` or `metadata_url`, or its `issuer`, `sso_url` and `certificate`".to_owned(),
-                            );
-                        }
-                    }
-                },
-                SsoProtocol::Oidc => {
-                    if provider.oidc.is_none() {
+            if let ServerProviderKind::MattraxSso { issuer, client_id }
+            | ServerProviderKind::Oidc { issuer, client_id } = kind
+            {
+                for (index, provider) in providers.iter().enumerate() {
+                    let Some(oidc) = provider
+                        .oidc
+                        .as_ref()
+                        .filter(|_| provider.is_token_provider())
+                    else {
+                        continue;
+                    };
+                    let audience = oidc
+                        .audience
+                        .as_ref()
+                        .and_then(Text::as_plain)
+                        .unwrap_or(public_url);
+                    if oidc.issuer.as_plain() == Some(issuer.as_str()) && audience == client_id {
                         issue(
-                            "sso-missing-settings",
-                            pointer.clone(),
-                            "an OpenID Connect identity provider needs an `oidc` block".to_owned(),
+                            "token-provider-overlaps-sign-in",
+                            format!("/tenant/providers/{index}"),
+                            "this token provider has the server's sign-in issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
                         );
                     }
                 }
             }
         }
+        for (key, index) in &token_keys {
+            if sign_in_keys.contains_key(key) {
+                issue(
+                    "token-provider-overlaps-sign-in",
+                    format!("/tenant/providers/{index}"),
+                    "this token provider's issuer and audience match a sign-in provider, so sign-in tokens would be accepted as bearer tokens".to_owned(),
+                );
+            }
+        }
+
+        // Roles.
+        let mut role_permissions: BTreeMap<&str, PermissionSet> = BTreeMap::new();
+        for (name, permissions) in &self.tenant.roles {
+            let pointer = format!("/tenant/roles/{name}");
+            if mttx_domain::built_in_role(name).is_some() {
+                issue(
+                    "role-shadows-built-in",
+                    pointer.clone(),
+                    format!("`{name}` is a built-in role and can't be redefined"),
+                );
+            }
+            let mut set = PermissionSet::new();
+            for (index, permission) in permissions.iter().enumerate() {
+                match Permission::parse(permission) {
+                    Some(permission) => {
+                        set.insert(permission);
+                    }
+                    None => issue(
+                        "unknown-permission",
+                        format!("{pointer}/{index}"),
+                        format!("`{permission}` is not a permission; see the permissions list"),
+                    ),
+                }
+            }
+            role_permissions.insert(name.as_str(), set);
+        }
+
+        let role_known = |name: &str| {
+            mttx_domain::built_in_role(name).is_some() || self.tenant.roles.contains_key(name)
+        };
+        let mut used_roles: BTreeMap<&str, bool> = self
+            .tenant
+            .roles
+            .keys()
+            .map(|k| (k.as_str(), false))
+            .collect();
+        let mut server_admin = false;
+
+        // Access.
+        for (index, entry) in self.tenant.access.iter().enumerate() {
+            let pointer = format!("/tenant/access/{index}");
+            let mut roles: Vec<(&str, String)> = Vec::new();
+            if let Some(role) = &entry.role {
+                roles.push((role.as_str(), format!("{pointer}/role")));
+            }
+            for (role_index, role) in entry.roles.iter().enumerate() {
+                roles.push((role.as_str(), format!("{pointer}/roles/{role_index}")));
+            }
+            if roles.is_empty() {
+                issue(
+                    "access-no-role",
+                    pointer.clone(),
+                    "an access entry must grant `role` or `roles`".to_owned(),
+                );
+            }
+            let mut grants = PermissionSet::new();
+            for (role, role_pointer) in &roles {
+                if !role_known(role) {
+                    issue(
+                        "unknown-role",
+                        role_pointer.clone(),
+                        format!(
+                            "`{role}` is neither a built-in role nor defined in `tenant.roles`"
+                        ),
+                    );
+                    continue;
+                }
+                if let Some(used) = used_roles.get_mut(role) {
+                    *used = true;
+                }
+                let permissions: PermissionSet = match mttx_domain::built_in_role(role) {
+                    Some(built_in) => built_in.iter().copied().collect(),
+                    None => role_permissions.get(role).cloned().unwrap_or_default(),
+                };
+                grants.extend(permissions);
+            }
+
+            let narrowed = entry.subject.is_some()
+                || entry.email.is_some()
+                || entry.email_domain.is_some()
+                || !entry.claims.is_empty();
+
+            if entry.provider == "server" {
+                if !narrowed {
+                    issue(
+                        "server-entry-not-narrowed",
+                        pointer.clone(),
+                        "an entry for `provider: server` must narrow with `subject`, `email`, `email_domain` or `claims`, or it would match every Mattrax account".to_owned(),
+                    );
+                }
+                let mattrax_sso = matches!(
+                    server,
+                    ServerProvider::Known {
+                        kind: ServerProviderKind::MattraxSso { .. },
+                        ..
+                    }
+                );
+                let claims_allowed =
+                    !mattrax_sso || entry.claims.keys().all(|claim| claim == MATTRAX_ORGS_CLAIM);
+                if !claims_allowed {
+                    issue(
+                        "server-claim-not-allowed",
+                        format!("{pointer}/claims"),
+                        format!(
+                            "Mattrax SSO only narrows by `{MATTRAX_ORGS_CLAIM}`; its other claims are the same for every Mattrax account"
+                        ),
+                    );
+                }
+                if narrowed && claims_allowed && mttx_domain::is_administrator(&grants) {
+                    server_admin = true;
+                }
+            } else {
+                match providers.iter().find(|provider| provider.id == entry.provider) {
+                    None => issue(
+                        "access-unknown-provider",
+                        format!("{pointer}/provider"),
+                        format!("`{}` is not a provider in `tenant.providers`; use `server` for the server's provider", entry.provider),
+                    ),
+                    Some(provider) if provider.is_token_provider() && entry.subject.is_none() => issue(
+                        "token-provider-needs-subject",
+                        format!("{pointer}/subject"),
+                        "entries on a token provider must pin `subject`, the token's exact `sub`; claims alone would match every token from that issuer".to_owned(),
+                    ),
+                    Some(_) => {}
+                }
+                if !narrowed {
+                    issue(
+                        "access-not-narrowed",
+                        pointer.clone(),
+                        "name the people with `subject`, `email`, `email_domain` or `claims`"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+
+        if !server_admin {
+            issue(
+                "server-admin-required",
+                "/tenant/access".to_owned(),
+                "at least one administrator must be granted through `provider: server` with narrowing, so a sign-in provider outage can't lock the tenant out".to_owned(),
+            );
+        }
+
+        for (name, used) in used_roles {
+            if !used {
+                issues.push(ConfigIssue {
+                    code: "unused-role",
+                    pointer: format!("/tenant/roles/{name}"),
+                    message: format!("no access entry grants `{name}`"),
+                    warning: true,
+                });
+            }
+        }
+
         issues
     }
-}
-
-fn is_bare_domain(domain: &str) -> bool {
-    let domain = domain.trim();
-    !domain.is_empty()
-        && domain
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '-' || c == '.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
 }
 
 /// The `tenant.android:` block.
@@ -206,9 +490,6 @@ pub struct AndroidEnrollment {
     /// How enrolled Android devices are managed. Defaults to `device_owner`.
     #[serde(default)]
     pub mode: AndroidEnrollmentMode,
-    /// How long enrollment tokens are valid, in minutes. Defaults to the server's setting when absent.
-    #[serde(default)]
-    pub token_ttl_minutes: Option<u32>,
 }
 
 /// How an Android device is managed. The same modes as `android-dm-policy`.
@@ -234,17 +515,7 @@ pub struct AppleConfig {
 /// The `tenant.apple.enrollment:` block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
-pub struct AppleEnrollment {
-    /// Optional code a person must enter before downloading the enrollment profile.
-    #[serde(default)]
-    pub code: Option<Text>,
-    /// Maximum number of enrolled devices. Unlimited when absent.
-    #[serde(default)]
-    pub max_devices: Option<u32>,
-    /// Whether to ask for an asset tag during enrollment.
-    #[serde(default)]
-    pub asset_tag: Option<bool>,
-}
+pub struct AppleEnrollment {}
 
 /// A secret reference in its resolved JSON form: `{"$secret": "name", "version": 1}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -349,107 +620,119 @@ pub struct TenantConfig {
     pub icon: Option<Asset>,
     #[serde(default)]
     pub domain: Option<Text>,
+    /// Maximum number of enrolled devices across platforms. Unlimited when absent.
+    #[serde(default)]
+    pub max_devices: Option<u32>,
     /// Who users are told to contact.
     #[serde(default)]
     pub support: Option<Support>,
+    /// Identity providers, for people (SAML or OIDC with `client_id`) and for CI (OIDC without one).
     #[serde(default)]
-    pub ci: Option<Ci>,
-    /// Identity providers that can sign in the tenant's users.
+    pub providers: Vec<Provider>,
+    /// Custom roles, by name, as lists of permissions. `administrator` and `self-enrollment` are built in.
     #[serde(default)]
-    pub sso: Option<SsoConfig>,
+    pub roles: BTreeMap<String, Vec<String>>,
+    /// Who holds which roles. The first entry that matches a caller grants its roles.
+    #[serde(default)]
+    pub access: Vec<AccessEntry>,
     #[serde(default)]
     pub android: Option<AndroidConfig>,
     #[serde(default)]
     pub apple: Option<AppleConfig>,
 }
 
-/// The `tenant.sso:` block.
+/// One entry in `tenant.providers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
-pub struct SsoConfig {
-    #[serde(default)]
-    pub providers: Vec<SsoProvider>,
-}
-
-/// One identity provider in `tenant.sso.providers`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct SsoProvider {
-    /// Identifier for the provider, unique within the tenant.
+pub struct Provider {
+    /// Identifier for the provider, unique within the tenant. Access entries name it.
     pub id: String,
     /// Name shown on the sign-in screen. Defaults to `id`.
     #[serde(default)]
     pub name: Option<Text>,
-    /// The protocol the provider speaks.
-    pub protocol: SsoProtocol,
-    /// Email domains the provider may sign in. Any domain when empty. The sign-in page only offers the provider to email addresses from these domains.
-    #[serde(default)]
-    pub allowed_domains: Vec<String>,
-    /// SAML settings. Required when `protocol` is `saml`.
+    /// SAML settings. Exactly one of `saml` and `oidc` is set.
     #[serde(default)]
     pub saml: Option<SamlConfig>,
-    /// OpenID Connect settings. Required when `protocol` is `oidc`.
+    /// OpenID Connect settings.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+    /// How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to the server's.
+    #[serde(default)]
+    pub max_session_age: Option<String>,
 }
 
-/// A single sign-on protocol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum SsoProtocol {
-    /// SAML 2.0.
-    Saml,
-    /// OpenID Connect.
-    Oidc,
-}
-
-/// SAML settings for an identity provider. Give either the provider's metadata or its issuer, sign-in URL and certificate.
+/// SAML settings. Give exactly one of the provider's metadata or its metadata URL.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct SamlConfig {
-    /// The provider's SAML metadata XML.
+    /// The provider's SAML metadata XML, with exactly one `EntityDescriptor`.
     #[serde(default)]
     pub metadata: Option<Text>,
     /// URL to fetch the provider's SAML metadata from.
     #[serde(default)]
     pub metadata_url: Option<Text>,
-    /// The provider's entity ID.
-    #[serde(default)]
-    pub issuer: Option<Text>,
-    /// The provider's single sign-on URL.
-    #[serde(default)]
-    pub sso_url: Option<Text>,
-    /// The provider's signing certificate, in PEM format.
-    #[serde(default)]
-    pub certificate: Option<Text>,
-    /// Attribute holding the person's email address. Defaults to `email`.
-    #[serde(default)]
-    pub email_attribute: Option<String>,
-    /// Attribute holding the person's display name.
-    #[serde(default)]
-    pub name_attribute: Option<String>,
 }
 
-/// OpenID Connect settings for an identity provider.
+/// OpenID Connect settings. Without `client_id` the provider is a token provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct OidcConfig {
     /// The provider's issuer URL, used for discovery.
     pub issuer: Text,
-    /// Client ID registered with the provider.
-    pub client_id: Text,
+    /// Client ID registered with the provider. Sign-in providers only.
+    #[serde(default)]
+    pub client_id: Option<Text>,
     /// Client secret registered with the provider. Usually a secret reference.
     #[serde(default)]
     pub client_secret: Option<Text>,
-    /// Scopes to request. Defaults to `openid`, `email` and `profile`.
+    /// Token providers only: the `aud` bearer tokens must carry. Defaults to the server's public URL.
     #[serde(default)]
-    pub scopes: Vec<String>,
-    /// Claim holding the person's email address. Defaults to `email`.
+    pub audience: Option<Text>,
+    /// Extra query parameters for the authorization request, such as `access_type`. They can't change `scope`, `state`, `nonce` or PKCE.
     #[serde(default)]
-    pub email_claim: Option<String>,
-    /// Claim holding the person's display name.
+    pub authorization_params: BTreeMap<String, String>,
+}
+
+/// One entry in `tenant.access`: which people (or CI tokens) get which roles.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AccessEntry {
+    /// A role to grant, by name.
     #[serde(default)]
-    pub name_claim: Option<String>,
+    pub role: Option<String>,
+    /// Roles to grant, by name. Combine with `role`, or use instead of it.
+    #[serde(default)]
+    pub roles: Vec<String>,
+    /// The tenant provider's `id`, or `server` for the server's own sign-in provider.
+    pub provider: String,
+    /// The provider's subject: `sub` for OIDC, the NameID for SAML.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Only people whose verified email address equals this (ignoring case).
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Only people whose verified email address is in this domain (ignoring case).
+    #[serde(default)]
+    pub email_domain: Option<String>,
+    /// Claims that must all match. Strings must be equal, arrays must contain the value, and nested objects match key by key.
+    #[serde(default)]
+    pub claims: BTreeMap<String, ClaimValue>,
+}
+
+/// A claim value an access entry requires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(untagged)]
+pub enum ClaimValue {
+    /// A string. Numbers can be written as strings too.
+    Text(String),
+    /// A number. Matches the claim when its decimal form is the same.
+    Integer(i64),
+    /// A boolean.
+    Bool(bool),
+    /// An array. Each entry must be present in the claim.
+    Array(Vec<ClaimValue>),
+    /// A nested object. Each key must match.
+    Object(BTreeMap<String, ClaimValue>),
 }
 
 /// The `tenant.support:` block.
@@ -459,85 +742,6 @@ pub struct Support {
     /// Name shown to users who need help.
     pub name: Text,
     /// Address users can write to.
-    pub email: Text,
-}
-
-/// The `tenant.ci:` block.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct Ci {
-    /// GitHub Actions rules that may act as this tenant.
-    #[serde(default)]
-    pub github: Vec<GithubRule>,
-}
-
-/// One GitHub Actions rule in `tenant.ci.github`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct GithubRule {
-    /// Repository in `owner/name` form.
-    pub repository: String,
-    /// Only match tokens whose `ref` claim equals this value.
-    #[serde(rename = "ref", default)]
-    pub git_ref: Option<String>,
-    /// Only match tokens whose `environment` claim equals this value.
-    #[serde(default)]
-    pub environment: Option<String>,
-    /// API scopes a matching workflow gets. Defaults to `deployments:write` and `secrets:read`, which is what `mttx deployment create` needs. `deployments:approve`, `deployments:promote` and `tenants:write` can never be granted.
-    #[serde(default)]
-    pub scopes: Option<Vec<String>>,
-}
-
-/// Scopes a GitHub Actions rule grants when it does not list `scopes`:
-/// exactly what `mttx deployment create` needs.
-pub const CI_DEFAULT_SCOPES: &[&str] = &["deployments:write", "secrets:read"];
-
-/// Scopes a GitHub Actions rule may list. Any other scope, including ones
-/// added later, is denied to CI until it is added here.
-pub const CI_GRANTABLE_SCOPES: &[&str] = &[
-    "tenants:read",
-    "deployments:read",
-    "deployments:write",
-    "secrets:read",
-    "secrets:write",
-    "devices:read",
-    "devices:manage",
-    "enrollments:create",
-    "apns:read",
-    "apns:write",
-];
-
-/// Scopes only an account may hold, because they control what reaches devices
-/// or who administers the tenant.
-pub const CI_FORBIDDEN_SCOPES: &[&str] = &[
-    "deployments:approve",
-    "deployments:promote",
-    "tenants:write",
-];
-
-impl GithubRule {
-    /// The scopes this rule grants, limited to [`CI_GRANTABLE_SCOPES`].
-    pub fn granted_scopes(&self) -> impl Iterator<Item = &str> {
-        let scopes: Box<dyn Iterator<Item = &str>> = match &self.scopes {
-            Some(scopes) => Box::new(scopes.iter().map(String::as_str)),
-            None => Box::new(CI_DEFAULT_SCOPES.iter().copied()),
-        };
-        scopes.filter(|scope| CI_GRANTABLE_SCOPES.contains(scope))
-    }
-
-    /// Whether this rule grants `scope`.
-    pub fn grants(&self, scope: &str) -> bool {
-        self.granted_scopes().any(|granted| granted == scope)
-    }
-}
-
-/// One administrator in `accounts:`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
-pub struct ConfigAccount {
-    #[serde(default)]
-    pub name: Option<Text>,
-    /// Email address used to sign in.
     pub email: Text,
 }
 

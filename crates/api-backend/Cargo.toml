@@ -20,6 +20,8 @@ mttx-version.workspace = true
 hmac = "0.13"
 http = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+openidconnect = { version = "4.1", default-features = false }
+chrono = { version = "0.4", default-features = false }
 android-dm-declarations = { path = "../android-dm-declarations" }
 android-dm-policy = { path = "../android-dm-policy", default-features = false }
 android-dm-protocol = { path = "../android-dm-protocol" }
@@ -30,10 +32,11 @@ scep = { path = "../scep" }
 plist = "1.11"
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 mttx-api.workspace = true
-mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-domain.workspace = true
+mttx-egress.workspace = true
+mttx-machine.workspace = true
 mttx-storage.workspace = true
 rand = "0.10"
 mttx-services-sdk = { path = "../services-sdk" }
@@ -42,6 +45,7 @@ ruse.workspace = true
 ruse-openapi.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_norway = "0.9"
 sha2 = "0.11"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "signal"] }
@@ -52,8 +56,8 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 ulid = "3"
-passkey-auth = "0.3.2"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pkcs8"] }
+quick-xml = "0.43"
 saml = { version = "0.1.0-alpha.6", default-features = false, features = [
     "ecdsa-sha",
     "rsa-sha",
@@ -62,7 +66,6 @@ saml = { version = "0.1.0-alpha.6", default-features = false, features = [
     "xsd-validate",
 ] }
 url = "2"
-webpki-roots = "1"
 
 [dev-dependencies]
 pkcs1 = "0.8"

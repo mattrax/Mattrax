@@ -1,89 +1,127 @@
-//! `mttx tenant ...`: list, delete and restore tenants.
+//! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
+use mttx_api::{TenantLinkInfo, TenantLinkStatus};
+use mttx_client::Client;
 use mttx_domain::TenantId;
 
-use super::{Action, Command, parse_tenant, print_action_help, with_client, with_tenant};
+use super::{Action, Command, no_args, print_action_help, with_tenant};
 use crate::error::{Error, Usage};
 use crate::prompt;
 
 pub const COMMAND: Command = Command {
     name: "tenant",
-    about: "List, delete and restore tenants",
-    actions: &[LIST, LS, DELETE, RESTORE],
+    about: "Show, delete and restore the configuration's tenant",
+    actions: &[SHOW, DELETE, RESTORE],
     run: None,
 };
 
-const LIST: Action = Action {
-    name: "list",
-    about: "List tenants",
-    usage: "mttx tenant list [--deleted]",
-    run: list,
+const SHOW: Action = Action {
+    name: "show",
+    about: "Show the tenant, your permissions, its warnings and its links",
+    usage: "mttx tenant show",
+    run: show,
 };
-const LS: Action = Action {
-    name: "ls",
-    about: "List tenants",
-    usage: "mttx tenant ls [--deleted]",
-    run: list,
-};
+
 const DELETE: Action = Action {
     name: "delete",
-    about: "Delete a tenant (recoverable for 30 days)",
-    usage: "mttx tenant delete [--tenant <id>] [--yes]",
+    about: "Delete the tenant (recoverable until its restore date)",
+    usage: "mttx tenant delete [--yes]",
     run: delete,
 };
+
 const RESTORE: Action = Action {
     name: "restore",
     about: "Restore a deleted tenant",
-    usage: "mttx tenant restore <id>",
+    usage: "mttx tenant restore",
     run: restore,
 };
 
-fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut deleted = false;
+fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    let mut rotate = false;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_action_help(action);
                 return Ok(());
             }
-            Long("deleted") => deleted = true,
+            Long("rotate-enrollment-url") => rotate = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_client(async |client| {
-        let list = client.list_tenants(deleted).await?;
-        if list.items.is_empty() {
-            println!("No tenants.");
-            return Ok(());
+    with_tenant(async |client, tenant| {
+        if rotate {
+            let rotated = client
+                .rotate_enrollment_url(tenant)
+                .await
+                .map_err(crate::error::client)?;
+            println!("Enrollment URL: {}", rotated.url);
+            println!("The previous enrollment URL no longer works.");
         }
-        println!(
-            "{:<32} {:<24} {:<10} DELETED/RESTORE BY",
-            "ID", "NAME", "ACTIVE"
-        );
-        for tenant in list.items {
-            let active = tenant
-                .active_deployment
-                .map(|version| format!("v{version}"))
-                .unwrap_or_default();
-            let deleted_text = match (tenant.deleted_at, tenant.restore_by) {
-                (Some(deleted_at), Some(restore_by)) => {
-                    format!("deleted {deleted_at}, restore by {restore_by}")
-                }
-                (Some(deleted_at), None) => format!("deleted {deleted_at}"),
-                _ => String::new(),
-            };
-            println!(
-                "{:<32} {:<24} {:<10} {}",
-                tenant.id, tenant.name, active, deleted_text
-            );
+        let view = client
+            .get_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
+        let server = client.server().to_owned();
+        let tenant_record = &view.tenant;
+        println!("Tenant: {} ({})", tenant_record.name, tenant_record.id);
+        println!("Web: {server}/t/{}", tenant_record.id);
+        match tenant_record.active_deployment {
+            Some(version) => println!("Active deployment: v{version}"),
+            None => println!("Active deployment: none"),
+        }
+        if view.permissions.is_empty() {
+            println!("Your permissions: none");
+        } else {
+            println!("Your permissions: {}", view.permissions.join(", "));
+        }
+        if let Some(url) = &view.enrollment_url {
+            println!("Enrollment URL: {url}");
+        }
+        print_link(view.link.as_ref());
+        let warnings = view
+            .warnings
+            .iter()
+            .map(|issue| (issue.code.as_str(), issue.message.as_str()))
+            .collect::<Vec<_>>();
+        if warnings.is_empty() {
+            println!("Warnings: none");
+        } else {
+            println!("Warnings:");
+            for (code, message) in warnings {
+                println!("  {code}: {message}");
+            }
         }
         Ok::<(), Error>(())
     })
 }
 
+fn print_link(link: Option<&TenantLinkInfo>) {
+    match link {
+        Some(link) => {
+            let status = match link.status {
+                TenantLinkStatus::Active => "active",
+                TenantLinkStatus::Revoked => "revoked",
+            };
+            println!("Cloud Services link: {} ({status})", link.id);
+            if let Some(billing) = link.billing_status {
+                println!("Billing: {billing:?}");
+            }
+            if let Some(url) = &link.billing_url {
+                println!("Billing URL: {url}");
+            }
+            if let Some(error) = &link.last_error {
+                println!(
+                    "Last Cloud Services error: {} ({})",
+                    error.message, error.code
+                );
+            }
+        }
+        None => println!("Cloud Services link: not linked"),
+    }
+}
+
 fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg: Option<TenantId> = None;
     let mut yes = false;
     while let Some(arg) = parser.next()? {
         match arg {
@@ -91,52 +129,54 @@ fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 print_action_help(action);
                 return Ok(());
             }
-            Long("tenant") => tenant_arg = Some(parse_tenant(&parser.value()?.string()?)?),
             Short('y') | Long("yes") => yes = true,
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_tenant(tenant_arg, async |client, tenant| {
+    with_tenant(async |client, tenant| {
         if !yes {
-            let record = client.get_tenant(tenant).await?;
-            let typed = prompt::ask(&format!(
-                "Type the tenant name '{}' to confirm deletion: ",
-                record.name
-            ))?;
-            if typed != record.name {
-                return Err("tenant name did not match; deletion cancelled"
-                    .to_owned()
-                    .into());
-            }
+            confirm_name(client, tenant).await?;
         }
-        let deleted = client.delete_tenant(tenant).await?;
+        let deleted = client
+            .delete_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
         println!("Deleted tenant {} ({})", deleted.id, deleted.name);
         if let Some(restore_by) = deleted.restore_by {
-            println!(
-                "It can be restored until {restore_by} with `mttx tenant restore {}`",
-                deleted.id
-            );
+            println!("It can be restored until {restore_by} with `mttx tenant restore`");
         }
         Ok::<(), Error>(())
     })
 }
 
-fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
-    let mut tenant_arg = None;
-    while let Some(arg) = parser.next()? {
-        match arg {
-            Short('h') | Long("help") => {
-                print_action_help(action);
-                return Ok(());
-            }
-            Value(value) => tenant_arg = Some(value.string()?),
-            arg => return Err(Usage::unexpected(arg).into()),
-        }
+/// Asks the person to type the tenant's name before deleting it.
+async fn confirm_name(client: &Client, tenant: &TenantId) -> Result<(), Error> {
+    let name = client
+        .get_tenant(tenant)
+        .await
+        .map_err(crate::error::client)?
+        .tenant
+        .name;
+    let typed = prompt::ask(&format!(
+        "Type the tenant name '{name}' to confirm deletion: "
+    ))?;
+    if typed != name {
+        return Err(crate::error::msg(
+            "tenant name did not match; deletion cancelled".to_owned(),
+        ));
     }
-    let text = tenant_arg.ok_or_else(|| Usage::new("a tenant id is required"))?;
-    let tenant = parse_tenant(&text)?;
-    with_client(async |client| {
-        let restored = client.restore_tenant(&tenant).await?;
+    Ok(())
+}
+
+fn restore(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
+    if !no_args(parser, action)? {
+        return Ok(());
+    }
+    with_tenant(async |client, tenant| {
+        let restored = client
+            .restore_tenant(tenant)
+            .await
+            .map_err(crate::error::client)?;
         println!("Restored tenant {} ({})", restored.id, restored.name);
         Ok::<(), Error>(())
     })

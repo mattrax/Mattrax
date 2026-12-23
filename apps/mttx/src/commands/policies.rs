@@ -89,8 +89,7 @@ fn validate(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), 
         }
     }
     let file = file.ok_or_else(|| Usage::new("a policy file is required"))?;
-    let bytes = std::fs::read(&file)
-        .map_err(|error| format!("could not read '{}': {error}", file.display()))?;
+    let bytes = crate::host::read_file(&file)?;
     let extension = file
         .extension()
         .and_then(|ext| ext.to_str())

@@ -7,26 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, Manifest, StatusReport, diff_manifest};
-use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
-    DeviceId, EncryptedRequest, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
-    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, MDM_PREFIX,
-    SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest, UnenrollResponse,
-    UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
+    EncryptedRequest, MDM_PREFIX, SSE_HEARTBEAT, SyncRequest, SyncResponse, UnenrollReportRequest,
+    UnenrollResponse, UserUnenrollRequest, WELL_KNOWN_ENROLLMENT, WakeEvent, envelope, pem_b64,
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{
-    DeviceRecord, DeviceState, DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion,
-    NewEnrollmentSession,
-};
-use mttx_domain::percent_decode;
+use mttx_depot::{DeviceRecord, DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 
 use crate::auth::json_response;
-use crate::crypto;
-use crate::enrollment::{enrollment_code, verify_browser_code};
 use crate::http_util::problem_body;
 use crate::state::ApiState;
 
@@ -40,10 +31,6 @@ use enrollment::*;
 
 pub(super) fn ok<T: Serialize>(value: &T) -> Response<RespBody> {
     json_response(StatusCode::OK, value)
-}
-
-pub(super) fn created<T: Serialize>(value: &T) -> Response<RespBody> {
-    json_response(StatusCode::CREATED, value)
 }
 
 pub(super) fn problem(
@@ -81,17 +68,6 @@ pub(super) fn internal_error(error: impl std::fmt::Display) -> Response<RespBody
     )
 }
 
-pub(super) fn query_value(uri: &http::Uri, name: &str) -> Option<String> {
-    let query = uri.query()?;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(key, true).ok().as_deref() == Some(name) {
-            return percent_decode(value, true).ok();
-        }
-    }
-    None
-}
-
 pub(super) fn decode_json<T: serde::de::DeserializeOwned>(
     body: &[u8],
 ) -> Result<T, Response<RespBody>> {
@@ -107,15 +83,9 @@ pub async fn handle_request(
 ) -> Response<RespBody> {
     let path = uri.path();
     match (method.as_str(), path) {
-        ("GET", WELL_KNOWN_ENROLLMENT) => {
-            let Some(domain) = query_value(uri, "domain") else {
-                return bad_request("missing-domain", "the domain query parameter is required");
-            };
-            match local_discovery_document(state, &domain).await {
-                Ok(document) => ok(&document),
-                Err(response) => response,
-            }
-        }
+        ("GET", WELL_KNOWN_ENROLLMENT) => match discovery(state, uri.query().unwrap_or("")).await {
+            Ok(response) | Err(response) => response,
+        },
         ("POST", path) if path == format!("{MDM_PREFIX}/enroll/sessions") => {
             match enroll_start(state, &body).await {
                 Ok(response) | Err(response) => response,

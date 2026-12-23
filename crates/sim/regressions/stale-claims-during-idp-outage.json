@@ -1,0 +1,18 @@
+{
+  "seed": 0,
+  "property": "idp-outage",
+  "actions": [
+    {
+      "op": "idp_outage",
+      "down": true
+    },
+    {
+      "op": "advance",
+      "seconds": 403
+    },
+    {
+      "op": "restart",
+      "replica": 1
+    }
+  ]
+}

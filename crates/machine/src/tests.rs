@@ -1,0 +1,503 @@
+use time::{Duration, OffsetDateTime};
+
+use crate::table::{Coverage, Row, drive};
+use crate::{Answer, Wait, WaitEffect, WaitError, WaitEvent, WaitFailure};
+use crate::{
+    Cx, Embed, Entropy, Kind, Machine, Next, StoredState, Table, WaitState, embed, run, transitions,
+};
+
+struct Fixed;
+
+impl Entropy for Fixed {
+    fn fill_bytes(&self, dst: &mut [u8]) {
+        dst.fill(7);
+    }
+}
+
+fn cx_at(seconds: i64) -> Cx<'static> {
+    static FIXED: Fixed = Fixed;
+    Cx {
+        now: OffsetDateTime::UNIX_EPOCH + Duration::seconds(seconds),
+        entropy: &FIXED,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum Shape {
+    Unit,
+    Tuple(u8),
+    Named { value: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, StoredState)]
+enum Queue {
+    NotNow,
+    #[stored(rename = "done-ok")]
+    Done,
+    Queued,
+}
+
+#[test]
+fn kind_names_every_variant_shape() {
+    assert_eq!(Shape::Unit.kind(), "Unit");
+    assert_eq!(Shape::Tuple(1).kind(), "Tuple");
+    assert_eq!(Shape::Named { value: 2 }.kind(), "Named");
+    assert_eq!(crate::kind_of::<Shape>(None), "_");
+}
+
+#[test]
+fn stored_state_uses_snake_case_and_renames() {
+    assert_eq!(Queue::STORED, &["not_now", "done-ok", "queued"]);
+    assert_eq!(Queue::NotNow.as_str(), "not_now");
+    assert_eq!(Queue::Done.as_str(), "done-ok");
+    assert_eq!(Queue::check_list(), "'not_now', 'done-ok', 'queued'");
+}
+
+#[test]
+fn stored_state_parse_rejects_unknown_values() {
+    assert_eq!(Queue::parse("done-ok"), Some(Queue::Done));
+    assert_eq!(Queue::parse("done"), None);
+    assert_eq!(Queue::parse(""), None);
+    assert_eq!(Queue::parse("NotNow"), None);
+}
+
+#[tear_pbt::test]
+fn stored_state_round_trips_every_variant(index: u8) {
+    let all = [Queue::NotNow, Queue::Done, Queue::Queued];
+    let variant = all[usize::from(index) % all.len()];
+    assert_eq!(Queue::parse(variant.as_str()), Some(variant));
+}
+
+#[tear_pbt::test]
+fn stored_state_parse_only_accepts_listed_values(value: String) {
+    match Queue::parse(&value) {
+        Some(variant) => assert!(Queue::STORED.contains(&variant.as_str())),
+        None => assert!(!Queue::STORED.contains(&value.as_str())),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum Approval {
+    Pending { attempts: u8 },
+    SignedIn(String),
+    Approved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum ApprovalEvent {
+    Start(u8),
+    SignIn(String),
+    Approve,
+    Deny,
+}
+
+struct ApprovalMachine;
+
+impl Machine for ApprovalMachine {
+    type State = Approval;
+    type Event = ApprovalEvent;
+    type Effect = &'static str;
+    type Error = &'static str;
+
+    fn step(
+        state: Option<&Approval>,
+        event: ApprovalEvent,
+        _cx: &Cx<'_>,
+    ) -> Result<Next<Self>, &'static str> {
+        match (state, event) {
+            (None, ApprovalEvent::Start(attempts)) => Ok(Next::new(
+                Some(Approval::Pending { attempts }),
+                vec!["show-code"],
+            )),
+            (Some(Approval::Pending { .. }), ApprovalEvent::SignIn(user)) => {
+                Ok(Next::new(Some(Approval::SignedIn(user)), vec![]))
+            }
+            (Some(Approval::SignedIn(_)), ApprovalEvent::Approve) => {
+                Ok(Next::new(Some(Approval::Approved), vec!["granted"]))
+            }
+            (Some(Approval::Pending { .. } | Approval::SignedIn(_)), ApprovalEvent::Deny) => {
+                Ok(Next::new(None, vec!["deleted"]))
+            }
+            _ => Err("refused"),
+        }
+    }
+}
+
+transitions! {
+    ApprovalMachine {
+        _ : Start => Pending,
+        Pending : SignIn => SignedIn,
+        SignedIn : Approve => Approved,
+        Pending : Deny => _,
+        SignedIn : Deny => _,
+    }
+}
+
+fn approval_event(byte: u8) -> ApprovalEvent {
+    match byte % 4 {
+        0 => ApprovalEvent::Start(byte / 4),
+        1 => ApprovalEvent::SignIn(format!("user-{}", byte / 4)),
+        2 => ApprovalEvent::Approve,
+        _ => ApprovalEvent::Deny,
+    }
+}
+
+#[test]
+fn run_records_the_starting_state_and_the_event() {
+    let transition = run::<ApprovalMachine>(None, ApprovalEvent::Start(3), &cx_at(0))
+        .expect("creation is allowed");
+    assert_eq!(transition.from(), None);
+    assert_eq!(transition.event(), "Start");
+    assert_eq!(transition.to(), Some(&Approval::Pending { attempts: 3 }));
+    assert_eq!(transition.effects(), &["show-code"]);
+}
+
+#[test]
+fn refused_events_produce_no_transition_and_keep_the_state() {
+    let pending = Approval::Pending { attempts: 1 };
+    let refused = run::<ApprovalMachine>(Some(&pending), ApprovalEvent::Approve, &cx_at(0));
+    assert_eq!(refused.err(), Some("refused"));
+}
+
+#[test]
+fn transition_into_parts_returns_the_starting_state() {
+    let pending = Approval::Pending { attempts: 1 };
+    let transition = run::<ApprovalMachine>(
+        Some(&pending),
+        ApprovalEvent::SignIn("ada".to_owned()),
+        &cx_at(0),
+    )
+    .expect("sign-in is allowed");
+    let (from, next) = transition.into_parts();
+    assert_eq!(from, Some(pending));
+    assert_eq!(next.state, Some(Approval::SignedIn("ada".to_owned())));
+}
+
+#[test]
+fn table_allows_exactly_the_declared_moves() {
+    let pending = Approval::Pending { attempts: 0 };
+    let signed = Approval::SignedIn(String::new());
+    assert!(ApprovalMachine::allowed(None, Some(&pending)));
+    assert!(ApprovalMachine::allowed(Some(&pending), Some(&signed)));
+    assert!(ApprovalMachine::allowed(Some(&signed), None));
+    assert!(!ApprovalMachine::allowed(
+        Some(&pending),
+        Some(&Approval::Approved)
+    ));
+    assert!(!ApprovalMachine::allowed(None, Some(&Approval::Approved)));
+}
+
+#[test]
+fn mermaid_draws_every_row_with_none_as_the_start_and_end() {
+    assert_eq!(
+        ApprovalMachine::mermaid(),
+        "stateDiagram-v2\n    [*] --> Pending : Start\n    Pending --> SignedIn : SignIn\n    SignedIn --> Approved : Approve\n    Pending --> [*] : Deny\n    SignedIn --> [*] : Deny\n",
+    );
+}
+
+#[test]
+fn exhaustive_script_reaches_every_row() {
+    let mut coverage = Coverage::new::<ApprovalMachine>();
+    let scripts: [&[u8]; 3] = [&[0, 5, 2], &[0, 3], &[0, 1, 3]];
+    for script in scripts {
+        let events = script.iter().copied().map(approval_event);
+        drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |_| {})
+            .expect("every accepted transition is a row");
+    }
+    assert_eq!(coverage.missing(), Vec::new());
+}
+
+#[tear_pbt::test]
+fn every_accepted_transition_is_a_table_row(bytes: Vec<u8>) {
+    let mut coverage = Coverage::new::<ApprovalMachine>();
+    let events = bytes.into_iter().map(approval_event);
+    drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |_| {})
+        .expect("every accepted transition is a row");
+}
+
+#[test]
+fn failed_refusals_leave_the_state_unchanged() {
+    let mut coverage = Coverage::new::<ApprovalMachine>();
+    let mut seen = Vec::new();
+    let events = [
+        approval_event(0),
+        ApprovalEvent::Approve,
+        ApprovalEvent::Start(9),
+    ];
+    let state = drive::<ApprovalMachine>(events, &cx_at(0), &mut coverage, |state| {
+        seen.push(state.cloned());
+    })
+    .expect("refusals are not violations");
+    assert_eq!(state, Some(Approval::Pending { attempts: 0 }));
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen.iter()
+            .all(|state| state == &Some(Approval::Pending { attempts: 0 }))
+    );
+}
+
+struct Parent;
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum ParentState {
+    Waiting(WaitState),
+}
+
+crate::transitions! {
+    Parent {
+        _ : Child => Waiting,
+        Waiting : Child => Waiting,
+        Waiting : Child => _,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Kind)]
+enum ParentEvent {
+    Child(WaitEvent<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ParentEffect {
+    Child(WaitEffect<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ParentError {
+    Child(WaitError),
+}
+
+impl Machine for Parent {
+    type State = ParentState;
+    type Event = ParentEvent;
+    type Effect = ParentEffect;
+    type Error = ParentError;
+
+    fn step(
+        state: Option<&ParentState>,
+        event: ParentEvent,
+        cx: &Cx<'_>,
+    ) -> Result<Next<Self>, ParentError> {
+        let ParentEvent::Child(event) = event;
+        let child = state.map(|ParentState::Waiting(child)| child);
+        let embedded = embed::<Parent, Wait<u8>>(child, event, cx)?;
+        Ok(Next::new(
+            embedded.state.map(ParentState::Waiting),
+            embedded.effects,
+        ))
+    }
+}
+
+impl Embed<Wait<u8>> for Parent {
+    fn lift_effect(effect: WaitEffect<u8>) -> ParentEffect {
+        ParentEffect::Child(effect)
+    }
+
+    fn lift_error(error: WaitError) -> ParentError {
+        ParentError::Child(error)
+    }
+}
+
+#[test]
+fn embedded_child_effects_and_errors_are_lifted() {
+    let started = run::<Parent>(
+        None,
+        ParentEvent::Child(WaitEvent::Start {
+            interval: Duration::seconds(5),
+            deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(60),
+        }),
+        &cx_at(0),
+    )
+    .expect("start is allowed");
+    assert_eq!(started.effects(), &[ParentEffect::Child(WaitEffect::Poll)]);
+
+    let state = started.to().cloned();
+    let refused = run::<Parent>(
+        state.as_ref(),
+        ParentEvent::Child(WaitEvent::Due),
+        &cx_at(0),
+    );
+    assert_eq!(
+        refused.err(),
+        Some(ParentError::Child(WaitError::NotWaiting))
+    );
+}
+
+#[test]
+fn wait_polls_sleeps_and_completes() {
+    let mut coverage = Coverage::new::<Wait<u8>>();
+    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(100);
+    let events = vec![
+        WaitEvent::Start {
+            interval: Duration::seconds(10),
+            deadline,
+        },
+        WaitEvent::Answer(Answer::Pending),
+        WaitEvent::Due,
+        WaitEvent::Answer(Answer::Ready(42)),
+    ];
+    let mut effects = Vec::new();
+    let mut state = None;
+    for (index, event) in events.into_iter().enumerate() {
+        let cx = cx_at(i64::try_from(index).expect("small index") * 10);
+        let transition = run::<Wait<u8>>(state.as_ref(), event, &cx).expect("script is legal");
+        coverage
+            .record(&transition)
+            .expect("accepted transitions are rows");
+        effects.extend(transition.effects().iter().cloned());
+        state = transition.into_parts().1.state;
+    }
+    assert_eq!(
+        effects,
+        vec![
+            WaitEffect::Poll,
+            WaitEffect::Sleep(Duration::seconds(10)),
+            WaitEffect::Poll,
+            WaitEffect::Done(42),
+        ]
+    );
+    assert_eq!(state, Some(WaitState::Done));
+    assert_eq!(
+        coverage.missing(),
+        vec![
+            Row::new("Polling", "Answer", "Failed"),
+            Row::new("Sleeping", "Due", "Failed"),
+        ]
+    );
+}
+
+#[test]
+fn wait_times_out_at_the_deadline() {
+    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(15);
+    let start = run::<Wait<u8>>(
+        None,
+        WaitEvent::Start {
+            interval: Duration::seconds(10),
+            deadline,
+        },
+        &cx_at(0),
+    )
+    .expect("start");
+    let state = start.to().cloned();
+    let sleeping = run::<Wait<u8>>(
+        state.as_ref(),
+        WaitEvent::Answer(Answer::Pending),
+        &cx_at(0),
+    )
+    .expect("pending");
+    let state = sleeping.to().cloned();
+    let due = run::<Wait<u8>>(state.as_ref(), WaitEvent::Due, &cx_at(10)).expect("due");
+    assert_eq!(due.effects(), &[WaitEffect::Poll]);
+    let state = due.to().cloned();
+    let late = run::<Wait<u8>>(
+        state.as_ref(),
+        WaitEvent::Answer(Answer::Pending),
+        &cx_at(20),
+    )
+    .expect("pending after deadline");
+    assert_eq!(late.effects(), &[WaitEffect::Failed(WaitFailure::TimedOut)]);
+    assert_eq!(late.to(), Some(&WaitState::Failed));
+}
+
+#[test]
+fn wait_refuses_zero_intervals_and_early_wakeups() {
+    let zero = run::<Wait<u8>>(
+        None,
+        WaitEvent::Start {
+            interval: Duration::ZERO,
+            deadline: OffsetDateTime::UNIX_EPOCH,
+        },
+        &cx_at(0),
+    );
+    assert_eq!(zero.err(), Some(WaitError::ZeroInterval));
+
+    let sleeping = WaitState::Sleeping {
+        interval: Duration::seconds(10),
+        deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(100),
+        next_at: OffsetDateTime::UNIX_EPOCH + Duration::seconds(10),
+    };
+    let early = run::<Wait<u8>>(Some(&sleeping), WaitEvent::Due, &cx_at(5));
+    assert_eq!(early.err(), Some(WaitError::TooEarly));
+}
+
+#[tear_pbt::test]
+fn wait_is_absorbing_and_keeps_its_deadline(ops: Vec<u8>) {
+    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(50);
+    let mut coverage = Coverage::new::<Wait<u8>>();
+    let mut state: Option<WaitState> = None;
+    let mut seconds = 0;
+    let mut finished = false;
+    let mut events = vec![WaitEvent::Start {
+        interval: Duration::seconds(5),
+        deadline,
+    }];
+    events.extend(ops.iter().map(|op| match op % 4 {
+        0 => WaitEvent::Due,
+        1 => WaitEvent::Answer(Answer::Pending),
+        2 => WaitEvent::Answer(Answer::Ready(*op)),
+        _ => WaitEvent::Answer(Answer::Refused),
+    }));
+    for event in events {
+        seconds += 3;
+        let cx = cx_at(seconds);
+        if let Ok(transition) = run::<Wait<u8>>(state.as_ref(), event, &cx) {
+            {
+                assert!(!finished, "a finished wait accepted an event");
+                coverage
+                    .record(&transition)
+                    .expect("accepted transitions are rows");
+                let (_, next) = transition.into_parts();
+                for effect in &next.effects {
+                    if let WaitEffect::Done(_) | WaitEffect::Failed(_) = effect {
+                        finished = true;
+                    }
+                }
+                state = next.state;
+                if let Some(
+                    WaitState::Polling { deadline: d, .. }
+                    | WaitState::Sleeping { deadline: d, .. },
+                ) = state
+                {
+                    assert_eq!(d, deadline);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sleep_matches_the_polling_interval() {
+    let interval = Duration::seconds(7);
+    let deadline = OffsetDateTime::UNIX_EPOCH + Duration::seconds(1000);
+    let start =
+        run::<Wait<u8>>(None, WaitEvent::Start { interval, deadline }, &cx_at(0)).expect("start");
+    let state = start.to().cloned();
+    let pending = run::<Wait<u8>>(
+        state.as_ref(),
+        WaitEvent::Answer(Answer::Pending),
+        &cx_at(0),
+    )
+    .expect("pending");
+    assert_eq!(pending.effects(), &[WaitEffect::Sleep(interval)]);
+}
+
+#[test]
+fn every_built_transition_reaches_the_installed_observer_with_its_legality() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = std::rc::Rc::clone(&seen);
+    let installed = crate::observe::install(move |observed| sink.borrow_mut().push(observed));
+    let started = run::<Parent>(
+        None,
+        ParentEvent::Child(WaitEvent::Start {
+            interval: Duration::seconds(5),
+            deadline: OffsetDateTime::UNIX_EPOCH + Duration::seconds(60),
+        }),
+        &cx_at(0),
+    )
+    .expect("start is allowed");
+    drop(installed);
+    let _ = run::<Parent>(started.to(), ParentEvent::Child(WaitEvent::Due), &cx_at(0));
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].legal);
+    assert_eq!(seen[0].row, Row::new("_", "Child", "Waiting"));
+}

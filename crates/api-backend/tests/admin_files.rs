@@ -1,23 +1,70 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
+//! Signed blob URLs, the tokens that authorise them, and multipart upload IDs.
 
-mod common;
+use std::sync::{Arc, Mutex};
 
-use http::StatusCode;
-use mttx_api::Registration;
 use mttx_api_backend::blob_token::{self, BlobOp, BlobPayload, UploadPayload};
 use mttx_api_backend::state::file_key;
-use mttx_domain::{Sha256, TenantId};
-use serde_json::json;
+use mttx_domain::{Clock, FileInfo, Sha256, TenantId, Timestamp};
+use mttx_testkit::{
+    PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer, TestTenant, new_id, now, unique_email,
+};
+use serde_json::{Value, json};
 
-use common::*;
+struct ManualClock(Mutex<Timestamp>);
+
+impl ManualClock {
+    fn advance_seconds(&self, seconds: i64) {
+        let mut current = self.0.lock().unwrap();
+        *current = current.add_seconds(seconds);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> Timestamp {
+        *self.0.lock().unwrap()
+    }
+}
+
+async fn server_with_clock() -> (TestServer, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock(Mutex::new(now())));
+    let server = TestServer::builder().clock(clock.clone()).build().await;
+    (server, clock)
+}
+
+fn info(bytes: &[u8]) -> FileInfo {
+    FileInfo {
+        sha256: Sha256::from_bytes(bytes),
+        size: bytes.len() as u64,
+    }
+}
 
 fn blob_path(url: &str) -> String {
-    url.strip_prefix("http://mattrax.test")
-        .unwrap_or_else(|| panic!("unexpected url {url}"))
+    url.strip_prefix(PUBLIC_URL)
+        .unwrap_or_else(|| panic!("unexpected URL {url}"))
         .to_owned()
 }
 
-fn multipart_token(app: &TestApp, tenant: &TenantId, data: &[u8]) -> String {
+async fn request_uploads(server: &TestServer, tenant: &TestTenant, files: Value) -> Value {
+    server
+        .post_as(
+            format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+            &tenant.token,
+        )
+        .json(json!({ "files": files }))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value()
+}
+
+fn multipart_token(server: &TestServer, tenant: &TenantId, data: &[u8]) -> String {
     let sha = Sha256::from_bytes(data);
     let payload = UploadPayload {
         kind: "upload".to_owned(),
@@ -27,308 +74,199 @@ fn multipart_token(app: &TestApp, tenant: &TenantId, data: &[u8]) -> String {
         upload_id: "upl_test_1".to_owned(),
         key: file_key(tenant, &sha),
         part_size: 5 * 1024 * 1024,
-        exp: app.state.now().add_minutes(15).unix_timestamp(),
+        exp: server.state.now().add_minutes(15).unix_timestamp(),
     };
-    blob_token::sign_upload(&app.state.crypto, &payload).expect("sign upload token")
+    blob_token::sign_upload(&server.state.crypto, &payload).expect("sign upload token")
 }
 
 #[tokio::test]
-async fn file_upload_download_blob_tokens_and_validation() {
-    let app = setup(Registration::Open, None, false, fixed_time()).await;
-    let alice = insert_access_token(
-        &app,
-        "alice@example.com",
-        "tenants:write tenants:read files:read files:write deployments:read deployments:write",
+async fn uploaded_bytes_must_match_the_size_and_hash_they_were_started_with() {
+    let (server, _clock) = server_with_clock().await;
+    let tenant = server.tenant().await;
+    let bytes = b"hello mattRAX".to_vec();
+    let sha = Sha256::from_bytes(&bytes);
+
+    let wrong_size = request_uploads(
+        &server,
+        &tenant,
+        json!([{ "sha256": sha.as_hex(), "size": bytes.len() + 1 }]),
     )
     .await;
-    let bob = insert_access_token(
-        &app,
-        "bob@example.com",
-        "tenants:write tenants:read files:read files:write deployments:read deployments:write",
+    let url = blob_path(wrong_size["uploads"][0]["url"].as_str().unwrap());
+    server
+        .put(&url)
+        .body(bytes.clone())
+        .send()
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+
+    let upload = request_uploads(
+        &server,
+        &tenant,
+        json!([{ "sha256": sha.as_hex(), "size": bytes.len() }]),
     )
     .await;
-    let tenant_text = create_tenant_with_token(&app, &alice, "File Tenant").await;
-    let tenant = TenantId::parse(&tenant_text).unwrap();
-    let uploads_path = tenant_path(&tenant_text, "/files/uploads");
-    let downloads_path = tenant_path(&tenant_text, "/files/downloads");
+    assert_eq!(upload["uploads"][0]["kind"], "single");
+    let url = blob_path(upload["uploads"][0]["url"].as_str().unwrap());
+    server
+        .put(&url)
+        .body(b"wrong bytes".to_vec())
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "hash-mismatch");
+    server
+        .put(&url)
+        .body(bytes.clone())
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
 
-    let first = b"hello mattRAX".to_vec();
-    let first_sha = Sha256::from_bytes(&first);
-    let (status, _, body) = post_auth_json(
-        &app,
-        &uploads_path,
-        &alice,
-        json!({
-            "files": [
-                { "sha256": first_sha.as_hex(), "size": first.len() },
-                { "sha256": first_sha.as_hex(), "size": first.len() }
-            ]
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let uploads = json(&body);
-    let targets = uploads["uploads"].as_array().expect("uploads");
-    assert_eq!(
-        targets.len(),
-        1,
-        "duplicate hashes are deduplicated: {body}"
-    );
-    assert_eq!(targets[0]["kind"], "single");
-    assert_eq!(targets[0]["sha256"], first_sha.as_hex());
-    assert_eq!(
-        targets[0]["expires_at"],
-        fixed_time().add_minutes(15).to_string()
-    );
-    let upload_url = targets[0]["url"].as_str().expect("upload url");
-    let upload_path = blob_path(upload_url);
-    let upload_token = upload_path
-        .strip_prefix("/api/v1/blobs/")
-        .expect("blob token")
-        .to_owned();
+    let download = server.download_url(&tenant, &sha).await;
+    let downloaded = server
+        .get(download)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(downloaded.body.as_ref(), bytes.as_slice());
+}
 
-    for (path, body) in [
-        (
-            uploads_path.clone(),
-            json!({ "files": [{ "sha256": first_sha.as_hex(), "size": first.len() }] }),
-        ),
-        (
-            downloads_path.clone(),
-            json!({ "sha256": [first_sha.as_hex()] }),
-        ),
-    ] {
-        let (status, _, body) = post_auth_json(&app, &path, &bob, body).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-        assert_eq!(json(&body)["code"], "tenant-not-found");
-    }
-
-    // The signed blob URL is public but enforces the expected hash and size.
-    let (status, _, body) = send_raw(
-        &app,
-        "PUT",
-        &upload_path,
-        &[],
-        Some(b"wrong bytes".to_vec()),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "{}",
-        body_text(&body)
-    );
-    assert_eq!(json(&body_text(&body))["code"], "hash-mismatch");
-
-    let (status, _, body) = send_raw(&app, "PUT", &upload_path, &[], Some(first.clone())).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{}", body_text(&body));
-    assert!(body.is_empty());
-
-    let (status, _, body) = post_auth_json(
-        &app,
-        &uploads_path,
-        &alice,
-        json!({ "files": [{ "sha256": first_sha.as_hex(), "size": first.len() }] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["uploads"].as_array().unwrap().len(), 0);
-
-    let missing_sha = Sha256::from_bytes(b"not uploaded");
-    let (status, _, body) = post_auth_json(
-        &app,
-        &downloads_path,
-        &alice,
-        json!({ "sha256": [missing_sha.as_hex()] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(json(&body)["code"], "file-not-found");
-    assert!(body.contains(missing_sha.as_hex()));
-
-    let (status, _, body) = post_auth_json(
-        &app,
-        &downloads_path,
-        &alice,
-        json!({ "sha256": [first_sha.as_hex()] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let downloads = json(&body);
-    let download_url = downloads["downloads"][0]["url"]
-        .as_str()
-        .expect("download url");
-    let download_path = blob_path(download_url);
-    assert_eq!(downloads["downloads"][0]["sha256"], first_sha.as_hex());
-
-    let (status, headers, bytes) = send_raw(&app, "GET", &download_path, &[], None).await;
-    assert_eq!(status, StatusCode::OK, "{}", body_text(&bytes));
-    assert_eq!(bytes, first);
-    assert_eq!(
-        header(&headers, "content-type"),
-        Some("application/octet-stream")
-    );
-
-    // Tokens are bound to their operation and reject tampering.
-    let (status, _, body) = send_raw(&app, "GET", &upload_path, &[], None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-    assert!(body_text(&body).contains("invalid-blob-token"));
-    let (status, _, body) = send_raw(&app, "PUT", &download_path, &[], Some(first.clone())).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-    assert!(body_text(&body).contains("invalid-blob-token"));
-
-    let mut tampered = upload_token.clone();
-    let replacement = if tampered.ends_with('a') { 'b' } else { 'a' };
-    tampered.pop();
-    tampered.push(replacement);
-    let (status, _, body) =
-        send_raw(&app, "GET", &format!("/api/v1/blobs/{tampered}"), &[], None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-    assert!(body_text(&body).contains("invalid-blob-token"));
-    let (status, _, body) = send_raw(&app, "PUT", "/api/v1/blobs/not-a-token", &[], None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-
-    let ghost = TenantId::generate();
-    for (op, method) in [(BlobOp::Put, "PUT"), (BlobOp::Get, "GET")] {
-        let token = blob_token::sign_blob(
-            &app.state.crypto,
+#[tokio::test]
+async fn blob_tokens_for_an_unknown_tenant_are_not_found() {
+    let server = TestServer::new().await;
+    let ghost = new_id::<TenantId>();
+    let bytes = b"ghost bytes".to_vec();
+    let sha = Sha256::from_bytes(&bytes);
+    let token_for = |op: BlobOp| {
+        blob_token::sign_blob(
+            &server.state.crypto,
             &BlobPayload {
                 kind: "blob".to_owned(),
                 op,
                 tenant: ghost.clone(),
-                sha256: first_sha.clone(),
-                size: first.len() as u64,
-                exp: app.state.now().add_minutes(15).unix_timestamp(),
+                sha256: sha.clone(),
+                size: bytes.len() as u64,
+                exp: server.state.now().add_minutes(15).unix_timestamp(),
             },
         )
-        .unwrap();
-        let body = (method == "PUT").then(|| first.clone());
-        let (status, _, response) =
-            send_raw(&app, method, &format!("/api/v1/blobs/{token}"), &[], body).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{}", body_text(&response));
-        assert!(body_text(&response).contains("tenant-not-found"));
-    }
-
-    let too_many = vec![
-        json!({
-            "sha256": first_sha.as_hex(),
-            "size": first.len()
-        });
-        1001
-    ];
-    let (status, _, body) =
-        post_auth_json(&app, &uploads_path, &alice, json!({ "files": too_many })).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-request");
-
-    let second = b"a different payload".to_vec();
-    let second_sha = Sha256::from_bytes(&second);
-    let (status, _, body) = post_auth_json(
-        &app,
-        &uploads_path,
-        &alice,
-        json!({ "files": [{ "sha256": second_sha.as_hex(), "size": second.len() + 1 }] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let second_url = json(&body)["uploads"][0]["url"]
-        .as_str()
         .unwrap()
-        .to_owned();
-    let (status, _, body) = send_raw(
-        &app,
-        "PUT",
-        &blob_path(&second_url),
-        &[],
-        Some(second.clone()),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "{}",
-        body_text(&body)
-    );
-    let (status, _, body) = post_auth_json(
-        &app,
-        &uploads_path,
-        &alice,
-        json!({ "files": [{ "sha256": second_sha.as_hex(), "size": second.len() }] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["uploads"].as_array().unwrap().len(), 1);
+    };
 
-    let token = multipart_token(&app, &tenant, &second);
-    let wrong_tenant = multipart_token(&app, &TenantId::generate(), &second);
-    let parts_url = tenant_path(&tenant_text, &format!("/files/uploads/{token}/parts"));
-    let (status, _, body) = post_auth_json(&app, &parts_url, &alice, json!({ "parts": [2] })).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-part");
-    let (status, _, body) = post_auth_json(&app, &parts_url, &alice, json!({ "parts": [0] })).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let (status, _, body) = post_auth_json(
-        &app,
-        &tenant_path(
-            &tenant_text,
-            &format!("/files/uploads/{wrong_tenant}/parts"),
-        ),
-        &alice,
-        json!({ "parts": [1] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-upload-token");
+    server
+        .get(format!("/api/v1/blobs/{}", token_for(BlobOp::Get)))
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+    server
+        .put(format!("/api/v1/blobs/{}", token_for(BlobOp::Put)))
+        .body(bytes)
+        .send()
+        .await
+        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+}
 
-    let (status, _, body) = post_auth_json(
-        &app,
-        &tenant_path(
-            &tenant_text,
-            &format!("/files/uploads/{wrong_tenant}/complete"),
-        ),
-        &alice,
-        json!({ "parts": [{ "part_number": 1, "etag": "etag" }] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-upload-token");
-    let (status, _, body) = post_auth_json(
-        &app,
-        &tenant_path(&tenant_text, "/files/uploads/not-a-token/complete"),
-        &alice,
-        json!({ "parts": [] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-upload-token");
+#[tokio::test]
+async fn multipart_upload_ids_must_be_signed_for_this_tenant() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let other = new_id::<TenantId>();
+    let data = b"second payload";
+    let token = multipart_token(&server, &tenant.id, data);
+    let foreign = multipart_token(&server, &other, data);
+    let base = format!("/api/v1/tenants/{}/files/uploads", tenant.id);
 
-    let (status, _, body) = delete_auth(
-        &app,
-        &tenant_path(&tenant_text, &format!("/files/uploads/{token}")),
-        &alice,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let (status, _, body) = delete_auth(
-        &app,
-        &tenant_path(&tenant_text, &format!("/files/uploads/{wrong_tenant}")),
-        &alice,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let (status, _, body) = delete_auth(
-        &app,
-        &tenant_path(&tenant_text, "/files/uploads/not-a-token"),
-        &alice,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(json(&body)["code"], "invalid-upload-token");
+    server
+        .post_as(format!("{base}/{token}/parts"), &tenant.token)
+        .json(json!({ "parts": [2] }))
+        .send()
+        .await
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-part");
+    server
+        .post_as(format!("{base}/{token}/parts"), &tenant.token)
+        .json(json!({ "parts": [0] }))
+        .send()
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    server
+        .post_as(format!("{base}/{foreign}/parts"), &tenant.token)
+        .json(json!({ "parts": [1] }))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
+    server
+        .post_as(format!("{base}/{foreign}/complete"), &tenant.token)
+        .json(json!({ "parts": [{ "part_number": 1, "etag": "etag" }] }))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
+    server
+        .post_as(format!("{base}/not-a-token/complete"), &tenant.token)
+        .json(json!({ "parts": [] }))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
+    server
+        .delete_as(format!("{base}/{foreign}"), &tenant.token)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
+    server
+        .delete_as(format!("{base}/not-a-token"), &tenant.token)
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "invalid-upload-token");
+    server
+        .delete_as(format!("{base}/{token}"), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+}
 
-    app.clock.advance_seconds(16 * 60);
-    let (status, _, body) = send_raw(&app, "GET", &download_path, &[], None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-    assert!(body_text(&body).contains("the token has expired"));
-    let (status, _, body) = send_raw(&app, "PUT", &upload_path, &[], Some(first)).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{}", body_text(&body));
-    assert!(body_text(&body).contains("the token has expired"));
+#[tokio::test]
+async fn blob_tokens_expire_after_fifteen_minutes() {
+    let (server, clock) = server_with_clock().await;
+    let tenant = server.tenant().await;
+    let stored = server.upload_file(&tenant, b"stored").await;
+    let download = server.download_url(&tenant, &stored.sha256).await;
+    let upload = server.upload_url(&tenant, &info(b"pending")).await.unwrap();
+
+    clock.advance_seconds(16 * 60);
+    let expired = server
+        .get(&download)
+        .send()
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert!(expired.text().contains("the token has expired"));
+    let expired = server
+        .put(&upload)
+        .body(b"pending".to_vec())
+        .send()
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert!(expired.text().contains("the token has expired"));
+}
+
+#[tokio::test]
+async fn strangers_cannot_use_a_tenants_file_routes() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let stranger = server.session_for(&unique_email("stranger")).await;
+
+    server
+        .post_as(
+            format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+            &stranger,
+        )
+        .json(json!({ "files": [] }))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
+    server
+        .post_as(
+            format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+            &stranger,
+        )
+        .json(json!({ "sha256": [] }))
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }

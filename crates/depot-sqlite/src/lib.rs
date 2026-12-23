@@ -1,54 +1,42 @@
 //! SQLite implementation of the Mattrax metadata depot.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use android_dm_policy::{DeviceFacts, ManagementMode};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
-use android_dm_policy::DeviceFacts;
-use android_dm_protocol::{
-    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
-};
+use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use async_trait::async_trait;
+use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::android::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
-    DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
-    EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
-    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage, DevicePage,
+    DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
+    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
     AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use mttx_depot::lifecycle::{
-    EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
-};
+use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
-    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
-    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
-    TenantDelete, TenantRestore,
+    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
+    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
-    OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
-    SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
+    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_tenant_sso_domains.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 use mttx_depot::sql::*;
 
@@ -71,16 +59,51 @@ impl SqliteDepot {
     /// Opens the SQLite database named by a URL, applying migrations.
     ///
     /// Both sqlite://path/to/file.db and sqlite::memory: work. Missing
-    /// database files are created.
-    pub async fn connect(url: &str) -> Result<Self, Error> {
-        Self::connect_with_clock(url, Arc::new(mttx_domain::SystemClock)).await
+    /// database files are created. `clock` stamps the rows the depot writes.
+    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+        Self::connect_with(url, clock, false, None).await
     }
 
-    /// Connect using the supplied clock for all time-dependent operations.
-    pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
-        let options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
+    /// Like [`connect`](Self::connect), but every connection runs on the calling
+    /// task instead of its own thread. The deterministic simulation uses this.
+    pub async fn connect_same_thread(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+        Self::connect_with(url, clock, true, None).await
+    }
+
+    /// The connection pool, for tests that read rows the depot traits don't
+    /// expose.
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// Like [`connect_same_thread`](Self::connect_same_thread), reporting every
+    /// commit to `gate`, which may refuse later statements. The simulation
+    /// uses it to crash a request right after a commit.
+    pub async fn connect_same_thread_gated(
+        url: &str,
+        clock: Arc<dyn Clock>,
+        gate: Arc<dyn mttx_sql::sqlite::CommitGate>,
+    ) -> Result<Self, Error> {
+        Self::connect_with(url, clock, true, Some(gate)).await
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "file-mode setup creates the database directory before the pool opens it"
+    )]
+    async fn connect_with(
+        url: &str,
+        clock: Arc<dyn Clock>,
+        same_thread: bool,
+        gate: Option<Arc<dyn mttx_sql::sqlite::CommitGate>>,
+    ) -> Result<Self, Error> {
+        let mut options = SqliteOptions::from_url(url).db("parse SQLite depot URL")?;
+        if let Some(gate) = gate {
+            options = options.commit_gate(gate);
+        }
         let is_memory = options.is_memory();
         let options = options
+            .same_thread(same_thread)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5))
             .statement_cache_capacity(256)
@@ -133,7 +156,7 @@ impl SqliteDepot {
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
-        let applied: HashSet<i64> = applied.into_iter().collect();
+        let applied: BTreeSet<i64> = applied.into_iter().collect();
 
         for (version, sql) in MIGRATIONS {
             if applied.contains(version) {
@@ -313,46 +336,65 @@ async fn backend_apple_command_next(
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
     let mut tx = pool.begin().await.db(OP)?;
-    let row: Option<(String,)> = mttx_sql::query_as(
-        "SELECT id FROM apple_commands
+    let sql = format!(
+        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
-         ORDER BY created_at ASC, id ASC LIMIT 1",
-    )
-    .bind(tenant.as_str())
-    .bind(device_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .db(OP)?;
-    let Some((command_id,)) = row else {
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    );
+    let row = mttx_sql::query(sql.as_str())
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+    let Some(command) = row
+        .as_ref()
+        .map(|row| apple_command_from_row(row, OP))
+        .transpose()?
+    else {
         tx.rollback().await.db(OP)?;
         return Ok(None);
     };
-    let now_text = encode_ts(now);
-    let result = mttx_sql::query(
-        "UPDATE apple_commands SET state = 'delivered', delivered_at = ?
-         WHERE tenant_id = ? AND id = ? AND state = 'queued'",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(&command_id)
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    if result.rows_affected() == 0 {
-        tx.rollback().await.db(OP)?;
-        return Ok(None);
+    let state = apple_command_machine_state(&command)?;
+    let cx = mttx_depot::machines::machine_cx(now);
+    let transition = match mttx_depot::machines::machine_run::<
+        mttx_depot::machines::apple_command::AppleCommand,
+    >(
+        Some(&state),
+        mttx_depot::machines::apple_command::Event::Deliver { at: now },
+        &cx,
+    ) {
+        Ok(transition) => transition,
+        Err(_) => {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        }
+    };
+    let next = transition
+        .to()
+        .ok_or_else(|| data_error(OP, "Apple command delivery produced no state".to_owned()))?
+        .clone();
+    write_apple_command_state(&mut *tx, &command, &next, OP).await?;
+    let action_id = command
+        .device_action_id
+        .as_deref()
+        .unwrap_or(command.id.as_str());
+    if let Some(action) =
+        load_device_action(&mut *tx, tenant, &command.device_id, action_id, OP).await?
+        && !action.state.is_terminal()
+    {
+        let event = mttx_depot::machines::device_action::Event::Delivered { at: now };
+        if let Some(action_transition) = step_device_action(&action, event, now)? {
+            let action_next = action_transition
+                .to()
+                .ok_or_else(|| {
+                    data_error(OP, "device action delivery produced no state".to_owned())
+                })?
+                .clone();
+            write_device_action_state(&mut *tx, &action, &action_next, OP).await?;
+        }
     }
-    mttx_sql::query(
-        "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
-         WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(&command_id)
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    let record = load_apple_command(&mut *tx, tenant, &command_id, OP).await?;
+    let record = load_apple_command(&mut *tx, tenant, &command.id, OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
 }
@@ -506,12 +548,11 @@ async fn backend_apple_user_channel_upsert(
     let mut tx = pool.begin().await.db(OP)?;
     mttx_sql::query(
         "INSERT INTO apple_user_channels
-            (tenant_id, device_id, user_id, enrollment_id, user_short_name,
+            (tenant_id, device_id, user_id, user_short_name,
              user_long_name, topic, push_token, push_magic, configured, updated_at,
              created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(tenant_id, device_id, user_id) DO UPDATE SET
-            enrollment_id = excluded.enrollment_id,
             user_short_name = excluded.user_short_name,
             user_long_name = excluded.user_long_name,
             topic = excluded.topic,
@@ -523,7 +564,6 @@ async fn backend_apple_user_channel_upsert(
     .bind(channel.tenant_id.as_str())
     .bind(&channel.device_id)
     .bind(&channel.user_id)
-    .bind(channel.enrollment_id.as_deref())
     .bind(channel.user_short_name.as_deref())
     .bind(channel.user_long_name.as_deref())
     .bind(channel.topic.as_deref())
@@ -556,17 +596,39 @@ mttx_depot::depot_sql_impl!(
     "check SQLite depot"
 );
 
-mttx_depot::oauth_depot_sql!(SqlitePool);
-
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::disallowed_methods,
+        reason = "test code uses the temp directory and removes its database files"
+    )]
+
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
     use super::*;
+
+    fn system_clock() -> Arc<dyn Clock> {
+        Arc::new(SystemClock)
+    }
+
+    fn new_id<T: Identifier>() -> T {
+        T::generate(&SystemClock, &SystemEntropy)
+    }
 
     #[tokio::test]
     async fn conformance() {
-        let depot = SqliteDepot::connect("sqlite::memory:")
+        let depot = SqliteDepot::connect("sqlite::memory:", system_clock())
             .await
             .expect("connect sqlite depot");
+        mttx_depot::conformance::run(&depot).await;
+        purge_leaves_no_tenant_rows(&depot).await;
+    }
+
+    #[tokio::test]
+    async fn conformance_same_thread() {
+        let depot = SqliteDepot::connect_same_thread("sqlite::memory:", system_clock())
+            .await
+            .expect("connect same-thread sqlite depot");
         mttx_depot::conformance::run(&depot).await;
         purge_leaves_no_tenant_rows(&depot).await;
     }
@@ -581,6 +643,14 @@ mod tests {
         assert!(!tenants.is_empty());
         for id in tenants {
             let id = TenantId::parse(&id).expect("tenant id");
+            if depot
+                .tenant_get_any(&id)
+                .await
+                .expect("read tenant")
+                .is_some_and(|tenant| tenant.deleted_at.is_none())
+            {
+                depot.tenant_delete(&id).await.expect("delete tenant");
+            }
             assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
         }
         let tables: Vec<String> = mttx_sql::query_scalar(
@@ -609,29 +679,44 @@ mod tests {
         }
     }
 
+    fn genesis_for_test() -> NewDeployment {
+        NewDeployment {
+            config: Sha256::from_bytes(b"clock-genesis"),
+            message: None,
+            secrets: Vec::new(),
+            files: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
     #[tokio::test]
     async fn time_dependent_operations_use_the_injected_clock() {
         let now = Timestamp::parse("2030-05-06T07:08:09Z").expect("parse timestamp");
-        let depot = SqliteDepot::connect_with_clock("sqlite::memory:", Arc::new(FixedClock(now)))
+        let depot = SqliteDepot::connect("sqlite::memory:", Arc::new(FixedClock(now)))
             .await
             .expect("connect sqlite depot");
         let owner = Email::parse("clock@example.test").expect("parse email");
-        let tenant = TenantId::generate();
+        let tenant: TenantId = new_id();
         depot
             .tenant_create(
                 NewTenant {
                     id: tenant.clone(),
                     name: "Clock".to_owned(),
+                    enrollment_token: "clock-token".to_owned(),
                     created_at: now,
                 },
-                &owner,
+                genesis_for_test(),
+                &Actor {
+                    provider: "oidc:https://idp.example.test#clock".to_owned(),
+                    subject: owner.as_str().to_owned(),
+                    email: Some(owner.clone()),
+                },
+                &[],
+                None,
             )
             .await
             .expect("create tenant");
-        let deleted = depot
-            .tenant_delete(&tenant, &owner)
-            .await
-            .expect("delete tenant");
+        let deleted = depot.tenant_delete(&tenant).await.expect("delete tenant");
         match deleted {
             TenantDelete::Deleted(tenant) => {
                 assert_eq!(tenant.deleted_at, Some(now));
@@ -646,7 +731,7 @@ mod tests {
     #[tokio::test]
     async fn conformance_on_file_database() {
         let path = temp_database_path();
-        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()))
+        let depot = SqliteDepot::connect(&format!("sqlite://{}", path.display()), system_clock())
             .await
             .expect("connect file sqlite depot");
         mttx_depot::conformance::run(&depot).await;
@@ -657,7 +742,7 @@ mod tests {
     fn temp_database_path() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "mttx-depot-sqlite-{}.db",
-            TenantId::generate().as_str()
+            new_id::<TenantId>().as_str()
         ))
     }
 
@@ -671,7 +756,7 @@ mod tests {
     async fn file_database_uses_wal_and_migrates_indexes() {
         let path = temp_database_path();
         let url = format!("sqlite://{}", path.display());
-        let depot = SqliteDepot::connect(&url)
+        let depot = SqliteDepot::connect(&url, system_clock())
             .await
             .expect("connect file sqlite depot");
         let journal_mode: String = mttx_sql::query_scalar("PRAGMA journal_mode")
@@ -686,7 +771,7 @@ mod tests {
         assert_eq!(synchronous, 1);
         let index: Option<String> = mttx_sql::query_scalar(
             "SELECT name FROM sqlite_master
-             WHERE type = 'index' AND name = 'idx_devices_tenant_id'",
+             WHERE type = 'index' AND name = 'devices_state'",
         )
         .fetch_optional(&depot.pool)
         .await

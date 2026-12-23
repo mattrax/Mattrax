@@ -1,4 +1,4 @@
-import { Alert, Badge, Breadcrumb, Button, Check, cn, Copy, TriangleAlert } from "@mattrax/ui";
+import { Alert, Badge, Button, Check, cn, Copy, TriangleAlert } from "@mattrax/ui";
 import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show } from "solid-js";
@@ -37,35 +37,6 @@ export function AuthShell(props: {
         <Show when={props.footer}>
           <div class="mt-8 text-center text-xs leading-5 text-subtle-foreground">{props.footer}</div>
         </Show>
-      </div>
-    </div>
-  );
-}
-
-/** A signed-in page: breadcrumbs, a heading row and stacked sections. */
-export function ServicesShell(props: {
-  breadcrumbs?: { label: string; href?: string }[];
-  title: JSX.Element;
-  description?: JSX.Element;
-  actions?: JSX.Element;
-  children: JSX.Element;
-}) {
-  return (
-    <div class="shell page-enter flex justify-center py-12 sm:py-16">
-      <div class="w-full max-w-3xl text-foreground">
-        <Show when={props.breadcrumbs}>{(items) => <Breadcrumb items={items()} class="mb-4" />}</Show>
-        <header class="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div class="min-w-0">
-            <h1 class="flex flex-wrap items-center gap-2.5 text-2xl font-semibold tracking-tight">{props.title}</h1>
-            <Show when={props.description}>
-              <div class="mt-1.5 text-sm text-subtle-foreground">{props.description}</div>
-            </Show>
-          </div>
-          <Show when={props.actions}>
-            <div class="flex shrink-0 items-center gap-2">{props.actions}</div>
-          </Show>
-        </header>
-        <div class="space-y-6">{props.children}</div>
       </div>
     </div>
   );
@@ -156,7 +127,7 @@ export function CopyButton(props: { value: string; label?: string }) {
     <Button
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size="icon"
       aria-label={copied() ? "Copied" : (props.label ?? "Copy")}
       onClick={() => void copy()}
     >

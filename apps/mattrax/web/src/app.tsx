@@ -1,30 +1,25 @@
-import { createRouter, defineRoutes, useNavigate } from "@solidjs/router";
-import { Errored, onSettled } from "solid-js";
+import { createRouter, defineRoutes } from "@solidjs/router";
+import { Errored } from "solid-js";
 import AppErrorFallback from "~/components/app-error-fallback";
-import ConsentPage from "~/routes/consent";
-import DevicePage from "~/routes/device";
+import AccountPage from "~/routes/account";
+import ApprovalPage from "~/routes/approval";
 import EnrollPage from "~/routes/enroll";
 import ErrorPage, { NotFoundPage } from "~/routes/error";
-import LoginCodePage from "~/routes/login-code";
+import HomePage from "~/routes/home";
 import LoginPage from "~/routes/login";
-import PasskeyPage from "~/routes/passkey";
-
-function HomeRedirect() {
-  const navigate = useNavigate();
-
-  onSettled(() => navigate("/login", { replace: true }));
-
-  return null;
-}
+import NewTenantPage from "~/routes/new-tenant";
+import TenantLoginPage from "~/routes/tenant-login";
+import TenantOverviewPage from "~/routes/tenant-overview";
 
 const routes = defineRoutes([
-  { path: "/", component: HomeRedirect },
+  { path: "/", component: HomePage },
   { path: "/login", component: LoginPage },
-  { path: "/login/code", component: LoginCodePage },
-  { path: "/passkey", component: PasskeyPage },
-  { path: "/consent", component: ConsentPage },
-  { path: "/device", component: DevicePage },
-  { path: "/enroll/:session", component: EnrollPage },
+  { path: "/login/:tenant", component: TenantLoginPage },
+  { path: "/new", component: NewTenantPage },
+  { path: "/t/:tenant", component: TenantOverviewPage },
+  { path: "/account", component: AccountPage },
+  { path: "/approvals/:id", component: ApprovalPage },
+  { path: "/enroll/:token", component: EnrollPage },
   { path: "/error", component: ErrorPage },
   { path: "*", component: NotFoundPage },
 ]);
@@ -35,9 +30,7 @@ export default function App() {
   return (
     <Router>
       {(props) => (
-        <Errored
-          fallback={(error, reset) => <AppErrorFallback error={error()} reset={reset} />}
-        >
+        <Errored fallback={(error, reset) => <AppErrorFallback error={error()} reset={reset} />}>
           {props.children}
         </Errored>
       )}

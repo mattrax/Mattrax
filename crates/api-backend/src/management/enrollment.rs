@@ -1,371 +1,311 @@
-//! Android enrollment session routes.
+//! Android enrollment (part 05, "Android"). The device starts an approval
+//! for its key, the person approves it in a browser, and the device completes
+//! it with a proof signed by the same key.
+
+use android_dm_policy::ManagementMode;
+use android_dm_protocol::{
+    DeviceId, DiscoveryDocument, EnrollmentCompleteRequest, EnrollmentCompleteResponse,
+    EnrollmentSessionId, EnrollmentStartRequest, EnrollmentStartResponse, envelope,
+};
+use mttx_config_schema::AndroidEnrollmentMode;
+use mttx_depot::{DeviceEnrollOutcome, DeviceRecord, DeviceState, NewDeviceEnrollment};
+use mttx_domain::Identifier as _;
 
 use super::*;
+use crate::approvals::{self, AndroidDevice, GrantError};
 
-async fn server_key(state: &ApiState) -> Result<(String, String), Response<RespBody>> {
-    let info = state.management_key.info().await.map_err(internal_error)?;
-    Ok((info.key_id, info.public_key_spki_b64))
+fn conflict(code: &str, detail: impl Into<String>) -> Response<RespBody> {
+    problem(StatusCode::CONFLICT, code, detail)
 }
 
-fn verify_proof(
-    public_key_spki_b64: &str,
-    transcript: &[u8],
-    proof_b64: &str,
-) -> Result<(), Response<RespBody>> {
-    let proof = pem_b64::decode(proof_b64).map_err(|error| bad_request("invalid-proof", error))?;
-    envelope::verify_signature(public_key_spki_b64, transcript, &proof)
-        .map_err(|error| bad_request("invalid-proof", error.to_string()))
-}
-
-pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
-    let request: EnrollmentStartRequest = decode_json(body)?;
-    if request.device_public_key_spki_b64.len() > 1024
-        || request.proof.len() > 1024
-        || request.pkce_challenge.is_empty()
-        || request.pkce_challenge.len() > 256
-        || request.state.is_empty()
-        || request.state.len() > 256
-    {
-        return Err(bad_request(
-            "invalid-request",
-            "enrollment session parameters are invalid",
+/// The management mode the tenant's active deployment enrolls Android devices
+/// in, or why it doesn't enroll them.
+async fn android_enrollment_mode(
+    state: &ApiState,
+    tenant: &mttx_domain::TenantId,
+) -> Result<ManagementMode, Response<RespBody>> {
+    let Some((config, _)) = state
+        .active_config_and_version(tenant)
+        .await
+        .map_err(internal_error)?
+    else {
+        return Err(conflict(
+            "android-enrollment-disabled",
+            "the tenant has no active deployment",
         ));
-    }
-    envelope::decode_public_key_spki_b64(&request.device_public_key_spki_b64)
-        .map_err(|error| bad_request("invalid-device-key", error.to_string()))?;
-    let transcript = envelope::enrollment_start_transcript(
-        request.mode,
-        &request.device_public_key_spki_b64,
-        &request.pkce_challenge,
-        &request.state,
-        request.token.as_deref(),
-        request.email.as_ref().map(|email| email.as_str()),
-    );
-    verify_proof(
-        &request.device_public_key_spki_b64,
-        &transcript,
-        &request.proof,
-    )?;
-    let (server_key_id, server_public_key_spki_b64) = server_key(state).await?;
-    match (request.token.as_deref(), request.email.as_ref()) {
-        (Some(token), None) => {
-            let token_hash = crypto::hash_secret(token);
-            // Idempotent repeat with the same token and key returns the same
-            // session and derived code.
-            if let Some(existing) = state
-                .depot
-                .enrollment_session_find_by_token_key(
-                    &token_hash,
-                    &request.device_public_key_spki_b64,
-                )
-                .await
-                .map_err(internal_error)?
-            {
-                if existing.mode != request.mode {
-                    return Err(bad_request(
-                        "mode-mismatch",
-                        "the enrollment token does not allow this mode",
-                    ));
-                }
-                let code = enrollment_code(state, &existing.id);
-                return Ok(created(&EnrollmentStartResponse {
-                    session_id: existing.id,
-                    state: existing.state,
-                    expires_at: existing.expires_at,
-                    authorization_url: None,
-                    code: Some(code),
-                    server_key_id,
-                    server_public_key_spki_b64,
-                }));
-            }
-            let Some(token_record) = state
-                .depot
-                .enrollment_token_get(&token_hash)
-                .await
-                .map_err(internal_error)?
-            else {
-                return Err(unauthorized(
-                    "invalid-enrollment-token",
-                    "the enrollment token is invalid",
-                ));
-            };
-            let now = state.now();
-            if token_record.consumed_at.is_some() || now > token_record.expires_at {
-                return Err(problem(
-                    StatusCode::GONE,
-                    "enrollment-token-expired",
-                    "the enrollment token has expired or was already used",
-                ));
-            }
-            if let Some(allowed) = token_record.mode
-                && allowed != request.mode
-            {
-                return Err(bad_request(
-                    "mode-mismatch",
-                    "the enrollment token does not allow this mode",
-                ));
-            }
-            if state
-                .depot
-                .tenant_get(&token_record.tenant_id)
-                .await
-                .map_err(internal_error)?
-                .is_none()
-            {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "tenant-not-found",
-                    "tenant not found",
-                ));
-            }
-            let session_id = EnrollmentSessionId::generate();
-            let expires_at = now.add_minutes(state.mdm.enrollment_ttl_minutes.clamp(1, 60));
-            state
-                .depot
-                .enrollment_session_create(NewEnrollmentSession {
-                    id: session_id.clone(),
-                    tenant_id: token_record.tenant_id,
-                    mode: request.mode,
-                    device_public_key_spki: request.device_public_key_spki_b64,
-                    pkce_challenge: request.pkce_challenge,
-                    state: request.state.clone(),
-                    token_sha256: Some(token_hash),
-                    email: None,
-                    expires_at,
-                    created_at: now,
-                })
-                .await
-                .map_err(internal_error)?;
-            let code = enrollment_code(state, &session_id);
-            Ok(created(&EnrollmentStartResponse {
-                session_id,
-                state: request.state,
-                expires_at,
-                authorization_url: None,
-                code: Some(code),
-                server_key_id,
-                server_public_key_spki_b64,
-            }))
+    };
+    let Some(enrollment) = config
+        .config
+        .tenant
+        .android
+        .as_ref()
+        .and_then(|android| android.enrollment.as_ref())
+    else {
+        return Err(conflict(
+            "android-enrollment-disabled",
+            "Android enrollment is not enabled in the active deployment",
+        ));
+    };
+    Ok(match enrollment.mode {
+        AndroidEnrollmentMode::DeviceOwner => ManagementMode::DeviceOwner,
+        AndroidEnrollmentMode::WorkProfile => ManagementMode::WorkProfile,
+    })
+}
+
+/// `GET /.well-known/mattrax-android-enrollment?domain=` or `?token=`: the
+/// tenant a work email domain or an enrollment URL's token enrolls into, with
+/// the server key and the management mode the device must use.
+pub(super) async fn discovery(state: &ApiState, query: &str) -> ApiResult {
+    let mut domain = None;
+    let mut token = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        let slot = match key.as_ref() {
+            "domain" => &mut domain,
+            "token" => &mut token,
+            _ => continue,
+        };
+        if slot.replace(value.into_owned()).is_some() {
+            return Err(bad_request(
+                "duplicate-parameter",
+                format!("the {key} query parameter is repeated"),
+            ));
         }
-        (None, Some(email)) => {
-            let Some((_, domain)) = email.as_str().split_once('@') else {
-                return Err(bad_request("invalid-email", "email address is invalid"));
-            };
-            let Some(domain) = crate::android_deploy::valid_discovery_domain(domain) else {
-                return Err(bad_request("invalid-email", "email domain is invalid"));
-            };
-            let Some(tenant) = state
+    }
+    let not_found = || {
+        problem(
+            StatusCode::NOT_FOUND,
+            "tenant-not-found",
+            "no tenant enrolls with this domain or token",
+        )
+    };
+    let (tenant, domain) = match (domain, token) {
+        (Some(domain), None) => {
+            let domain = crate::android_deploy::valid_discovery_domain(&domain)
+                .ok_or_else(|| bad_request("invalid-domain", "domain must be a valid host name"))?;
+            let tenant = state
                 .depot
                 .tenant_find_by_domain(&domain)
                 .await
                 .map_err(internal_error)?
-            else {
-                return Err(problem(
-                    StatusCode::NOT_FOUND,
-                    "tenant-not-found",
-                    "no tenant is configured for this email domain",
-                ));
-            };
-            let now = state.now();
-            let session_id = EnrollmentSessionId::generate();
-            let expires_at = now.add_minutes(state.mdm.enrollment_ttl_minutes.clamp(1, 60));
-            state
-                .depot
-                .enrollment_session_create(NewEnrollmentSession {
-                    id: session_id.clone(),
-                    tenant_id: tenant.id.clone(),
-                    mode: request.mode,
-                    device_public_key_spki: request.device_public_key_spki_b64,
-                    pkce_challenge: request.pkce_challenge,
-                    state: request.state.clone(),
-                    token_sha256: None,
-                    email: Some(email.clone()),
-                    expires_at,
-                    created_at: now,
-                })
-                .await
-                .map_err(internal_error)?;
-            let public = state
-                .public_url
-                .clone()
-                .unwrap_or_else(|| state.mdm.server_url.clone());
-            let authorization_url = format!(
-                "{}/enroll/{}?login_hint={}",
-                public.trim_end_matches('/'),
-                session_id,
-                mttx_domain::percent_encode(email.as_str()),
-            );
-            Ok(created(&EnrollmentStartResponse {
-                session_id,
-                state: request.state,
-                expires_at,
-                authorization_url: Some(authorization_url),
-                code: None,
-                server_key_id,
-                server_public_key_spki_b64,
-            }))
+                .ok_or_else(not_found)?;
+            (tenant, Some(domain))
         }
-        _ => Err(bad_request(
-            "invalid-request",
-            "exactly one of token or email must be provided",
-        )),
+        (None, Some(token)) => {
+            let tenant = state
+                .depot
+                .tenant_get_by_enrollment_token(&token)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(not_found)?;
+            let domain = tenant.domain.clone();
+            (tenant, domain)
+        }
+        _ => {
+            return Err(bad_request(
+                "discovery-target",
+                "send exactly one of the domain or token query parameters",
+            ));
+        }
+    };
+    let mode = android_enrollment_mode(state, &tenant.id).await?;
+    let key = state.management_key.info().await.map_err(internal_error)?;
+    let server_url = state.base_url().trim_end_matches('/').to_owned();
+    Ok(ok(&DiscoveryDocument {
+        tenant_id: tenant.id,
+        tenant_name: tenant.name,
+        domain,
+        enrollment_session_url: format!("{server_url}{MDM_PREFIX}/enroll/sessions"),
+        server_url,
+        server_key_id: key.key_id,
+        server_public_key_spki_b64: key.public_key_spki_b64,
+        supported_modes: vec![mode],
+    }))
+}
+
+pub(super) async fn enroll_start(state: &ApiState, body: &[u8]) -> ApiResult {
+    let request: EnrollmentStartRequest = serde_json::from_slice(body)
+        .map_err(|error| bad_request("invalid-request", error.to_string()))?;
+    let email = request.email.as_ref().map(|email| email.as_str());
+    let transcript = envelope::enrollment_start_transcript(
+        request.mode,
+        &request.device_public_key_spki_b64,
+        &request.device,
+        request.token.as_deref(),
+        email,
+    );
+    let signature = pem_b64::decode(&request.proof).map_err(|_| {
+        unauthorized(
+            "proof-invalid",
+            "the enrollment request isn't signed by the device key",
+        )
+    })?;
+    envelope::verify_signature(&request.device_public_key_spki_b64, &transcript, &signature)
+        .map_err(|_| {
+            unauthorized(
+                "proof-invalid",
+                "the enrollment request isn't signed by the device key",
+            )
+        })?;
+
+    let tenant = match (&request.token, email) {
+        (Some(token), None) => state.depot.tenant_get_by_enrollment_token(token).await,
+        (None, Some(email)) => {
+            let domain = email
+                .rsplit_once('@')
+                .map(|(_, domain)| domain)
+                .unwrap_or_default();
+            state.depot.tenant_find_by_domain(domain).await
+        }
+        _ => {
+            return Err(bad_request(
+                "enrollment-target",
+                "send exactly one of token or email",
+            ));
+        }
     }
-}
+    .map_err(internal_error)?
+    .ok_or_else(|| {
+        problem(
+            StatusCode::NOT_FOUND,
+            "enrollment-not-found",
+            "no tenant enrolls with this token or email",
+        )
+    })?;
 
-pub(super) fn verify_pkce(session: &mttx_depot::EnrollmentSessionRecord, verifier: &str) -> bool {
-    if verifier.is_empty() || verifier.len() > 256 {
-        return false;
+    let mode = android_enrollment_mode(state, &tenant.id).await?;
+    if mode != request.mode {
+        return Err(conflict(
+            "enrollment-mode-mismatch",
+            "the device asked for a different management mode than the tenant configures",
+        ));
     }
-    let digest = sha256_digest(verifier.as_bytes());
-    crypto::constant_time_eq(
-        crypto::SecretCrypto::base64url(&digest).as_bytes(),
-        session.pkce_challenge.as_bytes(),
-    )
-}
 
-pub(super) fn sha256_digest(data: &[u8]) -> [u8; 32] {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(data).into()
-}
-
-pub(super) async fn enrollment_response(
-    state: &ApiState,
-    device: &DeviceRecord,
-) -> Result<EnrollmentCompleteResponse, Response<RespBody>> {
-    let (server_key_id, server_public_key_spki_b64) = server_key(state).await?;
-    Ok(EnrollmentCompleteResponse {
-        device_id: device.id.clone(),
-        tenant_id: device.tenant_id.clone(),
-        mode: device.mode,
-        server_url: state.mdm.server_url.clone(),
-        server_key_id,
-        server_public_key_spki_b64,
-        enrolled_at: device.enrolled_at,
-    })
+    let device = AndroidDevice {
+        device_public_key_spki: request.device_public_key_spki_b64.clone(),
+        model: request.device.model.clone(),
+        os: request.device.os.clone(),
+        mode,
+    };
+    let started = approvals::create_android(state, &tenant.id, device)
+        .await
+        .map_err(|_| internal_error("could not record the enrollment approval"))?;
+    let key = state.management_key.info().await.map_err(internal_error)?;
+    Ok(ok(&EnrollmentStartResponse {
+        session_id: EnrollmentSessionId::new(started.id.clone()),
+        tenant_id: tenant.id.clone(),
+        user_code: started.user_code,
+        authorization_url: format!(
+            "{}/approvals/{}",
+            state.base_url().trim_end_matches('/'),
+            started.id
+        ),
+        expires_at: started.expires_at,
+        server_key_id: key.key_id,
+        server_public_key_spki_b64: key.public_key_spki_b64,
+    }))
 }
 
 pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8]) -> ApiResult {
-    let session_id: EnrollmentSessionId = raw_id
-        .parse()
-        .map_err(|error| bad_request("invalid-session", error))?;
-    let request: EnrollmentCompleteRequest = decode_json(body)?;
-    let Some(session) = state
+    let request: EnrollmentCompleteRequest = serde_json::from_slice(body)
+        .map_err(|error| bad_request("invalid-request", error.to_string()))?;
+    let device_key = envelope::verify_enrollment_proof(&request.proof, raw_id).map_err(|_| {
+        unauthorized(
+            "proof-invalid",
+            "the completion isn't signed by the device key for this enrollment",
+        )
+    })?;
+    let tenant = state
         .depot
-        .enrollment_session_get(&session_id)
+        .tenant_get(&request.tenant_id)
         .await
         .map_err(internal_error)?
-    else {
-        return Err(problem(
-            StatusCode::NOT_FOUND,
-            "session-not-found",
-            "enrollment session not found",
-        ));
+        .ok_or_else(|| problem(StatusCode::NOT_FOUND, "tenant-not-found", "no such tenant"))?;
+    let key = state.management_key.info().await.map_err(internal_error)?;
+    let response = |device: &DeviceRecord| EnrollmentCompleteResponse {
+        device_id: device.id.clone(),
+        tenant_id: device.tenant_id.clone(),
+        mode: device.mode,
+        server_url: state.base_url().to_owned(),
+        server_key_id: key.key_id.clone(),
+        server_public_key_spki_b64: key.public_key_spki_b64.clone(),
+        enrolled_at: device.enrolled_at,
     };
-    let transcript = envelope::enrollment_complete_transcript(
-        &session_id,
-        &request.code,
-        &request.pkce_verifier,
-    );
-    verify_proof(&session.device_public_key_spki, &transcript, &request.proof)?;
-    if !verify_pkce(&session, &request.pkce_verifier) {
-        return Err(bad_request(
-            "invalid-grant",
-            "the PKCE verifier is incorrect",
+
+    if let Some(existing) = state
+        .depot
+        .device_by_key(&tenant.id, &device_key)
+        .await
+        .map_err(internal_error)?
+    {
+        if existing.state == DeviceState::Enrolled && existing.approval_id == raw_id {
+            return Ok(ok(&response(&existing)));
+        }
+        return Err(conflict(
+            "device-retired",
+            "this device key was enrolled before and can't enroll again",
         ));
     }
-    if let Err(reason) = verify_browser_code(state, &session, &request.code) {
-        let status = if reason.contains("approved") {
-            StatusCode::FORBIDDEN
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        return Err(problem(status, "invalid-grant", reason));
-    }
-    let now = state.now();
-    if session.consumed_at.is_some() {
-        let Some(device_id) = session.device_id.clone() else {
-            return Err(problem(
-                StatusCode::CONFLICT,
-                "session-consumed",
-                "enrollment session was already consumed",
+
+    let grant = match approvals::android_grant(state, raw_id, &tenant.id, &device_key).await {
+        Ok(grant) => grant,
+        Err(GrantError::Pending) => {
+            return Err(conflict(
+                "approval-pending",
+                "the enrollment hasn't been approved yet",
             ));
-        };
-        let Some(device) = state
-            .depot
-            .device_get(&session.tenant_id, &device_id)
-            .await
-            .map_err(internal_error)?
-        else {
+        }
+        Err(GrantError::Gone) => {
             return Err(problem(
-                StatusCode::CONFLICT,
-                "session-consumed",
-                "enrollment session was already consumed",
+                StatusCode::GONE,
+                "approval-gone",
+                "the enrollment approval has expired or was denied",
             ));
-        };
-        return Ok(ok(&enrollment_response(state, &device).await?));
-    }
-    if now > session.expires_at {
-        return Err(problem(
-            StatusCode::GONE,
-            "session-expired",
-            "the enrollment session has expired",
-        ));
-    }
-    let device_id = session.device_id.clone().unwrap_or_else(DeviceId::generate);
-    let token_sha256 = match &session.token_sha256 {
-        Some(bytes) => Some(
-            bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| internal_error("stored token hash has the wrong length"))?,
-        ),
-        None => None,
+        }
+        Err(GrantError::WrongTenant) => {
+            return Err(forbidden(
+                "wrong-tenant",
+                "the enrollment is for another tenant",
+            ));
+        }
+        Err(GrantError::WrongKey) => {
+            return Err(forbidden(
+                "wrong-key",
+                "the enrollment is for another device key",
+            ));
+        }
+        Err(GrantError::Failed(detail)) => return Err(internal_error(detail)),
     };
+    let max_devices = state
+        .active_config_and_version(&tenant.id)
+        .await
+        .map_err(internal_error)?
+        .and_then(|(config, _)| config.config.tenant.max_devices);
+
     let outcome = state
         .depot
-        .enrollment_complete(EnrollmentCompletion {
-            session_id,
-            device_id,
-            mode: session.mode,
-            device_public_key_spki: session.device_public_key_spki.clone(),
-            approved_by: session.approver.clone(),
-            token_sha256,
-            now,
+        .device_enroll(NewDeviceEnrollment {
+            tenant_id: tenant.id.clone(),
+            device_id: DeviceId::generate(&*state.clock, &*state.entropy),
+            mode: grant.mode,
+            device_public_key_spki: device_key,
+            approval_id: raw_id.to_owned(),
+            enrolled_user: grant.enrolled_user,
+            max_devices,
+            now: state.now(),
         })
         .await
         .map_err(internal_error)?;
     match outcome {
-        EnrollmentCompleteOutcome::Enrolled { device }
-        | EnrollmentCompleteOutcome::AlreadyEnrolled { device } => {
-            Ok(ok(&enrollment_response(state, &device).await?))
+        DeviceEnrollOutcome::Enrolled(device) | DeviceEnrollOutcome::Existing(device) => {
+            Ok(ok(&response(&device)))
         }
-        EnrollmentCompleteOutcome::SessionNotFound => Err(problem(
-            StatusCode::NOT_FOUND,
-            "session-not-found",
-            "enrollment session not found",
+        DeviceEnrollOutcome::Retired(_) => Err(conflict(
+            "device-retired",
+            "this device key was enrolled before and can't enroll again",
         )),
-        EnrollmentCompleteOutcome::SessionExpired => Err(problem(
-            StatusCode::GONE,
-            "session-expired",
-            "the enrollment session has expired",
-        )),
-        EnrollmentCompleteOutcome::SessionConsumed => Err(problem(
-            StatusCode::CONFLICT,
-            "session-consumed",
-            "the enrollment session was already consumed by another key",
-        )),
-        EnrollmentCompleteOutcome::TokenConsumed => Err(problem(
-            StatusCode::GONE,
-            "enrollment-token-expired",
-            "the enrollment token was already used to enroll another device",
-        )),
-        EnrollmentCompleteOutcome::CsrMismatch => Err(bad_request(
-            "device-key-mismatch",
-            "the completing key does not match the enrolled device key",
-        )),
-        EnrollmentCompleteOutcome::ModeMismatch => Err(bad_request(
-            "mode-mismatch",
-            "the enrollment mode does not match the session",
+        DeviceEnrollOutcome::LimitReached => Err(conflict(
+            "device-limit-reached",
+            "the tenant has reached its device limit",
         )),
     }
 }

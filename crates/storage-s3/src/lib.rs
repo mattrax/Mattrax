@@ -3,13 +3,17 @@
 //! Requests are built and signed with rusty_s3, which is Sans-IO and pulls no
 //! proc macros, and sent with reqwest. Only the operations Mattrax needs are
 //! implemented, so the dependency tree stays small.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the S3 store runs outside the test world and reads its AWS settings from the environment"
+)]
 
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -727,7 +731,7 @@ impl Storage for S3Storage {
             max: u64,
         }
 
-        let state = Arc::new(Mutex::new(StreamState {
+        let state = Arc::new(tokio::sync::Mutex::new(StreamState {
             hasher: Sha256::new(),
             total: 0,
             max: expect.size,
@@ -744,12 +748,7 @@ impl Storage for S3Storage {
             while let Some(chunk) = body.next().await {
                 let item = match chunk {
                     Ok(chunk) => {
-                        let mut state = match stream_state.lock() {
-                            Ok(state) => state,
-                            Err(_) => {
-                                break;
-                            }
-                        };
+                        let mut state = stream_state.lock().await;
 
                         let next_total = state.total.saturating_add(chunk.len() as u64);
                         if next_total > state.max {
@@ -801,14 +800,7 @@ impl Storage for S3Storage {
         }
 
         let (actual_size, actual_hash) = {
-            let mut state = state.lock().map_err(|_| {
-                StorageError::backend(
-                    "upload to S3 storage",
-                    S3Error::ResponseFormat {
-                        message: "upload hash state lock poisoned".to_owned(),
-                    },
-                )
-            })?;
+            let mut state = state.lock().await;
             let hasher = std::mem::replace(&mut state.hasher, Sha256::new());
             (state.total, hex::encode(hasher.finalize()))
         };

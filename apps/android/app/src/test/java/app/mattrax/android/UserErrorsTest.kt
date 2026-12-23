@@ -33,6 +33,14 @@ class UserErrorsTest {
     }
 
     @Test
+    fun enrollmentUrlFailuresSayWhatToAskFor() {
+        val gone = UserErrors.describe("enrollment_not_found")
+        assertEquals("This enrollment link isn't valid any more", gone!!.title)
+        val disabled = UserErrors.describe("android_enrollment_disabled")
+        assertTrue(disabled!!.title.contains("Android enrollment"))
+    }
+
+    @Test
     fun simpleFixesStayShort() {
         val copy = UserErrors.describe("invalid_email", "invalid email address")
         assertEquals("Check your work email", copy!!.title)

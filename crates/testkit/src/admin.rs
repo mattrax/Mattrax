@@ -16,12 +16,15 @@ use serde_json::{Value, json};
 use crate::server::{PUBLIC_URL, TestServer, TestTenant};
 use http::StatusCode;
 
-/// The smallest valid resolved configuration for `tenant` as JSON, with its
-/// owner as the only account.
+/// The smallest valid resolved configuration for `tenant` as JSON, whose
+/// access grants the owner administrator on the server's provider.
 pub fn config_json(tenant: &TestTenant) -> Value {
     json!({
-        "tenant": { "id": tenant.id.as_str(), "name": "Acme" },
-        "accounts": [{ "email": tenant.owner.as_str() }],
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+        },
     })
 }
 
@@ -48,13 +51,15 @@ impl TestServer {
         name: &str,
         value: &str,
     ) -> SecretVersionInfo {
-        self.put(format!("/api/v1/tenants/{}/secrets/{name}", tenant.id))
-            .bearer(&tenant.token)
-            .json(json!({ "value": value }))
-            .send()
-            .await
-            .assert_status(StatusCode::CREATED)
-            .json()
+        self.put_as(
+            format!("/api/v1/tenants/{}/secrets/{name}", tenant.id),
+            &tenant.token,
+        )
+        .json(json!({ "value": value }))
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json()
     }
 
     /// Upload `bytes` through the file upload flow and return its metadata.
@@ -78,8 +83,10 @@ impl TestServer {
     /// server, or `None` when the server already has the file.
     pub async fn upload_url(&self, tenant: &TestTenant, file: &FileInfo) -> Option<String> {
         let response: Value = self
-            .post(format!("/api/v1/tenants/{}/files/uploads", tenant.id))
-            .bearer(&tenant.token)
+            .post_as(
+                format!("/api/v1/tenants/{}/files/uploads", tenant.id),
+                &tenant.token,
+            )
             .json(json!({ "files": [{ "sha256": file.sha256.as_hex(), "size": file.size }] }))
             .send()
             .await
@@ -97,8 +104,10 @@ impl TestServer {
     /// Ask for a download URL for `sha256` and return its path on this server.
     pub async fn download_url(&self, tenant: &TestTenant, sha256: &Sha256) -> String {
         let response: Value = self
-            .post(format!("/api/v1/tenants/{}/files/downloads", tenant.id))
-            .bearer(&tenant.token)
+            .post_as(
+                format!("/api/v1/tenants/{}/files/downloads", tenant.id),
+                &tenant.token,
+            )
             .json(json!({ "sha256": [sha256.as_hex()] }))
             .send()
             .await
@@ -113,13 +122,15 @@ impl TestServer {
 
     /// Create a pending deployment of `config`.
     pub async fn create_deployment(&self, tenant: &TestTenant, config: &Value) -> Deployment {
-        self.post(format!("/api/v1/tenants/{}/deployments", tenant.id))
-            .bearer(&tenant.token)
-            .json(json!({ "config": config }))
-            .send()
-            .await
-            .assert_status(StatusCode::CREATED)
-            .json()
+        self.post_as(
+            format!("/api/v1/tenants/{}/deployments", tenant.id),
+            &tenant.token,
+        )
+        .json(json!({ "config": config }))
+        .send()
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json()
     }
 
     /// Approve a deployment, which also makes it active.
@@ -129,12 +140,14 @@ impl TestServer {
         deployment: &Deployment,
         force: bool,
     ) -> Deployment {
-        self.post(format!(
-            "/api/v1/tenants/{}/deployments/{}/approve",
-            tenant.id,
-            deployment.version.get()
-        ))
-        .bearer(&tenant.token)
+        self.post_as(
+            format!(
+                "/api/v1/tenants/{}/deployments/{}/approve",
+                tenant.id,
+                deployment.version.get()
+            ),
+            &tenant.token,
+        )
         .json(json!({ "force": force }))
         .send()
         .await

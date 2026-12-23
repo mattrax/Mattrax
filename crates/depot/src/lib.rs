@@ -10,9 +10,8 @@ use std::fmt;
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
-    LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord, OAuthRequestRecord,
-    PasskeyRecord, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind,
-    SessionPrincipal, Sha256, Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant, TenantId,
+    Timestamp,
 };
 
 pub mod actions;
@@ -20,8 +19,9 @@ pub mod android;
 pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
-mod oauth_sql;
+pub mod machines;
 pub mod services;
+pub use lifecycle::CommandState;
 pub mod sql;
 mod sql_impl;
 
@@ -30,27 +30,23 @@ pub use actions::{
     DevicePlatform, NewDeviceAction,
 };
 pub use android::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
-    CommandRow, DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome,
-    DeviceSyncUpdate, EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
-    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, WakeRow,
+    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
+    DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
+    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
-use android_dm_protocol::{DeviceId, EnrollmentSessionId};
+use android_dm_protocol::DeviceId;
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
     AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleDevice,
-    NewAppleEnrollment, NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleDevice, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-pub use services::{
-    NewServiceOutboxRow, ServiceOutboxKind, ServiceOutboxRow, ServiceOutboxState,
-    TenantServiceLink, TenantServiceLinkStatus,
-};
+pub use machines::apple_command::AppleCommandStatus;
+pub use machines::tenant::TenantPurgeOutcome;
+pub use services::{TenantServiceLink, TenantServiceLinkStatus};
 
 /// A storage backend for Mattrax metadata.
 ///
@@ -63,108 +59,72 @@ pub trait Depot: Send + Sync {
     /// Check that the backend is reachable and usable.
     async fn health(&self) -> Result<(), Error>;
 
-    async fn tenant_create(&self, tenant: NewTenant, owner: &Email) -> Result<TenantCreate, Error>;
-    /// Active tenants only unless `include_deleted` is set.
-    async fn tenant_list_for(
+    /// Create a tenant with its genesis deployment, activated, its access index
+    /// and, for a tenant created through Cloud Services, its link, in one
+    /// transaction. Returns `Exists` when the ID is already taken.
+    async fn tenant_create(
         &self,
-        email: &Email,
-        include_deleted: bool,
-    ) -> Result<Vec<Tenant>, Error>;
-    /// Active tenants only. A deleted tenant returns `None`, same as a missing
-    /// or unauthorised one.
-    async fn tenant_get_for(&self, email: &Email, id: &TenantId) -> Result<Option<Tenant>, Error>;
-    /// Active tenant by id, regardless of account membership.
+        tenant: NewTenant,
+        genesis: NewDeployment,
+        created_by: &Actor,
+        grants: &[[u8; 32]],
+        link: Option<&TenantServiceLink>,
+    ) -> Result<TenantCreate, Error>;
+    /// Active tenant by id. A soft-deleted tenant returns `None`.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Any tenant by id, including soft-deleted ones that purge hasn't removed.
+    async fn tenant_get_any(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
+    /// Who created a tenant, including soft-deleted ones.
+    async fn tenant_created_by(&self, id: &TenantId) -> Result<Option<Actor>, Error>;
+    /// A tenant's enrollment token, including soft-deleted tenants.
+    async fn tenant_enrollment_token(&self, id: &TenantId) -> Result<Option<String>, Error>;
     /// Every active tenant, for background PKI and maintenance workers.
     async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list active"))
     }
-    async fn tenant_delete(&self, id: &TenantId, email: &Email) -> Result<TenantDelete, Error>;
-    async fn tenant_restore(&self, id: &TenantId, email: &Email) -> Result<TenantRestore, Error>;
+    /// Soft-delete a tenant. Its grants and link are kept until purge.
+    async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error>;
+    /// Restore a soft-deleted tenant within its 30-day window.
+    async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error>;
     /// Atomically claims due tenants so only one replica works on each.
     async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
+    /// Applies the purge transition with the link outcome. A failed link keeps the tenant.
+    async fn tenant_purge_finish_with_outcome(
+        &self,
+        id: &TenantId,
+        outcome: TenantPurgeOutcome,
+    ) -> Result<bool, Error> {
+        let _ = outcome;
+        self.tenant_purge_finish(id).await
+    }
 
-    async fn login_create(&self, login: NewLogin) -> Result<LoginId, Error>;
-    async fn login_verify(&self, id: &LoginId, code_hmac: &[u8; 32]) -> Result<LoginVerify, Error>;
+    /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
-    async fn session_refresh(
+    /// The session whose secret hashes to `secret_sha256`, revoked or not.
+    async fn session_by_secret(
         &self,
-        proof: RefreshProof,
-        next: NextSessionTokens,
-    ) -> Result<SessionRefresh, Error>;
-    async fn session_revoke(&self, proof: RefreshProof) -> Result<bool, Error>;
+        secret_sha256: &[u8; 32],
+    ) -> Result<Option<SessionRecord>, Error>;
     async fn session_get(&self, id: &SessionId) -> Result<Option<SessionRecord>, Error>;
-    async fn session_revoke_by_id(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
-    async fn access_token_session(
+    /// Replace a session's claims if `claims_checked_at` still equals `expected`. Returns whether it did.
+    async fn session_refresh_claims(
         &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
-    async fn refresh_token_session(
-        &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<SessionRecord>, Error>;
-
-    async fn oauth_request_create(&self, request: NewOAuthRequest) -> Result<(), Error>;
-    async fn oauth_request_get(&self, id: &str) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_user_code(
-        &self,
-        user_code: &str,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_find_by_device_code_hash(
-        &self,
-        hash: &[u8; 32],
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_approve(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        email: &Email,
-        code_hash: Option<&[u8; 32]>,
-        code_expires_at: Option<Timestamp>,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_deny(
-        &self,
-        id: &str,
-        session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_consume(
-        &self,
-        id: &str,
-        issued_session_id: &SessionId,
-        now: Timestamp,
-    ) -> Result<Option<OAuthRequestRecord>, Error>;
-    async fn oauth_request_touch_poll(&self, id: &str, at: Timestamp) -> Result<(), Error>;
-    async fn oauth_client_create(&self, client: NewOAuthClient) -> Result<(), Error>;
-    async fn oauth_client_get(&self, client_id: &str) -> Result<Option<OAuthClientRecord>, Error>;
-    async fn oauth_client_count(&self) -> Result<u64, Error>;
-
-    async fn passkey_create(&self, passkey: NewPasskey) -> Result<(), Error>;
-    async fn passkey_list_for(&self, email: &Email) -> Result<Vec<PasskeyRecord>, Error>;
-    async fn passkey_get(&self, credential_id: &str) -> Result<Option<PasskeyRecord>, Error>;
-    async fn passkey_update_use(
-        &self,
-        credential_id: &str,
-        sign_count: u64,
-        now: Timestamp,
+        id: &SessionId,
+        expected: Timestamp,
+        update: SessionClaimsUpdate,
     ) -> Result<bool, Error>;
+    /// Revoke a session. Returns whether it was live.
+    async fn session_revoke(&self, id: &SessionId, now: Timestamp) -> Result<bool, Error>;
+    /// Delete revoked sessions and sessions whose claims were checked before `claims_checked_before`.
+    async fn session_purge(&self, claims_checked_before: Timestamp) -> Result<u64, Error>;
 
-    async fn token_authenticate(
+    /// The tenants whose access index holds any of `lookup_hashes`. Candidates only: callers evaluate each one in full.
+    async fn tenant_grants_lookup(
         &self,
-        id: &TokenId,
-        secret_sha256: &[u8; 32],
-    ) -> Result<Option<Caller>, Error>;
-    /// Token metadata, regardless of expiry or revocation.
-    async fn token_get(&self, id: &TokenId) -> Result<Option<TokenInfo>, Error>;
+        lookup_hashes: &[[u8; 32]],
+    ) -> Result<Vec<TenantId>, Error>;
 
     /// List secrets, newest version metadata per name. Deleted secrets are
     /// hidden unless `include_deleted` is set.
@@ -219,18 +179,15 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<Vec<(SecretRef, Envelope)>, Error>;
+    /// Activate a deployment: append an activation, move the tenant's active
+    /// version, replace its access index and set its domain, in one transaction.
     async fn deployment_approve(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-        force: bool,
         approved_by: &Actor,
+        plan: ActivationPlan,
     ) -> Result<DeploymentApprove, Error>;
-    async fn deployment_promote(
-        &self,
-        tenant: &TenantId,
-        version: DeploymentVersion,
-    ) -> Result<DeploymentPromote, Error>;
     /// Hashes not present in the tenant's `files` table.
     async fn missing_files(
         &self,
@@ -319,90 +276,46 @@ pub trait Depot: Send + Sync {
         Err(unsupported("deployment manifest get"))
     }
 
-    /// Set or clear the tenant's discovery domain.
-    async fn tenant_domain_set(
-        &self,
-        tenant: &TenantId,
-        domain: Option<&str>,
-    ) -> Result<(), Error> {
-        let _ = (tenant, domain);
-        Err(unsupported("tenant domain set"))
-    }
-
     /// Find an active tenant configured for a discovery domain.
     async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
         let _ = domain;
         Err(unsupported("tenant find by domain"))
     }
 
-    /// Replace the email domains the tenant's SSO providers are offered for.
-    async fn tenant_sso_domains_set(
+    /// The tenant whose enrollment URL uses this token.
+    async fn tenant_get_by_enrollment_token(&self, token: &str) -> Result<Option<Tenant>, Error> {
+        let _ = token;
+        Err(unsupported("tenant get by enrollment token"))
+    }
+
+    /// Replaces a tenant's enrollment URL token. Returns false if the tenant doesn't exist.
+    async fn tenant_enrollment_token_rotate(
+        &self,
+        id: &TenantId,
+        token: &str,
+    ) -> Result<bool, Error> {
+        let _ = (id, token);
+        Err(unsupported("tenant enrollment token rotate"))
+    }
+
+    /// The device that holds this public key in the tenant, if any.
+    async fn device_by_key(
         &self,
         tenant: &TenantId,
-        domains: &[String],
-    ) -> Result<(), Error> {
-        let _ = (tenant, domains);
-        Err(unsupported("tenant SSO domains set"))
+        public_key_spki: &str,
+    ) -> Result<Option<DeviceRecord>, Error> {
+        let _ = (tenant, public_key_spki);
+        Err(unsupported("device by key"))
     }
 
-    /// Active tenants with an SSO provider offered for an email domain.
-    async fn tenant_list_by_sso_domain(&self, domain: &str) -> Result<Vec<TenantId>, Error> {
-        let _ = domain;
-        Err(unsupported("tenant list by SSO domain"))
-    }
-
-    async fn enrollment_token_create(&self, token: NewEnrollmentToken) -> Result<(), Error> {
-        let _ = token;
-        Err(unsupported("enrollment token create"))
-    }
-
-    async fn enrollment_token_get(
+    /// Creates the device for an approved enrollment. Reads the tenant's device
+    /// count under the tenant's row lock, so `max_devices` is never exceeded.
+    async fn device_enroll(
         &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<EnrollmentTokenRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("enrollment token get"))
-    }
-
-    async fn enrollment_session_create(&self, session: NewEnrollmentSession) -> Result<(), Error> {
-        let _ = session;
-        Err(unsupported("enrollment session create"))
-    }
-
-    async fn enrollment_session_get(
-        &self,
-        id: &EnrollmentSessionId,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = id;
-        Err(unsupported("enrollment session get"))
-    }
-
-    async fn enrollment_session_find_by_token_key(
-        &self,
-        token_sha256: &[u8; 32],
-        csr_key: &str,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (token_sha256, csr_key);
-        Err(unsupported("enrollment session find by token key"))
-    }
-
-    async fn enrollment_session_authorize(
-        &self,
-        id: &EnrollmentSessionId,
-        code_sha256: [u8; 32],
-        approver: &Email,
-        now: Timestamp,
-    ) -> Result<Option<EnrollmentSessionRecord>, Error> {
-        let _ = (id, code_sha256, approver, now);
-        Err(unsupported("enrollment session authorize"))
-    }
-
-    async fn enrollment_complete(
-        &self,
-        completion: EnrollmentCompletion,
-    ) -> Result<EnrollmentCompleteOutcome, Error> {
-        let _ = completion;
-        Err(unsupported("enrollment complete"))
+        enrollment: NewDeviceEnrollment,
+    ) -> Result<DeviceEnrollOutcome, Error> {
+        let _ = enrollment;
+        Err(unsupported("device enroll"))
     }
 
     async fn device_get(
@@ -412,6 +325,26 @@ pub trait Depot: Send + Sync {
     ) -> Result<Option<DeviceRecord>, Error> {
         let _ = (tenant, id);
         Err(unsupported("device get"))
+    }
+
+    /// Any device on either platform from the merged devices table.
+    async fn device_get_any(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+    ) -> Result<Option<StoredDevice>, Error> {
+        let _ = (tenant, id);
+        Err(unsupported("device get any"))
+    }
+
+    /// One page across both platforms from the merged devices table.
+    async fn device_list_all(
+        &self,
+        tenant: &TenantId,
+        filter: DeviceListFilter,
+    ) -> Result<DeviceListPage, Error> {
+        let _ = (tenant, filter);
+        Err(unsupported("list all devices"))
     }
 
     async fn device_list(
@@ -567,46 +500,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device advance request sequence"))
     }
 
-    async fn certificate_lookup(
-        &self,
-        issuer_id: &str,
-        serial: &str,
-    ) -> Result<CertificateLookup, Error> {
-        let _ = (issuer_id, serial);
-        Err(unsupported("certificate lookup"))
-    }
-
-    async fn certificate_get(
-        &self,
-        tenant: &TenantId,
-        id: &android_dm_protocol::CertificateId,
-    ) -> Result<Option<IssuedCertificateRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("certificate get"))
-    }
-
-    async fn certificate_set_pending(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate: NewIssuedCertificate,
-        now: Timestamp,
-    ) -> Result<CertificatePending, Error> {
-        let _ = (tenant, device, certificate, now);
-        Err(unsupported("certificate set pending"))
-    }
-
-    async fn certificate_activate(
-        &self,
-        tenant: &TenantId,
-        device: &DeviceId,
-        certificate_id: &android_dm_protocol::CertificateId,
-        now: Timestamp,
-    ) -> Result<CertificateActivate, Error> {
-        let _ = (tenant, device, certificate_id, now);
-        Err(unsupported("certificate activate"))
-    }
-
     async fn wake_list_after(
         &self,
         device: &DeviceId,
@@ -647,16 +540,73 @@ pub trait Depot: Send + Sync {
         Err(unsupported("lease release"))
     }
 
+    /// Insert a value unless a live one exists under `kind` and `key`. A value
+    /// whose `expires_at` is not after `now` counts as absent. Returns whether
+    /// the value was inserted.
+    async fn ephemeral_insert(
+        &self,
+        kind: &str,
+        key: &str,
+        value: &[u8],
+        expires_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<bool, Error>;
+
+    /// The live value under `kind` and `key`, if any.
+    async fn ephemeral_get(
+        &self,
+        kind: &str,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Replace a live value with `new_value` only if its SHA-256 is
+    /// `expected_sha256`. Returns whether the value was replaced. The expiry
+    /// is unchanged.
+    async fn ephemeral_update(
+        &self,
+        kind: &str,
+        key: &str,
+        expected_sha256: &Sha256,
+        new_value: &[u8],
+        now: Timestamp,
+    ) -> Result<bool, Error>;
+
+    /// Atomically delete a live value and return it. Expired values are
+    /// deleted and return `None`.
+    async fn ephemeral_take(
+        &self,
+        kind: &str,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Delete a live value only if its SHA-256 is `expected_sha256`.
+    async fn ephemeral_take_if(
+        &self,
+        kind: &str,
+        key: &str,
+        expected_sha256: &Sha256,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (kind, key, expected_sha256, now);
+        Err(unsupported("take ephemeral value if unchanged"))
+    }
+
+    /// Delete every value that has expired at `now`. Returns the number of
+    /// rows deleted.
+    async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error>;
+
     /// Clean expired enrollment material and old manifests, and move devices
     /// whose work profile disappeared past the confirmation window to
     /// `unenroll_unconfirmed`.
     async fn android_cleanup(
         &self,
         now: Timestamp,
-        pending_cert_cutoff: Timestamp,
+        manifest_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
     ) -> Result<CleanupCounts, Error> {
-        let _ = (now, pending_cert_cutoff, unenroll_window_cutoff);
+        let _ = (now, manifest_cutoff, unenroll_window_cutoff);
         Err(unsupported("android cleanup"))
     }
 
@@ -698,17 +648,6 @@ pub trait Depot: Send + Sync {
     async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
         let _ = tenant;
         Err(unsupported("apple device count"))
-    }
-
-    /// Enrolling and enrolled devices that last authenticated with a
-    /// certificate issued through `enrollment_id`.
-    async fn apple_enrollment_device_count(
-        &self,
-        tenant: &TenantId,
-        enrollment_id: &str,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, enrollment_id);
-        Err(unsupported("apple enrollment device count"))
     }
 
     async fn apple_device_authenticate(
@@ -814,6 +753,28 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple device set state"))
     }
 
+    /// Record that a push reached APNs, so the sweep waits before pushing again.
+    async fn apple_device_mark_woken(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Result<Option<AppleDeviceRecord>, Error> {
+        let _ = (tenant, device_id, now);
+        Err(unsupported("apple device mark woken"))
+    }
+
+    /// Apple devices with a due action or unenroll whose last push is older than cutoff.
+    async fn apple_push_due(
+        &self,
+        now: Timestamp,
+        cutoff: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<(TenantId, AppleDeviceRecord)>, Error> {
+        let _ = (now, cutoff, limit);
+        Err(unsupported("list due Apple pushes"))
+    }
+
     async fn apple_user_channel_upsert(
         &self,
         channel: NewAppleUserChannel,
@@ -849,44 +810,6 @@ pub trait Depot: Send + Sync {
     ) -> Result<bool, Error> {
         let _ = (tenant, device_id, user_id);
         Err(unsupported("apple user channel clear push"))
-    }
-
-    async fn apple_enrollment_create(
-        &self,
-        enrollment: NewAppleEnrollment,
-    ) -> Result<AppleEnrollmentRecord, Error> {
-        let _ = enrollment;
-        Err(unsupported("apple enrollment create"))
-    }
-
-    async fn apple_enrollment_get_by_token(
-        &self,
-        token_sha256: &[u8; 32],
-    ) -> Result<Option<AppleEnrollmentRecord>, Error> {
-        let _ = token_sha256;
-        Err(unsupported("apple enrollment get by token"))
-    }
-
-    async fn apple_enrollment_delete(&self, tenant: &TenantId, id: &str) -> Result<bool, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple enrollment delete"))
-    }
-
-    async fn apple_scep_challenge_create(
-        &self,
-        challenge: NewAppleScepChallenge,
-    ) -> Result<(), Error> {
-        let _ = challenge;
-        Err(unsupported("apple scep challenge create"))
-    }
-
-    async fn apple_scep_challenge_consume(
-        &self,
-        challenge_sha256: &[u8; 32],
-        now: Timestamp,
-    ) -> Result<Option<AppleScepChallengeRecord>, Error> {
-        let _ = (challenge_sha256, now);
-        Err(unsupported("apple scep challenge consume"))
     }
 
     async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
@@ -988,6 +911,7 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple command list"))
     }
 
+    /// The tenant's link to Mattrax Services, if it has one.
     async fn tenant_service_link_get(
         &self,
         tenant: &TenantId,
@@ -995,83 +919,22 @@ pub trait Depot: Send + Sync {
         let _ = tenant;
         Err(unsupported("get tenant service link"))
     }
-    async fn tenant_service_link_list(&self) -> Result<Vec<TenantServiceLink>, Error> {
-        Err(unsupported("list tenant service links"))
+
+    /// Every active link, for the hourly heartbeat.
+    async fn tenant_service_link_list_active(&self) -> Result<Vec<TenantServiceLink>, Error> {
+        Err(unsupported("list active tenant service links"))
     }
+
+    /// Insert or replace the tenant's link row.
     async fn tenant_service_link_save(&self, link: &TenantServiceLink) -> Result<(), Error> {
         let _ = link;
         Err(unsupported("save tenant service link"))
     }
+
+    /// Delete the tenant's link row. Returns whether one existed.
     async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
         let _ = tenant;
         Err(unsupported("delete tenant service link"))
-    }
-    async fn tenant_accounts_list(&self, tenant: &TenantId) -> Result<Vec<Email>, Error> {
-        let _ = tenant;
-        Err(unsupported("list tenant accounts"))
-    }
-    async fn service_outbox_insert(
-        &self,
-        row: NewServiceOutboxRow,
-    ) -> Result<ServiceOutboxRow, Error> {
-        let _ = row;
-        Err(unsupported("insert service outbox row"))
-    }
-    async fn service_outbox_get(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<Option<ServiceOutboxRow>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("get service outbox row"))
-    }
-    async fn service_outbox_list_for_tenant(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = tenant;
-        Err(unsupported("list service outbox rows"))
-    }
-    /// Claim pending rows due at `now`, leasing them until `lease_until`.
-    async fn service_outbox_claim_due(
-        &self,
-        now: Timestamp,
-        lease_until: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = (now, lease_until, limit);
-        Err(unsupported("claim service outbox rows"))
-    }
-    async fn service_outbox_save(&self, row: &ServiceOutboxRow) -> Result<bool, Error> {
-        let _ = row;
-        Err(unsupported("save service outbox row"))
-    }
-    async fn service_outbox_fail_pending(
-        &self,
-        tenant: &TenantId,
-        error: &str,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, error, now);
-        Err(unsupported("fail pending service outbox rows"))
-    }
-    async fn service_outbox_make_due(
-        &self,
-        tenant: &TenantId,
-        now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, now);
-        Err(unsupported("make service outbox rows due"))
-    }
-    /// Move pending rows past `expires_at` to failed and return them.
-    async fn service_outbox_expire(&self, now: Timestamp) -> Result<Vec<ServiceOutboxRow>, Error> {
-        let _ = now;
-        Err(unsupported("expire service outbox rows"))
-    }
-    /// Delete done rows after 7 days and failed rows after 30 days.
-    async fn service_outbox_prune(&self, now: Timestamp) -> Result<u32, Error> {
-        let _ = now;
-        Err(unsupported("prune service outbox rows"))
     }
 
     async fn apple_apns_request_create(
@@ -1136,23 +999,30 @@ fn unsupported(operation: &'static str) -> Error {
 /// A tenant to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewTenant {
+    /// Chosen by the client, a ULID.
     pub id: TenantId,
     pub name: String,
+    /// The enrollment URL's token, random and unique.
+    pub enrollment_token: String,
     pub created_at: Timestamp,
 }
 
 /// The outcome of creating a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum TenantCreate {
-    Created { tenant: Tenant },
-    EmailLimitReached { max: u32 },
+    Created(Tenant),
+    /// The ID is taken. Carries who created the tenant, so the caller can tell a retry from a clash.
+    Exists {
+        created_by: Actor,
+    },
 }
 
 /// The outcome of deleting a tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenantDelete {
     Deleted(Tenant),
-    /// Missing, not an account, or already deleted.
+    /// Missing or already deleted.
     NotFound,
 }
 
@@ -1160,7 +1030,7 @@ pub enum TenantDelete {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TenantRestore {
     Restored(Tenant),
-    /// Missing, not an account, or purged.
+    /// Missing or purged.
     NotFound,
     /// The tenant is active already.
     NotDeleted,
@@ -1168,112 +1038,55 @@ pub enum TenantRestore {
     Expired,
 }
 
-/// A login challenge to create.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewLogin {
-    pub id: LoginId,
-    pub email: Email,
-    pub code_hmac: [u8; 32],
-    pub created_at: Timestamp,
-    pub expires_at: Timestamp,
-}
-
-/// The outcome of verifying a login code.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LoginVerify {
-    Verified {
-        email: Email,
-    },
-    WrongCode {
-        attempts_left: u8,
-    },
-    /// Expired, already used, out of attempts or unknown. Deliberately
-    /// indistinguishable.
-    Gone,
-}
-
-/// A new session with its initial access and refresh tokens.
+/// A new session. Lifetime comes from `claims_checked_at`, not an expiry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewSession {
-    pub email: Email,
-    pub session_id: SessionId,
-    pub kind: SessionKind,
-    pub principal: SessionPrincipal,
-    pub client_id: String,
-    pub scopes: String,
-    pub idp: Option<String>,
-    pub refresh_id: Option<TokenId>,
-    pub refresh_secret_sha256: Option<[u8; 32]>,
-    pub access_id: Option<TokenId>,
-    pub access_secret_sha256: Option<[u8; 32]>,
+    pub id: SessionId,
+    /// SHA-256 of the session's secret: a browser cookie or a DPoP-bound token.
+    pub secret_sha256: [u8; 32],
+    /// The DPoP key thumbprint. `None` for a browser cookie.
+    pub jkt: Option<String>,
+    /// The identity key of the provider the session came through.
+    pub provider: String,
+    /// `server`, `server@<tenant_id>` or `<tenant_id>/<provider_id>`.
+    pub origin: String,
+    pub subject: String,
+    pub email: Option<Email>,
+    /// JSON snapshot of the verified claims.
+    pub claims: String,
+    pub claims_checked_at: Timestamp,
+    /// The IdP's refresh token, encrypted. OIDC only.
+    pub idp_refresh_token: Option<Vec<u8>>,
     pub created_at: Timestamp,
-    pub session_expires_at: Timestamp,
-    pub access_expires_at: Option<Timestamp>,
 }
 
+/// A session as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRecord {
     pub id: SessionId,
-    pub email: Email,
-    pub kind: SessionKind,
-    pub principal: SessionPrincipal,
-    pub client_id: String,
-    pub scopes: String,
-    pub idp: Option<String>,
+    pub jkt: Option<String>,
+    pub provider: String,
+    pub origin: String,
+    pub subject: String,
+    pub email: Option<Email>,
+    pub claims: String,
+    pub claims_checked_at: Timestamp,
+    pub idp_refresh_token: Option<Vec<u8>>,
     pub created_at: Timestamp,
-    pub expires_at: Timestamp,
     pub revoked_at: Option<Timestamp>,
 }
 
-impl SessionRecord {
-    pub fn scope_list(&self) -> Vec<String> {
-        self.scopes.split_whitespace().map(str::to_owned).collect()
-    }
-}
-
-/// The refresh token presented to refresh or log out.
+/// New claims after a successful refresh with the IdP.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefreshProof {
-    pub refresh_id: TokenId,
-    pub secret_sha256: [u8; 32],
-    pub now: Timestamp,
+pub struct SessionClaimsUpdate {
+    pub claims: String,
+    /// The verified email in the refreshed claims, or none.
+    pub email: Option<Email>,
+    pub claims_checked_at: Timestamp,
+    /// The rotated refresh token, encrypted, if the IdP issued one.
+    pub idp_refresh_token: Option<Vec<u8>>,
 }
 
-/// The replacement token pair issued by a refresh.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NextSessionTokens {
-    pub next_refresh_id: TokenId,
-    pub next_refresh_secret_sha256: [u8; 32],
-    pub next_refresh_expires_at: Timestamp,
-    pub next_access_id: TokenId,
-    pub next_access_secret_sha256: [u8; 32],
-    pub next_access_expires_at: Timestamp,
-    pub now: Timestamp,
-}
-
-/// The outcome of refreshing a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionRefresh {
-    Rotated {
-        email: Email,
-        session_id: SessionId,
-    },
-    /// The token matched a row that was already used. The session is now
-    /// revoked.
-    Reused,
-    /// Unknown, expired, revoked or a bad secret.
-    Invalid,
-}
-
-/// An authenticated token's owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub email: Email,
-    pub session: SessionId,
-    pub scopes: Vec<String>,
-}
-
-/// A deployment to create.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewDeployment {
     /// Content hash of the resolved config, already written to storage.
@@ -1282,8 +1095,6 @@ pub struct NewDeployment {
     /// The exact secret versions the deployment references.
     pub secrets: Vec<SecretRef>,
     pub files: Vec<Sha256>,
-    /// Emails from the config's `accounts:`; stored for `tenant_accounts`.
-    pub accounts: Vec<Email>,
     /// Warnings recorded when the deployment was created.
     pub warnings: Vec<Issue>,
 }
@@ -1316,25 +1127,33 @@ pub enum DeploymentCreate {
     MissingFiles(Vec<Sha256>),
 }
 
+/// What an activation changes, computed by the caller before the transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivationPlan {
+    /// Activate even with warnings.
+    pub force: bool,
+    /// Access index rows of the deployment's configuration (part 03).
+    pub grants: Vec<[u8; 32]>,
+    /// The configuration's `tenant.domain`, or `None` to clear it.
+    pub domain: Option<String>,
+}
+
 /// The outcome of approving a deployment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum DeploymentApprove {
     Approved(Deployment),
     NotFound,
-    NotPending,
-    /// The deployment has warnings, including a stale base, that must be
-    /// acknowledged before it can be approved.
+    /// The deployment is the tenant's active version already.
+    AlreadyActive,
+    /// The deployment has warnings, including a stale base for a pending
+    /// deployment, that must be acknowledged with `force`.
     Warnings(Vec<Issue>),
-}
-
-/// The outcome of promoting a deployment.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
-pub enum DeploymentPromote {
-    Promoted(Deployment),
-    NotFound,
-    NotApproved,
+    /// Another tenant already uses this domain.
+    DomainTaken,
+    /// The tenant's active version changed while this approval was being
+    /// prepared. Nothing was activated; retry.
+    Conflict,
 }
 
 /// Anything that can go wrong talking to a depot.

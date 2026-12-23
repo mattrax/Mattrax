@@ -57,11 +57,13 @@ impl FromStr for DeclarationId {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PolicyId(String);
 
-impl PolicyId {
-    pub fn generate() -> Self {
-        Self(format!("pol_{}", ulid::Ulid::generate()))
+impl mttx_domain::Identifier for PolicyId {
+    fn generate(clock: &dyn mttx_domain::Clock, entropy: &dyn mttx_domain::Entropy) -> Self {
+        Self(format!("pol_{}", mttx_domain::new_ulid(clock, entropy)))
     }
+}
 
+impl PolicyId {
     pub fn parse(value: impl Into<String>) -> Result<Self, String> {
         let value = value.into();
         let Some(rest) = value.strip_prefix("pol_") else {

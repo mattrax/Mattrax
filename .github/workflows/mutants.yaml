@@ -1,0 +1,76 @@
+name: Mutants
+
+# Nightly mutation testing over the access, session, approval, activation and
+# link callback code listed in .cargo/mutants.toml. A surviving mutant is a
+# missing property or dead code; the report is uploaded as an artifact.
+# See plans/refactor/13-testing.md, "Proving the model can fail".
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+  RUST_BACKTRACE: "1"
+  # Ubuntu 24.04 restricts unprivileged user namespaces; tear keeps Ring 1
+  # without unshare().
+  TEAR_NO_NAMESPACES: "1"
+  # Pin the release toolchain so checks match published binaries.
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_MUTANTS_VERSION: "27.1.0"
+  # Same commit as the tear-pbt dependency in crates/machine/Cargo.toml.
+  TEAR_REV: 130c9586b2a34d8070b599afb9b180dac6d25307
+
+jobs:
+  mutants:
+    name: Mutants
+    if: github.repository == 'mattrax/Mattrax' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mutants
+          cache-bin: true
+
+      - name: Install cargo-mutants and tear
+        run: |
+          set -euo pipefail
+          cargo install --locked cargo-mutants --version "$CARGO_MUTANTS_VERSION"
+          cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_REV" tear-cli
+          tear --version
+
+      - name: Mutants
+        # Each mutant's cargo build/test commands time out after 15 minutes.
+        run: cargo mutants --no-shuffle --jobs 2 --timeout 900
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants
+          path: mutants.out
+          if-no-files-found: ignore

@@ -4,15 +4,16 @@
  *
  * Modes:
  *   price    - ensure the self-hosted product and $10/month price, the Cloud
- *              product, its active-device Billing Meter and graduated metered
- *              price; writes STRIPE_PRICE_SELF_HOSTED and
- *              STRIPE_PRICE_CLOUD_DEVICE to $GITHUB_ENV.
+ *              product, its active-device Billing Meter and flat per-unit
+ *              metered price. Each price carries a stable lookup key, which the
+ *              Worker resolves at runtime (src/services/stripe.ts), so no price
+ *              ID is passed to the build.
  *   webhook  - ensure the production webhook endpoint; when it is created its
  *              signing secret is written to $GITHUB_OUTPUT (masked).
  *
  * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices,
  * Billing Meters and Webhook Endpoints write access. The Worker's own runtime
- * key is separate and also needs Billing Meter Events write access.
+ * key is separate; it needs Prices read and Billing Meter Events write access.
  */
 import { appendFileSync } from "node:fs";
 
@@ -31,7 +32,7 @@ if (mode !== "price" && mode !== "webhook") {
 }
 
 const CURRENCY = "usd";
-const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/api/v1/stripe/webhook";
+const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/auth/stripe/webhook";
 const WEBHOOK_EVENTS = [
   "checkout.session.completed",
   "customer.subscription.created",
@@ -51,7 +52,6 @@ const CLOUD_DEVICES = {
   productName: "Mattrax Cloud Devices",
   description: "Metered active devices for a Mattrax Cloud tenant",
   lookupKey: "mattrax_cloud_device_monthly",
-  freeDevices: 5,
   unitAmount: 300, // $3.00 per active device a month
   meterEventName: "mattrax_cloud_active_devices",
 };
@@ -97,10 +97,6 @@ async function stripe(method, path, params) {
   return json;
 }
 
-function emitEnv(name, value) {
-  if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `${name}=${value}\n`);
-}
-
 function emitOutput(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
@@ -130,10 +126,6 @@ async function ensureSelfHostedPrice(product) {
       item.recurring?.interval_count === 1,
   );
 
-  if (!price && prices.data.length > 0) {
-    await retirePrices(product, prices.data);
-  }
-
   if (!price) {
     price = await stripe("POST", "/v1/prices", {
       product: product.id,
@@ -141,22 +133,31 @@ async function ensureSelfHostedPrice(product) {
       unit_amount: SELF_HOSTED.unitAmount,
       recurring: { interval: "month", interval_count: 1 },
       lookup_key: SELF_HOSTED.lookupKey,
+      transfer_lookup_key: true,
       metadata: { mattrax_service: SELF_HOSTED.service },
     });
     await stripe("POST", `/v1/products/${product.id}`, { default_price: price.id });
     console.log(`Created Stripe price ${price.id}`);
+    await retirePrices(product, prices.data);
   }
   return price;
 }
 
+/**
+ * Archives the prices the new one replaced. The new price already holds the
+ * lookup key (transfer_lookup_key), so the Worker never finds none. Existing
+ * subscriptions keep their items on the old price; the Worker matches
+ * self-hosted items by product.
+ */
 async function retirePrices(product, prices) {
-  const defaultPrice = typeof product.default_price === "string" ? product.default_price : product.default_price?.id;
-  if (prices.some((price) => price.id === defaultPrice)) {
-    // Stripe refuses to archive a product's default price until it is cleared.
-    await stripe("POST", `/v1/products/${product.id}`, { default_price: "" });
-  }
   for (const old of prices) {
-    await stripe("POST", `/v1/prices/${old.id}`, { active: false, lookup_key: "" });
+    if (old.product !== product.id) {
+      const owner = await stripe("GET", `/v1/products/${old.product}`);
+      const ownerDefault = typeof owner.default_price === "string" ? owner.default_price : owner.default_price?.id;
+      // Stripe refuses to archive a product's default price until it is cleared.
+      if (ownerDefault === old.id) await stripe("POST", `/v1/products/${owner.id}`, { default_price: "" });
+    }
+    await stripe("POST", `/v1/prices/${old.id}`, { active: false });
     console.log(`Retired stale Stripe price ${old.id}`);
   }
 }
@@ -188,24 +189,15 @@ async function ensureMeter() {
 }
 
 function matchesCloudPrice(price, productId, meterId) {
-  const tiers = price.tiers ?? [];
-  const first = tiers.at(0);
-  const second = tiers.at(1);
-  const infinite = second?.up_to === null || second?.up_to === "inf";
   return (
     price.product === productId &&
     price.currency === CURRENCY &&
-    price.billing_scheme === "tiered" &&
-    price.tiers_mode === "graduated" &&
+    price.billing_scheme === "per_unit" &&
+    price.unit_amount === CLOUD_DEVICES.unitAmount &&
     price.recurring?.interval === "month" &&
     price.recurring?.interval_count === 1 &&
     price.recurring?.usage_type === "metered" &&
-    price.recurring?.meter === meterId &&
-    tiers.length === 2 &&
-    first?.up_to === CLOUD_DEVICES.freeDevices &&
-    first?.unit_amount === 0 &&
-    infinite &&
-    second?.unit_amount === CLOUD_DEVICES.unitAmount
+    price.recurring?.meter === meterId
   );
 }
 
@@ -221,26 +213,20 @@ async function ensureCloudPrice(product, meter) {
     }
   }
 
-  if (!price && prices.data.length > 0) {
-    await retirePrices(product, prices.data);
-  }
-
   if (!price) {
     price = await stripe("POST", "/v1/prices", {
       product: product.id,
       currency: CURRENCY,
-      billing_scheme: "tiered",
-      tiers_mode: "graduated",
-      tiers: [
-        { up_to: CLOUD_DEVICES.freeDevices, unit_amount: 0 },
-        { up_to: "inf", unit_amount: CLOUD_DEVICES.unitAmount },
-      ],
+      billing_scheme: "per_unit",
+      unit_amount: CLOUD_DEVICES.unitAmount,
       recurring: { interval: "month", interval_count: 1, usage_type: "metered", meter: meter.id },
       lookup_key: CLOUD_DEVICES.lookupKey,
+      transfer_lookup_key: true,
       metadata: { mattrax_service: CLOUD_DEVICES.service },
     });
     await stripe("POST", `/v1/products/${product.id}`, { default_price: price.id });
     console.log(`Created Stripe price ${price.id}`);
+    await retirePrices(product, prices.data);
   }
   return price;
 }
@@ -279,12 +265,10 @@ async function ensureWebhook() {
 if (mode === "price") {
   const selfHostedProduct = await ensureProduct(SELF_HOSTED);
   const selfHostedPrice = await ensureSelfHostedPrice(selfHostedProduct);
-  emitEnv("STRIPE_PRICE_SELF_HOSTED", selfHostedPrice.id);
 
   const cloudProduct = await ensureProduct(CLOUD_DEVICES);
   const meter = await ensureMeter();
   const cloudPrice = await ensureCloudPrice(cloudProduct, meter);
-  emitEnv("STRIPE_PRICE_CLOUD_DEVICE", cloudPrice.id);
 
   console.log(`Using Stripe prices ${selfHostedPrice.id} and ${cloudPrice.id}`);
 } else {

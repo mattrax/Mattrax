@@ -1,51 +1,103 @@
-//! Shared server state and environment configuration.
+//! Shared server state.
 
-use std::path::Path;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
-use mttx_api::{LoginMode, Registration};
+use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_depot::Depot;
-use mttx_domain::{Clock, Sha256, TenantId, Timestamp};
+use mttx_domain::{
+    Clock, DeploymentVersion, Entropy, Identifier, SecretRef, Sha256, SystemClock, SystemEntropy,
+    TenantId, Timestamp,
+};
+use mttx_egress::Egress;
 use mttx_storage::Storage;
+use std::collections::BTreeMap;
 
+use crate::access::{CompiledAccess, Identity, ServerSignIn, Who};
 use crate::apple_pki::ApplePki;
+use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::crypto::SecretCrypto;
-use crate::http_util::env_trimmed;
-use crate::login::RateLimiter;
-use crate::mail::{self, Mailer};
 use crate::management_key::ManagementKey;
-use crate::oidc::OidcVerifier;
+use crate::oidc::Issuers;
+use crate::settings::Settings;
+use crate::sso::{self, ProviderRuntime, SamlMetadataCache};
+
+/// Runs background work that a response started.
+///
+/// Production spawns it on the server's runtime. The test world queues it and
+/// drains the queue at step boundaries.
+pub trait Spawner: Send + Sync + 'static {
+    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>);
+}
+
+/// Spawns on the server's Tokio runtime.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TokioSpawner;
+
+impl Spawner for TokioSpawner {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is the production implementation of ApiState::spawn"
+    )]
+    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
+        let _handle = tokio::spawn(task);
+    }
+}
+
+/// The injectable sources of time, randomness, outbound HTTP and background work.
+#[derive(Clone)]
+pub struct Seams {
+    pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
+    pub egress: Arc<dyn Egress>,
+    pub spawner: Arc<dyn Spawner>,
+}
+
+impl Seams {
+    /// The wall clock, the OS random number generator and the Tokio runtime.
+    pub fn production(egress: Arc<dyn Egress>) -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            entropy: Arc::new(SystemEntropy),
+            egress,
+            spawner: Arc::new(TokioSpawner),
+        }
+    }
+}
 
 /// Everything a handler needs.
 pub struct ApiState {
+    pub settings: Settings,
     pub storage: Arc<dyn Storage>,
     pub depot: Arc<dyn Depot>,
     pub clock: Arc<dyn Clock>,
+    pub entropy: Arc<dyn Entropy>,
+    pub egress: Arc<dyn Egress>,
+    spawner: Arc<dyn Spawner>,
     pub crypto: SecretCrypto,
-    pub mailer: Option<Arc<dyn Mailer>>,
-    pub public_url: Option<String>,
-    pub admin_token: Option<String>,
-    pub registration: Registration,
-    pub limits: RateLimiter,
-    pub oidc: OidcVerifier,
-    pub oauth: crate::oauth::OAuthService,
+    public_url: String,
+    /// The server's sign-in provider, ready to start sign-ins.
+    pub server_provider: ProviderRuntime,
+    /// The server's sign-in provider as access rules see it.
+    pub server_sign_in: ServerSignIn,
+    /// Discovery and JWKS documents, per issuer.
+    pub issuers: Issuers,
+    /// SAML metadata fetched from `metadata_url`s.
+    pub saml_metadata: SamlMetadataCache,
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
+    pub configs: ConfigCache,
     pub services_url: String,
     pub apns_url: String,
     pub mdm: MdmConfig,
     /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
-    /// Amazon SES, which Mattrax Cloud sends tenant email through directly.
-    pub ses: Option<mttx_aws::Ses>,
 }
 
-/// Public configuration for Android device management.
+/// Device-management timings.
 #[derive(Clone, Debug)]
 pub struct MdmConfig {
-    /// Public HTTPS origin of the Mattrax server.
-    pub server_url: String,
     /// How long enrollment tokens and sessions live.
     pub enrollment_ttl_minutes: i64,
     /// How long after destructive work-profile unenroll a device becomes
@@ -53,127 +105,78 @@ pub struct MdmConfig {
     pub unenroll_unconfirmed_hours: i64,
 }
 
-impl MdmConfig {
-    pub fn from_env(public_url: Option<&str>) -> Self {
+impl Default for MdmConfig {
+    fn default() -> Self {
         Self {
-            server_url: public_url
-                .unwrap_or("http://localhost:9005")
-                .trim_end_matches('/')
-                .to_owned(),
             enrollment_ttl_minutes: 15,
             unenroll_unconfirmed_hours: 72,
         }
     }
-
-    pub fn default_for_tests(public_url: Option<&str>) -> Self {
-        Self::from_env(public_url)
-    }
 }
 
 impl ApiState {
-    pub fn from_env(
+    /// Builds the state from settings, storage, the depot and the seams.
+    pub fn new(
+        settings: &Settings,
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
-        data_dir: &Path,
+        crypto: SecretCrypto,
+        seams: Seams,
     ) -> Result<Arc<Self>, String> {
-        let crypto = SecretCrypto::from_env(data_dir).map_err(|error| error.to_string())?;
-        let mailer = mail::from_env().map_err(|error| error.to_string())?;
-        let public_url =
-            env_trimmed("MATTRAX_PUBLIC_URL").map(|url| url.trim_end_matches('/').to_owned());
-        let public_url_ref_for_mdm = public_url.clone();
-        let admin_token = env_trimmed("MATTRAX_ADMIN_TOKEN");
-
-        let registration = match env_trimmed("MATTRAX_REGISTRATION")
-            .unwrap_or_else(|| "disabled".to_owned())
-            .to_ascii_lowercase()
-            .as_str()
+        let cloud =
+            crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
+        if cloud.is_some() && settings.services_url == "off" {
+            return Err(
+                "MATTRAX_CLOUD_PLATFORM_KEY needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
+                    .to_owned(),
+            );
+        }
+        if cloud.is_some()
+            && (settings.sso_oidc_issuer.is_some()
+                || settings.sso_saml_metadata_url.is_some()
+                || settings.sso_saml_metadata.is_some())
         {
-            "disabled" => Registration::Disabled,
-            "admin" => {
-                if admin_token.is_none() {
-                    return Err(
-                        "MATTRAX_REGISTRATION=admin requires MATTRAX_ADMIN_TOKEN".to_owned()
-                    );
-                }
-                Registration::Admin
-            }
-            "open" => {
-                if mailer.is_none() {
-                    return Err(
-                        "MATTRAX_REGISTRATION=open requires email login (MATTRAX_SMTP_URL)"
-                            .to_owned(),
-                    );
-                }
-                Registration::Open
-            }
-            other => {
-                return Err(format!(
-                    "MATTRAX_REGISTRATION must be disabled, admin or open, found '{other}'"
-                ));
-            }
-        };
-
-        let clock: Arc<dyn Clock> = Arc::new(mttx_domain::SystemClock);
-        let management_key =
-            ManagementKey::new(Arc::clone(&depot), crypto.clone(), Arc::clone(&clock));
+            return Err(
+                "cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned(),
+            );
+        }
+        let now = sso::system_time(seams.clock.now());
+        let (server_provider, server_sign_in) = sso::server_runtime(settings, now)?;
+        let management_key = ManagementKey::new(
+            Arc::clone(&depot),
+            crypto.clone(),
+            Arc::clone(&seams.clock),
+            Arc::clone(&seams.entropy),
+        );
         let apple_pki = ApplePki::new(
             Arc::clone(&storage),
             Arc::clone(&depot),
             crypto.clone(),
-            Arc::clone(&clock),
+            Arc::clone(&seams.clock),
+            Arc::clone(&seams.entropy),
         );
-        let services_url = env_trimmed("MATTRAX_SERVICES_URL")
-            .unwrap_or_else(|| "https://mattrax.app".to_owned())
-            .trim_end_matches('/')
-            .to_owned();
-        let apns_url = env_trimmed("MATTRAX_APNS_URL")
-            .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
-            .trim_end_matches('/')
-            .to_owned();
-        let cloud = crate::cloud::Cloud::from_env()?.map(Arc::new);
-        if cloud.is_some() && public_url.is_none() {
-            return Err(
-                "MATTRAX_PUBLIC_URL is required with MATTRAX_CLOUD_PLATFORM_KEY".to_owned(),
-            );
-        }
-        let ses = if cloud.is_some() {
-            Some(cloud_ses()?)
-        } else {
-            None
-        };
         Ok(Arc::new(Self {
+            settings: settings.clone(),
             storage,
             depot,
-            clock: Arc::clone(&clock),
+            clock: Arc::clone(&seams.clock),
+            entropy: seams.entropy,
+            egress: seams.egress,
+            spawner: seams.spawner,
             crypto,
-            mailer,
-            public_url,
-            admin_token,
-            registration,
-            limits: RateLimiter::new(Arc::clone(&clock)),
-            oidc: OidcVerifier::new(Arc::clone(&clock)),
-            oauth: crate::oauth::OAuthService::from_env(),
+            public_url: settings.public_url.clone(),
+            server_provider,
+            server_sign_in,
+            issuers: Issuers::default(),
+            saml_metadata: SamlMetadataCache::default(),
             management_key,
             apple_pki,
-            services_url,
-            apns_url,
-            mdm: MdmConfig::from_env(public_url_ref_for_mdm.as_deref()),
+            configs: ConfigCache::new(),
+            services_url: settings.services_url.clone(),
+            apns_url: settings.apns_url.clone(),
+            mdm: MdmConfig::default(),
             cloud,
-            ses,
         }))
-    }
-
-    /// Enable the Cloud platform key on a fresh state (for tests and embedding).
-    pub fn configure_cloud(
-        state: &mut Arc<Self>,
-        key_base64: &str,
-        key_id: &str,
-    ) -> Result<(), String> {
-        let cloud = crate::cloud::Cloud::from_pkcs8_base64(key_base64, key_id)?;
-        let inner =
-            Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
-        inner.cloud = Some(Arc::new(cloud));
-        Ok(())
     }
 
     /// Accept Apple device identities issued by `ca` as well as Apple's, so
@@ -188,132 +191,154 @@ impl ApiState {
         Ok(())
     }
 
-    /// Send tenant email through `ses` instead of Services (for tests and embedding).
-    pub fn configure_ses(state: &mut Arc<Self>, ses: mttx_aws::Ses) -> Result<(), String> {
-        let inner =
-            Arc::get_mut(state).ok_or_else(|| "server state is already shared".to_owned())?;
-        inner.ses = Some(ses);
-        Ok(())
-    }
-
-    /// Build state for tests or embedding with explicit settings.
-    pub fn new(
-        storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
-        crypto: SecretCrypto,
-        mailer: Option<Arc<dyn Mailer>>,
-        public_url: Option<String>,
-        admin_token: Option<String>,
-        registration: Registration,
-    ) -> Arc<Self> {
-        Self::new_with_urls(
-            storage,
-            depot,
-            crypto,
-            mailer,
-            public_url,
-            admin_token,
-            registration,
-            "https://mattrax.app".to_owned(),
-            "https://api.push.apple.com".to_owned(),
-        )
-    }
-
-    /// Build state for tests or embedding with explicit service URLs.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_with_urls(
-        storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
-        crypto: SecretCrypto,
-        mailer: Option<Arc<dyn Mailer>>,
-        public_url: Option<String>,
-        admin_token: Option<String>,
-        registration: Registration,
-        services_url: String,
-        apns_url: String,
-    ) -> Arc<Self> {
-        Self::new_with_clock(
-            storage,
-            depot,
-            crypto,
-            mailer,
-            public_url,
-            admin_token,
-            registration,
-            services_url,
-            apns_url,
-            Arc::new(mttx_domain::SystemClock),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_with_clock(
-        storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
-        crypto: SecretCrypto,
-        mailer: Option<Arc<dyn Mailer>>,
-        public_url: Option<String>,
-        admin_token: Option<String>,
-        registration: Registration,
-        services_url: String,
-        apns_url: String,
-        clock: Arc<dyn Clock>,
-    ) -> Arc<Self> {
-        let public_url_ref_for_mdm = public_url.clone();
-        let management_key =
-            ManagementKey::new(Arc::clone(&depot), crypto.clone(), Arc::clone(&clock));
-        let apple_pki = ApplePki::new(
-            Arc::clone(&storage),
-            Arc::clone(&depot),
-            crypto.clone(),
-            Arc::clone(&clock),
-        );
-        Arc::new(Self {
-            storage,
-            depot,
-            clock: Arc::clone(&clock),
-            crypto,
-            mailer,
-            public_url,
-            admin_token,
-            registration,
-            limits: RateLimiter::new(Arc::clone(&clock)),
-            oidc: OidcVerifier::new(Arc::clone(&clock)),
-            oauth: crate::oauth::OAuthService::from_env(),
-            management_key,
-            apple_pki,
-            services_url: services_url.trim_end_matches('/').to_owned(),
-            apns_url: apns_url.trim_end_matches('/').to_owned(),
-            mdm: MdmConfig::default_for_tests(public_url_ref_for_mdm.as_deref()),
-            cloud: None,
-            ses: None,
-        })
-    }
-
     /// The current time from the injected clock.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
     }
 
-    /// Whether email sign-in is available.
-    pub fn login_mode(&self) -> LoginMode {
-        if self.mailer.is_some() {
-            LoginMode::Email
-        } else {
-            LoginMode::TokenOnly
+    /// A new typed identifier from the injected clock and entropy.
+    pub fn new_id<T: Identifier>(&self) -> T {
+        T::generate(&*self.clock, &*self.entropy)
+    }
+
+    /// Runs `task` in the background after the current request, through the
+    /// injected spawner.
+    pub fn spawn<F>(&self, task: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.spawner.spawn(Box::pin(task));
+    }
+
+    /// The server's public origin, the only base for signed and absolute URLs.
+    pub fn base_url(&self) -> &str {
+        &self.public_url
+    }
+
+    /// Compiles a tenant's access rules against this server's provider.
+    pub fn compile_access(
+        &self,
+        config: &ResolvedConfig,
+        secrets: &BTreeMap<SecretRef, String>,
+    ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
+        let public_url = self.public_url.clone();
+        let now = sso::system_time(self.now());
+        CompiledAccess::compile(config, &self.server_sign_in, |provider| {
+            sso::tenant_identity(provider, &public_url, secrets, now)
+        })
+    }
+
+    /// A cached configuration's access rules, compiled once per configuration
+    /// and server provider (part 01 §4).
+    pub async fn cached_access(
+        &self,
+        cached: &CachedConfig,
+    ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
+        let now = self.now();
+        cached
+            .access(&self.server_sign_in.identity, now, || {
+                self.compile_access_until(&cached.config, &cached.secrets)
+            })
+            .await
+    }
+
+    /// Compiles a tenant's access rules, with the earliest `validUntil` of the
+    /// inline SAML metadata whose identity they use.
+    fn compile_access_until(
+        &self,
+        config: &ResolvedConfig,
+        secrets: &BTreeMap<SecretRef, String>,
+    ) -> crate::config_cache::CompileOutcome {
+        let public_url = self.public_url.clone();
+        let now = sso::system_time(self.now());
+        let until = std::cell::Cell::new(None::<Timestamp>);
+        let access = CompiledAccess::compile(config, &self.server_sign_in, |provider| {
+            let (identity, valid_until) =
+                sso::tenant_identity_until(provider, &public_url, secrets, now)?;
+            if let Some(valid_until) = valid_until.and_then(sso::timestamp) {
+                until.set(Some(match until.get() {
+                    Some(earlier) if earlier < valid_until => earlier,
+                    _ => valid_until,
+                }));
+            }
+            Ok(identity)
+        })?;
+        Ok((access, until.get()))
+    }
+
+    /// The server as configuration validation sees it.
+    pub fn server_validation(&self) -> mttx_config_schema::ServerProvider {
+        mttx_config_schema::ServerProvider::Known {
+            kind: self.server_sign_in.kind.clone(),
+            public_url: self.public_url.clone(),
         }
     }
 
-    /// The public base URL for signed links, from config or request headers.
-    pub fn base_url(&self, headers: &http::HeaderMap) -> String {
-        if let Some(url) = &self.public_url {
-            return url.clone();
+    /// The access rules of a tenant with no active deployment: nobody has access.
+    pub fn no_access(&self) -> CompiledAccess {
+        CompiledAccess::empty(&self.server_sign_in)
+    }
+
+    /// Whether an identity satisfies `MATTRAX_LOGIN_CLAIM`. Cloud mode has no
+    /// claim: Cloud Services gates tenant creation.
+    pub fn login_allows(&self, identity: &Identity) -> bool {
+        identity.via_server
+            && match &self.server_sign_in.login_claim {
+                Some(claim) => claim.matches(identity),
+                None => true,
+            }
+    }
+
+    /// Whether a session may create tenants (part 02, `TenantCreator`).
+    pub fn can_create_tenants(&self, who: &Who) -> bool {
+        who.session.is_some() && self.login_allows(&who.identity)
+    }
+
+    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES_URL` is not `off`).
+    pub fn services_enabled(&self) -> bool {
+        self.services_url != "off"
+    }
+
+    /// How this server uses Mattrax Cloud Services: off, self-hosted, or as Mattrax Cloud.
+    pub fn services_mode(&self) -> mttx_api::ServicesMode {
+        if !self.services_enabled() {
+            mttx_api::ServicesMode::Off
+        } else if self.cloud.is_some() {
+            mttx_api::ServicesMode::Cloud
+        } else {
+            mttx_api::ServicesMode::SelfHosted
         }
-        let host = headers
-            .get(http::header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("localhost:9005");
-        format!("http://{host}")
+    }
+
+    /// The configuration a deployment version resolves to, with its secrets.
+    pub async fn active_config(
+        &self,
+        tenant: &TenantId,
+        version: DeploymentVersion,
+    ) -> Result<Option<Arc<CachedConfig>>, String> {
+        self.configs.resolved(self, tenant, version).await
+    }
+
+    /// The active configuration of a tenant, with its secrets, and its deployment.
+    pub async fn active_config_and_version(
+        &self,
+        tenant: &TenantId,
+    ) -> Result<Option<(Arc<CachedConfig>, DeploymentVersion)>, String> {
+        let Some(record) = self
+            .depot
+            .tenant_get_any(tenant)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(version) = record.active_deployment else {
+            return Ok(None);
+        };
+        let Some(config) = self.configs.resolved(self, tenant, version).await? else {
+            return Ok(None);
+        };
+        Ok(Some((config, version)))
     }
 }
 
@@ -325,20 +350,4 @@ pub fn config_key(tenant: &TenantId, sha: &Sha256) -> String {
 /// Storage key for an uploaded file.
 pub fn file_key(tenant: &TenantId, sha: &Sha256) -> String {
     format!("tenants/{tenant}/files/sha256/{}", sha.as_hex())
-}
-
-pub const RATE_WINDOW: Duration = Duration::from_secs(60 * 60);
-
-/// SES in `AWS_REGION` with credentials from the environment or the EC2 instance role.
-fn cloud_ses() -> Result<mttx_aws::Ses, String> {
-    let region = env_trimmed("AWS_REGION")
-        .or_else(|| env_trimmed("AWS_DEFAULT_REGION"))
-        .ok_or_else(|| {
-            "AWS_REGION is required with MATTRAX_CLOUD_PLATFORM_KEY to send email through SES"
-                .to_owned()
-        })?;
-    let credentials =
-        mttx_aws::CredentialsProvider::from_env().map_err(|error| error.to_string())?;
-    mttx_aws::Ses::new(&region, credentials)
-        .map_err(|error| format!("could not build the SES client: {error}"))
 }

@@ -1,6 +1,6 @@
 //! Decrypting the secret versions a deployment references.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use mttx_domain::{DeploymentVersion, SecretRef, TenantId};
 
@@ -12,13 +12,13 @@ pub async fn load_secret_map(
     state: &ApiState,
     tenant: &TenantId,
     version: DeploymentVersion,
-) -> Result<HashMap<SecretRef, String>, String> {
+) -> Result<BTreeMap<SecretRef, String>, String> {
     let envelopes = state
         .depot
         .deployment_secrets(tenant, version)
         .await
         .map_err(|error| error.to_string())?;
-    let mut map = HashMap::new();
+    let mut map = BTreeMap::new();
     for (reference, envelope) in envelopes {
         let value = state
             .crypto

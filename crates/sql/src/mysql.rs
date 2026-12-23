@@ -327,24 +327,30 @@ impl From<mysql_async::Error> for Error {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::disallowed_methods,
+        reason = "test code reads the test database URL from the environment"
+    )]
+
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     use super::MysqlPool;
     use crate::{query, query_scalar};
+
+    static NEXT_TABLE: AtomicU64 = AtomicU64::new(0);
 
     #[tokio::test]
     async fn abandoned_transactions_roll_back_before_the_connection_is_reused() {
         let Ok(url) = std::env::var("MATTRAX_TEST_MYSQL_URL") else {
             return;
         };
-        let pool = MysqlPool::connect(&url, 1, 16).await.expect("connect");
         let table = format!(
-            "mttx_sql_tx_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
+            "mttx_sql_tx_{}_{}",
+            std::process::id(),
+            NEXT_TABLE.fetch_add(1, Ordering::Relaxed)
         );
+        let pool = MysqlPool::connect(&url, 1, 16).await.expect("connect");
         query(format!("CREATE TABLE {table} (v BIGINT) ENGINE=InnoDB"))
             .execute(&pool)
             .await

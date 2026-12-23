@@ -1,0 +1,48 @@
+# Nightly mutation testing (plans/refactor/13-testing.md, "Proving the model can fail").
+# A surviving mutant is a missing property or dead code.
+#
+# The depot's ephemeral_* and activation SQL live inside the depot_sql_impl!
+# macro body (crates/depot/src/sql_impl.rs), which cargo-mutants can't mutate
+# yet. The glob and filter stay here so they're covered if that code leaves the
+# macro; today cargo mutants --list emits no mutants for the file.
+
+examine_globs = [
+  "crates/api-backend/src/access.rs",
+  "crates/api-backend/src/sessions.rs",
+  "crates/api-backend/src/approvals.rs",
+  "crates/api-backend/src/approval_machine.rs",
+  "crates/api-backend/src/handlers_deployments.rs",
+  "crates/api-backend/src/handlers_services.rs",
+  "crates/api-backend/src/services.rs",
+  "crates/depot/src/sql_impl.rs",
+]
+
+examine_re = [
+  # Access evaluation.
+  '^crates/api-backend/src/access\.rs:',
+  # Session acceptance and refresh.
+  '^crates/api-backend/src/sessions\.rs:',
+  # Approvals.
+  '^crates/api-backend/src/approvals\.rs:',
+  '^crates/api-backend/src/approval_machine\.rs:',
+  # Activation and the domain check before it.
+  '^crates/api-backend/src/handlers_deployments\.rs:.*\b(approve_deployment|verify_domain)\b',
+  # Link callback and the Services flow it drives.
+  '^crates/api-backend/src/handlers_services\.rs:.*\blink_callback\b',
+  '^crates/api-backend/src/services\.rs:.*\b(finish|open|complete|refuse|same_origin_path)\b',
+  # Depot ephemeral_* and activation SQL (currently inside the macro; see above).
+  '^crates/depot/src/sql_impl\.rs:.*\b(ephemeral_(insert|get|update|take|take_if|purge)|append_activation|activations_of|deployment_approve)\b',
+]
+
+test_workspace = false
+test_package = [
+  "mttx-api-backend",
+  "mttx-depot-sqlite",
+  "mttx-machine",
+  "mttx-sim",
+]
+additional_cargo_args = ["--locked"]
+
+minimum_test_timeout = 300
+timeout_multiplier = 3.0
+build_timeout_multiplier = 3.0

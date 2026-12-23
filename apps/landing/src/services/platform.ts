@@ -5,8 +5,14 @@ import type { TrustStore } from './apple';
 import { AWS_REGION, MATTRAX_SENDER } from "./constants";
 import { sha256HexBytes } from "./signing";
 
+export interface PlatformKey {
+  readonly keyId: string;
+  /** Standard base64 of the raw ML-DSA-65 public key. */
+  readonly publicKey: string;
+}
+
 export interface ServicesConfigShape {
-  /** Public origin that links in email point at, such as `https://mattrax.app`. */
+  /** Public origin of Cloud Services, such as `https://mattrax.app`. */
   readonly publicUrl: string;
   /** Our Apple Developer Team ID. The vendor certificate's subject must carry it. */
   readonly appleTeamId: string;
@@ -14,19 +20,22 @@ export interface ServicesConfigShape {
   readonly operatorEmail: string;
   /** The KMS key ARN, or the in-memory sentinel during development. */
   readonly vendorKeyArn: string;
-  /** The Stripe price for a self-hosted tenant's monthly subscription. */
-  readonly stripePriceSelfHosted: string;
-  /** The metered Stripe price for active Cloud devices beyond the free tier. */
-  readonly stripePriceCloudDevice: string;
-  /** JSON map of platform key IDs to standard base64 raw ML-DSA-65 public keys. */
-  readonly platformKeys: string;
-  /** Verifies `Stripe-Signature` on webhooks. */
-  readonly stripeWebhookSecret: string;
+  /** Platform origins (Mattrax Cloud) and the key that attests links from each. */
+  readonly platformKeys: Readonly<Record<string, PlatformKey>>;
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(
   "mattrax/services/ServicesConfig",
 ) {}
+
+/** Randomness. Production uses the Web Crypto generator; tests inject a seeded one. */
+export class Entropy extends Context.Service<Entropy, { readonly bytes: (length: number) => Uint8Array<ArrayBuffer> }>()(
+  "mattrax/services/Entropy",
+) {
+  static readonly layerCrypto = Layer.succeed(Entropy, {
+    bytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+  });
+}
 
 export class MailError extends Data.TaggedError("MailError")<{ readonly cause: unknown }> {}
 

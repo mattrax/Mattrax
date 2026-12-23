@@ -6,6 +6,7 @@ members = [
     "apps/mttx",
     "crates/api",
     "crates/client",
+    "crates/hardware-key",
     "crates/config",
     "crates/config-schema",
     "crates/api-backend",
@@ -14,6 +15,9 @@ members = [
     "crates/depot-sqlite",
     "crates/sql",
     "crates/domain",
+    "crates/egress",
+    "crates/machine",
+    "crates/machine-derive",
     "crates/storage",
     "crates/storage-fs",
     "crates/storage-s3",
@@ -30,6 +34,7 @@ members = [
     "crates/scep",
     "crates/version",
     "crates/testkit",
+    "crates/sim",
 ]
 
 [workspace.package]
@@ -47,6 +52,9 @@ mttx-config = { path = "crates/config" }
 mttx-config-schema = { path = "crates/config-schema" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
+mttx-egress = { path = "crates/egress" }
+mttx-hardware-key = { path = "crates/hardware-key" }
+mttx-machine = { path = "crates/machine" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }
 mttx-depot-sqlite = { path = "crates/depot-sqlite" }
 mttx-sql = { path = "crates/sql" }
@@ -115,7 +123,14 @@ unused_qualifications = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 unwrap_used = "warn"
-disallowed_methods = "warn"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+disallowed_macros = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
+let_underscore_future = "deny"
+unused_async = "warn"
 
 # Debug builds keep line numbers in workspace-crate backtraces while dropping
 # full debug info. Dependencies and build-time code (build scripts, proc
@@ -129,3 +144,36 @@ debug = 0
 
 [profile.dev.build-override]
 debug = 0
+
+# The simulation (crates/sim) signs with ML-DSA and RSA on every Cloud Services
+# call and Apple enrollment. Unoptimized, those dominate a bounded run, so the
+# crypto crates and tear's host protocol build optimized in dev.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.module-lattice]
+opt-level = 3
+
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.tear-host]
+opt-level = 3
+
+[profile.dev.package.tear-protocol]
+opt-level = 3

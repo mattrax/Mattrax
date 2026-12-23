@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import AppShell from "./app-shell";
+import AuthCard from "./auth-card";
 import { CircleAlert } from "./icons";
 
 /** The shared full-page error presentation for auth failures. */
@@ -10,7 +10,7 @@ export default function ErrorScreen(props: {
   children?: JSX.Element;
 }) {
   return (
-    <AppShell>
+    <AuthCard>
       <div class="space-y-5 text-center">
         <span
           aria-hidden="true"
@@ -20,7 +20,11 @@ export default function ErrorScreen(props: {
         </span>
         <div class="space-y-1.5">
           <h1 class="text-2xl font-semibold text-foreground">{props.title}</h1>
-          <p role="alert" aria-live="assertive" class="text-sm leading-relaxed text-subtle-foreground">
+          <p
+            role="alert"
+            aria-live="assertive"
+            class="text-sm leading-relaxed text-subtle-foreground"
+          >
             {props.message}
           </p>
         </div>
@@ -28,6 +32,6 @@ export default function ErrorScreen(props: {
           <div class="space-y-3">{props.children}</div>
         </Show>
       </div>
-    </AppShell>
+    </AuthCard>
   );
 }

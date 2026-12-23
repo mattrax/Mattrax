@@ -1,0 +1,68 @@
+//! A deterministic, in-process Mattrax world for system tests.
+//!
+//! The world runs two to three server replicas on one in-memory depot, with
+//! the real router, a virtual clock, seeded entropy and no network. People
+//! (`Actor`) take actions; after every step the world checks its properties
+//! through the same request path a client uses. A failing trial shrinks to a
+//! short trace, which is recorded and replays under `cargo test`.
+//!
+//! See `plans/refactor/13-testing.md`.
+
+pub mod actions;
+mod apple;
+mod ci;
+mod cli;
+mod faults;
+mod goals;
+mod idp;
+mod lifecycle;
+pub mod model;
+mod net;
+mod properties;
+mod race;
+mod saml;
+mod seams;
+mod services;
+pub mod tear;
+pub mod trial;
+pub mod world;
+
+pub use actions::{Action, Actor, EnrollTwist, Grant, Role};
+pub use model::{
+    ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices, shrink_choices,
+};
+pub use trial::{Explored, REPLICAS, Trace, block_on, explore, replay, replay_run, shrink};
+pub use world::{Failure, Outcome, ServerProvider, ServicesMode, World, WorldConfig};
+
+/// The notable events every bounded run must reach, under tear and under
+/// `cargo test` (the random trials, the choice trials and the recorded
+/// traces together). A run that never reaches one fails.
+pub const REQUIRED: &[&str] = &[
+    "concurrent-completion",
+    "refresh-race",
+    "concurrent-approve",
+    "lockout-refused",
+    "wrong-code",
+    "session-too-old",
+    "domain-taken",
+    "link-refused-cleaned-up",
+    "webhook-out-of-order",
+    "max-devices-reached",
+    "response-dropped-after-commit",
+    "crash-after-commit",
+    "agent-crash-after-persist",
+    "duplicate-delivery",
+    "healed",
+];
+
+/// The coverage labels each module requires of a bounded run.
+pub fn module_required() -> Vec<&'static str> {
+    [
+        services::REQUIRED,
+        apple::REQUIRED,
+        ci::REQUIRED,
+        saml::REQUIRED,
+        lifecycle::REQUIRED,
+    ]
+    .concat()
+}

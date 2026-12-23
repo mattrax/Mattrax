@@ -13,3 +13,4 @@ serde = { version = "1", features = ["derive"] }
 specta = { version = "2.0.0-rc.29", features = ["derive"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 ulid = "3"
+rand = "0.10"

@@ -1,0 +1,48 @@
+[package]
+name = "mttx-sim"
+description = "Deterministic in-process Mattrax world: server replicas on one depot, actors, properties and replayable traces"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mattrax-sim"
+path = "src/bin/mattrax-sim.rs"
+
+[dependencies]
+android-dm-policy = { path = "../android-dm-policy", default-features = false }
+android-dm-protocol = { path = "../android-dm-protocol" }
+apple-certs = { path = "../apple-certs" }
+async-trait.workspace = true
+base64 = "0.23"
+hex = "0.4"
+plist = "1.11"
+scep = { path = "../scep" }
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+mttx-api.workspace = true
+mttx-api-backend.workspace = true
+mttx-client.workspace = true
+mttx-depot.workspace = true
+mttx-depot-sqlite.workspace = true
+mttx-domain.workspace = true
+mttx-egress.workspace = true
+mttx-machine = { workspace = true, features = ["sim"] }
+mttx-services-sdk = { path = "../services-sdk" }
+mttx-sql = { workspace = true, features = ["sqlite"] }
+mttx-storage.workspace = true
+mttx-testkit.workspace = true
+p256 = { version = "0.14", features = ["ecdsa"] }
+p384 = { version = "0.14", features = ["ecdsa"] }
+ruse.workspace = true
+saml = { version = "0.1.0-alpha.6", default-features = false, features = ["ecdsa-sha", "rsa-sha", "slo", "xmlenc", "xsd-validate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
+time = "0.3"
+url = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "test-util"] }

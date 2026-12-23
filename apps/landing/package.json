@@ -10,9 +10,13 @@
     "preview": "vp preview",
     "typecheck": "tsc --noEmit",
     "deploy": "cf deploy",
-    "test": "vp test run"
+    "test": "vp test run",
+    "test:tear": "tear test test/services.tear.ts --runs 200"
   },
   "dependencies": {
+    "@better-auth/oauth-provider": "catalog:",
+    "@better-auth/passkey": "catalog:",
+    "@better-auth/stripe": "catalog:",
     "@fontsource-variable/geist": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@mattrax/ui": "workspace:*",
@@ -20,12 +24,15 @@
     "@solidjs/router": "catalog:",
     "@solidjs/web": "catalog:",
     "@tailwindcss/vite": "catalog:",
+    "better-auth": "catalog:",
     "effect": "catalog:",
     "posthog-js": "catalog:",
     "solid-js": "catalog:",
+    "stripe": "catalog:",
     "tailwindcss": "catalog:"
   },
   "devDependencies": {
+    "@anomaly/tear": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@fontsource/geist": "catalog:",
     "@fontsource/jetbrains-mono": "catalog:",
@@ -33,6 +40,7 @@
     "@solidjs/vite-plugin": "catalog:",
     "@types/node": "catalog:",
     "cf": "catalog:",
+    "fast-check": "catalog:",
     "prerender-crawler": "catalog:",
     "satori": "catalog:",
     "typescript": "catalog:",

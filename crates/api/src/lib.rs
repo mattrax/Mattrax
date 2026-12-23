@@ -8,21 +8,24 @@
 
 use std::collections::BTreeMap;
 
-use mttx_config_schema::{ResolvedConfig, SsoProtocol};
+use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
-    Account, Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email,
-    FileInfo, LoginId, OAuthClientSource, PartUpload, SecretInfo, SecretName, SecretVersionInfo,
-    Sha256, Tenant, TenantId, Timestamp, TokenInfo, UploadTarget,
+    Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, Email, FileInfo,
+    PartUpload, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
+    UploadTarget,
 };
 use ruse::{
-    Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With, response,
+    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text,
+    With, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub mod access;
+pub mod errors;
 pub use access::*;
+pub use errors::*;
 
 /// Build an endpoint with its OpenAPI summary, description and success response description.
 const fn described<In, S, B, H, Err, G>(
@@ -41,11 +44,12 @@ where
         .annotate(OpenAPI::Summary(summary))
         .annotate(OpenAPI::Description(description))
         .responses(Response::new().annotate(OpenAPI::Description(response)))
+        .annotate(OpenAPI::Transform(apply_openapi_errors))
+        .annotate(OpenAPI::AdditionalSchemas(ERROR_SCHEMAS))
 }
 
 type OkRoute<In, T, G> = Endpoint<In, response::Ok<T>, (), G>;
 type CreatedRoute<In, T, G> = Endpoint<In, response::Created<T>, (), G>;
-type AcceptedRoute<In, T, G> = Endpoint<In, response::Accepted<T>, (), G>;
 type NoContentRoute<In, G> = Endpoint<In, response::NoContent<()>, (), G>;
 
 pub use mttx_domain::Issue;
@@ -69,6 +73,15 @@ pub struct Problem {
     /// Attempts left after a wrong sign-in code.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub attempts_left: Option<u8>,
+    /// Where to fix billing, on `402 billing-required` responses.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub billing_url: Option<String>,
+    /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for the server's provider outside a tenant.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tenant: Option<TenantId>,
+    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `server` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provider: Option<String>,
 }
 
 impl Problem {
@@ -83,6 +96,9 @@ impl Problem {
             code,
             issues: None,
             attempts_left: None,
+            billing_url: None,
+            tenant: None,
+            provider: None,
         }
     }
 
@@ -93,6 +109,17 @@ impl Problem {
 
     pub fn with_attempts_left(mut self, attempts_left: u8) -> Self {
         self.attempts_left = Some(attempts_left);
+        self
+    }
+
+    pub fn with_billing_url(mut self, billing_url: impl Into<String>) -> Self {
+        self.billing_url = Some(billing_url.into());
+        self
+    }
+
+    pub fn with_sign_in(mut self, tenant: Option<TenantId>, provider: Option<String>) -> Self {
+        self.tenant = tenant;
+        self.provider = provider;
         self
     }
 }
@@ -133,28 +160,6 @@ pub enum HealthStatus {
     Ok,
     /// The dependency could not be reached.
     Unavailable,
-}
-
-/// Who may create tenants on this server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum Registration {
-    /// Nobody may create tenants.
-    Disabled,
-    /// Only callers with the server admin token may create tenants.
-    Admin,
-    /// Any signed-in account may create tenants.
-    Open,
-}
-
-/// Whether accounts can sign in with an emailed code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "kebab-case")]
-pub enum LoginMode {
-    /// Accounts can sign in with a code sent by email.
-    Email,
-    /// The server cannot send email, so emailed sign-in codes are unavailable.
-    TokenOnly,
 }
 
 /// Semantic version of the running server.
@@ -213,20 +218,26 @@ impl Type for Version {
     }
 }
 
-/// The server's version and the state of its dependencies.
+/// How this server uses Mattrax Cloud Services.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServicesMode {
+    /// Not used: tenants are unlinked.
+    Off,
+    /// Used through a Cloud Services deployment this server does not run as Mattrax Cloud.
+    SelfHosted,
+    /// This server is Mattrax Cloud.
+    Cloud,
+}
+
+/// The server's version, the state of its dependencies, and how it uses Cloud Services.
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub struct Health {
     pub version: Version,
     pub storage: HealthStatus,
     /// State of the metadata database.
     pub depot: HealthStatus,
-    /// Who may create tenants.
-    pub registration: Registration,
-    /// Whether emailed sign-in codes are available.
-    pub login: LoginMode,
-    /// Why the server is unhealthy. Absent when healthy.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub error: Option<String>,
+    pub services: ServicesMode,
 }
 
 /// An unhealthy [`Health`] report, sent with `503 Service Unavailable`.
@@ -249,49 +260,16 @@ pub const GET_HEALTH: Endpoint<
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
     .annotate(OpenAPI::Description(
-        "Reports the server version, whether file storage and the metadata database are reachable, and how tenants are created and accounts sign in. Does not require authentication.",
+        "Reports the server version, whether file storage and the metadata database are reachable, and whether Mattrax Cloud Services is off, self-hosted or Mattrax Cloud. Does not require authentication.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description(
         "The server and its dependencies are healthy.",
     )))
     .errors(Response::new().annotate(OpenAPI::Description(
         "A dependency is unavailable.",
-    )));
-
-/// Request for a sign-in code.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct StartLoginRequest {
-    /// Email address to send the code to.
-    pub email: Email,
-}
-
-/// A started sign-in. The response is the same whether or not the email address has an account.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct StartLoginResponse {
-    /// Identifier to send back with the code.
-    pub login_id: LoginId,
-    /// When the code stops working.
-    pub expires_at: Timestamp,
-}
-
-public_group!(Me, "Account", V1);
-
-/// The signed-in account and the token used for the request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct MeInfo {
-    pub account: Account,
-    pub token: TokenInfo,
-    pub scopes: Vec<String>,
-    /// OAuth client the token was issued to, if any.
-    pub client_id: Option<String>,
-}
-
-pub const GET_ME: OkRoute<Input, MeInfo, With<Me, (AccountScope<AccountRead>,)>> = described(
-    Endpoint::get("getMe", "/me"),
-    "Get the current account",
-    "Returns the signed-in account, the access token used for the request and the scopes it grants.",
-    "The signed-in account and token.",
-);
+    )))
+    .annotate(OpenAPI::Transform(apply_openapi_errors))
+    .annotate(OpenAPI::AdditionalSchemas(ERROR_SCHEMAS));
 
 /// Path addressing one tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -302,100 +280,115 @@ pub struct TenantPath {
 /// Filters for listing tenants.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListTenantsQuery {
-    /// Include deleted tenants that can still be restored. Defaults to `false`.
-    pub include_deleted: Option<bool>,
+    /// List soft-deleted tenants that can still be restored, instead of active ones. Defaults to `false`.
+    pub deleted: Option<bool>,
 }
 
-/// The tenants the caller can access.
+/// A tenant the caller can reach, with what the caller may do in it.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct TenantEntry {
+    pub tenant: Tenant,
+    /// The permission names the caller holds in this tenant, such as `deployments:approve`.
+    pub permissions: Vec<String>,
+}
+
+/// The tenants the caller can reach.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantList {
-    pub items: Vec<Tenant>,
+    pub items: Vec<TenantEntry>,
 }
 
-/// Request to create a tenant.
+/// Request to create a tenant. The client chooses the ID, so a retried request is recognised.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct CreateTenantRequest {
+    /// The tenant's ID, a ULID the client generated.
+    pub tenant_id: TenantId,
     /// Display name for the tenant.
     pub name: String,
-    /// Email of the tenant's first account. Required when using the server admin token. Otherwise the caller becomes the owner.
-    pub owner_email: Option<Email>,
+    /// Same-origin path to return to after linking. Defaults to `/new?tenant=<id>`. Used only when Cloud Services is on.
+    #[serde(default)]
+    pub return_to: Option<String>,
 }
 
-/// OAuth tokens issued to a tenant's owner.
+/// The outcome of creating a tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct OAuthTokenGrant {
-    /// Short-lived access token for the API.
-    pub access_token: String,
-    /// Always `Bearer`.
-    pub token_type: String,
-    /// Seconds until the access token expires.
-    pub expires_in: u64,
-    /// Token for getting a new access token when this one expires.
-    pub refresh_token: Option<String>,
-    /// Space-separated OAuth scopes granted to the access token.
-    pub scope: String,
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CreateTenantResponse {
+    /// The tenant exists, activated with its genesis deployment.
+    Created { tenant: Tenant },
+    /// Cloud Services is on. Open `approve_url` to link the tenant, which creates it.
+    AwaitingApproval {
+        tenant_id: TenantId,
+        approve_url: String,
+        expires_at: Timestamp,
+    },
 }
 
-/// A newly created tenant.
+/// A tenant as its administrators see it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateTenantResponse {
+pub struct TenantView {
     pub tenant: Tenant,
-    /// Tokens for the owner. Only returned when the tenant was created with the server admin token.
-    pub owner_grant: Option<OAuthTokenGrant>,
+    /// The identity making the request.
+    pub actor: Actor,
+    /// The permission names the caller holds in this tenant.
+    pub permissions: Vec<String>,
+    /// Problems with the tenant's current state.
+    pub warnings: Vec<Issue>,
+    /// The URL people enroll devices at. Present when the caller has `devices:manage`.
+    pub enrollment_url: Option<String>,
+    /// The tenant's link to Mattrax Cloud Services, with its billing state. `null` when the tenant is not linked.
+    pub link: Option<TenantLinkInfo>,
 }
 
 pub const LIST_TENANTS: OkRoute<
     Input<(), ListTenantsQuery>,
     TenantList,
-    With<Tenants, (AccountScope<TenantsRead>,)>,
+    With<Tenants, (Session,)>,
 > = described(
     Endpoint::get("listTenants", "/tenants"),
     "List tenants",
-    "Lists the tenants the signed-in account can administer. Deleted tenants are left out unless `include_deleted` is set.",
+    "Lists the tenants the signed-in caller has any permission in, with those permissions. Soft-deleted tenants are listed only with `deleted=true`, evaluated under their last active configuration.",
     "The tenants.",
 );
 
 pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
     CreateTenantResponse,
-    With<Tenants, (AdminOrScope<TenantsWrite>,)>,
+    With<Tenants, (TenantCreator,)>,
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
-    "Creates an empty tenant. With the server admin token, `owner_email` is required and the response includes OAuth tokens for the owner. With an account token, the caller becomes the owner. Which callers may create tenants depends on the server's registration setting.",
-    "The new tenant.",
+    "Creates a tenant with a genesis deployment that grants the caller administrator. Retrying with the same `tenant_id` and requester returns the existing tenant. Only a session through the server's sign-in provider that matches `MATTRAX_LOGIN_CLAIM` may create tenants. With Cloud Services on, the response is `awaiting_approval` until the link is approved.",
+    "The tenant, or the approval to open.",
 );
 
-pub const GET_TENANT: OkRoute<
-    Input<TenantPath>,
-    Tenant,
-    With<Tenants, (TenantScope<TenantsRead>,)>,
-> = described(
-    Endpoint::get("getTenant", "/tenants/:tenant"),
-    "Get a tenant",
-    "Returns one tenant.",
-    "The tenant.",
-);
+pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
+    described(
+        Endpoint::get("getTenant", "/tenants/:tenant"),
+        "Get a tenant",
+        "Returns the tenant, the caller's identity and permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
+        "The tenant.",
+    );
 
 pub const DELETE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (TenantScope<TenantsWrite>,)>,
+    With<Tenants, (TenantPermission<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("deleteTenant", "/tenants/:tenant"),
     "Delete a tenant",
-    "Marks a tenant as deleted. It can be restored until `restore_by`, after which it is removed permanently.",
+    "Soft-deletes a tenant. It can be restored until `restore_by`, after which a purge removes it permanently.",
     "The deleted tenant.",
 );
 
 pub const RESTORE_TENANT: OkRoute<
     Input<TenantPath>,
     Tenant,
-    With<Tenants, (AccountScope<TenantsWrite>,)>,
+    With<Tenants, (TenantPermissionIncludingDeleted<TenantsWrite>,)>,
 > = described(
     Endpoint::post("restoreTenant", "/tenants/:tenant/restore"),
     "Restore a tenant",
-    "Restores a deleted tenant before its `restore_by` time.",
+    "Restores a soft-deleted tenant under its last active configuration, before its `restore_by` time.",
     "The restored tenant.",
 );
 
@@ -481,7 +474,7 @@ pub struct BlobPath {
 pub const CREATE_FILE_UPLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileUploadsRequest>>,
     CreateFileUploadsResponse,
-    With<Files, (TenantScope<DeploymentsWrite>,)>,
+    With<Files, (TenantPermission<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
@@ -492,7 +485,7 @@ pub const CREATE_FILE_UPLOADS: OkRoute<
 pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
     Input<UploadPath, (), (), Json<CreateFileUploadPartsRequest>>,
     CreateFileUploadPartsResponse,
-    With<Files, (TenantScope<DeploymentsWrite>,)>,
+    With<Files, (TenantPermission<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
         "createFileUploadParts",
@@ -506,7 +499,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
 pub const COMPLETE_FILE_UPLOAD: OkRoute<
     Input<UploadPath, (), (), Json<CompleteFileUploadRequest>>,
     FileInfo,
-    With<Files, (TenantScope<DeploymentsWrite>,)>,
+    With<Files, (TenantPermission<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post(
         "completeFileUpload",
@@ -519,7 +512,7 @@ pub const COMPLETE_FILE_UPLOAD: OkRoute<
 
 pub const ABORT_FILE_UPLOAD: NoContentRoute<
     Input<UploadPath>,
-    With<Files, (TenantScope<DeploymentsWrite>,)>,
+    With<Files, (TenantPermission<DeploymentsWrite>,)>,
 > = described(
     Endpoint::delete(
         "abortFileUpload",
@@ -533,7 +526,7 @@ pub const ABORT_FILE_UPLOAD: NoContentRoute<
 pub const CREATE_FILE_DOWNLOADS: OkRoute<
     Input<TenantPath, (), (), Json<CreateFileDownloadsRequest>>,
     CreateFileDownloadsResponse,
-    With<Files, (TenantScope<DeploymentsRead>,)>,
+    With<Files, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::post("createFileDownloads", "/tenants/:tenant/files/downloads"),
     "Get file download URLs",
@@ -605,29 +598,29 @@ pub struct ApproveDeploymentRequest {
 pub const CREATE_DEPLOYMENT: CreatedRoute<
     Input<TenantPath, (), (), Json<CreateDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantScope<DeploymentsWrite>,)>,
+    With<Deployments, (TenantPermission<DeploymentsWrite>,)>,
 > = described(
     Endpoint::post("createDeployment", "/tenants/:tenant/deployments"),
     "Create a deployment",
-    "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Risky changes are recorded as warnings on the deployment rather than rejected. The deployment must be approved and promoted before it reaches devices.",
+    "Validates the configuration and stores it as a new pending deployment, together with the tenant's current secrets and the files it references. Problems recorded as warnings need `force` to approve. The deployment reaches devices once it is approved.",
     "The new pending deployment.",
 );
 
 pub const LIST_DEPLOYMENTS: OkRoute<
     Input<TenantPath, ListDeploymentsQuery>,
     DeploymentList,
-    With<Deployments, (TenantScope<DeploymentsRead>,)>,
+    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("listDeployments", "/tenants/:tenant/deployments"),
     "List deployments",
-    "Lists the tenant's deployments, newest first.",
+    "Lists the tenant's deployments, newest first, each with its status and activation log.",
     "A page of deployments.",
 );
 
 pub const GET_DEPLOYMENT: OkRoute<
     Input<DeploymentPath>,
     DeploymentDetail,
-    With<Deployments, (TenantScope<DeploymentsRead>,)>,
+    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::get("getDeployment", "/tenants/:tenant/deployments/:version"),
     "Get a deployment",
@@ -638,7 +631,7 @@ pub const GET_DEPLOYMENT: OkRoute<
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     Input<DeploymentPath>,
     ResolvedConfig,
-    With<Deployments, (TenantScope<DeploymentsRead>,)>,
+    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
         "getDeploymentConfig",
@@ -649,32 +642,32 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
     "The resolved configuration.",
 );
 
+pub const GET_DEPLOYMENT_CONFIG_YAML: OkRoute<
+    Input<DeploymentPath>,
+    Text<String>,
+    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
+> = described(
+    Endpoint::get(
+        "getDeploymentConfigYaml",
+        "/tenants/:tenant/deployments/:version/config.yaml",
+    ),
+    "Export a deployment's configuration as YAML",
+    "Renders the deployment's configuration as the `mattrax.yaml` a tenant repository holds. Defaults and empty values are left out. The client adds `tenant.id` and `tenant.server`.",
+    "The configuration as YAML.",
+);
+
 pub const APPROVE_DEPLOYMENT: OkRoute<
     Input<DeploymentPath, (), (), Json<ApproveDeploymentRequest>>,
     Deployment,
-    With<Deployments, (TenantScope<DeploymentsApprove>,)>,
+    With<Deployments, (TenantPermission<DeploymentsApprove>,)>,
 > = described(
     Endpoint::post(
         "approveDeployment",
         "/tenants/:tenant/deployments/:version/approve",
     ),
     "Approve a deployment",
-    "Approves a pending deployment so it can be promoted. Fails if the deployment has warnings, such as a stale base, unless `force` is set to acknowledge them.",
-    "The approved deployment.",
-);
-
-pub const PROMOTE_DEPLOYMENT: OkRoute<
-    Input<DeploymentPath>,
-    Deployment,
-    With<Deployments, (TenantScope<DeploymentsPromote>,)>,
-> = described(
-    Endpoint::post(
-        "promoteDeployment",
-        "/tenants/:tenant/deployments/:version/promote",
-    ),
-    "Promote a deployment",
-    "Makes an approved deployment the active one, so it rolls out to devices. Promoting an earlier deployment rolls back to it.",
-    "The promoted deployment.",
+    "Activates the deployment: it becomes the tenant's active version, its access rules and domain take effect, and devices receive it. Approving an earlier deployment is a rollback. Fails with `approver-locked-out` if the caller would lose access or `deployments:approve` under the new configuration, and `force` can't override that. Warnings need `force`.",
+    "The activated deployment.",
 );
 
 /// Path addressing one secret.
@@ -707,7 +700,7 @@ pub struct PutSecretRequest {
 pub const LIST_SECRETS: OkRoute<
     Input<TenantPath, ListSecretsQuery>,
     SecretList,
-    With<Secrets, (TenantScope<SecretsRead>,)>,
+    With<Secrets, (TenantPermission<SecretsRead>,)>,
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
     "List secrets",
@@ -718,7 +711,7 @@ pub const LIST_SECRETS: OkRoute<
 pub const PUT_SECRET: CreatedRoute<
     Input<SecretPath, (), (), Json<PutSecretRequest>>,
     SecretVersionInfo,
-    With<Secrets, (TenantScope<SecretsWrite>,)>,
+    With<Secrets, (TenantPermission<SecretsWrite>,)>,
 > = described(
     Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name"),
     "Create a secret version",
@@ -728,7 +721,7 @@ pub const PUT_SECRET: CreatedRoute<
 
 pub const DELETE_SECRET: NoContentRoute<
     Input<SecretPath>,
-    With<Secrets, (TenantScope<SecretsWrite>,)>,
+    With<Secrets, (TenantPermission<SecretsWrite>,)>,
 > = described(
     Endpoint::delete("deleteSecret", "/tenants/:tenant/secrets/:name"),
     "Delete a secret",
@@ -969,10 +962,18 @@ pub struct DeviceDetail {
     pub facts: DeviceFactsReport,
     pub declarations: Vec<DeclarationReport>,
     pub certificate: Option<DeviceCertificateInfo>,
-    /// Account that approved the enrollment.
-    pub approved_by: Option<Email>,
+    /// The person the device is recorded against. Absent for shared devices.
+    pub user: Option<DeviceUserView>,
     /// Actions this device currently supports.
     pub available_actions: Vec<DeviceActionKind>,
+}
+
+/// The person a device is recorded against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceUserView {
+    pub provider: String,
+    pub subject: String,
+    pub email: Option<Email>,
 }
 
 /// Facts a device reported about itself. Shown for information only and never trusted for authorisation.
@@ -1048,57 +1049,10 @@ pub struct DeviceActionPath {
     pub action: String,
 }
 
-/// Request to create an enrollment token or link.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateEnrollmentRequest {
-    pub platform: DevicePlatform,
-    /// How long the token or link is valid, rounded down to whole minutes and limited to 1 minute to 24 hours. Defaults to the platform's setting.
-    #[serde(default)]
-    pub expires_in_seconds: Option<u32>,
-}
-
-/// A new enrollment token or link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct EnrollmentCreated {
-    pub platform: DevicePlatform,
-    /// The enrollment token. It is only returned once.
-    pub token: String,
-    /// When the token stops working.
-    pub expires_at: Timestamp,
-    /// The enrollment link to give to the device or person.
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub android: Option<AndroidEnrollmentDetails>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apple: Option<AppleEnrollmentDetails>,
-}
-
-/// Android enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct AndroidEnrollmentDetails {
-    pub mode: DeviceMode,
-    /// URL of the server the device enrolls with.
-    pub server_url: String,
-    /// SPKI pin of the server's management encryption key.
-    pub key_pin: String,
-    /// The server URL, key pin, token and mode as key-value pairs, for zero-touch and managed Google Play provisioning.
-    pub provisioning_extras: BTreeMap<String, String>,
-}
-
-/// Apple enrollment details beyond the common response fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct AppleEnrollmentDetails {
-    /// URL that serves the enrollment profile.
-    pub profile_url: String,
-    pub code_required: bool,
-    /// Maximum number of enrolled devices. Unlimited when absent.
-    pub max_devices: Option<u32>,
-}
-
 pub const LIST_DEVICES: OkRoute<
     Input<TenantPath, ListDevicesQuery>,
     DeviceList,
-    With<Devices, (TenantScope<DevicesRead>,)>,
+    With<Devices, (TenantPermission<DevicesRead>,)>,
 > = described(
     Endpoint::get("listDevices", "/tenants/:tenant/devices"),
     "List devices",
@@ -1109,7 +1063,7 @@ pub const LIST_DEVICES: OkRoute<
 pub const GET_DEVICE: OkRoute<
     Input<DevicePath>,
     DeviceDetail,
-    With<Devices, (TenantScope<DevicesRead>,)>,
+    With<Devices, (TenantPermission<DevicesRead>,)>,
 > = described(
     Endpoint::get("getDevice", "/tenants/:tenant/devices/:device"),
     "Get a device",
@@ -1120,7 +1074,7 @@ pub const GET_DEVICE: OkRoute<
 pub const CREATE_DEVICE_ACTION: CreatedRoute<
     Input<DevicePath, (), (), Json<DeviceActionType>>,
     DeviceAction,
-    With<Devices, (TenantScope<DevicesManage>,)>,
+    With<Devices, (TenantPermission<DevicesManage>,)>,
 > = described(
     Endpoint::post(
         "createDeviceAction",
@@ -1134,7 +1088,7 @@ pub const CREATE_DEVICE_ACTION: CreatedRoute<
 pub const GET_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantScope<DevicesManage>,)>,
+    With<Devices, (TenantPermission<DevicesManage>,)>,
 > = described(
     Endpoint::get(
         "getDeviceAction",
@@ -1148,7 +1102,7 @@ pub const GET_DEVICE_ACTION: OkRoute<
 pub const CANCEL_DEVICE_ACTION: OkRoute<
     Input<DeviceActionPath>,
     DeviceAction,
-    With<Devices, (TenantScope<DevicesManage>,)>,
+    With<Devices, (TenantPermission<DevicesManage>,)>,
 > = described(
     Endpoint::delete(
         "cancelDeviceAction",
@@ -1161,7 +1115,7 @@ pub const CANCEL_DEVICE_ACTION: OkRoute<
 
 pub const DELETE_DEVICE: NoContentRoute<
     Input<DevicePath>,
-    With<Devices, (TenantScope<DevicesManage>,)>,
+    With<Devices, (TenantPermission<DevicesManage>,)>,
 > = described(
     Endpoint::delete("deleteDevice", "/tenants/:tenant/devices/:device"),
     "Remove a device",
@@ -1169,424 +1123,102 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-pub const CREATE_ENROLLMENT: CreatedRoute<
-    Input<TenantPath, (), (), Json<CreateEnrollmentRequest>>,
-    EnrollmentCreated,
-    With<Enrollment, (TenantScope<EnrollmentsCreate>,)>,
+/// A tenant's enrollment URL. Give it to people to enroll their devices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EnrollmentUrl {
+    /// The enrollment URL. Rotating the token makes earlier URLs stop working.
+    pub url: String,
+}
+
+/// What an enrollment URL offers. Returned without signing in.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentInfo {
+    /// The tenant the enrollment is for.
+    pub tenant: ApprovalTenant,
+    /// Sign-in options for the tenant.
+    pub providers: Vec<SignInProvider>,
+    /// Whether Android enrollment is enabled in the tenant's active deployment.
+    pub android: bool,
+    /// Base64url SHA-256 pin of the server's management key, which the Mattrax
+    /// app checks before enrolling. Present when Android enrollment is enabled.
+    pub android_key_pin: Option<String>,
+    /// Whether Apple enrollment is enabled in the tenant's active deployment.
+    pub apple: bool,
+}
+
+/// Path addressing an enrollment URL's token.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct EnrollmentPath {
+    pub token: String,
+}
+
+pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
+    Input<TenantPath>,
+    EnrollmentUrl,
+    With<Enrollment, (TenantPermission<DevicesManage>,)>,
 > = described(
-    Endpoint::post("createEnrollment", "/tenants/:tenant/enrollments"),
-    "Create an enrollment token or link",
-    "Creates a single-use enrollment token or link for the requested platform. The platform's enrollment settings come from the active deployment's configuration. The token is only returned once.",
-    "The enrollment token, link and platform-specific details.",
+    Endpoint::post("rotateEnrollmentToken", "/tenants/:tenant/enrollment-token"),
+    "Rotate the enrollment URL",
+    "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
+    "The new enrollment URL.",
 );
 
-public_group!(OAuth, "OAuth", ());
+public_group!(Auth, "Auth", V1);
 
-/// Parameters of an OAuth authorization request.
+/// Which sign-in options a tenant, or the server, offers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct OAuthAuthorizeQuery {
-    /// Must be `code`.
-    pub response_type: Option<String>,
-    /// The client's identifier.
-    pub client_id: Option<String>,
-    /// Where to send the browser after the request is approved or denied. Must match one of the client's registered redirect URIs.
-    pub redirect_uri: Option<String>,
-    /// Space-separated scopes the client is asking for.
-    pub scope: Option<String>,
-    /// Opaque value returned unchanged to the redirect URI.
-    pub state: Option<String>,
-    /// PKCE code challenge.
-    pub code_challenge: Option<String>,
-    /// Must be `S256`.
-    pub code_challenge_method: Option<String>,
-    /// Email address to suggest on the sign-in screen.
-    pub login_hint: Option<String>,
-    /// OpenID Connect `prompt` value: `none`, `login`, `consent` or `select_account`.
-    pub prompt: Option<String>,
+pub struct SignInProvidersQuery {
+    /// The tenant whose providers to list. Omit for the server's sign-in provider.
+    pub tenant: Option<TenantId>,
 }
 
-pub const GET_OAUTH_AUTHORIZATION_SERVER_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
-    described(
-        Endpoint::get(
-            "getOAuthAuthorizationServerMetadata",
-            "/.well-known/oauth-authorization-server",
-        ),
-        "Get authorization server metadata",
-        "Returns the OAuth 2.0 authorization server metadata defined by RFC 8414.",
-        "The authorization server metadata.",
-    );
-
-pub const GET_OAUTH_PROTECTED_RESOURCE_METADATA: OkRoute<Input, Body, With<OAuth, (Public,)>> =
-    described(
-        Endpoint::get(
-            "getOAuthProtectedResourceMetadata",
-            "/.well-known/oauth-protected-resource",
-        ),
-        "Get protected resource metadata",
-        "Returns the OAuth 2.0 protected resource metadata defined by RFC 9728, which points clients at the authorization server.",
-        "The protected resource metadata.",
-    );
-
-pub const GET_OAUTH_AUTHORIZE: OkRoute<
-    Input<(), OAuthAuthorizeQuery>,
-    Body,
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::get("oauthAuthorize", "/oauth/authorize"),
-    "Start authorization",
-    "Starts an OAuth authorization code request with PKCE. The browser is sent to the sign-in and consent screens, then back to the client's redirect URI.",
-    "The sign-in or consent screen, or a redirect.",
-);
-
-pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
-    described(
-        Endpoint::post("oauthToken", "/oauth/token"),
-        "Get tokens",
-        "Exchanges an authorization code, device code or refresh token for an access token. Takes a form-encoded body as defined by RFC 6749.",
-        "The issued tokens.",
-    );
-
-pub const POST_OAUTH_REVOKE: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
-    described(
-        Endpoint::post("oauthRevoke", "/oauth/revoke"),
-        "Revoke a token",
-        "Revokes an access or refresh token, as defined by RFC 7009.",
-        "The token was revoked, or was not valid.",
-    );
-
-pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
-    Input<(), (), (), Body>,
-    Body,
-    With<OAuth, (Public,)>,
-> = described(
-    Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
-    "Start device authorization",
-    "Starts the OAuth device authorization grant defined by RFC 8628, for clients such as the CLI that cannot open a browser themselves. Returns a code for the person to enter in a browser.",
-    "The device code, user code and verification URL.",
-);
-
-pub const POST_OAUTH_REGISTER: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
-    described(
-        Endpoint::post("oauthRegister", "/oauth/register"),
-        "Register a client",
-        "Registers a public OAuth client using dynamic client registration, as defined by RFC 7591.",
-        "The registered client.",
-    );
-
-public_group!(AuthUi, "Sign-in", ());
-
-/// The browser's sign-in session.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct BrowserSessionInfo {
-    /// The signed-in account. Absent when signed out.
-    pub account: Option<Account>,
-    /// When the session expires. Absent when signed out.
-    pub expires_at: Option<Timestamp>,
-    /// Token to send in the `X-CSRF-Token` header on requests that change state.
-    pub csrf_token: String,
-}
-
-/// A sign-in code to verify.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EmailVerifyRequest {
-    /// The `login_id` returned when the code was sent.
-    pub login_id: LoginId,
-    /// The code from the email.
-    pub code: String,
-}
-
-/// What a passkey ceremony is for.
+/// The protocol a sign-in provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum PasskeyMode {
-    /// Sign in with an existing passkey.
-    Login,
-    /// Add a passkey to the signed-in account.
-    Register,
+pub enum SignInProtocol {
+    Saml,
+    Oidc,
 }
 
-/// Request to start a passkey ceremony.
+/// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct PasskeyOptionsRequest {
-    /// Whether to sign in or add a passkey.
-    pub mode: PasskeyMode,
-    /// Email address to sign in as. Lets the browser offer that account's passkeys.
-    pub email: Option<Email>,
-}
-
-/// Path addressing one authorization request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AuthRequestPath {
+pub struct SignInProvider {
+    /// `server` for the server's provider, or the tenant provider's `id`. Used in `POST /auth/sso/start`.
     pub id: String,
-}
-
-/// Whether to approve or deny a request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum AuthDecision {
-    /// Approve the request.
-    Approve,
-    /// Deny the request.
-    Deny,
-}
-
-/// A decision on an authorization request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AuthRequestDecision {
-    pub decision: AuthDecision,
-}
-
-/// The kind of authorization request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum AuthRequestKind {
-    /// A browser authorization request.
-    Consent,
-    /// A device authorization request.
-    Device,
-}
-
-/// The outcome of a decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum DecisionStatus {
-    Approved,
-    Denied,
-}
-
-/// An OAuth scope and what it allows.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ScopeInfo {
-    /// The scope's name, such as `tenants:read`.
+    /// Name shown on the sign-in screen.
     pub name: String,
-    /// What the scope allows, for showing on the consent screen.
-    pub description: String,
+    pub protocol: SignInProtocol,
 }
 
-/// What the consent screen shows for a pending authorization request.
+/// The sign-in options for the server or a tenant.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AuthRequestContext {
-    pub id: String,
-    /// Whether this is a browser or device authorization request.
-    pub kind: AuthRequestKind,
-    pub client_id: String,
-    /// The requesting client's display name.
-    pub client_name: String,
-    /// URL of the client's logo.
-    pub logo_uri: Option<String>,
-    /// How the client is known to the server.
-    pub client_source: OAuthClientSource,
-    /// Where the browser is sent after the decision.
-    pub redirect_uri: Option<String>,
-    /// The scopes the client is asking for.
-    pub scopes: Vec<ScopeInfo>,
-    /// The client's `state` parameter.
-    pub state: Option<String>,
-    /// The code shown by the device, for device authorization requests.
-    pub user_code: Option<String>,
-    pub expires_at: Timestamp,
-    /// The account signed in to this browser. Absent when signed out.
-    pub signed_in: Option<Account>,
+pub struct SignInProvidersResponse {
+    pub providers: Vec<SignInProvider>,
 }
 
-/// The result of deciding an authorization request.
+/// Which provider the server signs people in with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServerProviderKind {
+    /// Mattrax SSO, provided by Mattrax Cloud Services.
+    MattraxSso,
+    /// An OpenID Connect provider set in the server's environment.
+    Oidc,
+    /// A SAML provider set in the server's environment.
+    Saml,
+}
+
+/// Starts a sign-in through one provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AuthRequestDecisionResponse {
-    /// Where to send the browser next. Absent for device authorization requests.
-    pub redirect_to: Option<String>,
-    /// Whether the request was approved or denied.
-    pub status: DecisionStatus,
-}
-
-pub const GET_AUTH_UI_SESSION: OkRoute<Input, BrowserSessionInfo, AuthUi> = described(
-    Endpoint::get("getAuthUiSession", "/auth/session"),
-    "Get the browser session",
-    "Returns the account signed in to this browser, if any, and a CSRF token for later requests. Used by the sign-in screens.",
-    "The browser session.",
-);
-
-pub const DELETE_AUTH_UI_SESSION: NoContentRoute<Input, AuthUi> = described(
-    Endpoint::delete("deleteAuthUiSession", "/auth/session"),
-    "Sign out",
-    "Ends the browser's sign-in session.",
-    "The session has ended.",
-);
-
-pub const START_AUTH_UI_EMAIL: AcceptedRoute<
-    Input<(), (), (), Json<StartLoginRequest>>,
-    StartLoginResponse,
-    AuthUi,
-> = described(
-    Endpoint::post("startAuthUiEmail", "/auth/email/start"),
-    "Send a sign-in code",
-    "Emails a sign-in code to the address. The response is the same whether or not the address has an account.",
-    "The code was sent if the address has an account.",
-);
-
-pub const VERIFY_AUTH_UI_EMAIL: OkRoute<
-    Input<(), (), (), Json<EmailVerifyRequest>>,
-    BrowserSessionInfo,
-    AuthUi,
-> = described(
-    Endpoint::post("verifyAuthUiEmail", "/auth/email/verify"),
-    "Verify a sign-in code",
-    "Checks the emailed code and starts a browser session. A wrong code returns the number of attempts left.",
-    "The new browser session.",
-);
-
-pub const PASSKEY_UI_OPTIONS: OkRoute<
-    Input<(), (), (), Json<PasskeyOptionsRequest>>,
-    Body,
-    AuthUi,
-> = described(
-    Endpoint::post("passkeyUiOptions", "/auth/passkey/options"),
-    "Start passkey sign-in or registration",
-    "Returns WebAuthn options for signing in with a passkey or adding one to the signed-in account.",
-    "WebAuthn options to pass to the browser.",
-);
-
-pub const PASSKEY_UI_VERIFY: OkRoute<Input<(), (), (), Body>, Body, AuthUi> = described(
-    Endpoint::post("passkeyUiVerify", "/auth/passkey/verify"),
-    "Finish passkey sign-in or registration",
-    "Verifies the browser's WebAuthn response. Signing in starts a browser session.",
-    "The result of the ceremony.",
-);
-
-pub const GET_AUTH_UI_REQUEST: OkRoute<Input<AuthRequestPath>, AuthRequestContext, AuthUi> =
-    described(
-        Endpoint::get("getAuthUiRequest", "/auth/requests/:id"),
-        "Get an authorization request",
-        "Returns what the consent screen shows for a pending OAuth authorization request: the client, the scopes it wants and the signed-in account.",
-        "The authorization request.",
-    );
-
-pub const DECIDE_AUTH_UI_REQUEST: OkRoute<
-    Input<AuthRequestPath, (), (), Json<AuthRequestDecision>>,
-    AuthRequestDecisionResponse,
-    AuthUi,
-> = described(
-    Endpoint::post("decideAuthUiRequest", "/auth/requests/:id"),
-    "Decide an authorization request",
-    "Approves or denies a pending OAuth authorization request as the signed-in account.",
-    "Where to send the browser next.",
-);
-
-// Shares the `Enrollment` tag with the tenant enrollment endpoints, but has no
-// API access policy because the screen authenticates with a browser session.
-public_group!(Enroll, "Enrollment", ());
-
-/// Path addressing one enrollment session.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentSessionPath {
-    pub session: String,
-}
-
-/// What the enrollment approval screen shows.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentContext {
-    /// The tenant the device is enrolling into.
-    pub tenant_id: TenantId,
-    pub tenant_name: String,
-    pub platform: DevicePlatform,
-    /// How the device will be managed.
-    pub mode: DeviceMode,
-    /// SHA-256 fingerprint of the device's key, for comparing with the one shown on the device.
-    pub key_fingerprint: String,
-    /// When the enrollment session expires.
-    pub expires_at: Timestamp,
-    /// The person signed in to approve the enrollment.
-    pub signed_in: Account,
-    /// The user the device will be assigned to: the signed-in user. Empty when an account approves on a user's behalf.
-    pub assigned_user_email: Option<Email>,
-    /// The email address entered on the device. It is only a sign-in hint and is never used to assign the device.
-    pub requested_email: Option<Email>,
-}
-
-/// The user to assign a device to.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AssignedUserInput {
-    pub email: Email,
-}
-
-/// A decision on a device enrollment.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentDecision {
-    pub decision: AuthDecision,
-    /// The user to assign the device to.
-    #[serde(default)]
-    pub assigned_user: Option<AssignedUserInput>,
-}
-
-/// The result of deciding a device enrollment.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct EnrollmentDecisionResponse {
-    /// Where to send the browser next.
-    pub redirect_to: String,
-    /// Whether the enrollment was approved or denied.
-    pub status: DecisionStatus,
-}
-
-pub const GET_ENROLL_CONTEXT: OkRoute<Input<EnrollmentSessionPath>, EnrollmentContext, Enroll> =
-    described(
-        Endpoint::get("getEnrollContext", "/enroll/:session/context"),
-        "Get an enrollment session",
-        "Returns what the enrollment approval screen shows: the tenant, the device's platform and mode, and its key fingerprint. Requires a browser session.",
-        "The enrollment session.",
-    );
-
-pub const DECIDE_ENROLL: OkRoute<
-    Input<EnrollmentSessionPath, (), (), Json<EnrollmentDecision>>,
-    EnrollmentDecisionResponse,
-    Enroll,
-> = described(
-    Endpoint::post("decideEnroll", "/enroll/:session"),
-    "Decide an enrollment",
-    "Approves or denies a device enrollment as the signed-in account, optionally assigning the device to a user.",
-    "Where to send the browser next.",
-);
-
-public_group!(Sso, "SSO", ());
-
-/// Filter for finding SSO providers.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct SsoProvidersQuery {
-    /// Only return providers that accept this email address.
-    pub email: Option<String>,
-}
-
-/// An identity provider that can sign people in.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct SsoProviderInfo {
-    /// Server-wide key for the provider, used in SSO URLs.
-    pub key: String,
-    /// The provider's identifier within its tenant's configuration.
-    pub id: String,
-    pub name: String,
-    pub protocol: SsoProtocol,
-}
-
-/// SSO providers that can sign people in.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct SsoProvidersResponse {
-    pub providers: Vec<SsoProviderInfo>,
-}
-
-/// Path addressing one SSO provider.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct SsoProviderPath {
-    /// The provider's `key`.
+pub struct SsoStartRequest {
+    /// `server`, or `<tenant_id>/<provider_id>` (the tenant's provider).
     pub provider: String,
-}
-
-/// Where to go after SSO sign-in.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct SsoStartQuery {
-    /// Path on this server to return to after signing in. Defaults to `/`.
-    pub next: Option<String>,
-    /// Enrollment session to continue after signing in.
-    pub enrollment: Option<String>,
-    /// Email address to suggest to the identity provider.
-    pub login_hint: Option<String>,
+    /// The tenant whose start URL the sign-in began at. Required for tenant providers.
+    pub tenant: Option<TenantId>,
+    /// Path on this server to return to after signing in. Must be on the same origin.
+    pub return_to: String,
+    /// The approval this sign-in serves, if any.
+    pub approval: Option<String>,
 }
 
 /// The OpenID Connect authorization response.
@@ -1598,293 +1230,336 @@ pub struct SsoCallbackQuery {
     pub state: Option<String>,
     /// Error code from the identity provider.
     pub error: Option<String>,
-    /// Human-readable error from the identity provider.
-    pub error_description: Option<String>,
 }
 
-pub const GET_SSO_PROVIDERS: OkRoute<Input<(), SsoProvidersQuery>, SsoProvidersResponse, Sso> =
-    described(
-        Endpoint::get("getSsoProviders", "/auth/sso/providers"),
-        "List SSO providers",
-        "Lists the identity providers that can sign in the given email address, based on each provider's allowed domains.",
-        "The matching providers.",
-    );
+/// The signed-in browser or CLI session.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct SessionInfo {
+    /// The identity key of the provider the session came through.
+    pub provider: String,
+    pub subject: String,
+    /// The verified email address, if the provider asserted one.
+    pub email: Option<Email>,
+    /// When the claims were last checked with the provider.
+    pub claims_checked_at: Timestamp,
+    /// Whether the session came through the server's provider.
+    pub via_server: bool,
+    /// The server's provider kind, so the web UI knows whether it can refresh silently.
+    pub server_provider: ServerProviderKind,
+    /// Whether the session may create tenants: it came through the server provider and matches `MATTRAX_LOGIN_CLAIM`.
+    pub can_create_tenants: bool,
+}
 
-pub const GET_SSO_START: OkRoute<Input<SsoProviderPath, SsoStartQuery>, Body, Sso> = described(
-    Endpoint::get("getSsoStart", "/auth/sso/:provider/start"),
-    "Start SSO sign-in",
-    "Redirects the browser to the identity provider to sign in.",
+/// The kind of approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalKind {
+    /// A terminal running `mttx`.
+    Cli,
+    /// An Android device enrolling.
+    Android,
+}
+
+/// The tenant an approval is for.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ApprovalTenant {
+    pub id: TenantId,
+    pub name: String,
+}
+
+/// The identity the approver signed in as, shown before they approve.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ApprovalIdentity {
+    pub provider: String,
+    pub subject: String,
+    pub email: Option<Email>,
+}
+
+/// What an approval page shows.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ApprovalContext {
+    pub kind: ApprovalKind,
+    /// The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
+    pub tenant: Option<ApprovalTenant>,
+    /// The device's model, for Android.
+    pub device_model: Option<String>,
+    /// The device's operating system, for Android.
+    pub device_os: Option<String>,
+    /// Sign-in options for this approval.
+    pub providers: Vec<SignInProvider>,
+    /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
+    pub signed_in: Option<ApprovalIdentity>,
+    /// When the approval request started.
+    pub started_at: Timestamp,
+    /// When the approval stops working.
+    pub expires_at: Timestamp,
+}
+
+/// What the approver decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalChoice {
+    Approve,
+    Deny,
+}
+
+/// Which people may use an Android device, chosen on approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceUser {
+    /// The device belongs to the person who signed in.
+    #[serde(rename = "self")]
+    SelfOwned,
+    /// The device is shared.
+    Shared,
+}
+
+/// The approver's answer. The approver types the code shown on the terminal or device.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ApprovalDecision {
+    pub decision: ApprovalChoice,
+    /// The code shown by the terminal or the device.
+    pub user_code: String,
+    /// For Android, whether the device is the approver's or shared.
+    pub device_user: Option<DeviceUser>,
+}
+
+/// The result of an approval decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalState {
+    Approved,
+    Denied,
+}
+
+/// The approval to show or decide.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct ApprovalPath {
+    pub approval: String,
+}
+
+/// The device authorization request, for `POST /oauth/device_authorization`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct DeviceAuthorizationRequest {
+    /// The tenant to sign in to. Omit to sign in to the server only.
+    pub tenant: Option<TenantId>,
+}
+
+/// The device authorization response (RFC 8628).
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+pub struct DeviceAuthorization {
+    /// Secret the CLI polls `POST /oauth/token` with.
+    pub device_code: String,
+    /// Code the terminal shows and the approver types.
+    pub user_code: String,
+    /// Where the approver goes.
+    pub verification_uri_complete: String,
+    /// Seconds until the request expires.
+    pub expires_in: u64,
+    /// Seconds between polls.
+    pub interval: u64,
+}
+
+pub const GET_AUTH_PROVIDERS: OkRoute<
+    Input<(), SignInProvidersQuery>,
+    SignInProvidersResponse,
+    With<Auth, (Public,)>,
+> = described(
+    Endpoint::get("getAuthProviders", "/auth/providers"),
+    "List sign-in options",
+    "Lists the ways to sign in to the server (no tenant) or to a tenant. Tenant token providers aren't listed.",
+    "The sign-in options.",
+);
+
+pub const POST_SSO_START: OkRoute<
+    Input<(), (), (), Accepts<SsoStartRequest, (codec::Form, codec::Json)>>,
+    Body,
+    With<Auth, (Public,)>,
+> = described(
+    Endpoint::post("postSsoStart", "/auth/sso/start"),
+    "Start a sign-in",
+    "Redirects the browser to the identity provider. Takes the HTML form the sign-in page posts, or the same fields as JSON. Requires a same-origin `Origin` header, so a cross-site page can't start a sign-in.",
     "A redirect to the identity provider.",
 );
 
-pub const POST_SSO_ACS: OkRoute<Input<SsoProviderPath, (), (), Body>, Body, Sso> = described(
-    Endpoint::post("postSsoAcs", "/auth/sso/:provider/acs"),
+pub const GET_SSO_CALLBACK: OkRoute<Input<(), SsoCallbackQuery>, Body, With<Auth, (Public,)>> =
+    described(
+        Endpoint::get("getSsoCallback", "/auth/sso/callback"),
+        "Receive an OpenID Connect response",
+        "OpenID Connect redirect URI. Verifies the response and redirects onwards. Creates a session, or records the identity for an approval.",
+        "A redirect after signing in.",
+    );
+
+pub const POST_SSO_ACS: OkRoute<Input<(), (), (), Body>, Body, With<Auth, (Public,)>> = described(
+    Endpoint::post("postSsoAcs", "/auth/sso/acs"),
     "Receive a SAML response",
-    "SAML assertion consumer service. Receives the identity provider's signed response, starts a browser session and redirects onwards.",
+    "SAML assertion consumer service. Verifies the signed response for a sign-in this server started, then redirects onwards.",
     "A redirect after signing in.",
 );
 
-pub const GET_SSO_CALLBACK: OkRoute<Input<SsoProviderPath, SsoCallbackQuery>, Body, Sso> =
+pub const GET_SSO_METADATA: OkRoute<Input, Body, With<Auth, (Public,)>> = described(
+    Endpoint::get("getSsoMetadata", "/auth/sso/metadata"),
+    "Get SAML service provider metadata",
+    "The SAML metadata for this server. Its entity ID is this URL. Register it with each identity provider.",
+    "The SAML metadata XML.",
+);
+
+pub const GET_SESSION: OkRoute<Input, SessionInfo, With<Auth, (Session,)>> = described(
+    Endpoint::get("getSession", "/auth/session"),
+    "Get the current session",
+    "Returns the identity of the session and whether it can create tenants.",
+    "The session.",
+);
+
+pub const DELETE_SESSION: NoContentRoute<Input, With<Auth, (Session,)>> = described(
+    Endpoint::delete("deleteSession", "/auth/session"),
+    "Sign out",
+    "Revokes the session the request used, whether it came from a cookie or a DPoP token. Doesn't sign out of the identity provider.",
+    "The session was revoked.",
+);
+
+pub const GET_APPROVAL: OkRoute<Input<ApprovalPath>, ApprovalContext, With<Auth, (Public,)>> =
     described(
-        Endpoint::get("getSsoCallback", "/auth/sso/:provider/callback"),
-        "Receive an OpenID Connect response",
-        "OpenID Connect redirect URI. Exchanges the authorization code, starts a browser session and redirects onwards.",
-        "A redirect after signing in.",
+        Endpoint::get("getApproval", "/auth/approvals/:approval"),
+        "Get an approval",
+        "Returns what the approval page shows. Never returns the code, which the approver types. After signing in, the browser that started the sign-in also sees the identity it signed in as.",
+        "The approval.",
+    );
+
+pub const POST_APPROVAL: OkRoute<
+    Input<ApprovalPath, (), (), Json<ApprovalDecision>>,
+    ApprovalState,
+    With<Auth, (Public,)>,
+> = described(
+    Endpoint::post("postApproval", "/auth/approvals/:approval"),
+    "Approve or deny an approval",
+    "Approves or denies a terminal or device sign-in. Needs the approval cookie from the browser that signed in, a same-origin `Origin` header and the code shown by the terminal or device. A wrong code denies the request.",
+    "The decision.",
+);
+
+pub const GET_ENROLLMENT: OkRoute<Input<EnrollmentPath>, EnrollmentInfo, With<Auth, (Public,)>> =
+    described(
+        Endpoint::get("getEnrollment", "/auth/enrollments/:token"),
+        "Get an enrollment URL",
+        "Returns the tenant an enrollment URL is for, its sign-in options and the platforms enrollment is enabled on. Needs no sign-in. Returns 404 for an unknown token.",
+        "The enrollment's tenant and options.",
+    );
+
+public_group!(OAuth, "OAuth", V1);
+
+pub const POST_OAUTH_DEVICE_AUTHORIZATION: OkRoute<
+    Input<(), (), (), Json<DeviceAuthorizationRequest>>,
+    DeviceAuthorization,
+    With<OAuth, (Public,)>,
+> = described(
+    Endpoint::post("oauthDeviceAuthorization", "/oauth/device_authorization"),
+    "Start device authorization",
+    "Starts the device authorization grant (RFC 8628) for `mttx`. Returns a code for the terminal to show and a URL for the approver.",
+    "The device code, user code and verification URL.",
+);
+
+pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (Public,)>> =
+    described(
+        Endpoint::post("oauthToken", "/oauth/token"),
+        "Poll for a token",
+        "Exchanges an approved device code for a DPoP-bound access token (RFC 8628). Takes a form-encoded body with `grant_type=urn:ietf:params:oauth:grant-type:device_code`, and a `DPoP` proof header.",
+        "The issued token.",
     );
 
 public_group!(Services, "Services", V1);
 
-/// Where a tenant's link to Mattrax Services is in its lifecycle.
+/// Whether a tenant's link to Mattrax Services can call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TenantLinkStatus {
-    /// Waiting for an account to approve the link and start billing.
-    Pending,
     /// The link can call Services.
     Active,
-    /// The link was revoked. Unlink and link again to use Services.
+    /// Services revoked the link. Link the tenant again to use Services.
     Revoked,
-    /// Another server re-keyed the link and now holds it.
-    Replaced,
 }
 
-/// A tenant's link to Mattrax Services.
+/// What Mattrax Cloud Services says about the organisation's billing for a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantBillingStatus {
+    /// Within the free tier, or nothing billable.
+    Free,
+    /// Subscribed.
+    Active,
+    /// Billable devices, but no subscription. A warning only.
+    None,
+    /// No subscription that covers the link. Signing APNs requests is refused.
+    Lapsed,
+}
+
+/// A tenant's link to Mattrax Cloud Services.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantLinkInfo {
     /// The link's identifier, starting with `tl_`.
     pub id: String,
     pub status: TenantLinkStatus,
-    /// The last `Mattrax-Billing-Status` reported by Services, if any.
+    /// The billing status from the last heartbeat or signed call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_status: Option<String>,
-    /// When the last signed Services call succeeded.
+    pub billing_status: Option<TenantBillingStatus>,
+    /// Where to fix billing, when billing needs attention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success_at: Option<Timestamp>,
-    /// The last error from Services, if any.
+    pub billing_url: Option<String>,
+    /// When the last heartbeat reached Mattrax Cloud Services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat_at: Option<Timestamp>,
+    /// The last failed call to Mattrax Cloud Services, if the last call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<TenantLinkError>,
-    /// Services writes waiting to be sent.
-    pub outbox_pending: u32,
 }
 
 /// The last error recorded on a tenant's link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantLinkError {
-    /// Stable error code from Services, or a local transport error code.
+    /// Stable error code from Cloud Services, or a local transport error code.
     pub code: String,
     pub message: String,
     pub at: Timestamp,
 }
 
-/// A problem with a tenant that an administrator should fix.
-///
-/// Fields other than `code` and `message` are set only by the warnings they
-/// describe, so clients can show any warning by its message alone.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TenantWarning {
-    /// Machine-readable warning code, for example `apns_certificate_expiring`. New codes can be
-    /// added at any time, so clients must accept codes they do not recognise.
-    pub code: String,
-    /// Human-readable description of the problem and how to fix it.
-    pub message: String,
-    /// When the certificate the warning is about expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_after: Option<Timestamp>,
-    /// Whole days until the certificate expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub days_remaining: Option<i64>,
-}
-
-impl TenantWarning {
-    /// The tenant's APNs push certificate expires within 30 days.
-    pub const APNS_CERTIFICATE_EXPIRING: &'static str = "apns_certificate_expiring";
-    /// The tenant's APNs push certificate has expired.
-    pub const APNS_CERTIFICATE_EXPIRED: &'static str = "apns_certificate_expired";
-    /// Mattrax Services refused a call because the subscription needs attention.
-    pub const SERVICES_BILLING_REQUIRED: &'static str = "services_billing_required";
-    /// Queued Services requests are failing or have failed.
-    pub const SERVICES_OUTBOX_STUCK: &'static str = "services_outbox_stuck";
-    /// Mattrax Services revoked the tenant link.
-    pub const SERVICES_LINK_REVOKED: &'static str = "services_link_revoked";
-    /// Another server re-keyed the tenant link and now holds it.
-    pub const SERVICES_LINK_REPLACED: &'static str = "services_link_replaced";
-    /// Services rejected this server's request signature.
-    pub const SERVICES_SIGNATURE_INVALID: &'static str = "services_signature_invalid";
-    /// Mattrax Services could not be reached when unlinking.
-    pub const SERVICES_UNLINK_FAILED: &'static str = "services_unlink_failed";
-    /// Another Mattrax Services call failed and needs attention.
-    pub const SERVICES_LINK_ERROR: &'static str = "services_link_error";
-    /// A Mattrax Cloud tenant has more active devices than the free tier covers.
-    pub const CLOUD_DEVICE_LIMIT: &'static str = "cloud_device_limit";
-}
-
-/// A tenant's Mattrax Services status and warnings.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct TenantServices {
-    /// The tenant's link to Mattrax Services. `null` when the tenant is not linked.
-    pub link: Option<TenantLinkInfo>,
-    /// Problems with the tenant that an administrator should fix.
-    pub warnings: Vec<TenantWarning>,
-}
-
-pub const GET_TENANT_SERVICES: OkRoute<
-    Input<TenantPath>,
-    TenantServices,
-    With<Services, (TenantScope<TenantsRead>,)>,
-> = described(
-    Endpoint::get("getTenantServices", "/tenants/:tenant/services"),
-    "Get a tenant's Services status",
-    "Returns the tenant's link to Mattrax Services and any warnings an administrator should act on, such as an APNs certificate that is about to expire.",
-    "The tenant's Services status.",
-);
-
-/// Request to start linking a tenant or re-key an existing link.
+/// Request to link a tenant to Mattrax Cloud Services.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct StartTenantLinkRequest {
-    /// The link to re-key instead of creating a new one.
+    /// Same-origin path to return to after the link completes. Defaults to `/t/<tenant>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rekey_of: Option<String>,
-    /// The one-time re-key code from mattrax.app.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
+    pub return_to: Option<String>,
 }
 
-/// The result of starting a link or re-keying it.
+/// The approval for a link, to open in a browser.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartTenantLinkResponse {
-    /// The link's identifier, starting with `tl_`.
-    pub link_id: String,
-    pub status: TenantLinkStatus,
-    /// The fingerprint of the key this server holds (`sha256:...`).
-    pub fingerprint: String,
-    /// Where the person approves the link in a browser.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorize_url: Option<String>,
-    /// The code the person types into the authorize page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_code: Option<String>,
-    /// When the pending link expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<Timestamp>,
+    /// Where the person approves the link. It runs on Mattrax Cloud Services.
+    pub approve_url: String,
+    /// When the approval expires. Start again after this.
+    pub expires_at: Timestamp,
 }
 
 pub const START_TENANT_SERVICES_LINK: OkRoute<
     Input<TenantPath, (), (), Json<StartTenantLinkRequest>>,
     StartTenantLinkResponse,
-    With<Services, (TenantScope<TenantsWrite>,)>,
+    With<Services, (TenantPermission<TenantsWrite>,)>,
 > = described(
     Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link"),
-    "Link or re-key a tenant's Mattrax Services connection",
-    "Starts linking the tenant to Mattrax Services and returns the authorize link, user code and key fingerprint. With `rekey_of` and `code` it re-keys an existing link instead and returns once the link is active.",
-    "The link or re-key result.",
-);
-
-/// Path addressing one service outbox row.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ServiceOutboxPath {
-    pub tenant: TenantId,
-    pub id: String,
-}
-
-/// Where a service outbox row is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceOutboxState {
-    Pending,
-    Done,
-    Failed,
-}
-
-/// One queued Services request.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct ServiceOutboxItem {
-    /// The row identifier, also sent as `X-Mattrax-Request-Id`.
-    pub id: String,
-    /// Where the row is in its lifecycle.
-    pub state: ServiceOutboxState,
-    pub attempts: u32,
-    /// When the row was queued.
-    pub created_at: Timestamp,
-    /// When the row stops being retried.
-    pub expires_at: Timestamp,
-    /// The worker's outcome, such as a message ID or signed plist (base64).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    /// The last error, if the row is failing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-}
-
-pub const GET_TENANT_SERVICES_OUTBOX: OkRoute<
-    Input<ServiceOutboxPath>,
-    ServiceOutboxItem,
-    With<Services, (TenantScope<TenantsRead>,)>,
-> = described(
-    Endpoint::get(
-        "getTenantServicesOutbox",
-        "/tenants/:tenant/services/outbox/:id",
-    ),
-    "Get a queued Services request",
-    "Returns one service outbox row's state and result.",
-    "The outbox row.",
-);
-
-pub const RETRY_TENANT_SERVICES: OkRoute<
-    Input<TenantPath>,
-    TenantServices,
-    With<Services, (TenantScope<TenantsWrite>,)>,
-> = described(
-    Endpoint::post("retryTenantServices", "/tenants/:tenant/services/retry"),
-    "Retry Services requests now",
-    "Drains due service outbox rows now and makes a signed Services request to refresh the link's billing status and clear stale errors.",
-    "The refreshed Services status.",
+    "Link a tenant to Mattrax Cloud Services",
+    "Returns the approval to open in a browser. Refused while the tenant's link is active. Opening the approval links the tenant, and a tenant that is not yet created is created by the approval.",
+    "The approval to open.",
 );
 
 pub const UNLINK_TENANT_SERVICES: OkRoute<
     Input<TenantPath>,
-    TenantServices,
-    With<Services, (TenantScope<TenantsWrite>,)>,
+    Tenant,
+    With<Services, (TenantPermission<TenantsWrite>,)>,
 > = described(
     Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services"),
-    "Unlink a tenant from Mattrax Services",
-    "Revokes the tenant link on Mattrax Services and marks the local link revoked. If Services cannot be reached the local unlink still happens and a warning is returned.",
-    "The Services status after unlinking.",
+    "Unlink a tenant from Mattrax Cloud Services",
+    "Revokes the tenant's link on Mattrax Cloud Services and removes it from this server. Refused on Mattrax Cloud, where tenants stay linked until they are purged. If Cloud Services can't be reached, nothing changes and the call fails.",
+    "The tenant.",
 );
 
-/// A redirect URL for a hosted Mattrax Cloud tenant's Stripe flow.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CloudRedirectResponse {
-    /// Stripe Checkout or Customer Portal URL to send the admin to.
-    pub url: String,
-}
-
-pub const START_TENANT_CLOUD_CHECKOUT: OkRoute<
-    Input<TenantPath>,
-    CloudRedirectResponse,
-    With<Services, (TenantScope<TenantsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "startTenantCloudCheckout",
-        "/tenants/:tenant/services/cloud/checkout",
-    ),
-    "Start a Mattrax Cloud billing Checkout",
-    "Returns a Stripe Checkout URL for adding billing to a hosted Mattrax Cloud tenant. Requires the server's cloud feature.",
-    "The Stripe Checkout URL.",
-);
-
-pub const START_TENANT_CLOUD_PORTAL: OkRoute<
-    Input<TenantPath>,
-    CloudRedirectResponse,
-    With<Services, (TenantScope<TenantsWrite>,)>,
-> = described(
-    Endpoint::post(
-        "startTenantCloudPortal",
-        "/tenants/:tenant/services/cloud/portal",
-    ),
-    "Open the Mattrax Cloud billing portal",
-    "Returns a Stripe Customer Portal URL for managing a hosted Mattrax Cloud tenant's billing. Requires the server's cloud feature.",
-    "The Stripe Customer Portal URL.",
-);
 public_group!(Apple, "Apple", V1);
 
 /// Request to start an Apple APNs CSR signing request.
@@ -1894,32 +1569,23 @@ pub struct StartAppleApnsRequest {
     pub apple_id: String,
 }
 
-/// A newly started APNs signing request.
+/// A signed APNs signing request. Mattrax Cloud Services signed it before this was returned.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct StartAppleApnsResponse {
     /// Identifier of the signing request, shown with the pending request in the APNs status.
     pub id: String,
-    /// Verification URL to open in a browser to approve the request. Empty when signed through Mattrax Services.
-    pub verification_url: String,
     /// SHA-256 fingerprint of the certificate signing request, shown on the verification page.
     pub csr_fingerprint: String,
-    /// The service outbox row carrying the signing request when signed through Mattrax Services.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outbox_id: Option<String>,
+    /// The signed plist, base64 encoded. Upload it to Apple's push certificate portal.
+    pub plist: String,
 }
 
 /// Where an Apple APNs signing request is in its lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AppleApnsRequestState {
-    /// Waiting for email verification and approval on the signing service.
-    Pending,
-    /// The signing service signed the request and its plist is ready.
+    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
     Signed,
-    /// The request expired before it was signed.
-    Expired,
-    /// The request was denied on the verification page.
-    Denied,
     /// The certificate was imported and the request was moved into the history.
     Imported,
 }
@@ -1928,10 +1594,7 @@ impl AppleApnsRequestState {
     /// The wire name of the state.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Pending => "pending",
             Self::Signed => "signed",
-            Self::Expired => "expired",
-            Self::Denied => "denied",
             Self::Imported => "imported",
         }
     }
@@ -1939,10 +1602,7 @@ impl AppleApnsRequestState {
     /// Parse a wire state name.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "pending" => Some(Self::Pending),
             "signed" => Some(Self::Signed),
-            "expired" => Some(Self::Expired),
-            "denied" => Some(Self::Denied),
             "imported" => Some(Self::Imported),
             _ => None,
         }
@@ -1984,25 +1644,20 @@ pub struct AppleApnsCertificateSummary {
     pub imported_at: Timestamp,
 }
 
-/// A pending APNs signing request shown in status.
+/// A signed APNs signing request that has not been imported yet, shown in status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsPending {
     /// Identifier of the signing request.
     pub id: String,
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Verification URL to open in a browser to approve the request.
-    pub verification_url: String,
     /// Where the request is in its lifecycle.
     pub state: AppleApnsRequestState,
-    /// When the request was started.
+    /// When the request was signed.
     pub created_at: Timestamp,
-    /// Signed plist, base64 encoded, once the signing service has signed it.
+    /// The signed plist, base64 encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plist: Option<String>,
-    /// Why the request failed, if it failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 /// A tenant's Apple APNs status.
@@ -2010,7 +1665,7 @@ pub struct AppleApnsPending {
 pub struct AppleApnsStatus {
     /// The certificate the server pushes with: the most recently imported one.
     pub active: Option<AppleApnsCertificateSummary>,
-    /// Latest pending signing request, if any. Polled with the signing service on demand.
+    /// The latest signed request that has not been imported, if any.
     pub pending: Option<AppleApnsPending>,
     /// Every imported certificate, newest first.
     pub history: Vec<AppleApnsCertificateSummary>,
@@ -2022,21 +1677,21 @@ pub struct AppleApnsStatus {
 pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     Input<TenantPath, (), (), Json<StartAppleApnsRequest>>,
     StartAppleApnsResponse,
-    With<Apple, (TenantScope<ApnsWrite>,)>,
+    With<Apple, (TenantPermission<ApnsWrite>,)>,
 > = described(
     Endpoint::post(
         "startAppleApnsRequest",
         "/tenants/:tenant/apple/apns/requests",
     ),
     "Start an Apple APNs signing request",
-    "Generates a tenant RSA key and CSR and starts a verification link with the Mattrax hosted services.",
-    "The signing request.",
+    "Generates a tenant RSA key and CSR, has Mattrax Cloud Services sign the CSR, and returns the signed plist. Nothing is stored unless signing succeeds. Fails with `402 billing-required` (with `billing_url`) when billing needs attention, and with `503 services-unavailable` when Cloud Services can't sign. Requires a linked tenant.",
+    "The signed plist.",
 );
 
 pub const IMPORT_APPLE_APNS: OkRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     AppleApnsCertificateSummary,
-    With<Apple, (TenantScope<ApnsWrite>,)>,
+    With<Apple, (TenantPermission<ApnsWrite>,)>,
 > = described(
     Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import"),
     "Import an Apple APNs certificate",
@@ -2047,7 +1702,7 @@ pub const IMPORT_APPLE_APNS: OkRoute<
 pub const GET_APPLE_APNS: OkRoute<
     Input<TenantPath>,
     AppleApnsStatus,
-    With<Apple, (TenantScope<ApnsRead>,)>,
+    With<Apple, (TenantPermission<ApnsRead>,)>,
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",

@@ -7,50 +7,88 @@ data class DeclarationUi(val id: String, val token: String, val state: String, v
 data class DeviceKeyUi(val alias: String?, val backing: String?)
 data class DiscoveryUi(
     val tenantName: String?, val tenantId: String?, val serverUrl: String?, val domain: String?,
-    val supportedModes: List<String>, val selectedMode: String?, val email: String?,
+    val supportedModes: List<String>,
 )
+
+/** The enrollment in progress: the code the approver types, and where to approve. */
 data class EnrollmentUi(
-    val authorizationUrl: String?, val status: String?, val error: String?, val mode: String?, val email: String?,
+    val flow: String?, val step: String?, val mode: String?, val userCode: String?,
+    val authorizationUrl: String?, val discovery: DiscoveryUi?,
 )
-data class Snapshot(
-    val enrolled: Boolean = false, val serverUrl: String? = null, val tenantName: String? = null,
-    val tenantId: String? = null, val deviceId: String? = null, val mode: String? = null,
-    val lastSyncAt: String? = null, val lastError: String? = null, val lastErrorDetail: String? = null,
-    val syncInProgress: Boolean = false,
-    val userUnenrollAllowed: Boolean = true, val desired: List<DeclarationUi> = emptyList(),
-    val declarations: List<DeclarationUi> = emptyList(), val deviceKey: DeviceKeyUi? = null,
-    val discovery: DiscoveryUi? = null, val enrollmentInProgress: EnrollmentUi? = null,
+
+/** What an enrolled or unenrolling device shows. */
+data class ManagedUi(
+    val serverUrl: String?, val tenantName: String?, val tenantId: String?, val deviceId: String?,
+    val mode: String?, val lastSyncAt: String?, val syncInProgress: Boolean, val userUnenrollAllowed: Boolean,
+    val desired: List<DeclarationUi>, val declarations: List<DeclarationUi>, val deviceKey: DeviceKeyUi?,
 )
+
+/** Mirrors the engine's agent state. MdmApp renders it with an exhaustive when. */
+sealed interface Snapshot {
+    val lastError: String?
+    val lastErrorDetail: String?
+
+    data class Unenrolled(
+        override val lastError: String? = null, override val lastErrorDetail: String? = null,
+    ) : Snapshot
+
+    data class Enrolling(
+        override val lastError: String?, override val lastErrorDetail: String?, val progress: EnrollmentUi,
+    ) : Snapshot
+
+    data class Enrolled(
+        override val lastError: String?, override val lastErrorDetail: String?, val managed: ManagedUi,
+    ) : Snapshot
+
+    data class Unenrolling(
+        override val lastError: String?, override val lastErrorDetail: String?, val managed: ManagedUi,
+    ) : Snapshot
+
+    data class Wiped(
+        override val lastError: String? = null, override val lastErrorDetail: String? = null,
+    ) : Snapshot
+}
 
 object SnapshotParser {
     fun parse(json: String): Snapshot {
-        val root = parseJsonObject(json) ?: return Snapshot(lastError = "invalid_snapshot")
-        val enrollment = root.optJSONObject("enrollment_in_progress")
-            ?: root.optJSONObject("enrollmentInProgress")
-        return Snapshot(
-            enrolled = root.optBoolean("enrolled", false),
-            serverUrl = stringOrNull(root, "server_url", "serverUrl"),
-            tenantName = stringOrNull(root, "tenant_name", "tenantName"),
-            tenantId = stringOrNull(root, "tenant_id", "tenantId"),
-            deviceId = stringOrNull(root, "device_id", "deviceId"),
-            mode = stringOrNull(root, "mode"),
-            lastSyncAt = stringOrNull(root, "last_sync_at", "lastSyncAt"),
-            lastError = stringOrNull(root, "last_error", "lastError"),
-            lastErrorDetail = stringOrNull(root, "last_error_detail", "lastErrorDetail"),
-            syncInProgress = root.optBoolean("sync_in_progress", root.optBoolean("syncInProgress", false)),
-            userUnenrollAllowed = root.optBoolean("user_unenroll_allowed", true),
-            desired = parseDeclarations(root.optJSONArray("desired")),
-            declarations = parseDeclarations(root.optJSONArray("declarations")),
-            deviceKey = root.optJSONObject("device_key")?.let {
-                DeviceKeyUi(
-                    alias = stringOrNull(it, "alias"),
-                    backing = stringOrNull(it, "backing"),
-                )
-            },
-            discovery = root.optJSONObject("discovery")?.let(::parseDiscovery),
-            enrollmentInProgress = enrollment?.let(::parseEnrollment),
-        )
+        val root = parseJsonObject(json) ?: return Snapshot.Unenrolled(lastError = "invalid_snapshot")
+        val common = root.optJSONObject("common") ?: JSONObject()
+        val error = stringOrNull(common, "last_error")
+        val detail = stringOrNull(common, "last_error_detail")
+        return when (root.optString("state")) {
+            "unenrolled" -> Snapshot.Unenrolled(error, detail)
+            "enrolling" -> Snapshot.Enrolling(error, detail, parseEnrollment(root.optJSONObject("progress") ?: JSONObject()))
+            "enrolled" -> Snapshot.Enrolled(error, detail, parseManaged(root.optJSONObject("managed") ?: JSONObject()))
+            "unenrolling" -> Snapshot.Unenrolling(error, detail, parseManaged(root.optJSONObject("managed") ?: JSONObject()))
+            "wiped" -> Snapshot.Wiped(error, detail)
+            else -> Snapshot.Unenrolled(lastError = "invalid_snapshot")
+        }
     }
+
+    private fun parseManaged(obj: JSONObject): ManagedUi = ManagedUi(
+        serverUrl = stringOrNull(obj, "server_url"),
+        tenantName = stringOrNull(obj, "tenant_name"),
+        tenantId = stringOrNull(obj, "tenant_id"),
+        deviceId = stringOrNull(obj, "device_id"),
+        mode = stringOrNull(obj, "mode"),
+        lastSyncAt = stringOrNull(obj, "last_sync_at"),
+        syncInProgress = obj.optBoolean("sync_in_progress", false),
+        userUnenrollAllowed = obj.optBoolean("user_unenroll_allowed", true),
+        desired = parseDeclarations(obj.optJSONArray("desired")),
+        declarations = parseDeclarations(obj.optJSONArray("declarations")),
+        deviceKey = obj.optJSONObject("device_key")?.let {
+            DeviceKeyUi(alias = stringOrNull(it, "alias"), backing = stringOrNull(it, "backing"))
+        },
+    )
+
+    private fun parseEnrollment(obj: JSONObject): EnrollmentUi = EnrollmentUi(
+        flow = stringOrNull(obj, "flow"),
+        step = stringOrNull(obj, "step"),
+        mode = stringOrNull(obj, "mode"),
+        userCode = stringOrNull(obj, "user_code"),
+        authorizationUrl = stringOrNull(obj, "authorization_url"),
+        discovery = obj.optJSONObject("discovery")?.let(::parseDiscovery),
+    )
 
     private fun parseDeclarations(array: JSONArray?): List<DeclarationUi> =
         array?.let { list ->
@@ -64,34 +102,18 @@ object SnapshotParser {
             }
         } ?: emptyList()
 
-    private fun parseDiscovery(obj: JSONObject): DiscoveryUi {
-        val tenant = obj.optJSONObject("tenant")
-        val modes = obj.optJSONArray("supported_modes")
-            ?: obj.optJSONArray("supportedModes")
-            ?: obj.optJSONArray("modes")
-        return DiscoveryUi(
-            tenantName = stringOrNull(obj, "tenant_name", "tenantName", "name") ?: tenant?.let { stringOrNull(it, "name") },
-            tenantId = stringOrNull(obj, "tenant_id", "tenantId") ?: tenant?.let { stringOrNull(it, "id") },
-            serverUrl = stringOrNull(obj, "server_url", "serverUrl", "server"),
-            domain = stringOrNull(obj, "domain"),
-            supportedModes = stringList(modes),
-            selectedMode = stringOrNull(obj, "mode"),
-            email = stringOrNull(obj, "email"),
-        )
-    }
+    private fun parseDiscovery(obj: JSONObject): DiscoveryUi = DiscoveryUi(
+        tenantName = stringOrNull(obj, "tenant_name"),
+        tenantId = stringOrNull(obj, "tenant_id"),
+        serverUrl = stringOrNull(obj, "server_url"),
+        domain = stringOrNull(obj, "domain"),
+        supportedModes = stringList(obj.optJSONArray("supported_modes")),
+    )
 
     private fun stringList(array: JSONArray?): List<String> =
         array?.let { list ->
             (0 until list.length()).mapNotNull { index -> list.optString(index, "").takeIf { it.isNotBlank() } }
         } ?: emptyList()
-
-    private fun parseEnrollment(obj: JSONObject): EnrollmentUi = EnrollmentUi(
-        authorizationUrl = stringOrNull(obj, "authorization_url", "authorizationUrl", "auth_url", "authUrl", "url"),
-        status = stringOrNull(obj, "status", "stage", "state", "message"),
-        error = stringOrNull(obj, "error"),
-        mode = stringOrNull(obj, "mode"),
-        email = stringOrNull(obj, "email"),
-    )
 
     private fun stringOrNull(obj: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { key ->

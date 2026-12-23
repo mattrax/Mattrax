@@ -1,19 +1,32 @@
 //! Shared client library for Mattrax applications.
 //!
-//! This crate owns the HTTP API client, credential storage and the high-level
-//! operations that clients such as the CLI and GUI need: authentication,
-//! deployment creation and export, asset transfer, secrets and configuration
-//! discovery. Terminal or GUI interaction stays in the application.
+//! This crate owns the HTTP API client, DPoP keys and credential storage, and
+//! the high-level operations that clients such as the CLI need: sign-in,
+//! deployment creation and export, asset transfer and secrets. Terminal or GUI
+//! interaction stays in the application.
 
 pub mod auth;
 pub mod client;
-pub mod config;
+pub mod context;
 pub mod credentials;
 pub mod deployment;
+pub mod dpop;
 pub mod error;
+pub mod files;
+pub mod init;
+pub mod machines;
 pub mod secret;
+pub mod signin;
 pub mod transfer;
+mod transport;
+pub mod wait;
 
-pub use client::{CLOUD_URL, Client, DeviceAuthorization, DeviceTokenOutcome, normalise_server};
-pub use credentials::{Credentials, StoredCredential};
-pub use error::{ApiError, Error};
+pub use auth::{SignOut, Stored, parse_duration, sign_out, store_sign_in};
+pub use client::{CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, normalise_server};
+pub use context::{Context, GithubOidc};
+pub use credentials::{Credentials, StoredCredential, StoredKey};
+pub use deployment::ApproveDeploymentError;
+pub use dpop::{DpopKey, KeyProtection, KeyStore, NewKey, create_key, create_key_with};
+pub use error::{ApiError, ApiFailure, CallError, Error};
+pub use files::{Files, Mode};
+pub use wait::Polled;

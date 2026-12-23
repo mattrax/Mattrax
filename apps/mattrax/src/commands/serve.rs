@@ -1,17 +1,19 @@
 //! mattrax serve: run the HTTP server against a storage backend.
 
-use std::env;
 use std::net::ToSocketAddrs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use lexopt::prelude::*;
+use mttx_api_backend::crypto::SecretCrypto;
+use mttx_api_backend::settings::Settings;
+use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, android_admin, apple_device, auth_ui, enrollment, management, oauth, purge, router,
-    sso, validate_access_control, worker,
+    ApiState, apple_device, management, purge, router, sweep, validate_access_control, worker,
 };
 use mttx_depot::Depot;
+use mttx_egress::ReqwestEgress;
 use mttx_storage::Storage;
 use ruse::{
     Body, Compression, Endpoint, ErasedEndpoint, Input, Response, Responses, Router, ServerFuture,
@@ -23,16 +25,14 @@ use ruse_static::{ConditionalHeaders, EntityHeaders, StaticAssets};
 use super::{Command, print_command_help};
 use crate::error::{Error, Usage};
 
-/// Base directory for default local data paths.
-#[cfg(debug_assertions)]
-const DEFAULT_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
-#[cfg(not(debug_assertions))]
-const DEFAULT_DATA_DIR: &str = "/opt/mattrax";
+/// The debug-build data directory. Release builds use `/opt/mattrax` inside
+/// `Settings::from_env`.
+const DEBUG_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data");
 
 pub const COMMAND: Command = Command {
     name: "serve",
-    about: "Serve the HTTP API backed by file storage",
-    usage: "mattrax serve [--listen <addr>] [--data-dir <path>] [<storage-url>]",
+    about: "Serve the HTTP API; settings come from environment variables",
+    usage: "mattrax serve",
     run,
 };
 
@@ -243,137 +243,42 @@ fn well_known(state: Arc<ApiState>) -> ErasedEndpoint {
         "getWellKnownAndroidEnrollment",
         "/.well-known/mattrax-android-enrollment",
     )
-    .responses(
-        Response::<status::Code<200>, Body>::new().content_type("application/json"),
-    )
+    .responses(Response::<status::Code<200>, Body>::new().content_type("application/json"))
     .handle(move |request| {
         let state = Arc::clone(&state);
         async move {
-            let query = request.raw().uri.query().unwrap_or("");
-            let mut domain = None;
-            for pair in query.split('&') {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                if key == "domain" {
-                    domain = Some(value.replace("%40", "@"));
-                }
-            }
-            let Some(domain) = domain else {
-                let response = http::Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .header(http::header::CONTENT_TYPE, "application/problem+json")
-                    .body(Body::from(
-                        serde_json::json!({"code":"missing-domain","detail":"the domain query parameter is required"}).to_string(),
-                    ))
-                    .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                return Ok(Responses::raw(response));
-            };
-            match android_admin::discovery_document_for(&state, &domain).await {
-                Ok(document) => {
-                    let body = serde_json::to_vec(&document).unwrap_or_default();
-                    let response = http::Response::builder()
-                        .status(StatusCode::OK)
-                        .header(http::header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(body))
-                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                    Ok(Responses::raw(response))
-                }
-                Err(_) => {
-                    let response = http::Response::builder()
-                        .status(StatusCode::NOT_FOUND)
-                        .header(http::header::CONTENT_TYPE, "application/problem+json")
-                        .body(Body::from(
-                            serde_json::json!({"code":"tenant-not-found","detail":"no tenant is configured for this domain"}).to_string(),
-                        ))
-                        .unwrap_or_else(|_| http::Response::new(Body::empty()));
-                    Ok(Responses::raw(response))
-                }
-            }
+            let raw = request.raw();
+            let response = management::handle_request(
+                &state,
+                &raw.method,
+                &raw.uri,
+                &raw.headers,
+                Default::default(),
+            )
+            .await;
+            Ok(Responses::raw(response))
         }
     })
 }
 
 fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
-    let mut storage_url_arg = None;
-    let mut listen = None;
-    let mut data_dir_arg = None;
-
-    while let Some(arg) = parser.next()? {
+    if let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
                 print_command_help(&COMMAND);
                 println!();
                 println!(
-                    "The data directory can also be set with MATTRAX_DATA_DIR (default {DEFAULT_DATA_DIR}); it holds the secret key and the default database and storage."
-                );
-                println!(
-                    "The storage URL can also be set with MATTRAX_STORAGE_URL or MATTRAX_BUCKET_URL (default fs://<data-dir>/storage)."
-                );
-                println!(
-                    "The listen address can also be set with MATTRAX_LISTEN_ADDR (default 0.0.0.0:9005)."
-                );
-                println!(
-                    "The restart handoff directory can also be set with MATTRAX_RESTART_STATE_DIR (default <data-dir>/run)."
-                );
-                println!(
-                    "The database URL can also be set with MATTRAX_DATABASE_URL (default sqlite://<data-dir>/mattrax.db)."
+                    "Settings come only from environment variables; see .env.example and docs/self-hosting.md."
                 );
                 return Ok(());
-            }
-            Long("data-dir") => {
-                let value = parser.value()?.string()?;
-                if value.trim().is_empty() {
-                    return Err(Usage::new("--data-dir needs a path, e.g. './data'").into());
-                }
-                data_dir_arg = Some(PathBuf::from(value));
-            }
-            Long("listen") => {
-                let value = parser.value()?.string()?;
-                if value.trim().is_empty() {
-                    return Err(Usage::new(
-                        "--listen needs an address and port, e.g. '0.0.0.0:9005'",
-                    )
-                    .into());
-                }
-                listen = Some(value);
-            }
-            Value(value) => {
-                let value = value.into_string().map_err(|value| {
-                    Usage::new(format!(
-                        "storage URL is not valid UTF-8: '{}'",
-                        value.to_string_lossy()
-                    ))
-                })?;
-
-                if storage_url_arg.is_some() {
-                    return Err(Usage::new(format!("unexpected argument '{value}'")).into());
-                }
-
-                storage_url_arg = Some(value);
             }
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
 
-    let data_dir = data_dir_arg
-        .or_else(|| env_value("MATTRAX_DATA_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
+    let settings = Settings::from_env(Path::new(DEBUG_DATA_DIR))?;
 
-    let storage_url = storage_url_arg
-        .or_else(|| env_value("MATTRAX_STORAGE_URL"))
-        .or_else(|| env_value("MATTRAX_BUCKET_URL"))
-        .unwrap_or_else(|| default_storage_url(&data_dir));
-
-    let listen = listen
-        .or_else(|| env_value("MATTRAX_LISTEN_ADDR"))
-        .unwrap_or_else(|| "0.0.0.0:9005".to_owned());
-
-    let database_url =
-        env_value("MATTRAX_DATABASE_URL").unwrap_or_else(|| default_database_url(&data_dir));
-
-    let restart_state_dir = env_value("MATTRAX_RESTART_STATE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir.join("run"));
-
+    mttx_api_backend::install_tls_provider();
     let telemetry = crate::telemetry::init()?;
 
     tokio::runtime::Builder::new_multi_thread()
@@ -381,40 +286,48 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
         .build()
         .map_err(|error| format!("could not start the async runtime: {error}"))?
         .block_on(async {
-            let storage: Arc<dyn Storage> = match storage_backend(&storage_url)? {
-                StorageBackend::S3 => Arc::new(mttx_storage_s3::S3Storage::from_url(&storage_url)?),
-                StorageBackend::Fs => Arc::new(mttx_storage_fs::FsStorage::from_url(&storage_url)?),
-            };
-
-            let depot: Arc<dyn Depot> = match depot_backend(&database_url)? {
-                DepotBackend::Sqlite => {
-                    Arc::new(mttx_depot_sqlite::SqliteDepot::connect(&database_url).await?)
+            let storage: Arc<dyn Storage> = match storage_backend(&settings.storage_url)? {
+                StorageBackend::S3 => {
+                    Arc::new(mttx_storage_s3::S3Storage::from_url(&settings.storage_url)?)
                 }
-                DepotBackend::Mysql => {
-                    Arc::new(mttx_depot_mysql::MysqlDepot::connect(&database_url).await?)
+                StorageBackend::Fs => {
+                    Arc::new(mttx_storage_fs::FsStorage::from_url(&settings.storage_url)?)
                 }
             };
 
-            let state = ApiState::from_env(storage, depot, &data_dir)
+            let egress = ReqwestEgress::new()
+                .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
+            let seams = Seams::production(Arc::new(egress));
+            let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
+                DepotBackend::Sqlite => Arc::new(
+                    mttx_depot_sqlite::SqliteDepot::connect(
+                        &settings.database_url,
+                        Arc::clone(&seams.clock),
+                    )
+                    .await?,
+                ),
+                DepotBackend::Mysql => Arc::new(
+                    mttx_depot_mysql::MysqlDepot::connect(
+                        &settings.database_url,
+                        Arc::clone(&seams.clock),
+                    )
+                    .await?,
+                ),
+            };
+            let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
+            let state = ApiState::new(&settings, storage, depot, crypto, seams)?;
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
-            serve(state, &listen, &restart_state_dir).await
+            tokio::spawn(sweep::run(Arc::clone(&state)));
+            serve(state, &settings.listen_addr, &settings.restart_state_dir).await
         })?;
 
     // Flush any queued spans before the process exits.
     drop(telemetry);
 
     Ok(())
-}
-
-fn default_storage_url(data_dir: &Path) -> String {
-    format!("fs://{}/storage", data_dir.display())
-}
-
-fn default_database_url(data_dir: &Path) -> String {
-    format!("sqlite://{}/mattrax.db", data_dir.display())
 }
 
 enum StorageBackend {
@@ -467,12 +380,12 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     let api = router(Arc::clone(&state));
     validate_access_control(&api)
         .map_err(|error| format!("invalid API access declarations: {error}"))?;
+    let auth = mttx_api_backend::root_auth_router(Arc::clone(&state));
+    validate_access_control(&auth)
+        .map_err(|error| format!("invalid API access declarations: {error}"))?;
     let router = Router::new()
-        .group(auth_ui::auth_ui(Arc::clone(&state)))
-        .group(enrollment::enrollment(Arc::clone(&state)))
-        .group(sso::sso(Arc::clone(&state)))
-        .group(oauth::oauth(Arc::clone(&state)))
         .nest("/api/v1", api)
+        .merge(auth)
         .annotate(OpenAPI::Summary(
             "Open-source device management for Windows, Apple and Android.",
         ))
@@ -506,6 +419,9 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     for endpoint in apple_device::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
+    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
     let android_state = Arc::clone(&state);
     let android = Router::new().fallback(move |req: http::Request<Body>| {
         let state = Arc::clone(&android_state);
@@ -531,7 +447,7 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     if state.cloud.is_some() {
         router = router.nest(
             mttx_api_backend::analytics::PROXY_PREFIX,
-            mttx_api_backend::analytics::proxy(),
+            mttx_api_backend::analytics::proxy(Arc::clone(&state)),
         );
     }
     let assets = static_assets();
@@ -590,6 +506,7 @@ async fn shutdown_signal() {
             return;
         };
         tokio::select! {
+            biased;
             _ = tokio::signal::ctrl_c() => {}
             _ = terminate.recv() => {}
         }
@@ -599,12 +516,4 @@ async fn shutdown_signal() {
         let _ = tokio::signal::ctrl_c().await;
     }
     println!("shutting down");
-}
-
-/// Read an environment variable, treating unset, blank and non-UTF-8 as absent.
-fn env_value(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }

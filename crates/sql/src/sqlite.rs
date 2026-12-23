@@ -1,5 +1,8 @@
-//! SQLite backend: every connection is owned by a dedicated OS thread that
-//! runs the statements sent to it over a channel.
+//! SQLite backend. By default every connection is owned by a dedicated OS
+//! thread that runs the statements sent to it over a channel. With
+//! [`SqliteOptions::same_thread`] the connection runs inline on the calling
+//! task instead, so a deterministic simulation can own every task and thread
+//! of a test world.
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -16,6 +19,26 @@ use crate::{Error, ErrorKind, Executor, Row, Value};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+/// Watches the commits of same-thread connections and can refuse further
+/// statements, so a simulation can stop a request right after a commit.
+pub trait CommitGate: Send + Sync {
+    /// Called before each statement. An error refuses it, as if the process
+    /// had died.
+    fn admit(&self) -> Result<(), String>;
+    /// Called after each committed write: an explicit `COMMIT`, or a write
+    /// outside a transaction.
+    fn committed(&self);
+}
+
+#[derive(Clone)]
+struct Gate(Arc<dyn CommitGate>);
+
+impl fmt::Debug for Gate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CommitGate")
+    }
+}
+
 /// How to open a SQLite database and configure each connection.
 #[derive(Clone, Debug)]
 pub struct SqliteOptions {
@@ -30,6 +53,8 @@ pub struct SqliteOptions {
     statement_cache_capacity: usize,
     max_connections: usize,
     optimize_on_close: bool,
+    same_thread: bool,
+    gate: Option<Gate>,
 }
 
 impl SqliteOptions {
@@ -54,6 +79,8 @@ impl SqliteOptions {
             statement_cache_capacity: 100,
             max_connections: 1,
             optimize_on_close: false,
+            same_thread: false,
+            gate: None,
         };
         if !options.in_memory {
             let decoded = percent_encoding::percent_decode_str(path)
@@ -116,6 +143,21 @@ impl SqliteOptions {
 
     pub fn max_connections(mut self, max: usize) -> Self {
         self.max_connections = max.max(1);
+        self
+    }
+
+    /// Runs statements inline on the calling task instead of on a dedicated
+    /// thread. Every connection then belongs to the task that uses it, so the
+    /// pool's permit is the only lock.
+    pub fn same_thread(mut self, same_thread: bool) -> Self {
+        self.same_thread = same_thread;
+        self
+    }
+
+    /// Reports commits to `gate` and asks it before each statement. Only
+    /// same-thread connections use it.
+    pub fn commit_gate(mut self, gate: Arc<dyn CommitGate>) -> Self {
+        self.gate = Some(Gate(gate));
         self
     }
 
@@ -185,6 +227,10 @@ fn invalid_url(message: String) -> Error {
 
 struct Shared {
     options: SqliteOptions,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the SQLite worker-thread mode locks the idle list only briefly, never across an await"
+    )]
     idle: Mutex<Vec<Worker>>,
     permits: Arc<Semaphore>,
 }
@@ -206,6 +252,10 @@ impl fmt::Debug for SqlitePool {
 
 impl SqlitePool {
     /// Opens a pool and checks that a first connection can be opened.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the SQLite worker-thread mode locks the idle list only briefly, never across an await"
+    )]
     pub async fn connect(options: SqliteOptions) -> Result<Self, Error> {
         let pool = Self {
             shared: Arc::new(Shared {
@@ -258,13 +308,38 @@ impl SqlitePool {
     }
 }
 
+enum Backend {
+    Thread(mpsc::Sender<Job>),
+    Inline(Connection),
+}
+
 struct Worker {
-    jobs: mpsc::Sender<Job>,
+    backend: Backend,
     broken: bool,
+    gate: Option<Gate>,
+    total_changes: u64,
 }
 
 impl Worker {
     async fn spawn(options: SqliteOptions) -> Result<Self, Error> {
+        if options.same_thread {
+            let connection = options.open()?;
+            let total_changes = connection.total_changes();
+            return Ok(Self {
+                backend: Backend::Inline(connection),
+                broken: false,
+                gate: options.gate.clone(),
+                total_changes,
+            });
+        }
+        Self::spawn_thread(options).await
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SQLite connections run on their own OS thread unless the options ask for the same-thread mode"
+    )]
+    async fn spawn_thread(options: SqliteOptions) -> Result<Self, Error> {
         let (jobs, receiver) = mpsc::channel::<Job>();
         let (opened, opened_rx) = oneshot::channel();
         std::thread::Builder::new()
@@ -290,8 +365,10 @@ impl Worker {
             .map_err(|error| Error::new(ErrorKind::Other, error))?;
         match opened_rx.await {
             Ok(Ok(())) => Ok(Self {
-                jobs,
+                backend: Backend::Thread(jobs),
                 broken: false,
+                gate: None,
+                total_changes: 0,
             }),
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Err(Error::closed()),
@@ -303,11 +380,33 @@ impl Worker {
         R: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<R, rusqlite::Error> + Send + 'static,
     {
+        let jobs = match &mut self.backend {
+            Backend::Inline(connection) => {
+                if let Some(Gate(gate)) = &self.gate {
+                    gate.admit().map_err(|_| Error::closed())?;
+                }
+                let outside_transaction = connection.is_autocommit();
+                let result = f(connection).map_err(Error::from);
+                if let Some(Gate(gate)) = &self.gate
+                    && connection.is_autocommit()
+                {
+                    let total = connection.total_changes();
+                    if total != self.total_changes {
+                        self.total_changes = total;
+                        if outside_transaction {
+                            gate.committed();
+                        }
+                    }
+                }
+                return result;
+            }
+            Backend::Thread(jobs) => jobs,
+        };
         let (result, result_rx) = oneshot::channel();
         let job: Job = Box::new(move |connection| {
             let _ = result.send(f(connection));
         });
-        if self.jobs.send(job).is_err() {
+        if jobs.send(job).is_err() {
             self.broken = true;
             return Err(Error::closed());
         }
@@ -320,8 +419,15 @@ impl Worker {
         }
     }
 
-    fn send(&self, job: Job) {
-        let _ = self.jobs.send(job);
+    /// Queues `job` to run before the connection's next statement. Inline
+    /// connections run it now.
+    fn send(&mut self, job: Job) {
+        match &mut self.backend {
+            Backend::Inline(connection) => job(connection),
+            Backend::Thread(jobs) => {
+                let _ = jobs.send(job);
+            }
+        }
     }
 }
 
@@ -387,6 +493,14 @@ impl SqliteTransaction {
             })
             .await?;
         self.finished = true;
+        if let Some(Gate(gate)) = self
+            .conn
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.gate.as_ref())
+        {
+            gate.committed();
+        }
         Ok(())
     }
 
@@ -421,7 +535,7 @@ impl DerefMut for SqliteTransaction {
 impl Drop for SqliteTransaction {
     fn drop(&mut self) {
         if !self.finished
-            && let Some(worker) = &self.conn.worker
+            && let Some(worker) = &mut self.conn.worker
         {
             worker.send(Box::new(|connection| {
                 let _ = rollback_open_transaction(connection);
@@ -570,6 +684,18 @@ mod tests {
     #[tokio::test]
     async fn abandoned_transactions_roll_back_before_the_connection_is_reused() {
         let options = SqliteOptions::from_url("sqlite::memory:").expect("parse url");
+        abandoned_transactions_roll_back(options).await;
+    }
+
+    #[tokio::test]
+    async fn abandoned_transactions_roll_back_on_the_calling_task() {
+        let options = SqliteOptions::from_url("sqlite::memory:")
+            .expect("parse url")
+            .same_thread(true);
+        abandoned_transactions_roll_back(options).await;
+    }
+
+    async fn abandoned_transactions_roll_back(options: SqliteOptions) {
         let pool = SqlitePool::connect(options).await.expect("connect");
         query("CREATE TABLE t (v INTEGER)")
             .execute(&pool)

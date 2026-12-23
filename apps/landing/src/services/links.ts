@@ -1,418 +1,364 @@
-/**
- * Self-hosted tenant links: creation by a server, approval by a Services
- * account, re-keying, and the account's tenant pages. Every state change is
- * one conditional statement; no row changed means someone else got there first.
- */
 import { Effect } from "effect";
-import { requireAccount } from "./accounts";
-import { billingHeader, checkoutUrl, isLive, resolveExpiredLink, revokeLink, setBillingHeader, syncSubscription } from "./billing";
 import {
   bytesEqual,
   codeHash,
-  codeInvalid,
   conflict,
+  DAY,
+  decodeBase64,
   forbidden,
-  HOUR,
   invalidRequest,
-  linkNotActive,
-  linkNotFound,
-  linkRevoked,
-  newId,
-  newRekeyCode,
-  newUserCode,
+  newCode,
+  nowSeconds,
   normaliseOrigin,
   normaliseTenantName,
-  nowSeconds,
-  publicKeyFrom,
-  rateLimited,
-  requestIpPrefix,
+  paymentRequired,
+  randomId,
   servicesUnavailable,
-  validLocalTenantId,
+  sha256HexOfBytes,
+  tooManyRequests,
+  validTenantId,
 } from "./common";
-import { LinkStore } from './link-store';
-import type { TenantLink } from './link-store';
-import { AUTHORIZE_PAGE_PATH, tenantPagePath } from "./paths";
-import { BurstLimit, ServicesConfig } from "./platform";
-import { sendWorkerEmail } from "./email";
-import { keyFingerprint } from "./signing";
-import { authenticateNewKey } from "./signed";
-import { AuditStore } from "./store";
-import { renderEmail } from "./email-layout";
-import { Stripe } from "./stripe";
+import { Forbidden, NotFound, Unauthorized } from "./api";
+import { BILLABLE_HEARTBEAT_WINDOW, billingUrlFor, hasLiveSubscriptionNow, linkBilling, onSubscriptionComplete, setLinkStatus } from "./billing";
+import { authenticateLink, authenticateNewKey } from "./signed";
+import { LinkStore } from "./link-store";
+import type { LinkApproval, TenantLink } from "./link-store";
+import { ServicesConfig } from "./platform";
+import { signPushCsr } from "./vendor";
+import { checkPlatformAttestation } from "./attestation";
+import { Database } from "./store";
 
-/** A pending link expires an hour after it is created, and again an hour after approval. */
-export const PENDING_LINK_TTL_SECONDS = HOUR;
-export const REKEY_CODE_TTL_SECONDS = HOUR;
+export const APPROVAL_TTL_SECONDS = 30 * 60;
+export const APNS_SIGNS_PER_DAY = 50;
+export const CALLBACK_PATH = "/services/link/callback";
 
-const publicUrl = Effect.gen(function* () {
-  return (yield* ServicesConfig).publicUrl.replace(/\/+$/, "");
-});
-
-const audit = (event: string, link: { id: string } | null, actor: string, metadata: Record<string, string | null> = {}, accountId: string | null = null) =>
-  Effect.gen(function* () {
-    const store = yield* AuditStore;
-    yield* store.record({ id: newId("ae"), actor, event, linkId: link?.id ?? null, accountId, metadata }, yield* nowSeconds);
-  });
-
-const burst = (name: string) =>
-  Effect.gen(function* () {
-    const limiter = yield* BurstLimit;
-    if (!(yield* limiter.allow(`${name}:${yield* requestIpPrefix}`))) {
-      return yield* rateLimited(60, "Too many requests. Try again in a minute.");
-    }
-  });
-
-export interface CreateLinkInput {
-  readonly public_key: string;
-  readonly local_tenant_id: string;
-  readonly tenant_name: string;
-  readonly server_origin: string;
-  readonly server_version: string;
+export interface CurrentUser {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
 }
 
-/** `POST /tenant-links`: a pending link, or the same one again for the same key. */
-export const createLink = Effect.fn("links.create")(function* (input: CreateLinkInput) {
-  const links = yield* LinkStore;
-  yield* burst("tenant-links");
-  const publicKey = yield* publicKeyFrom(input.public_key);
-  yield* authenticateNewKey(publicKey);
-  const tenantName = normaliseTenantName(input.tenant_name);
-  const origin = normaliseOrigin(input.server_origin);
-  if (!tenantName) return yield* invalidRequest("tenant_name must be 1-64 printable characters.");
-  if (!origin) return yield* invalidRequest("server_origin must be an http(s) origin.");
-  if (!validLocalTenantId(input.local_tenant_id)) return yield* invalidRequest("local_tenant_id is invalid.");
-  const now = yield* nowSeconds;
-  const base = yield* publicUrl;
-  const pending = (id: string, code: string, expiresAt: number) => ({
-    link_id: id,
-    authorize_url: `${base}${AUTHORIZE_PAGE_PATH}/${id}`,
-    user_code: code,
-    expires_at: expiresAt,
-  });
-
-  const existing = yield* links.getByPublicKey(publicKey);
-  if (existing) {
-    yield* setBillingHeader(existing);
-    const inUse = () => conflict("public_key_in_use", "This key belongs to another tenant link. Generate a new key.");
-    if (existing.kind !== "self_hosted" || existing.status === "revoked") return yield* inUse();
-    if (existing.status === "active" || existing.accountId !== null) {
-      return { link_id: existing.id, authorize_url: null, user_code: null, expires_at: existing.status === "active" ? null : existing.expiresAt };
-    }
-    const code = newUserCode();
-    if (!(yield* links.resetUserCode(existing.id, yield* codeHash(existing.id, code), now))) return yield* inUse();
-    const expiresAt = existing.expiresAt;
-    if (expiresAt === null) return yield* inUse();
-    return pending(existing.id, code, expiresAt);
-  }
-
-  const id = newId("tl");
-  const code = newUserCode();
-  const created = yield* links
-    .createPending(
-      {
-        id,
-        localTenantId: input.local_tenant_id,
-        tenantName,
-        serverOrigin: origin,
-        serverVersion: input.server_version.slice(0, 64),
-        publicKey,
-        userCodeHash: yield* codeHash(id, code),
-        expiresAt: now + PENDING_LINK_TTL_SECONDS,
-        ipPrefix: yield* requestIpPrefix,
-      },
-      now,
-    )
-    .pipe(
-      // Two concurrent creates with one key: the loser's insert hits the UNIQUE key.
-      Effect.catchDefect(() => Effect.fail(conflict("public_key_in_use", "This key belongs to another tenant link. Generate a new key."))),
-    );
-  if (!created) {
-    return yield* rateLimited(yield* links.pendingRetryAfter(yield* requestIpPrefix, now), "Too many tenant links created. Try again later.");
-  }
-  yield* setBillingHeader({ kind: "self_hosted", stripeStatus: null });
-  yield* audit("link_created", { id }, `server:${id}`, { server_origin: origin });
-  return pending(id, code, now + PENDING_LINK_TTL_SECONDS);
-});
-
-/** `GET /tenant-links/:id/summary`: only for pending links that have not expired. */
-export const linkSummary = Effect.fn("links.summary")(function* (id: string) {
-  const links = yield* LinkStore;
-  const link = yield* links.get(id);
-  const now = yield* nowSeconds;
-  const expiresAt = link?.expiresAt ?? 0;
-  if (!link || link.kind !== "self_hosted" || link.status !== "pending" || expiresAt <= now) {
-    return yield* linkNotFound();
-  }
-  return {
-    link_id: link.id,
-    tenant_name: link.tenantName,
-    server_origin: link.serverOrigin,
-    fingerprint: yield* Effect.promise(() => keyFingerprint(link.publicKey)),
-    expires_at: expiresAt,
-    approved: link.accountId !== null,
-  };
-});
-
-const selfHosted = (id: string) =>
-  Effect.gen(function* () {
-    const link = yield* (yield* LinkStore).get(id);
-    return link && link.kind === "self_hosted" ? link : null;
-  });
-
-/** `POST /tenant-links/:id/approve`: approve with the user code, then go to Checkout. */
-export const approveLink = Effect.fn("links.approve")(function* (id: string, input: { readonly user_code?: string | undefined }) {
-  const links = yield* LinkStore;
-  const session = yield* requireAccount;
-  const account = yield* links.billingAccount(session.id);
-  if (!account) return yield* forbidden("This account has no billing profile.");
-  const now = yield* nowSeconds;
-  const base = yield* publicUrl;
-  const tenantPage = { checkout_url: `${base}${tenantPagePath(id)}` };
-
-  let link = yield* selfHosted(id);
-  if (!link) return yield* linkNotFound();
-  if (link.status === "revoked") return yield* linkRevoked();
-  if (link.status === "active") {
-    if (link.accountId === account.id) return tenantPage;
-    return yield* forbidden("Another account approved this tenant.");
-  }
-  if (link.accountId === null) {
-    if ((link.expiresAt ?? 0) <= now) return yield* linkNotFound();
-    if (!input.user_code) return yield* invalidRequest("Enter the code shown by mttx.");
-    const hash = yield* codeHash(id, input.user_code);
-    if (yield* links.approve(id, account.id, hash, now, now + PENDING_LINK_TTL_SECONDS)) {
-      yield* audit("link_approved", { id }, `account:${account.id}`, {}, account.id);
-    } else {
-      // Only count the attempt if nobody approved it meanwhile.
-      const counted = yield* links.recordWrongCode(id, now);
-      const fresh = yield* selfHosted(id);
-      if (counted || !fresh || fresh.accountId === null) return yield* codeInvalid();
-    }
-    const updated = yield* selfHosted(id);
-    if (!updated) return yield* linkNotFound();
-    link = updated;
-  }
-  if (link.accountId !== account.id) return yield* forbidden("Another account approved this tenant.");
-  if (link.status === "active") return tenantPage;
-  if ((link.expiresAt ?? 0) <= now) {
-    if (yield* resolveExpiredLink(link)) return tenantPage;
-    return yield* linkNotFound();
-  }
-  return { checkout_url: yield* checkoutUrl(link, account, { trial: true }) };
-});
-
-/** `POST /tenant-links/:id/deny`: expire a pending link at once. */
-export const denyLink = Effect.fn("links.deny")(function* (id: string, input: { readonly user_code?: string | undefined }) {
-  const links = yield* LinkStore;
-  const stripe = yield* Stripe;
-  const session = yield* requireAccount;
-  const now = yield* nowSeconds;
-  const link = yield* selfHosted(id);
-  if (!link || link.status !== "pending" || (link.expiresAt ?? 0) <= now) return yield* linkNotFound();
-  if (link.accountId !== null) {
-    if (link.accountId !== session.id) return yield* forbidden("Another account approved this tenant.");
-    if (!(yield* links.deny(id, now, { accountId: session.id }))) return yield* linkNotFound();
-    if (link.checkoutSessionId) {
-      yield* stripe.expireCheckoutSession(link.checkoutSessionId).pipe(
-        Effect.catchTag("StripeError", (error) => Effect.logError("Stripe: expiring a Checkout session failed", error.message)),
-      );
-    }
-  } else {
-    if (!input.user_code) return yield* invalidRequest("Enter the code shown by mttx.");
-    if (!(yield* links.deny(id, now, { codeHash: yield* codeHash(id, input.user_code) }))) {
-      yield* links.recordWrongCode(id, now);
-      return yield* codeInvalid();
-    }
-  }
-  yield* audit("link_denied", link, `account:${session.id}`, {}, session.id);
-});
-
-export interface RekeyInput {
-  readonly public_key: string;
-  readonly code: string;
-  readonly server_origin: string;
-  readonly local_tenant_id: string;
-}
-
-/** `POST /tenant-links/:id/rekey`: swap an active link's key with the owner's one-time code. */
-export const rekeyLink = Effect.fn("links.rekey")(function* (id: string, input: RekeyInput) {
-  const links = yield* LinkStore;
-  yield* burst("tenant-links-rekey");
-  const publicKey = yield* publicKeyFrom(input.public_key);
-  const signed = yield* authenticateNewKey(publicKey);
-  const origin = normaliseOrigin(input.server_origin);
-  if (!origin) return yield* invalidRequest("server_origin must be an http(s) origin.");
-  if (!validLocalTenantId(input.local_tenant_id)) return yield* invalidRequest("local_tenant_id is invalid.");
-  const now = yield* nowSeconds;
-
-  const link = yield* selfHosted(id);
-  if (!link) return yield* linkNotFound();
-  yield* setBillingHeader(link);
-  if (link.status === "revoked") return yield* linkRevoked();
-  if (link.status === "pending") return yield* linkNotActive();
-  // An earlier attempt swapped the key and its response was lost.
-  if (bytesEqual(link.publicKey, publicKey)) return { link_id: link.id };
-  const other = yield* links.getByPublicKey(publicKey);
-  if (other) return yield* conflict("public_key_in_use", "This key belongs to another tenant link. Generate a new key.");
-
-  const swapped = yield* links.swapKey(
-    id,
-    { publicKey, codeHash: yield* codeHash(id, input.code), serverOrigin: origin, localTenantId: input.local_tenant_id, serverVersion: signed.serverVersion },
-    now,
-  );
-  if (!swapped) {
-    const fresh = yield* selfHosted(id);
-    if (fresh && bytesEqual(fresh.publicKey, publicKey)) return { link_id: id };
-    return yield* codeInvalid();
-  }
-  yield* audit("link_rekeyed", link, `server:${id}`, { old_origin: link.serverOrigin, new_origin: origin }, link.accountId);
-  yield* emailRekeyNotice(link, origin);
-  return { link_id: id };
-});
-
-/** Tell the owner, from our own address, that another server took over the link. */
-const emailRekeyNotice = (link: TenantLink, newOrigin: string) =>
-  Effect.gen(function* () {
-    const links = yield* LinkStore;
-    if (!link.accountId) return;
-    const owner = yield* links.billingAccount(link.accountId);
-    if (!owner) return;
-    const page = `${yield* publicUrl}${tenantPagePath(link.id)}`;
-    yield* sendWorkerEmail("link_rekeyed", {
-      to: owner.email,
-      ...renderEmail({
-        subject: "A Mattrax tenant moved to another server",
-        preview: `${link.tenantName} is now linked from a different server.`,
-        heading: "A tenant moved to another server",
-        intro: [
-          `${link.tenantName} is now linked to Mattrax Services from a different server.`,
-          `Old server: ${link.serverOrigin}`,
-          `New server: ${newOrigin}`,
-        ],
-        action: { label: "Review the link", url: page },
-        body: ["If you did not do this, revoke the link at once from its page."],
-        footer: ["You get this email because the tenant is linked to your Mattrax Services account."],
-      }),
-    }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the re-key notice failed", error.cause)));
-  });
-
-const ownedLink = (id: string) =>
-  Effect.gen(function* () {
-    const session = yield* requireAccount;
-    const link = yield* selfHosted(id);
-    // Someone else's tenant looks the same as a missing one.
-    if (!link || link.accountId !== session.id) return yield* linkNotFound();
-    return { session, link };
-  });
-
-const summary = (link: TenantLink) => ({
-  link_id: link.id,
+export const linkView = (link: TenantLink, billingStatus: string | null) => ({
+  id: link.id,
+  organization_id: link.organizationId,
+  tenant_id: link.tenantId,
   tenant_name: link.tenantName,
   server_origin: link.serverOrigin,
+  hosted: link.hosted,
   status: link.status,
-  billing_status: billingHeader(link),
-  created_at: link.createdAt,
+  approved_by: link.approvedBy,
+  approved_at: link.approvedAt,
+  last_heartbeat_at: link.lastHeartbeatAt,
+  server_version: link.serverVersion,
+  active_devices: link.activeDevices,
+  apns_expires_at: link.apnsExpiresAt,
+  warnings: [...link.warnings],
+  billing_status: billingStatus as "free" | "active" | "none" | "lapsed" | null,
 });
 
-export const getAccount = Effect.fn("links.getAccount")(function* () {
-  const session = yield* requireAccount;
-  const account = yield* (yield* LinkStore).billingAccount(session.id);
-  return { id: session.id, email: session.email, has_billing: Boolean(account?.stripeCustomerId) };
-});
+const requireRole = (organizationId: string, user: CurrentUser, roles: readonly string[]) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const role = yield* links.membership(organizationId, user.id);
+    if (!role || !roles.some((allowed) => role.split(",").includes(allowed))) {
+      return yield* Effect.fail(new NotFound({ code: "not_found", message: "Not found." }));
+    }
+    return role;
+  });
 
-export const listTenants = Effect.fn("links.listTenants")(function* () {
-  const session = yield* requireAccount;
-  const links = yield* (yield* LinkStore).listForAccount(session.id, yield* nowSeconds);
-  return { tenants: links.map(summary) };
-});
+export const platformKeyFor = (origin: string) =>
+  Effect.gen(function* () {
+    const config = yield* ServicesConfig;
+    return config.platformKeys[origin] ?? null;
+  });
 
-export const getAccountTenant = Effect.fn("links.getAccountTenant")(function* (id: string) {
-  const links = yield* LinkStore;
-  const stripe = yield* Stripe;
-  const now = yield* nowSeconds;
-  let { link } = yield* ownedLink(id);
-  // Fresh from Stripe, which also refreshes the cached status. The page still works if Stripe does not.
-  const subscription = link.stripeSubscriptionId
-    ? yield* stripe.getSubscription(link.stripeSubscriptionId).pipe(
-        Effect.tap((found) => (found ? syncSubscription(found) : Effect.void)),
-        Effect.catchTag("StripeError", (error) => Effect.logError("Stripe: reading a subscription failed", error.message).pipe(Effect.as(null))),
-      )
-    : null;
-  link = (yield* links.get(id)) ?? link;
-  return {
-    ...summary(link),
-    local_tenant_id: link.localTenantId,
-    server_version: link.serverVersion,
-    fingerprint: yield* Effect.promise(() => keyFingerprint(link.publicKey)),
-    subscription: subscription
-      ? {
-          status: subscription.status,
-          free_until: subscription.status === "trialing" ? subscription.trial_end : null,
-          current_period_end: subscription.current_period_end,
-          cancel_at_period_end: subscription.cancel_at_period_end,
-        }
-      : null,
-    can_resubscribe: link.status === "active" && !isLive(link.stripeStatus),
-    rekey_code_expires_at: link.rekeyCodeHash && (link.rekeyCodeExpiresAt ?? 0) > now ? link.rekeyCodeExpiresAt : null,
-  };
-});
+const paysNow = (organizationId: string) =>
+  hasLiveSubscriptionNow(organizationId).pipe(Effect.mapError(() => servicesUnavailable()));
 
-export const createPortalSession = Effect.fn("links.portal")(function* () {
-  const session = yield* requireAccount;
-  const stripe = yield* Stripe;
-  const account = yield* (yield* LinkStore).billingAccount(session.id);
-  if (!account?.stripeCustomerId) return yield* invalidRequest("This account has no billing yet.");
-  const portal = yield* stripe
-    .createPortalSession({ customer: account.stripeCustomerId, returnUrl: `${yield* publicUrl}/services/account` })
-    .pipe(
-      Effect.catchTag("StripeError", (error) =>
-        Effect.logError("Stripe: creating a portal session failed", error.message).pipe(Effect.andThen(Effect.fail(servicesUnavailable()))),
-      ),
+const callbackRedirect = (approval: LinkApproval, code: string, state: string) =>
+  `${approval.serverOrigin}${CALLBACK_PATH}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
+
+export interface StartCheckout {
+  readonly approvalId: string;
+  readonly organizationId: string;
+  readonly user: CurrentUser;
+}
+
+export const createApproval = <R>(
+  user: CurrentUser,
+  input: {
+    readonly organization_id: string;
+    readonly origin: string;
+    readonly tenant_id: string;
+    readonly name: string;
+    readonly key_sha256: string;
+    readonly requested_by: string;
+    readonly state: string;
+  },
+  checkout: (input: StartCheckout) => Effect.Effect<string, never, R>,
+) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    yield* requireRole(input.organization_id, user, ["owner", "admin"]);
+    const origin = normaliseOrigin(input.origin);
+    if (!origin) return yield* Effect.fail(invalidRequest("The server origin must be https, or http on localhost."));
+    if (!validTenantId(input.tenant_id)) return yield* Effect.fail(invalidRequest("The tenant ID is not valid."));
+    const name = normaliseTenantName(input.name);
+    if (!name) return yield* Effect.fail(invalidRequest("The tenant name must be 1 to 64 printable characters."));
+    if (!/^[0-9a-f]{64}$/.test(input.key_sha256)) return yield* Effect.fail(invalidRequest("The key hash is not valid."));
+    if (input.requested_by.length > 256) return yield* Effect.fail(invalidRequest("requested_by is too long."));
+    if (input.state.length === 0 || input.state.length > 4096) return yield* Effect.fail(invalidRequest("The state is not valid."));
+
+    const platform = yield* platformKeyFor(origin);
+    const hosted = platform !== null;
+    const id = yield* randomId("la");
+    yield* links.insertApproval({
+      id,
+      userId: user.id,
+      organizationId: input.organization_id,
+      serverOrigin: origin,
+      tenantId: input.tenant_id,
+      tenantName: name,
+      requestedBy: input.requested_by,
+      keySha256: input.key_sha256,
+      hosted,
+      state: input.state,
+      expiresAt: now + APPROVAL_TTL_SECONDS,
+      createdAt: now,
+    });
+    if (!hosted && !(yield* paysNow(input.organization_id))) {
+      const checkoutUrl = yield* checkout({ approvalId: id, organizationId: input.organization_id, user });
+      return { checkout_url: checkoutUrl };
+    }
+    return yield* issueCode(id, user);
+  });
+
+const issueCode = (approvalId: string, user: CurrentUser) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    const approval = yield* links.approvalById(approvalId);
+    if (!approval || approval.userId !== user.id) return yield* Effect.fail(new NotFound({ code: "not_found", message: "Not found." }));
+    if (approval.linkId) return yield* Effect.fail(conflict("approval_completed", "This approval already created a server link."));
+    if (approval.expiresAt <= now) return yield* Effect.fail(conflict("approval_expired", "This approval has expired. Start again from the server."));
+    if (!approval.hosted && !(yield* paysNow(approval.organizationId))) {
+      return yield* Effect.fail(paymentRequired(yield* billingUrlFor(approval.organizationId)));
+    }
+    const code = yield* newCode;
+    yield* links.setApprovalCode(approval.id, yield* codeHash(code));
+    return { redirect: callbackRedirect(approval, code, approval.state) };
+  });
+
+export const finishApproval = (user: CurrentUser, approvalId: string) => issueCode(approvalId, user);
+
+export const completeLink = (input: {
+  readonly code: string;
+  readonly public_key: string;
+  readonly origin: string;
+  readonly tenant_id: string;
+  readonly attestation?: { readonly key_id: string; readonly signature: string } | undefined;
+}) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    const publicKey = decodeBase64(input.public_key);
+    if (!publicKey || publicKey.length !== 1952) return yield* Effect.fail(invalidRequest("The public key is not a raw ML-DSA-65 key."));
+    yield* authenticateNewKey(publicKey);
+
+    const approval = yield* links.approvalByCodeHash(yield* codeHash(input.code));
+    if (!approval) return yield* Effect.fail(forbidden("That code is wrong, expired or already used."));
+    const keyHash = yield* sha256HexOfBytes(publicKey);
+    if (keyHash !== approval.keySha256 || input.origin !== approval.serverOrigin || input.tenant_id !== approval.tenantId) {
+      return yield* Effect.fail(forbidden("The link request does not match the approval."));
+    }
+
+    if (approval.linkId) {
+      const existing = yield* links.linkById(approval.linkId);
+      if (!existing || !bytesEqual(existing.publicKey, publicKey)) {
+        return yield* Effect.fail(conflict("approval_completed", "This approval already created a different server link."));
+      }
+      return yield* completedResponse(existing);
+    }
+    if (approval.expiresAt <= now) return yield* Effect.fail(forbidden("That code is wrong, expired or already used."));
+
+    if (approval.hosted) {
+      const platform = yield* platformKeyFor(approval.serverOrigin);
+      if (!platform) return yield* Effect.fail(forbidden("This origin is not a platform origin."));
+      const valid = yield* checkPlatformAttestation(platform, input.attestation, {
+        code: input.code,
+        origin: input.origin,
+        tenantId: input.tenant_id,
+        publicKey: input.public_key,
+      });
+      if (!valid) return yield* Effect.fail(new Unauthorized({ code: "attestation_invalid", message: "The platform attestation is missing or invalid." }));
+    }
+
+    const existingKey = yield* links.linkByKey(publicKey);
+    if (existingKey) return yield* existingLinkFor(approval.id, existingKey);
+
+    const id = yield* randomId("tl");
+    const inserted = yield* links.insertLinkForApproval(
+      {
+        id,
+        organizationId: approval.organizationId,
+        serverOrigin: approval.serverOrigin,
+        tenantId: approval.tenantId,
+        tenantName: approval.tenantName,
+        publicKey,
+        hosted: approval.hosted,
+        status: "active",
+        approvedBy: approval.userId,
+        approvedAt: now,
+        createdAt: now,
+      },
+      approval.id,
     );
-  return { url: portal.url };
-});
+    if (!inserted) {
+      const winner = yield* links.linkByKey(publicKey);
+      if (!winner) return yield* Effect.fail(servicesUnavailable());
+      return yield* existingLinkFor(approval.id, winner);
+    }
+    const link = yield* links.linkById(id);
+    if (!link) return yield* Effect.fail(servicesUnavailable());
+    yield* links.audit({ id: yield* randomId("ae"), at: now, actor: `user:${approval.userId}`, event: "link_activated", userId: approval.userId, organizationId: approval.organizationId, tenantLinkId: id });
+    yield* onSubscriptionComplete(link.organizationId);
+    return yield* completedResponse(link);
+  });
 
-/** `POST /account/tenants/:id/checkout`: a new subscription, with no free period, for a tenant without a live one. */
-export const createTenantCheckout = Effect.fn("links.checkout")(function* (id: string) {
-  const links = yield* LinkStore;
-  const stripe = yield* Stripe;
-  const owned = yield* ownedLink(id);
-  const session = owned.session;
-  let link = owned.link;
-  if (link.status === "revoked") return yield* linkRevoked();
-  if (link.status !== "active") return yield* linkNotActive();
-  if (link.stripeSubscriptionId) {
-    // The cache may be stale; never start a second live subscription.
-    const current = yield* stripe.getSubscription(link.stripeSubscriptionId).pipe(
-      Effect.catchTag("StripeError", () => Effect.fail(servicesUnavailable("Stripe is unavailable. Try again later."))),
-    );
-    if (current) yield* syncSubscription(current).pipe(Effect.catchTag("StripeError", () => Effect.void));
-    link = (yield* links.get(id)) ?? link;
-  }
-  if (isLive(link.stripeStatus)) {
-    return yield* invalidRequest("This tenant already has a subscription. Manage it in the billing portal.");
-  }
-  const account = yield* links.billingAccount(session.id);
-  if (!account) return yield* forbidden("This account has no billing profile.");
-  return { checkout_url: yield* checkoutUrl(link, account, { trial: false }) };
-});
+/** A link already holds the key: a concurrent completion of the same approval returns it, anything else conflicts. */
+const existingLinkFor = (approvalId: string, existing: TenantLink) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const current = yield* links.approvalById(approvalId);
+    if (current?.linkId !== existing.id) return yield* Effect.fail(conflict("link_key_in_use", "This server key is already linked."));
+    return yield* completedResponse(existing);
+  });
 
-/** `POST /account/tenants/:id/rekey-code`: a one-time code for moving the link to another server. */
-export const createRekeyCode = Effect.fn("links.rekeyCode")(function* (id: string) {
-  const links = yield* LinkStore;
-  const { session, link } = yield* ownedLink(id);
-  if (link.status === "revoked") return yield* linkRevoked();
-  if (link.status !== "active") return yield* linkNotActive();
-  const code = newRekeyCode();
-  const expiresAt = (yield* nowSeconds) + REKEY_CODE_TTL_SECONDS;
-  if (!(yield* links.setRekeyCode(id, session.id, yield* codeHash(id, code), expiresAt))) return yield* linkNotActive();
-  yield* audit("rekey_code_created", link, `account:${session.id}`, {}, session.id);
-  return { code, expires_at: expiresAt };
-});
+const completedResponse = (link: TenantLink) =>
+  approverOf(link.approvedBy).pipe(
+    Effect.map((approver) => ({ link_id: link.id, organization_id: link.organizationId, hosted: link.hosted, approver })),
+  );
 
-/** `POST /account/tenants/:id/revoke`. Revoking twice is harmless. */
-export const revokeTenant = Effect.fn("links.revoke")(function* (id: string) {
-  const { session, link } = yield* ownedLink(id);
-  if (link.status === "pending") return yield* linkNotActive();
-  if (link.status === "active") yield* revokeLink(link, `account:${session.id}`);
-});
+const approverOf = (userId: string) =>
+  Effect.gen(function* () {
+    const db = yield* Database;
+    const row = yield* Effect.tryPromise(() =>
+      db.prepare("SELECT id, name, email FROM user WHERE id = ?1").bind(userId).first<{ id: string; name: string; email: string }>(),
+    ).pipe(Effect.orDie);
+    return { user_id: row?.id ?? userId, name: row?.name ?? "", email: row?.email ?? "" };
+  });
+
+const activeOrFail = (link: TenantLink) =>
+  link.status === "revoked" ? Effect.fail(new Forbidden({ code: "link_revoked", message: "This server's link was revoked." })) : Effect.void;
+
+export const heartbeat = (input: {
+  readonly origin: string;
+  readonly version: string;
+  readonly active_devices: number;
+  readonly apns_expires_at: number | null;
+  readonly warnings: readonly string[];
+}) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    const { link } = yield* authenticateLink;
+    yield* activeOrFail(link);
+    const origin = normaliseOrigin(input.origin);
+    if (!origin) return yield* Effect.fail(invalidRequest("The reported origin is not a server origin."));
+    if (link.hosted && origin !== link.serverOrigin) {
+      return yield* Effect.fail(invalidRequest("A Mattrax Cloud link can't change its origin."));
+    }
+    if (!link.hosted && (yield* platformKeyFor(origin))) {
+      return yield* Effect.fail(invalidRequest("A self-hosted link can't report a platform origin."));
+    }
+    if (!Number.isInteger(input.active_devices) || input.active_devices < 0 || input.active_devices > 10_000_000) {
+      return yield* Effect.fail(invalidRequest("active_devices is not a valid count."));
+    }
+    if (input.warnings.length > 20 || input.warnings.some((warning) => warning.length > 200)) {
+      return yield* Effect.fail(invalidRequest("Too many warnings, or one is too long."));
+    }
+    yield* links.recordHeartbeat(link.id, {
+      serverOrigin: origin,
+      serverVersion: input.version,
+      activeDevices: input.active_devices,
+      apnsExpiresAt: input.apns_expires_at,
+      warnings: input.warnings,
+      at: now,
+    });
+    const updated = yield* links.linkById(link.id);
+    return yield* linkBilling(updated ?? link);
+  });
+
+export const signApnsCsr = (input: { readonly csr: string }) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    const { link } = yield* authenticateLink;
+    yield* activeOrFail(link);
+    const csrDer = decodeBase64(input.csr);
+    if (!csrDer) return yield* Effect.fail(invalidRequest("The CSR is not valid base64."));
+    if (!link.hosted) {
+      const billing = yield* linkBilling(link);
+      if (billing.billing_status === "lapsed") return yield* Effect.fail(paymentRequired(billing.billing_url ?? null));
+    }
+    const signedToday = yield* links.countAudit(link.id, "apns_signed", now - DAY);
+    if (signedToday >= APNS_SIGNS_PER_DAY) {
+      return yield* Effect.fail(tooManyRequests("This server has reached today's APNs signing limit. Try again tomorrow."));
+    }
+    const plist = yield* signPushCsr(csrDer);
+    yield* links.audit({ id: yield* randomId("ae"), at: now, actor: `server:${link.id}`, event: "apns_signed", tenantLinkId: link.id, organizationId: link.organizationId });
+    return { plist: new TextDecoder().decode(plist) };
+  });
+
+export const unlinkMe = () =>
+  Effect.gen(function* () {
+    const { link } = yield* authenticateLink;
+    yield* setLinkStatus(link, "revoked");
+  });
+
+export const revokeLink = (user: CurrentUser, linkId: string) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const link = yield* links.linkById(linkId);
+    if (!link) return yield* Effect.fail(new NotFound({ code: "not_found", message: "Not found." }));
+    yield* requireRole(link.organizationId, user, ["owner", "admin"]);
+    if (link.hosted) return yield* Effect.fail(new Forbidden({ code: "hosted_link", message: "Mattrax Cloud links end when the server's tenant is purged." }));
+    yield* setLinkStatus(link, "revoked");
+    const updated = (yield* links.linkById(linkId)) ?? link;
+    const billing = yield* linkBilling(updated);
+    return linkView(updated, billing.billing_status);
+  });
+
+export const organizationsFor = (user: CurrentUser) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    return yield* links.organizationsFor(user.id);
+  });
+
+export const listLinks = (user: CurrentUser, organizationId: string) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const now = yield* nowSeconds;
+    yield* requireRole(organizationId, user, ["owner", "admin", "member"]);
+    const rows = yield* links.linksForOrganization(organizationId);
+    const billable = yield* links.billableDevicesForOrganization(organizationId, now - BILLABLE_HEARTBEAT_WINDOW);
+    const views = [];
+    for (const link of rows) {
+      const billing = yield* linkBilling(link);
+      views.push(linkView(link, billing.billing_status));
+    }
+    return { links: views, billable_devices: billable };
+  });
+
+export const getLink = (user: CurrentUser, linkId: string) =>
+  Effect.gen(function* () {
+    const links = yield* LinkStore;
+    const link = yield* links.linkById(linkId);
+    if (!link) return yield* Effect.fail(new NotFound({ code: "not_found", message: "Not found." }));
+    yield* requireRole(link.organizationId, user, ["owner", "admin", "member"]);
+    const billing = yield* linkBilling(link);
+    const approver = yield* approverOf(link.approvedBy);
+    return { ...linkView(link, billing.billing_status), approver: { id: approver.user_id, name: approver.name, email: approver.email } };
+  });
+

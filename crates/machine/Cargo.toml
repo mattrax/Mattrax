@@ -1,0 +1,21 @@
+[package]
+name = "mttx-machine"
+description = "Sans-IO state machines for Mattrax flows, with transition tables and a generic simulator"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+sim = ["dep:serde"]
+
+[dependencies]
+mttx-machine-derive = { path = "../machine-derive" }
+serde = { version = "1", features = ["derive"], optional = true }
+time = "0.3"
+
+[dev-dependencies]
+serde_json = "1"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

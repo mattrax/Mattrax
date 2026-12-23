@@ -12,6 +12,9 @@ export const MATTRAX_SENDER = { name: "Mattrax", address: "hello@mattrax.app" } 
  */
 export const SELF_HOSTED_SENDER = { name: "Self-hosted Mattrax", address: "services@mattrax.app" } as const;
 
+/** Active devices each hosted tenant gets free before its organisation pays for the rest. */
+export const FREE_DEVICES_PER_SERVER = 5;
+
 /** Who receives vendor renewal reminders and vendor key alerts. */
 export const OPERATOR_EMAIL = "hello@mattrax.app";
 

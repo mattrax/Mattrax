@@ -1,7 +1,8 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use tokio::sync::RwLock;
 use url::Url;
 
 use crate::{CredentialsError, env_value};
@@ -106,7 +107,7 @@ impl CredentialsProvider {
             Source::Metadata { endpoint } => endpoint,
         };
         let now = Timestamp::now();
-        if let Some(cached) = self.read_cached()
+        if let Some(cached) = self.read_cached().await
             && !needs_refresh(&cached, now)
         {
             return Ok(cached.credentials);
@@ -114,28 +115,22 @@ impl CredentialsProvider {
         match fetch_metadata_credentials(http, endpoint).await {
             Ok(cached) => {
                 let credentials = cached.credentials.clone();
-                self.store_cached(cached);
+                self.store_cached(cached).await;
                 Ok(credentials)
             }
-            Err(error) => match self.read_cached() {
+            Err(error) => match self.read_cached().await {
                 Some(cached) if cached.expires_at > Timestamp::now() => Ok(cached.credentials),
                 _ => Err(error),
             },
         }
     }
 
-    fn read_cached(&self) -> Option<Cached> {
-        match self.cached.read() {
-            Ok(cached) => cached.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+    async fn read_cached(&self) -> Option<Cached> {
+        self.cached.read().await.clone()
     }
 
-    fn store_cached(&self, cached: Cached) {
-        match self.cached.write() {
-            Ok(mut guard) => *guard = Some(cached),
-            Err(poisoned) => *poisoned.into_inner() = Some(cached),
-        }
+    async fn store_cached(&self, cached: Cached) {
+        *self.cached.write().await = Some(cached);
     }
 }
 

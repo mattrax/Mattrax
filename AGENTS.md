@@ -1,54 +1,74 @@
 # Mattrax
 
-Mattrax is an open-source device management system for Windows, Apple and Android. It manages devices through each platform's native management protocol.
+Open-source device management for Windows, Apple and Android, using each platform's native management protocol.
 
 ## Goals
 
-- **Easy to self-host.** Few dependencies, cheap to run, simple to upgrade.
-- **Configuration as code.** A fleet's desired state lives in files in a Git repository. Changes are reviewed like any other code change.
-- **Agent-first.** Agents can make changes, check their own work and debug problems using the same tools as humans.
-- **Humans stay in control.** Every change is tracked, reviewed before it reaches devices and easy to roll back. Show the impact of a change and flag likely mistakes before they cause harm.
-- **Clear device state.** It is easy to see what a device should have, what it actually has and why the two differ.
-- **Validate before deploying.** Tooling catches invalid or risky configuration early, so agents and humans get fast feedback.
-- **Proactive.** Administrators can define automations that find and fix problems, rather than waiting for them to be reported.
-- **Composable.** Policies, software and baselines can be shared and imported instead of rewritten.
+- **Easy to self-host.** Few dependencies, cheap, simple upgrades.
+- **Configuration as code.** Fleet desired state in a Git repo; changes reviewed like code.
+- **Agent-first.** Agents change, verify and debug with the same tools as humans.
+- **Humans stay in control.** Every change tracked, reviewed before reaching devices, easy to roll back. Show impact, flag likely mistakes.
+- **Clear device state.** Easy to see what a device should have, has, and why they differ.
+- **Validate before deploying.** Catch invalid or risky config early.
+- **Proactive.** Administrators define automations that find and fix problems.
+- **Composable.** Policies, software and baselines shared and imported, not rewritten.
 
 ## Parts
 
-- **Mattrax Cloud Services** - the services we provide for users to Mattrax, including for self-hosting. This is part of `apps/landing` and is only offered by us (it's distributed with a non-open source licence).
-  - TODO: Auth, billing, APNS roots.
-- **Mattrax Cloud** - Mattrax server running in our environment. This is for people who don't want to have to host Mattrax on their own infrastructure. We use the same binary/Docker Image as self-hosting, however as it's a trusted environment we have some better connection with Mattrax Cloud Services.
-- **Mattrax Server** - The Rust Mattrax MDM server `apps/mattrax`. This is what run in Mattrax Cloud and self-hosted.
+- **Mattrax Server** (`apps/mattrax`, Rust, open source): MDM server. API, sign-in, device protocols, serves web UI. Same binary self-hosted and in Mattrax Cloud.
+- **Web UI** (`apps/mattrax/web`, SolidJS): server's admin and enrollment UI.
+- **mttx** (`apps/mttx`): CLI for people, agents and CI. Init, validate, deploy, sign in.
+- **Device agents**: Android app (`apps/android`, Kotlin shell over `crates/android-dm-engine`); `apps/mattraxd` daemon (early).
+- **Mattrax Cloud** (`apps/mattrax/cloud`, `https://manage.mattrax.app`): Mattrax Server we host, many tenants.
+- **Mattrax Cloud Services** (`apps/landing` under `/services`, `https://mattrax.app`, Cloudflare Worker + D1, not open source, only run by us): optional for self-hosted, required by Mattrax Cloud.
+  - Mattrax accounts and organisations (Better Auth). Mattrax SSO: OIDC provider for any server.
+  - Billing: one Stripe subscription per organisation covering its tenant links.
+  - APNs: holds Apple MDM vendor certificate; signs tenants' APNs CSRs.
+  - Dashboard: linked tenants' status from heartbeats; emails organisation owners and admins.
+
+## Architecture rules
+
+- **Server is stateless.** Many replicas behind a load balancer (MySQL + S3). Durable state only in the depot and file storage. Anything that must hold across requests, restarts or replicas (challenges, replay markers, pending approvals, run-once cursors) goes in the depot. Run-once periodic work runs under a depot lease. Memory only for self-rebuilding caches.
+- **Server is provider-agnostic.** Knows SAML, OIDC, access rules and signed Cloud Services calls. No code specific to Entra, Google, GitHub, AWS or any IdP; those live in configuration and `mttx`. The one built-in provider is Mattrax SSO, the server sign-in default when Cloud Services is on.
+- **Server stores no credentials and sends no email.**
+- **Mattrax Cloud is just a server.** Same binary and code paths. The platform key (`MATTRAX_CLOUD_PLATFORM_KEY`) turns on Cloud defaults: Mattrax SSO for server sign-in with no login restriction, and linked tenant creation trusted by Cloud Services. Don't add Cloud-specific behaviour without explicit approval; prefer a generic mechanism.
+- **Server settings are environment variables only** (`.env` is loaded in development). No server config file and no setting arguments. Tenant configuration is YAML in the tenant's repository and never holds server settings.
+- **Cloud Services is optional.** Everything works with `MATTRAX_SERVICES_URL=off` except what Cloud Services provides. Calls are synchronous; failures go straight back to the user ("Mattrax Cloud Services is having an issue, try again"); no queued retries.
 
 ## Concepts
 
-- **Tenant**: one organisation managed by Mattrax. A tenant has its own configuration, devices and deployments. Each tenant is configured by one repository. Mattrax Cloud hosts many tenants, and people can create them without help. A self-hosted server usually has one tenant. A tenant is created with `mttx init`, and its repository is linked by the `tenant.id` and `tenant.server` written into `mattrax.yaml`.
-- **Configuration**: the files in a tenant's repository. They describe the desired state of the tenant, including organisation settings, accounts, policies, software and groups.
-- **Account**: a person who administers a tenant. Accounts are defined in configuration with a name and email. An account authenticates either through SSO (SAML or OIDC) from a tenant-linked identity provider, or as a Mattrax account stored in the database using passkeys and email sign-in codes. A login gives access to every tenant whose active configuration lists the email. Only accounts can approve or promote deployments.
-- **User**: a person in the organisation whose devices are managed. A user is not an account and cannot administer the tenant. Users authenticate only through SSO (SAML or OIDC) from a tenant-linked identity provider.
-- **Device**: an endpoint managed by Mattrax.
-- **Device action**: a server-initiated operation on one device, such as sync, restart, lock, wipe or unenroll. Actions are queued, delivered to the device, acknowledged and then completed or failed; a queued action can be cancelled before delivery.
-- **Enrollment**: the process that gives a device an identity and a management channel.
-- **Group**: a set of devices or users. Groups decide which policies and software apply to which devices.
-- **Condition**: a rule on a policy entry that the server checks against facts a device reports, such as OS or OS version. A policy with conditions applies only to devices that match. Facts choose which policies apply and are never used for authorisation.
-- **Policy**: a named set of device settings.
-- **Software**: an application to install on devices.
-- **File**: a binary asset that configuration references, such as an installer, icon or certificate. Files are stored by content hash.
-- **Secret**: a sensitive value that configuration refers to by name and version (`!Secret name@version`). The value never goes into the repository and is stored encrypted. Each `secret create` adds a new immutable version. A new deployment may only reference the latest version of each secret. Deleting a secret soft-deletes it, and versions that existing deployments reference are kept until nothing references them.
-- **Deployment**: an immutable snapshot of configuration, its files and its secrets. A deployment is planned, approved and then rolled out to devices. Creating a deployment records warnings for risky changes and approval requires acknowledging them with `force`; rolling back means rolling out an earlier deployment.
-- **API token**: a short-lived, scoped credential that lets a client call the API for an account. Clients get API tokens through OAuth: the official web, CLI and desktop clients and third-party clients all use the same flow, and a refresh token renews them. A tenant created with the server admin token returns an initial OAuth grant for its owner, so the operator can start without email sign-in. CI authenticates with a GitHub Actions OIDC token instead. Only a hash of each token is stored. There are no long-lived personal tokens. Creating a tenant itself needs the server's admin token (`MATTRAX_ADMIN_TOKEN`), which is a server setting, not a concept.
-- **Services account**: a person's login on mattrax.app (Mattrax Services), verified by email code. It is one Stripe customer and owns self-hosted tenant links. It is separate from a tenant's Accounts. Hosted Cloud tenants have no Services account.
-- **Tenant link**: the persistent connection between one tenant and Mattrax Services, which vendor-signs APNs requests and sends email. Its ID (`tl_...`) identifies the tenant in Services, and every call is signed with the link's ML-DSA-65 key, which only the server holds. Billing is attached to the link.
-- **Service outbox**: the server's queue of Services writes that can wait, such as email and APNs signing. Each row is one call, retried until it succeeds or expires; its ID makes the call idempotent.
+- **Tenant**: one organisation's managed environment: configuration, devices, deployments. One repo per tenant (`tenant.id`, `tenant.server` in `mattrax.yaml`). Created by a person signed in at the server level; genesis configuration (first active deployment) grants them `administrator` by subject (linked: also the organisation's owners and admins).
+- **Configuration**: files in the tenant repo; desired state: settings, providers, roles and access, policies, software, groups.
+- **Provider**: SAML or OIDC identity provider. Server provider (env; Mattrax SSO by default) at `/login`, for everyone the server trusts, including tenant creators. Tenant providers (`tenant.providers`): sign-in providers (SAML, or OIDC with `client_id`) at `/login/:tenant`, and token providers (OIDC without `client_id`) whose bearer tokens CI presents (GitHub Actions, AWS, any issuer). Identified by natural identity (OIDC issuer + audience; SAML metadata URL or entity ID + certificate); a session through one works in every tenant that declares the same identity. Every caller is just an identity from a provider; there's no person/workload distinction.
+- **Session**: one sign-in on a server through one provider. Not tied to a tenant; each tenant's access rules decide permissions on every request. OIDC sessions rechecked with the IdP every 5 min and last as long as the IdP grant; SAML sessions last `max_session_age`, enforced by each tenant for its own provider. Browser: cookie. CLI: DPoP-bound token from the device flow. Server stores no IdP passwords and only hashes of session secrets.
+- **Permission**: one capability (`deployments:approve`, `devices:manage`, `devices:self-enroll`…). Granted only by roles.
+- **Role**: named set of permissions. Built in: `administrator` (all), `self-enrollment` (`devices:self-enroll`). Custom roles in `tenant.roles`. `tenant.access` grants roles by `provider`, narrowed by subject, claims, email or email domain; permissions are the union of matching entries. Every tenant keeps at least one `administrator` entry on the server provider.
+- **Administrator**: person whose permissions include anything besides `devices:self-enroll`.
+- **User**: person whose only permission is `devices:self-enroll`; enrolls their own devices.
+- **Device**: managed endpoint. Records its user, or none for shared devices.
+- **Device action**: server-initiated operation on one device (sync, restart, lock, wipe, unenroll). Queued → delivered → acknowledged → completed/failed; cancellable before delivery.
+- **Enrollment**: gives a device an identity and management channel. A person signs in and needs `devices:self-enroll`. Entry points: the tenant's enrollment URL (random, rotatable token) or Android work-email discovery (`tenant.domain`).
+- **Group**: set of devices or users; decides which policies and software apply.
+- **Condition**: rule on a policy entry, checked against device-reported facts (OS, version). Chooses what applies; never used for authorisation.
+- **Policy**: named set of device settings.
+- **Software**: application to install.
+- **File**: binary asset referenced by configuration (installer, icon, certificate); stored by content hash.
+- **Secret**: sensitive value referenced as `!Secret name@version`; never in the repo; stored encrypted. Versions immutable; new deployments may only use the latest. Delete is soft; referenced versions kept until unused.
+- **Deployment**: immutable snapshot of configuration, files and secrets. Created, then approved, which activates it. Risky changes record warnings; approval needs `force` to acknowledge. Rollback = approve an earlier deployment. Every activation is logged.
+- **Mattrax account**: a person's identity on mattrax.app (passkey or email code). Signs in to servers through Mattrax SSO.
+- **Organisation**: group of Mattrax accounts (owner, admin, member) on mattrax.app. Stripe customer; owns tenant links. Members get tenant roles via an access entry on the `https://mattrax.app/orgs` claim (`<org>/<role>`).
+- **Tenant link**: connects a tenant to an organisation. ID `tl_...`; server calls signed with the link's ML-DSA-65 key, held only by the server. Self-hosted links need the organisation's subscription; Mattrax Cloud links are metered and can't be unlinked.
 
-Only introduce new concepts here if they have been approved.
+Only add concepts here after approval.
 
 ## Style
 
-Avoid useless tests, especially tests that validate external libraries or are tautological.
+No useless tests (testing external libraries, tautologies).
+
+Testing: prefer properties over examples. A rule that holds for every input is a `tear-pbt` property beside the code. A rule about the system after any sequence of actions is a property in `crates/sim` (`docs/developer/testing.md`). Flows with more than one stored state, or that wait, are sans-IO machines (`crates/machine`): a pure `step`, a reviewed `transitions!` table, state written only through `apply(Transition<M>)`, and thin shells that make no decisions. A check that establishes a fact returns a proof value (`Authorized<P>`, `VerifiedToken`, `DeviceAuthenticated`, `System`), and code relying on it takes the proof. Proofs narrow bugs; they don't replace property tests. A cross-component invariant the types can't express is a safety or liveness property in `crates/sim`. Every bug fix adds its choice trace (`crates/sim/regressions/`) or a regression test. Time, randomness, outbound HTTP and background work go through `ApiState` (`Clock`, `Entropy`, `Egress`, `spawn`), never directly.
 
 ## Rules
 
-Do edit `README.md` or add new content to `docs/*` without explicit approval. You should always update existing docs when functionality changes to keep them relevant.
+Don't edit `README.md` or add new content to `docs/*` without explicit approval. Update existing docs when behaviour changes.
 
-Avoid comments in code. Avoid workarounds, fix issues as you find them.
+No comments in code. No workarounds; fix issues where found.

@@ -14,10 +14,11 @@ use mttx_api::DeviceActionType;
 use mttx_depot::{
     AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleCommandRecord,
     AppleDeviceRecord, AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    NewAppleCommand, NewAppleScepChallenge, NewAppleUserChannel,
+    NewAppleCommand, NewAppleUserChannel,
 };
-use mttx_domain::{SecretRef, TenantId, Timestamp, percent_decode, percent_encode};
+use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
+use ruse_openapi::OpenAPI;
 use serde::Deserialize;
 
 use crate::apple_deploy::{
@@ -39,6 +40,11 @@ use mdm::*;
 #[derive(Deserialize, specta::Type)]
 pub(super) struct EnrollTokenPath {
     token: String,
+}
+
+#[derive(Deserialize, specta::Type)]
+pub(super) struct EnrollTenantPath {
+    tenant: String,
 }
 
 #[derive(Deserialize, specta::Type)]
@@ -110,7 +116,10 @@ pub(crate) async fn ensure_device_information_queued(
     state
         .depot
         .apple_command_queue(NewAppleCommand {
-            id: format!("cmd_{}", ulid::Ulid::generate()),
+            id: format!(
+                "cmd_{}",
+                mttx_domain::new_ulid(&*state.clock, &*state.entropy)
+            ),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
             user_id: None,
@@ -121,14 +130,6 @@ pub(crate) async fn ensure_device_information_queued(
         .await
         .map_err(|error| error.to_string())?;
     Ok(true)
-}
-
-pub(super) fn html_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 pub(super) struct VerifiedMdm {
@@ -222,87 +223,65 @@ pub(super) async fn verify_mdm(
 }
 
 pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
-    let enroll_page =
-        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
-            "appleEnrollPage",
-            "/enroll/apple/:token",
-        )
-        .handle({
-            let state = Arc::clone(&state);
-            move |req| {
-                let state = Arc::clone(&state);
-                async move {
-                    let response =
-                        enroll_page_response(&state, &req.path.token, req.raw().uri.query()).await;
-                    Ok::<_, ruse::Errors<()>>(Responses::raw(response))
-                }
-            }
-        });
     let enroll_profile =
         Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleEnrollProfile",
-            "/enroll/apple/:token/profile",
+            "/enroll/:token/apple/profile",
         )
+        .annotate(OpenAPI::Exclude(true))
         .handle({
             let state = Arc::clone(&state);
             move |req| {
                 let state = Arc::clone(&state);
                 async move {
-                    let response = enroll_profile_response(
-                        &state,
-                        &req.path.token,
-                        req.raw().uri.query(),
-                        &req.raw().headers,
-                    )
-                    .await;
+                    let uri = req.raw().uri.clone();
+                    let headers = req.raw().headers.clone();
+                    let response =
+                        enroll_profile_response(&state, &req.path.token, &uri, &headers).await;
                     Ok::<_, ruse::Errors<()>>(Responses::raw(response))
                 }
             }
         });
     let enroll_device = Endpoint::<
-        Input<EnrollTokenPath, (), (), Body>,
+        Input<EnrollTenantPath, (), (), Body>,
         ruse::Response<status::Code<200>, Body>,
-    >::post("appleEnrollDevice", "/enroll/apple/:token/profile")
+    >::post("appleEnrollDevice", "/mdm/apple/enroll/:tenant")
+    .annotate(OpenAPI::Exclude(true))
     .handle({
         let state = Arc::clone(&state);
         move |req| {
             let state = Arc::clone(&state);
             async move {
                 let query = req.raw().uri.query().map(str::to_owned);
-                let headers = req.raw().headers.clone();
                 let body = req.payload.collect().await.unwrap_or_default();
-                let response = enroll_device_response(
-                    &state,
-                    &req.path.token,
-                    query.as_deref(),
-                    &headers,
-                    &body,
-                )
-                .await;
+                let response =
+                    enroll_device_response(&state, &req.path.tenant, query.as_deref(), &body).await;
                 Ok::<_, ruse::Errors<()>>(Responses::raw(response))
             }
         }
     });
     let scep_get =
-        Endpoint::<Input<EnrollTokenPath>, ruse::Response<status::Code<200>, Body>>::get(
+        Endpoint::<Input<EnrollTenantPath>, ruse::Response<status::Code<200>, Body>>::get(
             "appleScepGet",
-            "/mdm/apple/scep/:token",
+            "/mdm/apple/scep/:tenant",
         )
+        .annotate(OpenAPI::Exclude(true))
         .handle({
             let state = Arc::clone(&state);
             move |req| {
                 let state = Arc::clone(&state);
                 async move {
                     let query = req.raw().uri.query().unwrap_or("");
-                    let response = scep_response(&state, &req.path.token, query, &[]).await;
+                    let response = scep_response(&state, &req.path.tenant, query, &[]).await;
                     Ok::<_, ruse::Errors<()>>(Responses::raw(response))
                 }
             }
         });
     let scep_post = Endpoint::<
-        Input<EnrollTokenPath, (), (), Body>,
+        Input<EnrollTenantPath, (), (), Body>,
         ruse::Response<status::Code<200>, Body>,
-    >::post("appleScepPost", "/mdm/apple/scep/:token")
+    >::post("appleScepPost", "/mdm/apple/scep/:tenant")
+    .annotate(OpenAPI::Exclude(true))
     .handle({
         let state = Arc::clone(&state);
         move |req| {
@@ -310,7 +289,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             async move {
                 let query = req.raw().uri.query().unwrap_or("").to_owned();
                 let body = req.payload.collect().await.unwrap_or_default();
-                let response = scep_response(&state, &req.path.token, &query, &body).await;
+                let response = scep_response(&state, &req.path.tenant, &query, &body).await;
                 Ok::<_, ruse::Errors<()>>(Responses::raw(response))
             }
         }
@@ -319,6 +298,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         "appleMdmGet",
         "/mdm/apple/mdm",
     )
+    .annotate(OpenAPI::Exclude(true))
     .handle({
         let state = Arc::clone(&state);
         move |req| {
@@ -335,6 +315,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             "appleMdmPost",
             "/mdm/apple/mdm",
         )
+        .annotate(OpenAPI::Exclude(true))
         .handle({
             let state = Arc::clone(&state);
             move |req| {
@@ -352,6 +333,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
             "appleMdmPut",
             "/mdm/apple/mdm",
         )
+        .annotate(OpenAPI::Exclude(true))
         .handle({
             let state = Arc::clone(&state);
             move |req| {
@@ -368,6 +350,7 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         "appleAsset",
         "/mdm/apple/assets/:policy",
     )
+    .annotate(OpenAPI::Exclude(true))
     .handle({
         let state = Arc::clone(&state);
         move |req| {
@@ -380,7 +363,6 @@ pub fn routes(state: Arc<ApiState>) -> Vec<ErasedEndpoint> {
         }
     });
     vec![
-        enroll_page,
         enroll_profile,
         enroll_device,
         scep_get,

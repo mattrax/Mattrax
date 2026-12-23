@@ -1,0 +1,381 @@
+{
+  "seed": 7,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": null,
+      "extras": {
+        "ci": [
+          {
+            "issuer": "github",
+            "audience": "default",
+            "subject": "main",
+            "claim": true,
+            "role": "deployer"
+          },
+          {
+            "issuer": "custom",
+            "audience": "custom",
+            "subject": {
+              "person": "bob"
+            },
+            "claim": false,
+            "role": "reader"
+          },
+          {
+            "issuer": "aws",
+            "audience": "default",
+            "subject": "deploy",
+            "claim": true,
+            "role": "approver"
+          },
+          {
+            "issuer": "server",
+            "audience": "default",
+            "subject": {
+              "person": "mallory"
+            },
+            "claim": false,
+            "role": "administrator"
+          }
+        ]
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "main",
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "main",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": "write",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "main",
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "unknown",
+        "audience": "default",
+        "subject": {
+          "person": "alice"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "wrong",
+        "subject": "main",
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "custom",
+        "subject": {
+          "person": "bob"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": {
+        "approve": {
+          "version": 3,
+          "force": true
+        }
+      },
+      "token": {
+        "issuer": "custom",
+        "audience": "custom",
+        "subject": {
+          "person": "bob"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "custom",
+        "subject": {
+          "person": "alice"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "main",
+        "claim": true,
+        "expired": true,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "main",
+        "claim": true,
+        "expired": false,
+        "tampered": true
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": {
+        "approve": {
+          "version": 3,
+          "force": true
+        }
+      },
+      "token": {
+        "issuer": "aws",
+        "audience": "default",
+        "subject": "deploy",
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": {
+        "approve": {
+          "version": 9,
+          "force": true
+        }
+      },
+      "token": {
+        "issuer": "aws",
+        "audience": "default",
+        "subject": "deploy",
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "aws",
+        "audience": "default",
+        "subject": "deploy",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "read",
+      "token": {
+        "issuer": "server",
+        "audience": "default",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "server",
+        "audience": "sign_in",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "server",
+        "audience": "default",
+        "subject": {
+          "person": "alice"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "advance",
+      "seconds": 900
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "write",
+      "token": {
+        "issuer": "server",
+        "audience": "default",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": {
+        "approve": {
+          "version": 1,
+          "force": true
+        }
+      },
+      "token": {
+        "issuer": "server",
+        "audience": "default",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    }
+  ]
+}

@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! The admin API for Android devices: listing, device actions and removal.
 
 #![allow(clippy::unwrap_used)]
@@ -6,14 +12,74 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{
     Command, CommandAck, CommandId, CommandOutcome, MDM_PREFIX, SyncResponse,
 };
-use mttx_domain::Timestamp;
+use mttx_config_schema::ResolvedConfig;
 use mttx_testkit::{
-    AndroidDevice, StatusCode, TestResponse, TestResponseExt, TestServer, TestTenant,
+    AndroidDevice, Credential, StatusCode, TestResponse, TestResponseExt, TestServer, TestTenant,
+    camera_policy, minimal_config, unique_email,
 };
 use serde_json::{Value, json};
 
+fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value>) -> Value {
+    json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "android": { "enrollment": { "mode": mode.as_str() } },
+        },
+        "policies": policies,
+    })
+}
+
+async fn android_tenant(server: &TestServer) -> TestTenant {
+    tenant_in_mode(server, ManagementMode::DeviceOwner).await
+}
+
+/// A tenant whose Android enrollments use `mode`. A tenant has one mode.
+async fn tenant_in_mode(server: &TestServer, mode: ManagementMode) -> TestTenant {
+    let tenant = server.tenant().await;
+    let config = android_config(&tenant, mode, vec![camera_policy()]);
+    server.deploy(&tenant, &config).await;
+    tenant
+}
+
+async fn new_server() -> TestServer {
+    TestServer::builder()
+        .fake_oidc()
+        .login_claim("groups=mattrax-admins")
+        .build()
+        .await
+}
+
+async fn members(
+    server: &TestServer,
+    tenant: &TestTenant,
+    roles: &[(&str, &[&str])],
+) -> Vec<Credential> {
+    let mut config = serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).unwrap();
+    let emails: Vec<_> = roles.iter().map(|_| unique_email("member")).collect();
+    config["tenant"]["roles"] = roles
+        .iter()
+        .map(|(role, permissions)| ((*role).to_owned(), json!(permissions)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    for ((role, _), email) in roles.iter().zip(&emails) {
+        config["tenant"]["access"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+    }
+    let config: ResolvedConfig = serde_json::from_value(config).unwrap();
+    server.activate_config(&tenant.id, &config).await;
+    let mut credentials = Vec::new();
+    for email in &emails {
+        credentials.push(server.session_for(email).await);
+    }
+    credentials
+}
+
 async fn enrolled(server: &TestServer, mode: ManagementMode) -> (TestTenant, AndroidDevice) {
-    let tenant = server.android_tenant().await;
+    let tenant = android_tenant(server).await;
     let device = server.enroll_android(&tenant, mode).await;
     (tenant, device)
 }
@@ -25,8 +91,7 @@ async fn request_action(
     action: Value,
 ) -> TestResponse {
     server
-        .post(format!("{}/actions", device.api_path()))
-        .bearer(&tenant.token)
+        .post_as(format!("{}/actions", device.api_path()), &tenant.token)
         .json(action)
         .send()
         .await
@@ -54,8 +119,7 @@ async fn get_action(
     id: &str,
 ) -> Value {
     server
-        .get(format!("{}/actions/{id}", device.api_path()))
-        .bearer(&tenant.token)
+        .get_as(format!("{}/actions/{id}", device.api_path()), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -69,8 +133,7 @@ async fn cancel(
     id: &str,
 ) -> TestResponse {
     server
-        .delete(format!("{}/actions/{id}", device.api_path()))
-        .bearer(&tenant.token)
+        .delete_as(format!("{}/actions/{id}", device.api_path()), &tenant.token)
         .send()
         .await
 }
@@ -102,8 +165,7 @@ async fn available_actions(
     device: &AndroidDevice,
 ) -> Value {
     server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -112,7 +174,7 @@ async fn available_actions(
 }
 
 async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str) -> String {
-    let now = Timestamp::now();
+    let now = mttx_testkit::now();
     let certificate = server
         .depot()
         .apple_certificate_create(mttx_depot::NewAppleIssuedCertificate {
@@ -125,7 +187,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
             issued_at: now,
             expires_at: now.add_days(1),
             binding: mttx_depot::AppleCertificateBinding {
-                enrollment_id: "link".to_owned(),
+                enrolled_user: None,
                 udid: format!("UDID-{id}"),
                 serial_number: format!("SER-{id}"),
             },
@@ -139,9 +201,7 @@ async fn create_apple_device(server: &TestServer, tenant: &TestTenant, id: &str)
             new_device_id: id.to_owned(),
             udid: format!("UDID-{id}"),
             certificate_id: certificate.id,
-            enrollment_link_id: "link".to_owned(),
             tenant_max_devices: None,
-            enrollment_id: None,
             device_name: Some(id.to_owned()),
             model: Some("iPhone15,2".to_owned()),
             model_identifier: None,
@@ -165,8 +225,10 @@ async fn list_ids(
     query: &str,
 ) -> (Vec<String>, Option<String>) {
     let page = server
-        .get(format!("/api/v1/tenants/{}/devices?{query}", tenant.id))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("/api/v1/tenants/{}/devices?{query}", tenant.id),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -182,8 +244,8 @@ async fn list_ids(
 
 #[tokio::test]
 async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let mut expected = vec![
         server
             .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -191,7 +253,7 @@ async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
             .id
             .to_string(),
         server
-            .enroll_android(&tenant, ManagementMode::WorkProfile)
+            .enroll_android(&tenant, ManagementMode::DeviceOwner)
             .await
             .id
             .to_string(),
@@ -223,13 +285,13 @@ async fn device_list_pages_through_android_and_apple_devices_in_id_order() {
 
 #[tokio::test]
 async fn device_list_filters_by_platform_mode_and_state() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let tenant = android_tenant(&server).await;
     let owner = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     let profile = server
-        .enroll_android(&tenant, ManagementMode::WorkProfile)
+        .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     let apple = create_apple_device(&server, &tenant, "apple-device").await;
     server
@@ -245,7 +307,7 @@ async fn device_list_filters_by_platform_mode_and_state() {
     );
     assert_eq!(
         list_ids(&server, &tenant, "mode=device_owner").await.0,
-        vec![owner.id.to_string()]
+        vec![owner.id.to_string(), profile.id.to_string()]
     );
     assert_eq!(
         list_ids(&server, &tenant, "platform=android&state=unenrolled")
@@ -268,28 +330,28 @@ async fn device_list_filters_by_platform_mode_and_state() {
 
 #[tokio::test]
 async fn devices_are_invisible_to_other_tenants() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
-    let other = server.android_tenant().await;
+    let other = android_tenant(&server).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
 
     assert!(list_ids(&server, &other, "").await.0.is_empty());
     server
-        .get(device.api_path())
-        .bearer(&other.token)
+        .get_as(device.api_path(), &other.token)
         .send()
         .await
-        .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
     let through_other_tenant = format!("/api/v1/tenants/{}/devices/{}", other.id, device.id);
     server
-        .get(&through_other_tenant)
-        .bearer(&other.token)
+        .get_as(&through_other_tenant, &other.token)
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
     server
-        .delete(format!("{through_other_tenant}/actions/{action}"))
-        .bearer(&other.token)
+        .delete_as(
+            format!("{through_other_tenant}/actions/{action}"),
+            &other.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
@@ -297,76 +359,89 @@ async fn devices_are_invisible_to_other_tenants() {
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
     server
-        .get(format!("{}/actions/{action}", sibling.api_path()))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("{}/actions/{action}", sibling.api_path()),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "action-not-found");
 }
 
 #[tokio::test]
-async fn reading_devices_and_managing_actions_need_their_scopes() {
-    let server = TestServer::new().await;
+async fn reading_devices_and_managing_actions_need_their_permissions() {
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "sync" })).await;
-    let read_only = server.token_for(&tenant.owner, "devices:read").await;
-    let no_devices = server.token_for(&tenant.owner, "deployments:read").await;
+    let credentials = members(
+        &server,
+        &tenant,
+        &[
+            ("reader", &["devices:read"]),
+            ("deployments-reader", &["deployments:read"]),
+        ],
+    )
+    .await;
+    let (read_only, no_devices) = (&credentials[0], &credentials[1]);
 
     server
-        .get(device.api_path())
-        .bearer(&read_only)
+        .get_as(device.api_path(), read_only)
         .send()
         .await
         .assert_status(StatusCode::OK);
     server
-        .get(device.api_path())
-        .bearer(&no_devices)
+        .get_as(device.api_path(), no_devices)
         .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     for request in [
         server
-            .post(format!("{}/actions", device.api_path()))
+            .post_as(format!("{}/actions", device.api_path()), read_only)
             .json(json!({ "type": "lock" })),
-        server.get(format!("{}/actions/{action}", device.api_path())),
-        server.delete(format!("{}/actions/{action}", device.api_path())),
-        server.delete(device.api_path()),
+        server.get_as(format!("{}/actions/{action}", device.api_path()), read_only),
+        server.delete_as(format!("{}/actions/{action}", device.api_path()), read_only),
+        server.delete_as(device.api_path(), read_only),
     ] {
         request
-            .bearer(&read_only)
             .send()
             .await
-            .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
+            .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     }
 }
 
 #[tokio::test]
 async fn available_actions_depend_on_the_management_mode() {
-    let server = TestServer::new().await;
-    let tenant = server.android_tenant().await;
+    let server = new_server().await;
+    let owner_tenant = tenant_in_mode(&server, ManagementMode::DeviceOwner).await;
     let owner = server
-        .enroll_android(&tenant, ManagementMode::DeviceOwner)
+        .enroll_android(&owner_tenant, ManagementMode::DeviceOwner)
         .await;
+    let profile_tenant = tenant_in_mode(&server, ManagementMode::WorkProfile).await;
     let profile = server
-        .enroll_android(&tenant, ManagementMode::WorkProfile)
+        .enroll_android(&profile_tenant, ManagementMode::WorkProfile)
         .await;
 
     assert_eq!(
-        available_actions(&server, &tenant, &owner).await,
+        available_actions(&server, &owner_tenant, &owner).await,
         json!(["sync", "restart", "lock", "wipe", "unenroll"])
     );
     assert_eq!(
-        available_actions(&server, &tenant, &profile).await,
+        available_actions(&server, &profile_tenant, &profile).await,
         json!(["sync", "lock", "wipe", "unenroll"])
     );
-    request_action(&server, &tenant, &profile, json!({ "type": "restart" }))
-        .await
-        .assert_error(StatusCode::CONFLICT, "action-unsupported");
+    request_action(
+        &server,
+        &profile_tenant,
+        &profile,
+        json!({ "type": "restart" }),
+    )
+    .await
+    .assert_error(StatusCode::CONFLICT, "action-unsupported");
 }
 
 #[tokio::test]
 async fn unsupported_actions_and_parameters_are_refused() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
 
     for action in [
@@ -381,8 +456,7 @@ async fn unsupported_actions_and_parameters_are_refused() {
             .assert_error(StatusCode::CONFLICT, "action-unsupported");
     }
     let detail = server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .json_value();
@@ -391,7 +465,7 @@ async fn unsupported_actions_and_parameters_are_refused() {
 
 #[tokio::test]
 async fn an_action_type_can_be_pending_only_once() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
 
     let lock = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
@@ -408,7 +482,7 @@ async fn an_action_type_can_be_pending_only_once() {
 
 #[tokio::test]
 async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let lock = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
     let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
@@ -483,7 +557,7 @@ async fn actions_are_delivered_in_request_order_and_finished_by_acknowledgements
 
 #[tokio::test]
 async fn a_device_cannot_acknowledge_another_devices_commands() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let other = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -500,8 +574,7 @@ async fn a_device_cannot_acknowledge_another_devices_commands() {
     let action = get_action(&server, &tenant, &device, &wipe).await;
     assert!(action["completed_at"].is_null());
     let detail = server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .json_value();
@@ -510,7 +583,7 @@ async fn a_device_cannot_acknowledge_another_devices_commands() {
 
 #[tokio::test]
 async fn only_undelivered_actions_can_be_cancelled() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let restart = queued(&server, &tenant, &device, json!({ "type": "restart" })).await;
 
@@ -541,7 +614,7 @@ async fn only_undelivered_actions_can_be_cancelled() {
 
 #[tokio::test]
 async fn a_failed_unenroll_returns_the_device_to_enrolled() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let unenroll = queued(&server, &tenant, &device, json!({ "type": "unenroll" })).await;
     sync_with_acks(
@@ -559,8 +632,7 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
     .await;
 
     let detail = server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .json_value();
@@ -569,7 +641,7 @@ async fn a_failed_unenroll_returns_the_device_to_enrolled() {
 
 #[tokio::test]
 async fn an_unenrolled_device_accepts_no_actions() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     server
         .mdm_post(format!("{MDM_PREFIX}/unenroll/request"))
@@ -595,10 +667,10 @@ async fn an_unenrolled_device_accepts_no_actions() {
 
 #[tokio::test]
 async fn a_device_can_be_removed_only_after_it_unenrolls() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled(&server, ManagementMode::DeviceOwner).await;
     let action = queued(&server, &tenant, &device, json!({ "type": "lock" })).await;
-    let remove = || server.delete(device.api_path()).bearer(&tenant.token);
+    let remove = || server.delete_as(device.api_path(), &tenant.token);
 
     remove()
         .send()
@@ -613,14 +685,15 @@ async fn a_device_can_be_removed_only_after_it_unenrolls() {
     remove().send().await.assert_status(StatusCode::NO_CONTENT);
 
     server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
     server
-        .get(format!("{}/actions/{action}", device.api_path()))
-        .bearer(&tenant.token)
+        .get_as(
+            format!("{}/actions/{action}", device.api_path()),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");

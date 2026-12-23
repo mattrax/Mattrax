@@ -1,77 +1,126 @@
-//! Depot-backed leases used to serialize key generation across replicas.
+//! Depot-backed leases for work that must run once across replicas.
+//!
+//! A lease is never released early. It runs out at its expiry, and that expiry
+//! is what lets the next run start, so the lease row doubles as the last-run marker.
 
-use std::sync::Arc;
+use std::future::Future;
 use std::time::Duration;
 
 use mttx_depot::Depot;
-use mttx_domain::Clock;
+use mttx_domain::{Clock, Entropy};
 
-/// Holds a depot lease for as long as the guard lives and releases it in the
-/// background when dropped.
-pub(crate) struct LeaseGuard {
-    depot: Arc<dyn Depot>,
-    name: String,
-    holder: String,
+/// Takes lease `name` for `duration_seconds` from the injected clock. Returns
+/// `false` while another holder's lease is still running.
+pub(crate) async fn try_acquire(
+    depot: &dyn Depot,
+    clock: &dyn Clock,
+    entropy: &dyn Entropy,
+    label: &str,
+    name: &str,
+    duration_seconds: i64,
+) -> Result<bool, mttx_depot::Error> {
+    let holder = format!("{label}-{}", mttx_domain::new_ulid(clock, entropy));
+    let now = clock.now();
+    let expires_at = now.add_seconds(duration_seconds);
+    depot.lease_acquire(name, &holder, now, expires_at).await
 }
 
-impl LeaseGuard {
-    /// Try to acquire `name` for `duration_seconds`. Returns `Ok(None)` when
-    /// another replica holds the lease.
-    pub async fn try_acquire(
-        depot: &Arc<dyn Depot>,
-        clock: &dyn Clock,
-        label: &str,
-        name: &str,
-        duration_seconds: i64,
-    ) -> Result<Option<Self>, mttx_depot::Error> {
-        let holder = format!("{label}-{}", ulid::Ulid::generate());
-        let now = clock.now();
-        let expires_at = now.add_seconds(duration_seconds);
-        let acquired = depot.lease_acquire(name, &holder, now, expires_at).await?;
-        Ok(acquired.then(|| Self {
-            depot: Arc::clone(depot),
-            name: name.to_owned(),
-            holder,
-        }))
+/// Polls `check` until it yields a value or `timeout` runs out, for work that
+/// another replica holding the lease is doing.
+pub(crate) async fn poll_until<T, E, F, Fut>(
+    timeout: Duration,
+    mut check: F,
+) -> Result<Option<T>, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Option<T>, E>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Some(value) = check().await? {
+            return Ok(Some(value));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
-impl LeaseGuard {
-    /// Acquire `name`, waiting for another holder to release it or for its
-    /// lease to run out. Returns `Ok(None)` if it is still held after
-    /// `duration_seconds` of waiting.
-    pub async fn acquire(
-        depot: &Arc<dyn Depot>,
-        clock: &dyn Clock,
-        label: &str,
-        name: &str,
-        duration_seconds: i64,
-    ) -> Result<Option<Self>, mttx_depot::Error> {
-        let wait = Duration::from_secs(u64::try_from(duration_seconds).unwrap_or(0));
-        let deadline = tokio::time::Instant::now() + wait;
-        loop {
-            if let Some(guard) =
-                Self::try_acquire(depot, clock, label, name, duration_seconds).await?
-            {
-                return Ok(Some(guard));
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(None);
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        reason = "test code"
+    )]
+
+    use std::sync::{Arc, Mutex};
+
+    use mttx_depot_sqlite::SqliteDepot;
+    use mttx_domain::{SystemEntropy, Timestamp};
+
+    use super::*;
+
+    struct SharedClock(Arc<Mutex<Timestamp>>);
+
+    impl Clock for SharedClock {
+        fn now(&self) -> Timestamp {
+            *self.0.lock().unwrap()
         }
     }
-}
 
-impl Drop for LeaseGuard {
-    fn drop(&mut self) {
-        let depot = Arc::clone(&self.depot);
-        let name = self.name.clone();
-        let holder = self.holder.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = depot.lease_release(&name, &holder).await;
-            });
-        }
+    #[tokio::test]
+    async fn a_second_replica_waits_for_the_lease_to_run_out() {
+        let at = Arc::new(Mutex::new(
+            Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
+        ));
+        let depot: Arc<dyn Depot> = Arc::new(
+            SqliteDepot::connect("sqlite::memory:", Arc::new(SharedClock(Arc::clone(&at))))
+                .await
+                .unwrap(),
+        );
+        let first_replica = SharedClock(Arc::clone(&at));
+        let second_replica = SharedClock(Arc::clone(&at));
+
+        assert!(
+            try_acquire(
+                &*depot,
+                &first_replica,
+                &SystemEntropy,
+                "heartbeat",
+                "heartbeat",
+                3600
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !try_acquire(
+                &*depot,
+                &second_replica,
+                &SystemEntropy,
+                "heartbeat",
+                "heartbeat",
+                3600
+            )
+            .await
+            .unwrap()
+        );
+
+        *at.lock().unwrap() = Timestamp::from_unix_timestamp(1_800_003_601).unwrap();
+        assert!(
+            try_acquire(
+                &*depot,
+                &second_replica,
+                &SystemEntropy,
+                "heartbeat",
+                "heartbeat",
+                3600
+            )
+            .await
+            .unwrap()
+        );
     }
 }

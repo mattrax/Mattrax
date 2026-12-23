@@ -7,17 +7,17 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mttx_depot::{
     AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord, Depot, NewAppleCa,
     NewAppleIssuedCertificate,
 };
-use mttx_domain::Clock;
-use mttx_domain::{TenantId, Timestamp};
+use mttx_domain::{Clock, Entropy, EntropyRng, TenantId, Timestamp};
 use mttx_storage::Storage;
 
 use crate::crypto::SecretCrypto;
-use crate::lease::LeaseGuard;
+use crate::lease;
 
 const CA_LIFETIME_DAYS: i64 = 5 * 365;
 const CA_RENEW_AFTER_DAYS: i64 = 4 * 365;
@@ -48,6 +48,7 @@ pub struct ApplePki {
     depot: Arc<dyn Depot>,
     crypto: SecretCrypto,
     clock: Arc<dyn Clock>,
+    entropy: Arc<dyn Entropy>,
     device_identity_cas: Vec<apple_certs::Certificate>,
 }
 
@@ -57,6 +58,7 @@ impl ApplePki {
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
         clock: Arc<dyn Clock>,
+        entropy: Arc<dyn Entropy>,
     ) -> Self {
         let apple_device_ca =
             apple_certs::Certificate::from_pem(apple_certs::APPLE_IPHONE_DEVICE_CA)
@@ -66,6 +68,7 @@ impl ApplePki {
             depot,
             crypto,
             clock,
+            entropy,
             device_identity_cas: vec![apple_device_ca],
         }
     }
@@ -90,10 +93,18 @@ impl ApplePki {
         Ok(verified.content)
     }
 
-    async fn lease(&self, name: &str, seconds: i64) -> Result<Option<LeaseGuard>> {
-        LeaseGuard::acquire(&self.depot, self.clock.as_ref(), "apple", name, seconds)
+    async fn fresh_ca(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>> {
+        let Some(current) = self
+            .depot
+            .apple_ca_current(tenant)
             .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))
+            .map_err(|error| ApplePkiError::new(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
+        let now = self.clock.now();
+        Ok((now < renew_at && now < current.not_after).then_some(current))
     }
 
     fn ca_purpose(tenant: &TenantId, issuer_id: &str) -> String {
@@ -154,33 +165,31 @@ impl ApplePki {
 
     /// Ensure the tenant has a current Apple CA, rotating it after four years.
     pub async fn ensure_ca(&self, tenant: &TenantId) -> Result<AppleCaRecord> {
-        if let Some(current) = self
-            .depot
-            .apple_ca_current(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?
-        {
-            let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
-            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
-                return Ok(current);
-            }
+        if let Some(current) = self.fresh_ca(tenant).await? {
+            return Ok(current);
         }
         let lease_name = format!("apple:pki:{tenant}");
-        let Some(_lease) = self.lease(&lease_name, 60).await? else {
-            return Err(ApplePkiError::new(
-                "timed out waiting for another request to generate the Apple tenant CA",
-            ));
-        };
-        if let Some(current) = self
-            .depot
-            .apple_ca_current(tenant)
-            .await
-            .map_err(|error| ApplePkiError::new(error.to_string()))?
-        {
-            let renew_at = current.created_at.add_days(CA_RENEW_AFTER_DAYS);
-            if self.clock.now() < renew_at && self.clock.now() < current.not_after {
-                return Ok(current);
-            }
+        let acquired = lease::try_acquire(
+            self.depot.as_ref(),
+            self.clock.as_ref(),
+            self.entropy.as_ref(),
+            "apple",
+            &lease_name,
+            60,
+        )
+        .await
+        .map_err(|error| ApplePkiError::new(error.to_string()))?;
+        if !acquired {
+            return lease::poll_until(Duration::from_secs(60), || self.fresh_ca(tenant))
+                .await?
+                .ok_or_else(|| {
+                    ApplePkiError::new(
+                        "timed out waiting for another request to generate the Apple tenant CA",
+                    )
+                });
+        }
+        if let Some(current) = self.fresh_ca(tenant).await? {
+            return Ok(current);
         }
         let history = self
             .depot
@@ -193,13 +202,18 @@ impl ApplePki {
             .max()
             .unwrap_or(0)
             + 1;
-        let issuer_id = format!("aiss_{}", ulid::Ulid::generate());
-        let key = apple_certs::PrivateKey::generate_rsa_2048()
-            .map_err(|error| ApplePkiError::new(format!("generate Apple CA key: {error}")))?;
+        let issuer_id = format!(
+            "aiss_{}",
+            mttx_domain::new_ulid(self.clock.as_ref(), self.entropy.as_ref())
+        );
+        let key =
+            apple_certs::PrivateKey::generate_rsa_2048(&mut EntropyRng::new(self.entropy.as_ref()))
+                .map_err(|error| ApplePkiError::new(format!("generate Apple CA key: {error}")))?;
         let now = self.clock.now();
         let not_before = now.add_seconds(-300).unix_timestamp();
         let not_after = now.add_days(CA_LIFETIME_DAYS);
         let cert = apple_certs::Certificate::self_signed_ca(
+            &mut EntropyRng::new(self.entropy.as_ref()),
             &key,
             &format!("Mattrax Apple MDM CA {tenant}"),
             not_before,
@@ -254,6 +268,7 @@ impl ApplePki {
         let not_before = now.add_seconds(-300).unix_timestamp();
         let not_after = now.add_days(ISSUED_CERT_LIFETIME_DAYS);
         let cert = apple_certs::Certificate::sign_csr(
+            &mut EntropyRng::new(self.entropy.as_ref()),
             csr_der,
             &ca_cert,
             &ca_key,
@@ -270,7 +285,10 @@ impl ApplePki {
         }
         chain_pem.push_str(&ca_record.cert_pem);
         let record = NewAppleIssuedCertificate {
-            id: format!("aic_{}", ulid::Ulid::generate()),
+            id: format!(
+                "aic_{}",
+                mttx_domain::new_ulid(self.clock.as_ref(), self.entropy.as_ref())
+            ),
             tenant_id: tenant.clone(),
             device_id: None,
             serial,

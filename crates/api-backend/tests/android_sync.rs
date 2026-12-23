@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! The Android management channel after enrollment: application-layer
 //! authentication, manifest sync and unenrollment.
 
@@ -8,17 +14,43 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{CommandAck, CommandOutcome, MDM_PREFIX, ManifestChange, SyncResponse};
 use mttx_domain::Sha256;
 use mttx_testkit::{
-    AndroidDevice, StatusCode, TestServer, TestTenant, android_config, android_policy,
-    camera_policy,
+    AndroidDevice, StatusCode, TestServer, TestTenant, android_policy, camera_policy,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value>) -> Value {
+    json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "android": { "enrollment": { "mode": mode.as_str() } },
+        },
+        "policies": policies,
+    })
+}
+
+async fn android_tenant(server: &TestServer) -> TestTenant {
+    let tenant = server.tenant().await;
+    let config = android_config(&tenant, ManagementMode::DeviceOwner, vec![camera_policy()]);
+    server.deploy(&tenant, &config).await;
+    tenant
+}
+
+async fn new_server() -> TestServer {
+    TestServer::builder()
+        .fake_oidc()
+        .login_claim("groups=mattrax-admins")
+        .build()
+        .await
+}
 
 fn sync_path() -> String {
     format!("{MDM_PREFIX}/sync")
 }
 
 async fn enrolled_device(server: &TestServer) -> (TestTenant, AndroidDevice) {
-    let tenant = server.android_tenant().await;
+    let tenant = android_tenant(server).await;
     let device = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
         .await;
@@ -59,9 +91,9 @@ fn applied(manifest: &Manifest) -> StatusReport {
 
 #[tokio::test]
 async fn sync_requires_a_signed_envelope_from_the_device() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
-    let elsewhere = TestServer::new().await;
+    let elsewhere = new_server().await;
     let (_, foreign) = enrolled_device(&elsewhere).await;
 
     server
@@ -85,7 +117,7 @@ async fn sync_requires_a_signed_envelope_from_the_device() {
 
 #[tokio::test]
 async fn the_wake_channel_requires_a_signed_envelope() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     server
         .mdm_get(format!("{MDM_PREFIX}/events"))
         .send()
@@ -95,7 +127,7 @@ async fn the_wake_channel_requires_a_signed_envelope() {
 
 #[tokio::test]
 async fn devices_of_one_tenant_sync_only_their_own_tenants_policies() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, with_policy) = enrolled_device(&server).await;
     let empty_tenant = server.tenant_named("Empty").await;
     server
@@ -117,7 +149,7 @@ async fn devices_of_one_tenant_sync_only_their_own_tenants_policies() {
 
 #[tokio::test]
 async fn first_sync_sends_the_manifest_with_every_declaration() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
 
     let response = synced(&server, &device).await;
@@ -144,7 +176,7 @@ async fn first_sync_sends_the_manifest_with_every_declaration() {
 
 #[tokio::test]
 async fn a_device_reporting_the_current_manifest_and_statuses_gets_nothing_new() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
     let (manifest, _) = changed(&synced(&server, &device).await);
     let report = applied(&manifest);
@@ -179,7 +211,7 @@ async fn a_device_reporting_the_current_manifest_and_statuses_gets_nothing_new()
 
 #[tokio::test]
 async fn an_unknown_manifest_token_gets_the_full_manifest_again() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
     let (manifest, declarations) = changed(&synced(&server, &device).await);
 
@@ -199,7 +231,7 @@ async fn an_unknown_manifest_token_gets_the_full_manifest_again() {
 
 #[tokio::test]
 async fn a_new_deployment_sends_only_the_declarations_that_changed() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled_device(&server).await;
     let (before, _) = changed(&synced(&server, &device).await);
 
@@ -242,7 +274,7 @@ async fn a_new_deployment_sends_only_the_declarations_that_changed() {
 
 #[tokio::test]
 async fn sync_records_facts_statuses_and_check_in_time() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled_device(&server).await;
     let (manifest, _) = changed(&synced(&server, &device).await);
     let report = applied(&manifest);
@@ -258,8 +290,7 @@ async fn sync_records_facts_statuses_and_check_in_time() {
         .assert_status(StatusCode::OK);
 
     let detail = server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -275,7 +306,7 @@ async fn sync_records_facts_statuses_and_check_in_time() {
 
 #[tokio::test]
 async fn sync_rejects_a_malformed_body() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
 
     server
@@ -289,7 +320,7 @@ async fn sync_rejects_a_malformed_body() {
 
 #[tokio::test]
 async fn a_device_unenrolled_by_its_user_can_no_longer_sync() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (_, device) = enrolled_device(&server).await;
 
     let response = server
@@ -309,11 +340,10 @@ async fn a_device_unenrolled_by_its_user_can_no_longer_sync() {
 
 #[tokio::test]
 async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
-    let server = TestServer::new().await;
+    let server = new_server().await;
     let (tenant, device) = enrolled_device(&server).await;
     let action = server
-        .post(format!("{}/actions", device.api_path()))
-        .bearer(&tenant.token)
+        .post_as(format!("{}/actions", device.api_path()), &tenant.token)
         .json(json!({ "type": "unenroll" }))
         .send()
         .await
@@ -339,8 +369,7 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
         .assert_status(StatusCode::OK);
 
     let detail = server
-        .get(device.api_path())
-        .bearer(&tenant.token)
+        .get_as(device.api_path(), &tenant.token)
         .send()
         .await
         .json_value();
@@ -361,12 +390,14 @@ async fn an_unenrolling_device_keeps_syncing_until_it_reports_completion() {
         .json_value();
     assert_eq!(report["state"], "unenrolled");
     let action = server
-        .get(format!(
-            "{}/actions/{}",
-            device.api_path(),
-            action["id"].as_str().unwrap()
-        ))
-        .bearer(&tenant.token)
+        .get_as(
+            format!(
+                "{}/actions/{}",
+                device.api_path(),
+                action["id"].as_str().unwrap()
+            ),
+            &tenant.token,
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)

@@ -1,0 +1,254 @@
+{
+  "seed": 7,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "saml": {
+          "key": 0,
+          "max_age": "hour",
+          "entries": [
+            {
+              "matches": {
+                "email": "alice"
+              },
+              "role": "administrator"
+            },
+            {
+              "matches": {
+                "group": "staff"
+              },
+              "role": "self_enrollment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "saml": {
+          "key": 0,
+          "max_age": "day",
+          "entries": [
+            {
+              "matches": "domain",
+              "role": "administrator"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "replay"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "bob",
+      "tenant": 0,
+      "replica": 1,
+      "twist": "none"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "mallory",
+      "tenant": 0,
+      "replica": 2,
+      "twist": "none"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "transient"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 1,
+      "twist": "tampered"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 2,
+      "twist": "garbage"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "bob",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "foreign_key"
+    },
+    {
+      "op": "saml",
+      "kind": "replay_last",
+      "replica": 1
+    },
+    {
+      "op": "saml",
+      "kind": "toggle_group",
+      "actor": "mallory",
+      "group": "staff"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "mallory",
+      "tenant": 0,
+      "replica": 1,
+      "twist": "none"
+    },
+    {
+      "op": "saml",
+      "kind": "remove_user",
+      "actor": "bob"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "bob",
+      "tenant": 0,
+      "replica": 2,
+      "twist": "none"
+    },
+    {
+      "op": "saml",
+      "kind": "restore_user",
+      "actor": "bob"
+    },
+    {
+      "op": "advance",
+      "seconds": 4000
+    },
+    {
+      "op": "saml",
+      "kind": "rotate_key"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "saml": {
+          "key": 1,
+          "max_age": "default",
+          "entries": [
+            {
+              "matches": {
+                "subject": "alice"
+              },
+              "role": "administrator"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 3,
+      "force": true
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 0,
+      "twist": "none"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 1,
+      "replica": 1,
+      "twist": "none"
+    },
+    {
+      "op": "advance",
+      "seconds": 90000
+    },
+    {
+      "op": "saml",
+      "kind": "replay_last",
+      "replica": 2
+    }
+  ]
+}

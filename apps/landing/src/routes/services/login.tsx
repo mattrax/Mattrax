@@ -1,46 +1,40 @@
 import { Button, CodeInput, Input } from "@mattrax/ui";
-import { createSignal, onCleanup, onSettled, Show } from "solid-js";
+import { onCleanup, onSettled, Show, createSignal } from "solid-js";
 import { AuthLabel, AuthShell, ServicesHead } from "~/components/services";
-import { ServicesError, servicesFetch } from "~/services/client";
-import { AUTH_SESSION_PATH, AUTH_START_PATH, AUTH_VERIFY_PATH, servicesNextPath } from "~/services/paths";
+import { authClient, authError, errorText, refreshSession } from "~/services/auth-client";
+import { servicesNextPath } from "~/services/paths";
 
 const CODE_LENGTH = 8;
 const RESEND_COOLDOWN_SECONDS = 30;
 
 const looksLikeEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
-const messageFor = (error: unknown, fallback: string) => {
-  if (error instanceof ServicesError) {
-    if (error.code === "code_invalid") return "That code is wrong or has expired. Check the latest email or send a new code.";
-    return error.message;
-  }
-  return fallback;
+const nextPath = () => servicesNextPath(new URLSearchParams(window.location.search).get("next"), window.location.origin);
+
+const codeError = (cause: unknown) => {
+  const code = cause && typeof cause === "object" && "code" in cause ? String(cause.code) : "";
+  if (code === "INVALID_OTP") return "That code is wrong. Check the latest email or send a new code.";
+  if (code === "OTP_EXPIRED") return "That code has expired. Send a new code.";
+  if (code === "TOO_MANY_ATTEMPTS") return "Too many wrong codes. Send a new code.";
+  return errorText(cause, "We could not check the code. Try again.");
 };
 
 /**
- * Sign in to a Mattrax Services account with a code sent by email. Rendered
- * on demand, never prerendered.
+ * Sign in to Mattrax Services with an email code, or a passkey. Rendered on
+ * demand, never prerendered.
  */
 export default function ServicesLoginPage() {
   const [email, setEmail] = createSignal("");
   const [code, setCode] = createSignal("");
-  const [loginId, setLoginId] = createSignal<string | null>(null);
+  const [codeSent, setCodeSent] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [verifying, setVerifying] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [cooldown, setCooldown] = createSignal(0);
-  let codeInput: HTMLInputElement | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-
-  const next = () => servicesNextPath(new URLSearchParams(window.location.search).get("next"), window.location.origin);
-
-  onSettled(() => {
-    // Already signed in: skip the form.
-    void fetch(AUTH_SESSION_PATH).then((response) => {
-      if (response.ok) window.location.replace(next());
-    });
-  });
+  let codeInput: HTMLInputElement | undefined;
+  onCleanup(() => clearInterval(timer));
 
   const startCooldown = () => {
     clearInterval(timer);
@@ -53,12 +47,26 @@ export default function ServicesLoginPage() {
       });
     }, 1000);
   };
-  onCleanup(() => clearInterval(timer));
+
+  const passkeyAutofill = async () => {
+    if (typeof PublicKeyCredential === "undefined") return;
+    if (!(await PublicKeyCredential.isConditionalMediationAvailable())) return;
+    const result = await authClient.signIn.passkey({ autoFill: true });
+    if (!result.error) window.location.assign(nextPath());
+  };
+
+  onSettled(() => {
+    void refreshSession().then((state) => {
+      if (state.status === "signedIn") window.location.replace(nextPath());
+    });
+    void passkeyAutofill().catch(() => {});
+  });
 
   const requestCode = async () => {
-    const result = await servicesFetch<{ login_id: string }>(AUTH_START_PATH, { method: "POST", body: { email: email().trim() } });
+    const { error: failure } = await authClient.emailOtp.sendVerificationOtp({ email: email().trim(), type: "sign-in" });
+    if (failure) throw authError(failure);
     setCode("");
-    setLoginId(result.login_id);
+    setCodeSent(true);
     startCooldown();
   };
 
@@ -75,7 +83,7 @@ export default function ServicesLoginPage() {
     try {
       await requestCode();
     } catch (error_) {
-      setError(messageFor(error_, "We could not send a code. Try again."));
+      setError(errorText(error_, "We could not send a code. Try again."));
     } finally {
       setBusy(false);
     }
@@ -89,7 +97,7 @@ export default function ServicesLoginPage() {
       await requestCode();
       setNotice("A new code is on its way. Earlier codes no longer work.");
     } catch (error_) {
-      setError(messageFor(error_, "We could not send a code. Try again."));
+      setError(errorText(error_, "We could not send a code. Try again."));
     } finally {
       setBusy(false);
     }
@@ -104,20 +112,31 @@ export default function ServicesLoginPage() {
     setVerifying(true);
     setError(null);
     setNotice(null);
-    try {
-      await servicesFetch(AUTH_VERIFY_PATH, { method: "POST", body: { login_id: loginId(), code: value } });
-      window.location.assign(next());
-    } catch (error_) {
-      setError(messageFor(error_, "We could not check the code. Try again."));
-      if (error_ instanceof ServicesError && error_.code === "code_invalid") setCode("");
+    const { error: failure } = await authClient.signIn.emailOtp({ email: email().trim(), otp: value });
+    if (failure) {
+      setError(codeError(failure));
+      setCode("");
       setVerifying(false);
-      // The field is disabled until this update renders.
       setTimeout(() => codeInput?.focus());
+      return;
     }
+    window.location.assign(nextPath());
+  };
+
+  const signInWithPasskey = async () => {
+    setBusy(true);
+    setError(null);
+    const { error: failure } = await authClient.signIn.passkey();
+    if (failure) {
+      setError(errorText(failure, "Passkey sign-in did not complete."));
+      setBusy(false);
+      return;
+    }
+    window.location.assign(nextPath());
   };
 
   const changeEmail = () => {
-    setLoginId(null);
+    setCodeSent(false);
     setCode("");
     setError(null);
     setNotice(null);
@@ -129,7 +148,7 @@ export default function ServicesLoginPage() {
     <>
       <ServicesHead title="Sign in" />
       <Show
-        when={loginId()}
+        when={codeSent()}
         fallback={
           <AuthShell
             title="Sign in to Mattrax Services"
@@ -150,7 +169,7 @@ export default function ServicesLoginPage() {
                   id="email"
                   name="email"
                   type="email"
-                  autocomplete="email"
+                  autocomplete="username webauthn"
                   autocapitalize="none"
                   spellcheck={false}
                   placeholder="you@company.com"
@@ -175,6 +194,9 @@ export default function ServicesLoginPage() {
               <Button type="submit" size="lg" class="h-10 w-full" pending={busy()}>
                 Continue with email
               </Button>
+              <Button type="button" variant="outline" size="lg" class="h-10 w-full" disabled={busy()} onClick={() => void signInWithPasskey()}>
+                Sign in with a passkey
+              </Button>
             </form>
           </AuthShell>
         }
@@ -184,7 +206,7 @@ export default function ServicesLoginPage() {
           description={
             <>
               Enter the {CODE_LENGTH}-digit code we sent to <span class="font-medium text-foreground">{email().trim()}</span>. It
-              expires in 10 minutes.
+              expires in 5 minutes.
             </>
           }
           footer={

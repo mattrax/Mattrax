@@ -1,5 +1,10 @@
 //! SQLite persistence for engine state, kept in app-private storage.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the device shell creates its own data directory"
+)]
+
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};

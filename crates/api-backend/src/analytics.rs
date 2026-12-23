@@ -9,12 +9,16 @@
 //! Only headers PostHog needs are forwarded, so the caller's cookies and
 //! `Authorization` never leave the server.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::{BodyExt, Limited};
+use mttx_egress::{Policy, Request};
 use ruse::{Body, Router, StatusCode};
 
 use crate::http_util::build;
+use crate::state::ApiState;
 
 pub const PROXY_PREFIX: &str = "/ph_4DkU";
 
@@ -36,20 +40,15 @@ const FORWARDED_RESPONSE_HEADERS: [http::HeaderName; 4] = [
 ];
 
 /// The router to nest at [`PROXY_PREFIX`].
-pub fn proxy() -> Router {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+pub fn proxy(state: Arc<ApiState>) -> Router {
     Router::new().fallback(move |request: http::Request<Body>| {
-        let client = client.clone();
-        async move { forward(&client, request).await.unwrap_or_else(empty) }
+        let state = Arc::clone(&state);
+        async move { forward(&state, request).await.unwrap_or_else(empty) }
     })
 }
 
 async fn forward(
-    client: &reqwest::Client,
+    state: &ApiState,
     request: http::Request<Body>,
 ) -> Result<http::Response<Body>, StatusCode> {
     let (parts, body) = request.into_parts();
@@ -61,7 +60,7 @@ async fn forward(
         url.push('?');
         url.push_str(query);
     }
-    let url = reqwest::Url::parse(&url).map_err(|_| StatusCode::NOT_FOUND)?;
+    let url = url::Url::parse(&url).map_err(|_| StatusCode::NOT_FOUND)?;
     if url.host_str() != Some(host) {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -71,20 +70,25 @@ async fn forward(
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?
         .to_bytes();
-    let mut upstream = client.request(parts.method, url).body(body);
+    let mut upstream = Request::new(parts.method, url);
+    upstream.body = body;
     for name in FORWARDED_REQUEST_HEADERS {
         for value in parts.headers.get_all(&name) {
-            upstream = upstream.header(&name, value);
+            upstream.headers.append(name.clone(), value.clone());
         }
     }
-    let response = upstream.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let response = state
+        .egress
+        .send(Policy::Trusted, upstream)
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
-    let mut builder = http::Response::builder().status(response.status());
+    let mut builder = http::Response::builder().status(response.status);
     for name in FORWARDED_RESPONSE_HEADERS {
         if !asset && name == http::header::CACHE_CONTROL {
             continue;
         }
-        for value in response.headers().get_all(&name) {
+        for value in response.headers.get_all(&name) {
             builder = builder.header(&name, value);
         }
     }
@@ -94,7 +98,7 @@ async fn forward(
         builder = builder.header(http::header::CACHE_CONTROL, "no-store");
     }
     builder
-        .body(Body::from_stream(response.bytes_stream()))
+        .body(Body::from(response.body))
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 

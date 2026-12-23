@@ -1,0 +1,29 @@
+{
+  "seed": 1037,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "unlink",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0
+    }
+  ]
+}

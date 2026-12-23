@@ -19,17 +19,19 @@ http = "1"
 http-body-util = "0.1"
 mttx-api.workspace = true
 mttx-api-backend.workspace = true
-mttx-aws.workspace = true
 mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
+mttx-egress.workspace = true
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
 pkcs1 = "0.8"
+saml = { version = "0.1.0-alpha.6", default-features = false, features = ["ecdsa-sha", "rsa-sha", "slo", "xmlenc", "xsd-validate"] }
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "ecdh"] }
 plist = "1.11"
 ruse.workspace = true
+ruse-hyper.workspace = true
 scep = { path = "../scep" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

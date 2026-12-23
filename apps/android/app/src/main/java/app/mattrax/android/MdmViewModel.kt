@@ -39,7 +39,7 @@ class MdmViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 snapshot = SnapshotParser.parse(result)
             } catch (_: Throwable) {
-                snapshot = Snapshot(lastError = "engine_unavailable")
+                snapshot = Snapshot.Unenrolled(lastError = "engine_unavailable")
             } finally { busy = false }
         }
     }

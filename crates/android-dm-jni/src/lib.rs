@@ -331,6 +331,10 @@ impl Platform for JniPlatform {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "the JNI shell holds its one engine handle behind a std lock, outside the simulated world"
+)]
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 
 fn current_engine() -> Option<Engine> {

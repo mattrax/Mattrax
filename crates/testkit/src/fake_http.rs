@@ -32,6 +32,8 @@ pub struct FakeResponse {
     pub status: StatusCode,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
+    /// Close the connection without answering, as a network failure.
+    pub disconnect: bool,
 }
 
 impl FakeResponse {
@@ -40,6 +42,7 @@ impl FakeResponse {
             status,
             headers: Vec::new(),
             body: Bytes::new(),
+            disconnect: false,
         }
     }
 
@@ -48,6 +51,15 @@ impl FakeResponse {
             status,
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
             body: Bytes::from(body.to_string()),
+            disconnect: false,
+        }
+    }
+
+    /// Close the connection after reading the request, without a response.
+    pub fn disconnect() -> Self {
+        Self {
+            disconnect: true,
+            ..Self::status(StatusCode::OK)
         }
     }
 
@@ -57,10 +69,13 @@ impl FakeResponse {
     }
 }
 
+type Route = Box<dyn Fn(&RecordedRequest) -> FakeResponse + Send + Sync>;
+
 struct Inner {
     requests: Vec<RecordedRequest>,
     queued: VecDeque<FakeResponse>,
     fallback: FakeResponse,
+    route: Option<Route>,
 }
 
 /// A lightweight HTTP/1.1 server standing in for an upstream service such as
@@ -87,6 +102,7 @@ impl FakeHttp {
             requests: Vec::new(),
             queued: VecDeque::new(),
             fallback: FakeResponse::status(StatusCode::OK),
+            route: None,
         }));
         let shared = Arc::clone(&inner);
         let task = tokio::spawn(async move {
@@ -125,6 +141,15 @@ impl FakeHttp {
         self.inner.lock().expect("fake http lock").fallback = response;
     }
 
+    /// Answer every request with `handler`, in place of the queue and the
+    /// fallback.
+    pub fn route(
+        &self,
+        handler: impl Fn(&RecordedRequest) -> FakeResponse + Send + Sync + 'static,
+    ) {
+        self.inner.lock().expect("fake http lock").route = Some(Box::new(handler));
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         self.inner.lock().expect("fake http lock").requests.clone()
     }
@@ -142,17 +167,25 @@ async fn serve_connection(socket: &mut TcpStream, shared: &Mutex<Inner>) -> Resu
     };
     let reply = {
         let mut inner = shared.lock().expect("fake http lock");
-        inner.requests.push(RecordedRequest {
+        let request = RecordedRequest {
             method: method.clone(),
             path,
             headers,
             body,
-        });
-        inner
-            .queued
-            .pop_front()
-            .unwrap_or_else(|| inner.fallback.clone())
+        };
+        inner.requests.push(request.clone());
+        if let Some(route) = inner.route.as_ref() {
+            route(&request)
+        } else {
+            inner
+                .queued
+                .pop_front()
+                .unwrap_or_else(|| inner.fallback.clone())
+        }
     };
+    if reply.disconnect {
+        return Ok(());
+    }
 
     let mut response = format!(
         "HTTP/1.1 {}\r\ncontent-length: {}\r\nconnection: close\r\n",

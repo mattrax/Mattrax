@@ -6,16 +6,18 @@
 //! schema in `mttx-config-schema`.
 
 mod diagnostic;
+mod files;
 mod node;
 mod resolve;
 
 pub use diagnostic::{
     Diagnostic, Diagnostics, Position, SecondarySpan, Severity, SourceFile, Span,
 };
+pub use files::{CONFIG_NAMES, ConfigFiles, DiskFiles, discover};
 pub use mttx_config_schema::{
-    AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy, AppleConfig,
-    AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, Ci, ConfigAccount,
-    ConfigSecretRef, GithubRule, OidcConfig, PolicyEntry, ResolvedConfig, SamlConfig, SsoConfig,
-    SsoProtocol, SsoProvider, Support, TenantConfig, Text,
+    AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy,
+    AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, ClaimValue,
+    ConfigSecretRef, OidcConfig, PolicyEntry, Provider, ResolvedConfig, SamlConfig, ServerProvider,
+    ServerProviderKind, Support, TenantConfig, Text,
 };
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};

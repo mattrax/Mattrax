@@ -1,604 +1,752 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 #![allow(clippy::unwrap_used)]
 
-mod common;
-
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
-use mttx_api::Registration;
-use mttx_config_schema::{ConfigAccount, OidcConfig, SsoConfig, SsoProtocol, SsoProvider, Text};
-use mttx_depot::NewSession;
-use mttx_domain::{Email, SessionId, SessionKind, SessionPrincipal, TenantId, TokenId};
-use pkcs1::der::Decode as _;
-use serde_json::{Value, json};
-use url::Url;
+use mttx_config_schema::ResolvedConfig;
+use mttx_domain::{Clock, Email, Timestamp};
+use mttx_testkit::{
+    OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer, TestServerBuilder,
+    unique_email,
+};
+use serde_json::json;
 
-use common::*;
+const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
+const SESSION_COOKIE: &str = "__Host-mattrax_session";
 
-const IDP_KEY_PEM: &[u8] = b"-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDaqL2wBXPWOtBq
-KErO58ddEa8L9r7OlI1Gh+SseXo1ZYYH/cISplLMqch8SWk0rH4Aeg1/dcGYATVH
-YisToko785FphNiAVN3Mz4sL99lUG7kogP88Beoe0N0s5o8Q53OXD2mHiLwkds0S
-oH5p8ghlM+Spw1gSq70+MJGKnaBSO1XocupxARVb1MYhGnDDbJYAip2P2/eg0M7T
-Pi4Kwe6yRndRbcTzKltTOECKaUBURbdE6fkwegMNOZ7vivQYsNUkrrgDYjEIKh8b
-mSsI61vNNhYJpdgja0UHnfguKinXvF0GlFdtAWn9N8i+d7BfHyaj4TWjqRL8xM5T
-hM7Cts7BAgMBAAECggEABncvn7czjwm/bKorFx3lqF/73PbTesyL9mJRjdOMPGy3
-d0BGxzIll+Fr2Rf7HUh989HoGQUgf7gGbSlPFIYrm4T232fDFp1bzyDyb7zJD3p/
-4b2Zvnq+yuE6bwfUwmdTpMt6/3vYs1vTccnu3v9eBe8QQ4BQGAI9xutc/Fwvl8rV
-FZ+/Ze07Mbbxk9f+PROFI/xCopwup1/rMBuN5CEgaL1uZmZPl9snVADjMkn2TluV
-XeS01xq7ahpJxjr/tIl5XgFC/214DpLLUxgxGPvKnvPOaUsSwnWZ0S2Se8VJsa7p
-i/jM4R/VXa5j52kIDOf8gojg+7BxoRxCqxTzSJl9CQKBgQD/cO2rbHA/bj81xebh
-Th5DzJHFdDQJEjPqg8E2jBKrUKli0LsH0WmtNozVjv2RrB4VU5dJmGINJu26i5p/
-rbkhtoCfZqoCyWnz1pbHPHoe2OSQhIUv2Srd/VhbvqNTjAMdebnFH+s/ewrxlh9S
-kpY8leANhIRJfYzkHylkHocNSQKBgQDbIzYMFd7oywEj3IE+LCLQXHEbwxrPfR23
-rC0gfR0RseupxNosMTnHNRjF7bXg+qKO6AQ8MZaYgfyUjELDgpLrKhBOc84HgAvD
-HuUz3xVlWIdOQS3LcReHjN7tyFjR+SUYywuRiPNskyZOfWlt8LnvjPy2Xx/bcHht
-Vooqe2WNuQKBgBUmEmdo+PondJBNLEpnH1ZZr4/7iPtfSHEYK30Kp9kLOpr10SZa
-jjdLFunvhsryxyLY4uOy/Bs+p9wUBtyfU36ZD5ki9Nx6NI19rMoeFbZMGtBkSGqn
-vkbW3OPrqrYWF4PvOhQ6Ck4dL9DErx81B79IYV59JD65aFrSwaiKZoARAoGBANmE
-DfXZD7ZLKwqJqdAoxzXDTJKeC1LBgmn6gaCqD9ysmpudRmJvSkauMbTly49RuWHY
-c7u8DRu8ixZ4Uxz10xeSXTVCRdO0CfjYBfKDER3TzhqjH+28h/qIng+wullR0LzX
-btg69EVlmrR2T9xNAoMBkycDLQAIl8EQEX0xlxAhAoGAWNKS/mkM7OTHp1sOzcZ+
-3qNoH4s30zdYQAmSwdgZDe+LcCnvZn8IsxsR5aaJYbYFeziAeB+PVMfTdcW89/Qn
-72b0KDgBZ9FpLMzYg86nuAZ0moDgg2hY49e+XD6VYVwiPWO5VL4CE+HGyfOsqgDx
-K0dYsJzrrDnL23ajO1yzAak=
------END PRIVATE KEY-----
-";
+struct TestClock(Mutex<i64>);
 
-struct FakeOidcState {
-    base: String,
-    nonce: Option<String>,
-    email: String,
-    email_verified: bool,
-    token_status: u16,
-    discovery_status: u16,
-    token_forms: Vec<String>,
-}
+impl TestClock {
+    fn start() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
+    }
 
-struct FakeOidc {
-    url: String,
-    state: Arc<Mutex<FakeOidcState>>,
-    _server: FakeHttpServer,
-}
-
-impl FakeOidc {
-    fn set_identity(&self, nonce: Option<&str>, email: &str, email_verified: bool) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.nonce = nonce.map(str::to_owned);
-        state.email = email.to_owned();
-        state.email_verified = email_verified;
+    fn advance(&self, seconds: i64) {
+        *self.0.lock().unwrap() += seconds;
     }
 }
 
-async fn spawn_fake_oidc() -> FakeOidc {
-    let key_pem = String::from_utf8_lossy(IDP_KEY_PEM).into_owned();
-    let key = apple_certs::PrivateKey::from_pem(&key_pem).expect("oidc signing key");
-    let spki_der = key.public_key_spki_der().expect("public key");
-    let spki = spki::SubjectPublicKeyInfoRef::from_der(&spki_der).expect("parse SPKI");
-    let rsa = pkcs1::RsaPublicKeyRef::from_der(spki.subject_public_key.raw_bytes())
-        .expect("parse RSA public key");
-    let jwks = json!({
-        "keys": [{
-            "kty": "RSA",
-            "use": "sig",
-            "alg": "RS256",
-            "kid": "test-key",
-            "n": URL_SAFE_NO_PAD.encode(rsa.modulus.as_bytes()),
-            "e": URL_SAFE_NO_PAD.encode(rsa.public_exponent.as_bytes())
-        }]
-    })
-    .to_string();
-    let state = Arc::new(Mutex::new(FakeOidcState {
-        base: String::new(),
-        nonce: None,
-        email: String::new(),
-        email_verified: true,
-        token_status: 200,
-        discovery_status: 200,
-        token_forms: Vec::new(),
-    }));
-    let captured = Arc::clone(&state);
-    let server = spawn_fake_json_server(move |request| {
-        if request.method == "GET" && request.path == "/.well-known/openid-configuration" {
-            let state = captured.lock().unwrap_or_else(|e| e.into_inner());
-            if state.discovery_status != 200 {
-                (state.discovery_status, json!({ "error": "unavailable" }))
-            } else {
-                (
-                    200,
-                    json!({
-                        "issuer": state.base,
-                        "authorization_endpoint": format!("{}/authorize", state.base),
-                        "token_endpoint": format!("{}/token", state.base),
-                        "jwks_uri": format!("{}/jwks", state.base),
-                        "response_types_supported": ["code"],
-                        "subject_types_supported": ["public"],
-                        "id_token_signing_alg_values_supported": ["RS256"]
-                    }),
-                )
-            }
-        } else if request.method == "GET" && request.path == "/jwks" {
-            let value: Value = serde_json::from_str(&jwks).unwrap_or(Value::Null);
-            (200, value)
-        } else if request.method == "POST" && request.path == "/token" {
-            let mut state = captured.lock().unwrap_or_else(|e| e.into_inner());
-            state.token_forms.push(request.body);
-            if state.token_status != 200 {
-                (state.token_status, json!({ "error": "server_error" }))
-            } else {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .expect("system time")
-                    .as_secs();
-                let claims = json!({
-                    "iss": state.base,
-                    "aud": "client-123",
-                    "sub": "subject-1",
-                    "iat": now,
-                    "exp": now + 3600,
-                    "nonce": state.nonce.clone().unwrap_or_default(),
-                    "email": state.email,
-                    "email_verified": state.email_verified,
-                    "name": "OIDC User"
-                });
-                let header = URL_SAFE_NO_PAD.encode(
-                    serde_json::to_vec(&json!({
-                        "alg": "RS256",
-                        "typ": "JWT",
-                        "kid": "test-key"
-                    }))
-                    .expect("header json"),
-                );
-                let payload =
-                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims json"));
-                let signing_input = format!("{header}.{payload}");
-                let key = apple_certs::PrivateKey::from_pem(&key_pem).expect("signing key");
-                let signature = key
-                    .sign_pkcs1v15_sha256(signing_input.as_bytes())
-                    .expect("sign id_token");
-                let token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature));
-                (
-                    200,
-                    json!({
-                        "access_token": "access-token",
-                        "token_type": "Bearer",
-                        "expires_in": 3600,
-                        "id_token": token
-                    }),
-                )
-            }
-        } else {
-            (404, json!({ "error": "not_found", "path": request.target }))
-        }
-    })
-    .await;
-    state.lock().unwrap_or_else(|e| e.into_inner()).base = server.url.clone();
-    FakeOidc {
-        url: server.url.clone(),
-        state,
-        _server: server,
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
     }
 }
 
-fn encode_pairs(pairs: &[(&str, &str)]) -> String {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in pairs {
-        serializer.append_pair(key, value);
-    }
-    serializer.finish()
+fn builder(fake: &OidcIssuer) -> TestServerBuilder {
+    TestServer::builder()
+        .server_oidc(fake.issuer(), "client-123")
+        .login_claim("email_domain=example.test")
 }
 
-async fn oidc_setup(fake: &FakeOidc) -> (TestApp, TenantId, String) {
-    let app = setup(Registration::Disabled, None, false, fixed_time()).await;
-    let tenant = TenantId::generate();
-    let owner = Email::parse("owner@acme.example").unwrap();
-    let mut config = resolved_config(&tenant, "Acme");
-    config.tenant.sso = Some(SsoConfig {
-        providers: vec![SsoProvider {
-            id: "oidc".to_owned(),
-            name: Some(Text::Plain("Acme OIDC".to_owned())),
-            protocol: SsoProtocol::Oidc,
-            allowed_domains: vec!["acme.example".to_owned()],
-            saml: None,
-            oidc: Some(OidcConfig {
-                issuer: Text::Plain(fake.url.clone()),
-                client_id: Text::Plain("client-123".to_owned()),
-                client_secret: Some(Text::Plain("super-secret".to_owned())),
-                scopes: vec![
-                    "openid".to_owned(),
-                    "email".to_owned(),
-                    "profile".to_owned(),
-                ],
-                email_claim: None,
-                name_claim: None,
-            }),
-        }],
-    });
-    config.accounts = vec![ConfigAccount {
-        name: None,
-        email: Text::Plain("owner@acme.example".to_owned()),
-    }];
-    create_tenant_with_config(&app, &tenant, "Acme", &owner, &config).await;
-    let key = format!("{tenant}~oidc");
-    (app, tenant, key)
-}
-
-struct Started {
-    state: String,
-    nonce: String,
-    challenge: String,
-    cookie: String,
-    login_hint: Option<String>,
-}
-
-async fn start_oidc(app: &TestApp, key: &str, query: &str) -> Started {
-    let path = if query.is_empty() {
-        format!("/auth/sso/{key}/start")
-    } else {
-        format!("/auth/sso/{key}/start?{query}")
-    };
-    let (status, headers, body) = get(app, &path).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    let location = header(&headers, "location").expect("authorization redirect");
-    let url = Url::parse(location).expect("authorization url");
-    let params: HashMap<String, String> = url
+fn query(url: &str, key: &str) -> String {
+    url::Url::parse(url)
+        .expect("URL")
         .query_pairs()
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    assert_eq!(
-        params.get("response_type").map(String::as_str),
-        Some("code")
-    );
-    assert_eq!(
-        params.get("client_id").map(String::as_str),
-        Some("client-123")
-    );
-    assert_eq!(
-        params.get("redirect_uri").map(String::as_str),
-        Some(format!("http://mattrax.test/auth/sso/{key}/callback").as_str())
-    );
-    assert_eq!(
-        params.get("scope").map(String::as_str),
-        Some("openid email profile")
-    );
-    assert_eq!(
-        params.get("code_challenge_method").map(String::as_str),
-        Some("S256")
-    );
-    Started {
-        cookie: set_cookie_pair(&headers, "mttx_sso").expect("browser binding cookie"),
-        state: params.get("state").cloned().expect("state"),
-        nonce: params.get("nonce").cloned().expect("nonce"),
-        challenge: params.get("code_challenge").cloned().expect("challenge"),
-        login_hint: params.get("login_hint").cloned(),
-    }
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_else(|| panic!("{key} missing from {url}"))
 }
 
-async fn callback(
-    app: &TestApp,
-    key: &str,
-    query: &str,
-    cookie: &str,
-) -> (StatusCode, http::HeaderMap, String) {
-    get_headers(
-        app,
-        &format!("/auth/sso/{key}/callback?{query}"),
-        &[("cookie", cookie)],
-    )
-    .await
+fn location_param(response: &TestResponse, key: &str) -> String {
+    query(response.header("location").expect("redirect location"), key)
+}
+
+fn set_cookie(response: &TestResponse, name: &str) -> Option<String> {
+    response
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .find(|value| value.starts_with(&format!("{name}=")))
+}
+
+fn cookie_value(set_cookie: &str) -> String {
+    set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+async fn start(server: &TestServer) -> TestResponse {
+    server
+        .post("/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(json!({ "provider": "server", "return_to": "/" }))
+        .send()
+        .await
+        .assert_status(StatusCode::SEE_OTHER)
+}
+
+async fn finish(
+    server: &TestServer,
+    fake: &OidcIssuer,
+    started: &TestResponse,
+    email: &str,
+    verified: bool,
+) -> TestResponse {
+    let binding = cookie_value(&set_cookie(started, SIGNIN_COOKIE).expect("binding cookie"));
+    let nonce = location_param(started, "nonce");
+    let state = location_param(started, "state");
+    fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
+    fake.set_identity(Some(&nonce), email, verified);
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+}
+
+async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String {
+    let started = start(server).await;
+    let finished = finish(server, fake, &started, email, true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"))
+}
+
+fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit::TestRequest<'a> {
+    server
+        .get("/auth/session")
+        .header("cookie", format!("{SESSION_COOKIE}={secret}"))
 }
 
 #[tokio::test]
-async fn oidc_discovery_start_callback_and_principal_flows() {
-    let fake = spawn_fake_oidc().await;
-    let (app, _tenant, key) = oidc_setup(&fake).await;
-
-    let (status, _, body) = get(&app, "/auth/sso/providers?email=owner%40acme.example").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let providers = json(&body);
-    assert_eq!(providers["providers"].as_array().unwrap().len(), 1);
-    let provider = &providers["providers"][0];
-    assert_eq!(provider["key"], key);
-    assert_eq!(provider["id"], "oidc");
-    assert_eq!(provider["name"], "Acme OIDC");
-    assert_eq!(provider["protocol"], "oidc");
-    assert!(provider.get("tenant_id").is_none(), "{provider}");
-    assert!(provider.get("tenant_name").is_none(), "{provider}");
-    let (status, _, body) = get(&app, "/auth/sso/providers?email=outsider%40evil.example").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(json(&body)["providers"].as_array().unwrap().is_empty());
-    let (status, _, body) = get(&app, "/auth/sso/providers").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(json(&body)["providers"].as_array().unwrap().is_empty());
-
-    let started = start_oidc(&app, &key, "next=%2Fdashboard").await;
-    fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
-    let query = encode_pairs(&[("code", "oidc-code-1"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert_eq!(header(&headers, "location"), Some("/dashboard"));
-    assert_eq!(header(&headers, "cache-control"), Some("no-store"));
-    let session_pair = set_cookie_pair(&headers, "mttx_session").expect("session cookie");
-    let session_id = SessionId::parse(cookie_value(&session_pair)).expect("session id");
-    let session = app
-        .state
-        .depot
-        .session_get(&session_id)
+async fn the_sign_in_page_form_post_signs_a_browser_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let started = server
+        .post("/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .form(&[("provider", "server"), ("return_to", "/")])
+        .send()
         .await
-        .unwrap()
-        .expect("browser session");
-    assert_eq!(session.kind, SessionKind::Browser);
-    assert_eq!(session.principal, SessionPrincipal::Account);
-    assert_eq!(session.email, Email::parse("owner@acme.example").unwrap());
-    assert_eq!(session.idp, Some(key.clone()));
-    assert_eq!(session.expires_at, fixed_time().add_days(30));
+        .assert_status(StatusCode::SEE_OTHER);
+    let location = started.header("location").unwrap();
+    assert!(
+        location.starts_with(&format!("{}/authorize?", fake.issuer())),
+        "{location}"
+    );
+    let email = unique_email("form");
+    let finished = finish(&server, &fake, &started, email.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+}
 
-    let (status, _, body) = get_headers(&app, "/auth/session", &[("cookie", &session_pair)]).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"]["email"], "owner@acme.example");
+#[tokio::test]
+async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let started = start(&server).await;
+    let location = started.header("location").unwrap();
+    assert!(
+        location.starts_with(&format!("{}/authorize?", fake.issuer())),
+        "{location}"
+    );
+    assert_eq!(query(location, "client_id"), "client-123");
+    assert_eq!(query(location, "response_type"), "code");
+    assert_eq!(
+        query(location, "redirect_uri"),
+        format!("{PUBLIC_URL}/auth/sso/callback")
+    );
+    assert_eq!(query(location, "code_challenge_method"), "S256");
+    assert!(!query(location, "code_challenge").is_empty());
+    assert!(!query(location, "nonce").is_empty());
+    assert!(!query(location, "state").is_empty());
+    let scope = query(location, "scope");
+    let mut scopes: Vec<&str> = scope.split(' ').collect();
+    scopes.sort_unstable();
+    assert_eq!(
+        scopes,
+        ["email", "offline_access", "openid", "profile"],
+        "{scope}"
+    );
+    let binding = set_cookie(&started, SIGNIN_COOKIE).expect("binding cookie");
+    for attribute in ["HttpOnly", "Secure", "SameSite=None"] {
+        assert!(binding.contains(attribute), "{binding}");
+    }
+}
 
-    let token_form = fake
-        .state
-        .lock()
-        .unwrap()
-        .token_forms
-        .last()
-        .cloned()
-        .expect("token form");
-    let form: HashMap<String, String> = url::form_urlencoded::parse(token_form.as_bytes())
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    assert_eq!(
-        form.get("grant_type").map(String::as_str),
-        Some("authorization_code")
+#[tokio::test]
+async fn the_redirect_uri_given_to_the_identity_provider_is_served_by_this_server() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let started = start(&server).await;
+    let redirect = location_param(&started, "redirect_uri");
+    let path = url::Url::parse(&redirect).unwrap().path().to_owned();
+    let response = server.get(path.clone()).send().await;
+    assert_ne!(
+        response.status,
+        StatusCode::NOT_FOUND,
+        "{path} isn't routed; the identity provider would be sent to a dead URL"
     );
-    assert_eq!(form.get("code").map(String::as_str), Some("oidc-code-1"));
-    assert_eq!(
-        form.get("client_id").map(String::as_str),
-        Some("client-123")
-    );
-    assert_eq!(
-        form.get("client_secret").map(String::as_str),
-        Some("super-secret")
-    );
-    assert_eq!(
-        form.get("redirect_uri").map(String::as_str),
-        Some(format!("http://mattrax.test/auth/sso/{key}/callback").as_str())
-    );
-    let verifier = form.get("code_verifier").expect("PKCE verifier");
-    assert_eq!(pkce(verifier), started.challenge);
+}
 
-    // A user who is not a tenant account gets a user-principal session, which
-    // auth_ui treats as signed out for account administration; enrollment
-    // redirects pass through.
-    let started = start_oidc(&app, &key, "enrollment=ens_abc123").await;
-    assert_eq!(started.login_hint, None);
-    fake.set_identity(Some(&started.nonce), "user@acme.example", true);
-    let query = encode_pairs(&[("code", "oidc-code-2"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert_eq!(header(&headers, "location"), Some("/enroll/ens_abc123"));
-    let user_pair = set_cookie_pair(&headers, "mttx_session").expect("user session cookie");
-    let user_id = SessionId::parse(cookie_value(&user_pair)).unwrap();
-    let user_session = app
-        .state
-        .depot
-        .session_get(&user_id)
+#[tokio::test]
+async fn signing_in_through_the_server_creates_a_cookie_session_and_returns_to_the_path() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let owner = unique_email("owner");
+    let started = start(&server).await;
+    let finished = finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(
+        finished.header("location"),
+        Some(format!("{PUBLIC_URL}/").as_str())
+    );
+
+    let session = set_cookie(&finished, SESSION_COOKIE).expect("session cookie");
+    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+        assert!(session.contains(attribute), "{session}");
+    }
+    let body = session_request(&server, &cookie_value(&session))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(body["email"], json!(owner.as_str()));
+    assert_eq!(body["via_server"], json!(true));
+    assert_eq!(body["can_create_tenants"], json!(true));
+}
+
+#[tokio::test]
+async fn the_login_claim_refuses_accounts_outside_it_and_unverified_emails() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let outsider = Email::parse("outsider@elsewhere.test").expect("email");
+    let started = start(&server).await;
+    let refused = finish(&server, &fake, &started, outsider.as_str(), true)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "login-denied");
+    assert!(set_cookie(&refused, SESSION_COOKIE).is_none());
+
+    let owner = unique_email("owner");
+    let started = start(&server).await;
+    let unverified = finish(&server, &fake, &started, owner.as_str(), false)
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "login-denied");
+    assert!(set_cookie(&unverified, SESSION_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let owner = unique_email("owner");
+    let started = start(&server).await;
+    let state = location_param(&started, "state");
+    fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
+    fake.set_identity(
+        Some(&location_param(&started, "nonce")),
+        owner.as_str(),
+        true,
+    );
+
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+        .header("cookie", format!("{SIGNIN_COOKIE}=someone-else"))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "sign-in-binding");
+}
+
+#[tokio::test]
+async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let owner = unique_email("owner");
+    let started = start(&server).await;
+    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
+    let state = location_param(&started, "state");
+    fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
+    fake.set_identity(
+        Some(&location_param(&started, "nonce")),
+        owner.as_str(),
+        true,
+    );
+
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}x"))
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-state");
+    server
+        .get("/auth/sso/callback?code=code-1")
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, "invalid-response");
+}
+
+#[tokio::test]
+async fn a_sign_in_takes_at_most_ten_minutes() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+
+    let started = start(&server).await;
+    clock.advance(601);
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "sign-in-expired");
+
+    let started = start(&server).await;
+    clock.advance(600);
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn identity_provider_failures_never_sign_anyone_in() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let owner = unique_email("owner");
+
+    let started = start(&server).await;
+    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
+    let state = location_param(&started, "state");
+    server
+        .get(format!(
+            "/auth/sso/callback?error=access_denied&state={state}"
+        ))
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "idp-rejected");
+
+    let started = start(&server).await;
+    fake.set_token_status(500);
+    finish(&server, &fake, &started, owner.as_str(), true)
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "idp-rejected");
+    fake.set_token_status(200);
+
+    let started = start(&server).await;
+    let nonce_mismatch = json!({ "aud": "client-123", "sub": owner.as_str() });
+    fake.set_claims(nonce_mismatch);
+    fake.set_identity(Some("some-other-nonce"), owner.as_str(), true);
+    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
+    let state = location_param(&started, "state");
+    server
+        .get(format!("/auth/sso/callback?code=code-1&state={state}"))
+        .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "idp-rejected");
+}
+
+#[tokio::test]
+async fn claims_are_refreshed_only_after_five_minutes_and_the_refresh_is_sent() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let issued = fake.token_forms().len();
+
+    clock.advance(299);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(
+        fake.token_forms().len(),
+        issued,
+        "refreshed before five minutes"
+    );
+
+    clock.advance(2);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let forms = fake.token_forms();
+    assert_eq!(forms.len(), issued + 1);
+    assert!(forms.last().unwrap().contains("grant_type=refresh_token"));
+    assert!(forms.last().unwrap().contains("refresh_token=refresh-1"));
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+}
+
+#[tokio::test]
+async fn a_refresh_the_identity_provider_refuses_ends_the_session() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+
+    fake.set_token_status(400);
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn a_request_that_finds_the_refresh_claimed_never_uses_stale_claims() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let session = server
+        .depot()
+        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(user_session.principal, SessionPrincipal::User);
-    assert_eq!(
-        user_session.email,
-        Email::parse("user@acme.example").unwrap()
-    );
-    let (status, _, body) = get_headers(&app, "/auth/session", &[("cookie", &user_pair)]).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body)["account"], Value::Null);
+    let issued = fake.token_forms().len();
 
-    let started = start_oidc(&app, &key, "next=%2F%2Fevil.example").await;
-    fake.set_identity(Some(&started.nonce), "user@acme.example", true);
-    let query = encode_pairs(&[("code", "oidc-code-3"), ("state", &started.state)]);
-    let (status, headers, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert_eq!(header(&headers, "location"), Some("/"));
-}
-
-#[tokio::test]
-async fn oidc_start_passes_the_login_hint_to_the_identity_provider() {
-    let fake = spawn_fake_oidc().await;
-    let (app, _tenant, key) = oidc_setup(&fake).await;
-    let started = start_oidc(&app, &key, "login_hint=alice%40acme.example").await;
-    assert_eq!(started.login_hint.as_deref(), Some("alice@acme.example"));
-}
-
-#[tokio::test]
-async fn oidc_callback_rejects_provider_claim_state_and_token_failures() {
-    let fake = spawn_fake_oidc().await;
-    let (app, _tenant, key) = oidc_setup(&fake).await;
-
-    let (status, _, body) = callback(
-        &app,
-        &key,
-        "error=access_denied&error_description=denied",
-        "",
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        body.contains("identity provider returned an error: access_denied"),
-        "{body}"
-    );
-
-    let (status, _, body) = callback(&app, &key, "code=abc", "").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("missing OIDC state"), "{body}");
-
-    let (status, _, body) = callback(&app, &key, "code=abc&state=not-a-state", "").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid or expired SSO state"), "{body}");
-
-    let started = start_oidc(&app, &key, "").await;
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, "wrong-provider", &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("does not match provider"), "{body}");
-
-    let query = encode_pairs(&[("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("missing authorization code"), "{body}");
-
-    let started = start_oidc(&app, &key, "").await;
-    fake.set_identity(Some("different-nonce"), "owner@acme.example", true);
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("nonce did not match"), "{body}");
-
-    let started = start_oidc(&app, &key, "").await;
-    fake.set_identity(Some(&started.nonce), "owner@acme.example", false);
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("email is not verified"), "{body}");
-
-    let started = start_oidc(&app, &key, "").await;
-    fake.set_identity(Some(&started.nonce), "outsider@evil.example", true);
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("domain is not allowed"), "{body}");
-
-    let started = start_oidc(&app, &key, "").await;
-    fake.state.lock().unwrap().token_status = 500;
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("OIDC token exchange failed"), "{body}");
-    fake.state.lock().unwrap().token_status = 200;
-
-    fake.state.lock().unwrap().discovery_status = 503;
-    let (status, _, body) = get(&app, &format!("/auth/sso/{key}/start")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("OIDC discovery returned an error"), "{body}");
-    fake.state.lock().unwrap().discovery_status = 200;
-
-    let started = start_oidc(&app, &key, "").await;
-    fake.set_identity(Some(&started.nonce), "owner@acme.example", true);
-    app.clock.advance_seconds(601);
-    let query = encode_pairs(&[("code", "abc"), ("state", &started.state)]);
-    let (status, _, body) = callback(&app, &key, &query, &started.cookie).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("invalid or expired SSO state"), "{body}");
-}
-
-fn set_cookie_header<'a>(headers: &'a http::HeaderMap, name: &str) -> &'a str {
-    headers
-        .get_all(http::header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with(&format!("{name}=")))
-        .expect("set-cookie header")
-}
-
-#[tokio::test]
-async fn oidc_callback_must_come_from_the_browser_that_started_sign_in() {
-    let fake = spawn_fake_oidc().await;
-    let (app, _tenant, key) = oidc_setup(&fake).await;
-    let (_, headers, _) = get(&app, &format!("/auth/sso/{key}/start")).await;
-    let binding = set_cookie_header(&headers, "mttx_sso");
-    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/auth/sso/"] {
-        assert!(binding.contains(attribute), "{binding}");
-    }
-
-    let victim = start_oidc(&app, &key, "").await;
-    let attacker = start_oidc(&app, &key, "").await;
-    fake.set_identity(Some(&attacker.nonce), "owner@acme.example", true);
-    let query = encode_pairs(&[("code", "attacker-code"), ("state", &attacker.state)]);
-    for cookie in ["", victim.cookie.as_str()] {
-        let (status, headers, body) = callback(&app, &key, &query, cookie).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(body.contains("started in a different browser"), "{body}");
-        assert!(set_cookie_pair(&headers, "mttx_session").is_none());
-    }
-    assert!(fake.state.lock().unwrap().token_forms.is_empty());
-
-    let (status, headers, body) = callback(&app, &key, &query, &attacker.cookie).await;
-    assert_eq!(status, StatusCode::FOUND, "{body}");
-    assert!(set_cookie_pair(&headers, "mttx_session").is_some());
-    assert!(set_cookie_header(&headers, "mttx_sso").contains("Max-Age=0"));
-}
-
-#[tokio::test]
-async fn sso_bound_access_tokens_are_revoked_when_the_provider_is_removed() {
-    let fake = spawn_fake_oidc().await;
-    let (app, tenant, key) = oidc_setup(&fake).await;
-    let owner = Email::parse("owner@acme.example").expect("owner email");
-    let now = app.state.now();
-    let session_id = SessionId::generate();
-    let access_id = TokenId::generate();
-    let secret = mttx_api_backend::crypto::generate_secret();
-    app.state
-        .depot
-        .session_create(NewSession {
-            email: owner.clone(),
-            session_id,
-            kind: SessionKind::OAuth,
-            principal: SessionPrincipal::Account,
-            client_id: "mttx-cli".to_owned(),
-            scopes: "tenants:read".to_owned(),
-            idp: Some(key.clone()),
-            refresh_id: None,
-            refresh_secret_sha256: None,
-            access_id: Some(access_id.clone()),
-            access_secret_sha256: Some(mttx_api_backend::crypto::hash_secret(&secret)),
-            created_at: now,
-            session_expires_at: now.add_days(30),
-            access_expires_at: Some(now.add_minutes(15)),
-        })
+    clock.advance(301);
+    let claimed = server
+        .depot()
+        .ephemeral_insert(
+            "session-refresh",
+            session.id.as_str(),
+            &[],
+            clock.now().add_seconds(30),
+            clock.now(),
+        )
         .await
-        .expect("create SSO oauth session");
-    let token = mttx_api_backend::crypto::format_token(
-        mttx_api_backend::crypto::TokenPrefix::Access,
-        &access_id,
-        &secret,
+        .unwrap();
+    assert!(claimed);
+    let response = session_request(&server, &secret).send().await;
+    assert_eq!(
+        response
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    response.assert_error(StatusCode::SERVICE_UNAVAILABLE, "session-refreshing");
+    assert_eq!(
+        fake.token_forms().len(),
+        issued,
+        "the loser never asks the IdP"
     );
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant}"),
-        &[("authorization", &format!("Bearer {token}"))],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(fake.token_forms().len(), issued + 1);
+}
 
-    let mut config = resolved_config(&tenant, "Acme");
-    config.accounts = vec![ConfigAccount {
-        name: None,
-        email: Text::Plain("owner@acme.example".to_owned()),
-    }];
-    deploy_config(
-        &app,
-        &tenant,
-        &owner,
-        &config,
-        "remove SSO",
-        Vec::new(),
-        vec![owner.clone()],
-    )
-    .await;
+#[tokio::test]
+async fn an_unreachable_identity_provider_is_503_and_keeps_the_session() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
 
-    let (status, _, body) = get_headers(
-        &app,
-        &format!("/api/v1/tenants/{tenant}"),
-        &[("authorization", &format!("Bearer {token}"))],
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(json(&body)["code"], "tenant-not-found");
+    fake.set_discovery_status(500);
+    clock.advance(601);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+
+    fake.set_discovery_status(200);
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_on_the_network_is_retried_once_with_the_same_token() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let issued = fake.token_forms().len();
+
+    fake.set_refresh_token(Some("refresh-2"));
+    fake.disconnect_token_requests(1);
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let forms = fake.token_forms();
+    assert_eq!(forms.len(), issued + 2);
+    assert!(
+        forms[issued..]
+            .iter()
+            .all(|form| form.contains("refresh_token=refresh-1"))
+    );
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    let forms = fake.token_forms();
+    assert_eq!(forms.len(), issued + 3);
+    assert!(forms.last().unwrap().contains("refresh_token=refresh-2"));
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_on_the_network_twice_is_503_and_writes_nothing() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let secret = sign_in(&server, &fake, unique_email("owner").as_str()).await;
+    let hash = mttx_api_backend::crypto::hash_secret(&secret);
+    let before = server
+        .depot()
+        .session_by_secret(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    let issued = fake.token_forms().len();
+
+    fake.disconnect_token_requests(2);
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+    assert_eq!(fake.token_forms().len(), issued + 2, "one retry, no more");
+    let after = server
+        .depot()
+        .session_by_secret(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.claims, before.claims);
+    assert_eq!(after.claims_checked_at, before.claims_checked_at);
+    assert_eq!(after.idp_refresh_token, before.idp_refresh_token);
+    assert_eq!(after.revoked_at, None);
+
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(
+        fake.token_forms()
+            .last()
+            .unwrap()
+            .contains("refresh_token=refresh-1")
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified_email() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    fake.set_refresh_id_token(false);
+
+    fake.set_userinfo(
+        200,
+        json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": true, "groups": ["it"] }),
+    );
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(fake.requests_to("/userinfo"), 1);
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+    assert_eq!(body["email"], json!(owner.as_str()));
+    assert_eq!(body["can_create_tenants"], json!(true));
+
+    fake.set_userinfo(
+        200,
+        json!({ "sub": owner.as_str(), "email": owner.as_str(), "email_verified": false }),
+    );
+    clock.advance(301);
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(fake.requests_to("/userinfo"), 2);
+    assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
+    assert_eq!(
+        body["email"],
+        json!(null),
+        "an unverified email doesn't count"
+    );
+    assert_eq!(body["can_create_tenants"], json!(false));
+}
+
+#[tokio::test]
+async fn a_userinfo_subject_other_than_the_sessions_ends_the_session() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    fake.set_refresh_id_token(false);
+    fake.set_userinfo(
+        200,
+        json!({ "sub": "someone-else", "email": owner.as_str(), "email_verified": true }),
+    );
+
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn a_userinfo_refusal_ends_the_session_and_a_userinfo_outage_keeps_it() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(Some("refresh-1"));
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let owner = unique_email("owner");
+    let secret = sign_in(&server, &fake, owner.as_str()).await;
+    let signed_in_at = clock.now();
+    fake.set_refresh_id_token(false);
+
+    fake.set_userinfo(500, json!({ "error": "unavailable" }));
+    clock.advance(301);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "idp-unavailable");
+    let stored = server
+        .depot()
+        .session_by_secret(&mttx_api_backend::crypto::hash_secret(&secret))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.claims_checked_at, signed_in_at,
+        "only success writes"
+    );
+    assert_eq!(stored.revoked_at, None);
+
+    fake.set_userinfo(401, json!({ "error": "invalid_token" }));
+    clock.advance(31);
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired");
+    session_request(&server, &secret)
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-revoked");
+}
+
+#[tokio::test]
+async fn discovery_and_keys_are_fetched_once_per_ten_minutes() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    sign_in(&server, &fake, unique_email("first").as_str()).await;
+    sign_in(&server, &fake, unique_email("second").as_str()).await;
+    assert_eq!(fake.requests_to("/.well-known/openid-configuration"), 1);
+    assert_eq!(fake.requests_to("/.well-known/jwks"), 1);
+
+    clock.advance(600);
+    sign_in(&server, &fake, unique_email("third").as_str()).await;
+    assert_eq!(fake.requests_to("/.well-known/openid-configuration"), 2);
+    assert_eq!(fake.requests_to("/.well-known/jwks"), 2);
+}
+
+#[tokio::test]
+async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_only() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let server_only = server
+        .get("/auth/providers")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let providers = server_only["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 1, "{server_only}");
+    assert_eq!(providers[0]["id"], json!("server"));
+    assert_eq!(providers[0]["protocol"], json!("oidc"));
+
+    let tenant = server.tenant().await;
+    let config: ResolvedConfig = serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.id.as_str(),
+            "name": "Acme",
+            "providers": [
+                { "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } },
+                { "id": "ci", "name": "CI", "oidc": { "issuer": "https://token.acme.test" } },
+            ],
+            "roles": { "ci": ["deployments:write"] },
+            "access": [
+                { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+                { "provider": "ci", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" },
+            ],
+        },
+    }))
+    .expect("configuration");
+    server.activate_config(&tenant.id, &config).await;
+    let offered = server
+        .get(format!("/auth/providers?tenant={}", tenant.id))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let ids: Vec<&str> = offered["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"server"), "{ids:?}");
+    assert!(
+        !ids.contains(&"ci"),
+        "a token provider can't sign people in: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"entra"),
+        "entra is a sign-in provider for this tenant: {ids:?}"
+    );
 }

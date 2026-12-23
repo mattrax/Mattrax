@@ -27,21 +27,3 @@ object ManagementRole {
         }
     } catch (_: Throwable) { NONE }
 }
-
-/**
- * Platform-side memory of Android objects a DPM command created so release can
- * undo exactly those effects. Not engine policy state.
- */
-class EffectLedger(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("dpm_effect_ledger", Context.MODE_PRIVATE)
-
-    fun get(key: String): String? = prefs.getString(key, null)
-
-    fun set(key: String, value: String?) {
-        prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
-    }
-
-    companion object {
-        fun key(scope: String, setting: String): String = "$scope:$setting"
-    }
-}

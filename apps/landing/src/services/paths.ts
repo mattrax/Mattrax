@@ -1,5 +1,6 @@
 /** Paths of the hosted services. Kept dependency-free for the middleware. */
 export const API_PREFIX = "/services/api";
+export const AUTH_PREFIX = "/services/auth";
 
 /** The operator's vendor certificate renewal page. */
 export const VENDOR_PAGE_PATH = "/services/vendor";
@@ -8,41 +9,39 @@ export const VENDOR_CSR_PATH = "/services/vendor/csr";
 /** Needs an upload token in the body. */
 export const VENDOR_CERTIFICATE_PATH = "/services/vendor/certificate";
 
-/** Services account pages. */
+/** Stripe sends billing events here, through Better Auth's Stripe plugin. */
+export const STRIPE_WEBHOOK_PATH = `${AUTH_PREFIX}/stripe/webhook`;
+
+/** Stripe Checkout's return page for the legacy flow. Read by the middleware. */
+export const CHECKOUT_RETURN_PATH = "/services/checkout/return";
+
 export const LOGIN_PAGE_PATH = "/services/login";
 export const ACCOUNT_PAGE_PATH = "/services/account";
-/** Where an admin approves a pending tenant link: `/services/authorize/<link id>`. */
-export const AUTHORIZE_PAGE_PATH = "/services/authorize";
-/** Stripe Checkout's success URL; activates the link and redirects to its page. */
-export const CHECKOUT_RETURN_PATH = "/services/checkout/return";
-/** Stripe sends billing events here. */
-export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/v1/stripe/webhook`;
-/** A tenant's page on mattrax.app. Servers link here, so it is not stored or returned. */
-export const tenantPagePath = (linkId: string) => `${ACCOUNT_PAGE_PATH}/tenants/${linkId}`;
+export const LINK_PAGE_PATH = "/services/link";
+/** Kept as the name the backend's approval redirects use. */
+export const AUTHORIZE_PAGE_PATH = LINK_PAGE_PATH;
+export const CONSENT_PAGE_PATH = "/services/consent";
 
-/** Browser endpoints for Services accounts. */
-export const AUTH_START_PATH = `${API_PREFIX}/v1/auth/email/start`;
-export const AUTH_VERIFY_PATH = `${API_PREFIX}/v1/auth/email/verify`;
-export const AUTH_SESSION_PATH = `${API_PREFIX}/v1/auth/session`;
-export const AUTH_LOGOUT_PATH = `${API_PREFIX}/v1/auth/logout`;
-export const ACCOUNT_PATH = `${API_PREFIX}/v1/account`;
-export const ACCOUNT_TENANTS_PATH = `${API_PREFIX}/v1/account/tenants`;
-export const ACCOUNT_PORTAL_PATH = `${API_PREFIX}/v1/account/portal`;
-export const TENANT_LINKS_PATH = `${API_PREFIX}/v1/tenant-links`;
+export const orgPagePath = (org: string) => `/services/o/${encodeURIComponent(org)}`;
+export const membersPagePath = (org: string) => `${orgPagePath(org)}/members`;
+export const billingPagePath = (org: string) => `${orgPagePath(org)}/billing`;
+export const settingsPagePath = (org: string) => `${orgPagePath(org)}/settings`;
+export const serverPagePath = (org: string, link: string) => `${orgPagePath(org)}/servers/${encodeURIComponent(link)}`;
+export const invitationPagePath = (id: string) => `/services/invitations/${encodeURIComponent(id)}`;
 
 /**
  * Where to go after signing in: a `/services/` page on this origin, so the
  * login page cannot be used as an open redirect.
  */
-export function servicesNextPath(next: string | null, origin: string): string {
-  if (!next) return ACCOUNT_PAGE_PATH;
+export function servicesNextPath(next: string | null, origin: string, fallback = "/services"): string {
+  if (!next) return fallback;
   try {
     const url = new URL(next, origin);
-    if (url.origin === origin && url.pathname.startsWith("/services/") && !url.pathname.startsWith(`${API_PREFIX}/`)) {
+    if (url.origin === origin && url.pathname.startsWith("/services/") && !url.pathname.startsWith(`${API_PREFIX}/`) && !url.pathname.startsWith(`${AUTH_PREFIX}/`)) {
       return `${url.pathname}${url.search}${url.hash}`;
     }
   } catch {
-    // Malformed URLs fall back to the account page.
+    // Malformed URLs fall back.
   }
-  return ACCOUNT_PAGE_PATH;
+  return fallback;
 }

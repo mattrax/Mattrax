@@ -3,6 +3,8 @@
 use mttx_domain::{Actor, TenantId, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::lifecycle::CommandState;
+
 /// The platform a device belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +48,9 @@ pub struct DeviceActionRecord {
     pub cancelled_at: Option<Timestamp>,
     pub failed_at: Option<Timestamp>,
     pub error: Option<String>,
+    pub state: CommandState,
+    pub state_data: String,
+    pub version: u64,
 }
 
 /// Details for creating a device action.

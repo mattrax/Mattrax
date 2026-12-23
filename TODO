@@ -1,24 +1,63 @@
-Deploy to Cloud:
- - on Railway with MySQL & S3
- - MySQL and S3 buckets
+Make `hardware-key` a Specta library
 
+
+
+Can we breakout OIDC and SAML and sessions into Ruse???
+    - https://github.com/salasebas/rustauth
+    - https://github.com/better-auth-rs/better-auth-rs
+
+https://github.com/model-checking/rust-lean-models
+https://github.com/model-checking/kani
+
+Generate docs from Mattrax config definition + JSON Schema. Same for MDM policies.
+
+Turn plans into decision and design documents which explain decisions at high-level in docs
+ - go through Git history for these
+ - encode design decisions and then the agent can crawl them but ensure agent maintains them over time
+
+
+Working Apple MDM
+Move `TODO` into GitHub Issue Tracker
+Cut first release
+
+
+
+Could we implement policies using a JS runtime????
+Policy docs and validation for Android, macOS and Windows
+
+Get the basic dashboard live, showing devices and deployment. Focus on tracking device checkins in DB w/ queryable data for dashboards/audit log, UI for approvals, custom dashboards for viewing data, and deployment/policy history and information to debug scope, etc. All exposed to CLI commands too.
+ + link from main Mattrax website
+
+cargo run -p mttx -- auth login --server http://127.0.0.1:9005
+
+
+Android work-email discovery needs to link discovery domain back to tenant.
+We also need Cloudfront/proxy support for this and `enterpriseenrollment.*` subdomain like Windows needs.
+    - Maybe we redo the Android agent to use `enterpriseenrollment` subdomain but a different well-known URL to reduce complexity.
+
+
+
+
+Can we make network and disk faults in the simulator to test how Mattrax handles them.
 
 Put `/auth` and `/enroll` inside system group???
 Cleanup slop API endpoints and architecture. Can we use determinstic system testing or other better testing senarios.
 
 Simplify codebase and architecture using agent swarms
 
-Merge `accounts` into `authentication` with OAuth/OIDC ???
+
+Mattrax migration tool
+
+Audit our MDM against Fleet and migrate everything we need. Get Apple fully working and deployed on cloud. Can we use CDN for assets instead of going through management server????
+Scripts working via mattraxd and installing self service app based on Rune.
+Audit our MDM against Fleet and migrate everything we need. Get Apple fully working and deployed on cloud. Can we use CDN for assets instead of going through management server????
 
 
 
-
-
-
-
-Setup GitHub Action for deployment and then setup for dog-fooding
 
 Validate Apple and Windows configuration via CLI & deployments
+    + Document them in docs
+
 Migrate `mattrax/mttx` implementation and then beef it up (ensure it follows spec, cross reference with Fleet for security, etc.)
 Trash `~/mattrax/*` prototypes
 
@@ -27,15 +66,12 @@ Trash `~/mattrax/*` prototypes
 
 API should run validation on configuration after uploading?? It's done on client too as short circuit but if someone uses the API directly we want to ensure validation still runs.
 
-Ensure only people who are authorised can enroll -> Built into Mattrax
-SSO during enrollment using standard Mattrax Console OAuth system??? We should allow SSO with Google/Azure/etc. for management accounts (configured in YAML)
 
 CLI should show missing configuration like DNS records for enabled management protocols (Eg. missing `enterpriseenrollment.` for Windows or the android one)
 
 Android management:
  - handling conflicts
  - Google partner approval: Oscar seeking Android Enterprise EMM / Play EMM API and zero-touch access; Google adapters ship disabled until approved and configured
- - Enrollment authorization: enrollment is currently open to any authenticated account; add tenant/enrollment role enforcement
  - Work profile and multi-user???
  - OOBE enrollment, etc.
  - GSuite integration
@@ -45,7 +81,6 @@ Android real-time deployment working using websocket/Cloud???
 
 Design audit log and implement for everything (including actors like people, tracked per API-key/machine)
 
-Can we replace the auth flow with OAuth using standard spec. Allow it to be open for people to build their own dynamic clients on top of it.
 
 Automatic updater for Rune-apps and CLIs
 
@@ -258,3 +293,7 @@ Zero-touch. This is a separate partner/reseller setup. Zero-touch devices are re
 
 
 Option to use Android-native push notifications when Google Play Services is avaiable and the server supports it
+
+
+Migrate from Intune using CLI???
+Reverse Enginner the MDM component of the OS for a proper MDM Simulator

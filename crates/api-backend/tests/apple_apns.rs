@@ -1,16 +1,27 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "test code reads the wall clock and OS randomness"
+)]
 //! Apple APNs certificate admin API: status, importing certificates and the
 //! unavailable Services signing path.
 
 #![allow(clippy::unwrap_used)]
 
 use mttx_api::AppleApnsStatus;
+use mttx_domain::{Email, Permission};
 use mttx_testkit::{
-    APPLE_TOPIC, ApnsIdentity, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
+    APPLE_TOPIC, ApnsIdentity, AppleTenant, FakeHttp, StatusCode, TestResponse, TestResponseExt,
+    TestServer, unique_email,
 };
+
+const LOGIN_CLAIM: &str = "groups=mattrax-users";
 
 async fn with_services() -> (TestServer, FakeHttp, AppleTenant) {
     let services = FakeHttp::start().await;
     let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
         .services_url(services.url())
         .build()
         .await;
@@ -20,72 +31,107 @@ async fn with_services() -> (TestServer, FakeHttp, AppleTenant) {
 
 async fn status(server: &TestServer, apple: &AppleTenant) -> AppleApnsStatus {
     server
-        .get(format!("/api/v1/tenants/{}/apple/apns", apple.id()))
-        .bearer(apple.token())
+        .get_as(
+            format!("/api/v1/tenants/{}/apple/apns", apple.id()),
+            apple.token(),
+        )
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json()
 }
+
+fn expect(response: TestResponse, granted: bool, status: StatusCode, code: &str) {
+    if granted {
+        response.assert_error(status, code);
+    } else {
+        response.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+    }
+}
+
 #[tokio::test]
-async fn apns_endpoints_require_secret_scopes() {
-    let (server, services, apple) = with_services().await;
-    let devices = server
-        .token_for(&apple.tenant.owner, "devices:read devices:manage")
+async fn apns_endpoints_need_the_apns_permissions() {
+    let services = FakeHttp::start().await;
+    let server = TestServer::builder()
+        .login_claim(LOGIN_CLAIM)
+        .services_url(services.url())
+        .build()
+        .await;
+    let holders: Vec<(Email, Permission)> = Permission::ALL
+        .iter()
+        .map(|permission| (unique_email("holder"), *permission))
+        .collect();
+    let apple = server
+        .apple_tenant_with(|config| {
+            for (index, (email, permission)) in holders.iter().enumerate() {
+                let role = format!("role-{index}");
+                config
+                    .tenant
+                    .roles
+                    .insert(role.clone(), vec![permission.name().to_owned()]);
+                config.tenant.access.push(
+                    serde_json::from_value(serde_json::json!({
+                        "provider": "server",
+                        "email": email.as_str(),
+                        "role": role,
+                    }))
+                    .expect("access entry"),
+                );
+            }
+        })
         .await;
     let base = format!("/api/v1/tenants/{}/apple/apns", apple.id());
+    let requests = format!("{base}/requests");
+    let import = format!("{base}/import");
+    let certificate = ApnsIdentity::generate(APPLE_TOPIC).certificate_pem;
 
-    server
-        .get(&base)
-        .bearer(&devices)
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    server
-        .post(format!("{base}/requests"))
-        .bearer(&devices)
-        .json(serde_json::json!({"apple_id": "it@example.test"}))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    // Secret scopes no longer grant APNs access.
-    let secrets = server
-        .token_for(&apple.tenant.owner, "secrets:read secrets:write")
-        .await;
-    server
-        .get(&base)
-        .bearer(&secrets)
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    let read_only = server.token_for(&apple.tenant.owner, "apns:read").await;
-    server
-        .post(format!("{base}/import"))
-        .bearer(&read_only)
-        .json(serde_json::json!({"certificate": "pem"}))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "insufficient-scope");
-    server
-        .get(&base)
-        .bearer(&read_only)
-        .send()
-        .await
-        .assert_status(StatusCode::OK);
+    for (email, permission) in &holders {
+        let credential = server.session_for(email).await;
+        let read = server.get_as(&base, &credential).send().await;
+        if *permission == Permission::ApnsRead {
+            read.assert_status(StatusCode::OK);
+        } else {
+            read.assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
+        }
+        let start = server
+            .post_as(&requests, &credential)
+            .json(serde_json::json!({"apple_id": "it@example.test"}))
+            .send()
+            .await;
+        expect(
+            start,
+            *permission == Permission::ApnsWrite,
+            StatusCode::CONFLICT,
+            "services-not-linked",
+        );
+        let imported = server
+            .post_as(&import, &credential)
+            .json(serde_json::json!({"certificate": certificate}))
+            .send()
+            .await;
+        expect(
+            imported,
+            *permission == Permission::ApnsWrite,
+            StatusCode::CONFLICT,
+            "no-apns-request",
+        );
+    }
     assert!(services.requests().is_empty());
 }
 
 #[tokio::test]
-async fn another_tenants_apns_status_is_hidden() {
+async fn another_tenants_apns_status_is_forbidden() {
     let (server, _services, apple) = with_services().await;
     let other = server.tenant().await;
 
     server
-        .get(format!("/api/v1/tenants/{}/apple/apns", other.id))
-        .bearer(apple.token())
+        .get_as(
+            format!("/api/v1/tenants/{}/apple/apns", other.id),
+            apple.token(),
+        )
         .send()
         .await
-        .assert_status(StatusCode::NOT_FOUND);
+        .assert_error(StatusCode::FORBIDDEN, "no-access");
 }
 
 #[tokio::test]
@@ -105,8 +151,10 @@ async fn import_needs_a_pending_request() {
     let (server, _services, apple) = with_services().await;
 
     server
-        .post(format!("/api/v1/tenants/{}/apple/apns/import", apple.id()))
-        .bearer(apple.token())
+        .post_as(
+            format!("/api/v1/tenants/{}/apple/apns/import", apple.id()),
+            apple.token(),
+        )
         .json(
             serde_json::json!({"certificate": ApnsIdentity::generate(APPLE_TOPIC).certificate_pem}),
         )
@@ -120,18 +168,14 @@ async fn services_signing_is_unavailable_until_tenants_can_link() {
     let (server, services, apple) = with_services().await;
 
     server
-        .post(format!(
-            "/api/v1/tenants/{}/apple/apns/requests",
-            apple.id()
-        ))
-        .bearer(apple.token())
+        .post_as(
+            format!("/api/v1/tenants/{}/apple/apns/requests", apple.id()),
+            apple.token(),
+        )
         .json(serde_json::json!({"apple_id": "it@example.test"}))
         .send()
         .await
-        .assert_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "services-signing-unavailable",
-        );
+        .assert_error(StatusCode::CONFLICT, "services-not-linked");
     assert!(services.requests().is_empty());
 }
 
@@ -148,8 +192,7 @@ async fn import_rejects_certificates_that_are_not_for_the_key() {
         ApnsIdentity::generate(APPLE_TOPIC).certificate_pem,
     ] {
         server
-            .post(&import)
-            .bearer(apple.token())
+            .post_as(&import, apple.token())
             .json(serde_json::json!({
                 "certificate": certificate,
                 "private_key": key,

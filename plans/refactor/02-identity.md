@@ -211,7 +211,7 @@ CREATE INDEX sessions_claims_checked ON sessions (claims_checked_at);
 
 **OIDC with a refresh token.** When a request arrives and the claims are more than 5 minutes old:
 
-1. The request claims the refresh with `ephemeral_insert` kind `session-refresh`, keyed by the session ID, expiring after 30 seconds. Requests that lose the race continue with the current snapshot, still subject to `max_session_age` against the current `claims_checked_at`.
+1. The request claims the refresh with `ephemeral_insert` kind `session-refresh`, keyed by the session ID, expiring after 30 seconds. A request that loses the race re-reads the session: if the winner has written fresh claims it uses them, otherwise it answers `503 session-refreshing` with `Retry-After: 1`. It never runs on claims older than the refresh interval.
 2. The winner recomputes the `origin` provider's identity key. If it no longer equals `sessions.provider` (the provider was removed or now points somewhere else), the session ends and nothing is sent to the IdP. Otherwise it refreshes through that configuration.
 3. A refreshed ID token's `iss` and `sub` must equal the session's, or the session is revoked. If the refresh response has no ID token, the server reads UserInfo instead. Its `sub` must equal the session subject, or the session is revoked. Its `email` counts only when `email_verified` is true.
 4. The server stores the rotated refresh token and the new claims. Only this step writes `claims_checked_at`, so a long IdP outage expires sessions instead of extending them.

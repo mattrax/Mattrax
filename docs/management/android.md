@@ -76,47 +76,58 @@ Add `tenant.android.enrollment` to your configuration and deploy it:
 
 ```yaml
 tenant:
-  domain: acme.example          # needed for email enrollment
+  domain: acme.example          # needed for work email enrollment
+  max_devices: 500              # optional, across Android and Apple
   android:
     enrollment:
       mode: device_owner        # or work_profile
-      token_ttl_minutes: 15     # optional
 ```
 
 | Setting | What it does |
 | --- | --- |
 | `mode` | `device_owner` for fully managed devices, or `work_profile`. Defaults to `device_owner`. |
-| `token_ttl_minutes` | How long enrollment links last. Defaults to 15 minutes, up to 24 hours. |
+| `tenant.domain` | Your email domain. Used for [work email enrollment](#enroll-with-a-work-email). |
+| `tenant.max_devices` | The most devices the tenant can enroll, across Android and Apple. Leave it out for no limit. |
 
-There are two ways to enroll: with a link you create, or with the person's work email.
+### Enrollment URL
 
-### Enroll with a link
+Each tenant has one enrollment URL, `https://mdm.example.com/enroll/<token>`. Get it with:
 
 ```bash
-mttx enrollment create --platform android
+mttx tenant show
 ```
 
-The CLI prints a one-time `mattrax://enroll?...` link and the same details as provisioning extras. Open the link on the device. The app shows your organisation's name and asks the person to confirm. Each link works once and only for the mode in your configuration.
+Anyone with `devices:manage` can also see it in the dashboard. Share it with the person setting up the device, or put it in your provisioning tool's extras. Anyone with the URL can start an enrollment, but nothing enrolls until someone signed in approves it. Rotate the URL with `mttx tenant show --rotate-enrollment-url` if it leaks. The old URL stops working at once.
+
+### Enroll a device
+
+1. Open the enrollment URL on the device, or scan its QR code, and choose Android. The page opens the Mattrax app.
+2. The app shows a short code and an **Open in browser** button.
+3. In the browser, sign in with your work account. The page shows the device's model and the organisation's name, and says what is being approved.
+4. Type the code shown on the device. If you're allowed to, choose **My device** or **Shared device (no user)**, then approve.
+5. The app returns and finishes enrolling. The approver is recorded as the device's user, unless the device is shared.
+
+A device enrolls only once someone with permission approves it. Someone with only `devices:self-enroll` can enroll their own device. Choosing **Shared device** needs `devices:manage`, and the approver confirms the choice explicitly. Approvals expire after 15 minutes. A wrong code cancels the approval, so start again on the device.
 
 ### Enroll with a work email
 
-People can enroll by typing their work email into the app. The app finds your server from the email domain, opens a browser to sign in and asks them to approve the enrollment. Users can sign in with their identity provider if you've set up [single sign-on](../guide.md#single-sign-on).
+People can enroll by typing their work email into the app. The app finds your server from the email domain, then goes through the same sign-in and approval as the enrollment URL.
 
 To set this up:
 
-1. Set `tenant.domain` to your email domain and deploy.
-2. Run `mttx enrollment show` to get the DNS record to create. It looks like this:
+1. Set `tenant.domain` to your email domain and approve the deployment. Approval checks the DNS record below before it takes effect, so only the tenant that proves it owns a domain can use it.
+2. Create the DNS records. `mttx validate` prints them with your tenant ID:
 
    ```text
    androidenrollment.acme.example  CNAME  mdm.example.com
+   _mattrax.acme.example           TXT    "<tenant-id>"
    ```
 
 3. Make sure your server has a TLS certificate from a public certificate authority. The app won't trust a private one for this step.
 
 On the device, the person opens the Mattrax app, enters their work email, chooses **Company-owned device** or **Work profile**, checks that the organisation is right and signs in.
 
-The email typed on the device only fills in the sign-in screen. The device is assigned to whoever signs in and approves it. If a user signs in with a different email, the approval page says so before they approve. An administrator can also approve the enrollment. The device is then not assigned to a user, and the administrator is recorded as the approver.
-
+The email typed on the device only finds your organisation. The person who signs in and approves the enrollment is recorded as the device's user, unless an administrator approves it as a shared device.
 ## Policies
 
 An Android policy is a YAML or JSON file:

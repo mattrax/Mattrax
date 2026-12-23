@@ -1,15 +1,16 @@
 import type { StartMiddleware } from "@solidjs/vite-plugin";
 import { handlePostHog, isPostHogProxyPath } from "~/lib/posthog-proxy";
-import { API_PREFIX, CHECKOUT_RETURN_PATH, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
+import { API_PREFIX, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "~/services/paths";
 
 const isServicesApiPath = (pathname: string) =>
   pathname === API_PREFIX ||
   pathname.startsWith(`${API_PREFIX}/`) ||
+  pathname.startsWith("/services/auth/") ||
+  pathname === "/.well-known/openid-configuration" ||
   pathname === VENDOR_CSR_PATH ||
-  pathname === VENDOR_CERTIFICATE_PATH ||
-  pathname === CHECKOUT_RETURN_PATH;
+  pathname === VENDOR_CERTIFICATE_PATH;
 
-const isServicesPage = (pathname: string) => pathname.startsWith("/services/");
+const isServicesPage = (pathname: string) => pathname === "/services" || pathname.startsWith("/services/");
 
 const middleware: StartMiddleware = async (event, next) => {
   const request = event.request;

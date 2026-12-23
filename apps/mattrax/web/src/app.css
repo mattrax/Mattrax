@@ -16,8 +16,7 @@ body {
   min-height: 100svh;
 }
 
-/* Page entrance. Applied by the auth shell, which remounts with the route, so it
-   restarts on navigation without touching query state. */
+/* Page entrance. Each page remounts with its route, so it restarts on navigation. */
 .page-enter {
   animation: mattax-page-in 200ms var(--ease-swift) backwards;
 }

@@ -4,6 +4,12 @@
 //! process exit code. Commands return opaque errors (see `error`), so adding a
 //! command never means touching error types or this file.
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_macros,
+    reason = "the process entry point, telemetry and the serve wiring read the process environment, start the async runtime and wait on shutdown signals"
+)]
+
 mod cli;
 mod commands;
 mod error;

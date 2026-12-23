@@ -1,0 +1,64 @@
+{
+  "seed": 10180725590867091490,
+  "steps": [
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"services\",\"kind\":\"create\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"approval\":{\"approver\":\"alice\",\"org\":\"alice\",\"checkout\":\"succeed\",\"twist\":\"none\"}}"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[{\"actor\":\"mallory\",\"role\":\"administrator\"}],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"github\",\"audience\":\"default\",\"subject\":\"branch\",\"claim\":true,\"role\":\"deployer\"},{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":true,\"role\":\"deployer\"}],\"saml\":{\"key\":0,\"max_age\":\"default\",\"entries\":[{\"matches\":{\"group\":\"staff\"},\"role\":\"administrator\"}]}}}"
+    },
+    {
+      "step": "offer",
+      "label": "duplicate client#1 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[{\"actor\":\"mallory\",\"role\":\"administrator\"}],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"github\",\"audience\":\"default\",\"subject\":\"branch\",\"claim\":true,\"role\":\"deployer\"},{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":true,\"role\":\"deployer\"}],\"saml\":{\"key\":0,\"max_age\":\"default\",\"entries\":[{\"matches\":{\"group\":\"staff\"},\"role\":\"administrator\"}]}}}"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"services\",\"kind\":\"set_subscription\",\"org\":\"alice\",\"status\":\"trialing\"}"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#1 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[{\"actor\":\"mallory\",\"role\":\"administrator\"}],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"github\",\"audience\":\"default\",\"subject\":\"branch\",\"claim\":true,\"role\":\"deployer\"},{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":true,\"role\":\"deployer\"}],\"saml\":{\"key\":0,\"max_age\":\"default\",\"entries\":[{\"matches\":{\"group\":\"staff\"},\"role\":\"administrator\"}]}}}",
+      "fate": {}
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"approve\",\"actor\":\"alice\",\"replica\":2,\"tenant\":0,\"version\":2,\"force\":false}",
+      "with": [
+        {
+          "label": "deliver client#1 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[{\"actor\":\"mallory\",\"role\":\"administrator\"}],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"github\",\"audience\":\"default\",\"subject\":\"branch\",\"claim\":true,\"role\":\"deployer\"},{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":true,\"role\":\"deployer\"}],\"saml\":{\"key\":0,\"max_age\":\"default\",\"entries\":[{\"matches\":{\"group\":\"staff\"},\"role\":\"administrator\"}]}}} copy 1",
+          "fate": {}
+        },
+        {
+          "label": "act",
+          "payload": "{\"op\":\"sign_out\",\"actor\":\"alice\",\"replica\":2,\"index\":3}"
+        }
+      ]
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#2 {\"op\":\"approve\",\"actor\":\"alice\",\"replica\":2,\"tenant\":0,\"version\":2,\"force\":false}",
+      "fate": {}
+    },
+    {
+      "step": "offer",
+      "label": "duplicate client#3 {\"op\":\"sign_out\",\"actor\":\"alice\",\"replica\":2,\"index\":3}"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#3 {\"op\":\"sign_out\",\"actor\":\"alice\",\"replica\":2,\"index\":3}",
+      "fate": {},
+      "with": [
+        {
+          "label": "act",
+          "payload": "{\"op\":\"ci\",\"kind\":\"call\",\"tenant\":0,\"replica\":1,\"route\":{\"approve\":{\"version\":2,\"force\":false}},\"token\":{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":false,\"expired\":false,\"tampered\":false}}"
+        }
+      ]
+    }
+  ]
+}

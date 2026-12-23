@@ -1,17 +1,17 @@
 //! Following `extends`, resolving tags and validating the schema.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use mttx_domain::{SecretInfo, SecretName, SecretRef, Sha256};
 use serde::de::IntoDeserializer;
 use serde_json::Value;
 
 use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
-use mttx_config_schema::{AssetFile, ResolvedConfig};
+use crate::files::ConfigFiles;
+use mttx_config_schema::{AssetFile, ResolvedConfig, ServerProvider};
 
 use crate::node::{MapEntry, Node, NodeKind, parse_document};
 
@@ -104,13 +104,14 @@ impl Resolved {
 }
 
 /// Resolve and validate a configuration file and everything it extends or references.
-pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
+pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolved, Diagnostics> {
     let path = path.as_ref();
     let mut resolver = Resolver {
+        files,
         diagnostics: Vec::new(),
         warnings: Vec::new(),
         sources: Vec::new(),
-        cache: HashMap::new(),
+        cache: BTreeMap::new(),
         loading: Vec::new(),
         secret_refs: Vec::new(),
         assets: Vec::new(),
@@ -131,7 +132,7 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<Resolved, Diagnostics> {
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
-                    for issue in parsed.validate() {
+                    for issue in parsed.validate(&ServerProvider::Unknown) {
                         let span = pointer_span(&resolved_node, &issue.pointer)
                             .unwrap_or_else(|| resolved_node.span.clone());
                         resolver
@@ -279,11 +280,12 @@ fn map_entry<'a>(node: &'a Node, key: &str) -> Option<&'a MapEntry> {
     }
 }
 
-struct Resolver {
+struct Resolver<'a> {
+    files: &'a dyn ConfigFiles,
     diagnostics: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
     sources: Vec<SourceFile>,
-    cache: HashMap<PathBuf, Option<Node>>,
+    cache: BTreeMap<PathBuf, Option<Node>>,
     loading: Vec<(PathBuf, PathBuf)>,
     secret_refs: Vec<SecretRefSite>,
     assets: Vec<AssetFile>,
@@ -291,7 +293,7 @@ struct Resolver {
     root_path: PathBuf,
 }
 
-impl Resolver {
+impl Resolver<'_> {
     /// Load every file listed in the root `policies:` array and replace each
     /// entry with the schema shape for Android or Apple policies.
     fn expand_policies(&mut self, root: &mut Node) {
@@ -479,7 +481,7 @@ impl Resolver {
             },
         };
 
-        let bytes = match fs::read(&joined) {
+        let bytes = match self.files.read(&joined) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.diagnostics.push(
@@ -680,7 +682,7 @@ impl Resolver {
     }
 
     fn resolve_file(&mut self, path: &Path, include_span: Option<Span>) -> Option<Node> {
-        let canonical = match fs::canonicalize(path) {
+        let canonical = match self.files.canonicalize(path) {
             Ok(canonical) => canonical,
             Err(error) => {
                 let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
@@ -719,7 +721,7 @@ impl Resolver {
             return cached.clone();
         }
 
-        let bytes = match fs::read(path) {
+        let bytes = match self.files.read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 let span = include_span.unwrap_or_else(|| Span::at_file_start(path.to_path_buf()));
@@ -1183,8 +1185,8 @@ impl Resolver {
         };
 
         let is_asset = path.len() == 2 && path[0] == "tenant" && path[1] == "icon";
-        let metadata = match fs::metadata(&joined) {
-            Ok(metadata) => metadata,
+        let is_file = match self.files.is_file(&joined) {
+            Ok(is_file) => is_file,
             Err(error) => {
                 let (code, message) = if error.kind() == std::io::ErrorKind::NotFound {
                     ("missing-file", format!("file `{raw}` does not exist"))
@@ -1203,7 +1205,7 @@ impl Resolver {
             }
         };
 
-        if !metadata.is_file() {
+        if !is_file {
             self.diagnostics.push(
                 Diagnostic::new(
                     "not-a-file",
@@ -1215,7 +1217,7 @@ impl Resolver {
             return Node::new(NodeKind::Null, span);
         }
 
-        let bytes = match fs::read(&joined) {
+        let bytes = match self.files.read(&joined) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.diagnostics.push(Diagnostic::new(
@@ -1249,7 +1251,10 @@ impl Resolver {
             };
             if !self.assets.iter().any(|asset| asset.sha256 == sha256) {
                 self.assets.push(file.clone());
-                let canonical = fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
+                let canonical = self
+                    .files
+                    .canonicalize(&joined)
+                    .unwrap_or_else(|_| joined.clone());
                 self.asset_paths.push(AssetPath {
                     path: canonical,
                     file,

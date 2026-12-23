@@ -1,53 +1,41 @@
 //! MySQL implementation of the Mattrax metadata depot.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use android_dm_policy::{DeviceFacts, ManagementMode};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest, PolicyId};
-use android_dm_policy::DeviceFacts;
-use android_dm_protocol::{
-    CertificateId, Command, CommandId, CommandOutcome, DeviceId, EnrollmentSessionId, WakeReason,
-};
+use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReason};
 use async_trait::async_trait;
+use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::android::{
-    CertificateActivate, CertificateKind, CertificateLookup, CertificatePending, CleanupCounts,
-    DeviceFilter, DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate,
-    EnrollmentCompleteOutcome, EnrollmentCompletion, EnrollmentSessionRecord,
-    EnrollmentTokenRecord, IssuedCertificateRecord, NewEnrollmentSession, NewEnrollmentToken,
-    NewIssuedCertificate, PkiStateRecord, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage, DevicePage,
+    DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
+    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
     AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleEnrollmentRecord,
-    AppleIssuedCertificateRecord, AppleScepChallengeRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleEnrollment,
-    NewAppleIssuedCertificate, NewAppleScepChallenge, NewAppleUserChannel,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use mttx_depot::lifecycle::{
-    EnrollmentCompleteCheck, apply_sync_metadata, check_enrollment_completion,
-};
+use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
-    Caller, DeploymentApprove, DeploymentCreate, DeploymentPage, DeploymentPromote, Depot,
+    ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, LoginVerify, NewDeployment, NewDeviceAction, NewLogin, NewSession,
-    NewTenant, NextSessionTokens, Page, RefreshProof, SessionRecord, SessionRefresh, TenantCreate,
-    TenantDelete, TenantRestore,
+    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
+    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email, Envelope,
-    FileInfo, LoginId, NewOAuthClient, NewOAuthRequest, NewPasskey, OAuthClientRecord,
-    OAuthClientSource, OAuthRequestRecord, OAuthRequestStatus, PasskeyRecord, SecretInfo,
-    SecretName, SecretRef, SecretVersionInfo, SessionId, SessionKind, SessionPrincipal, Sha256,
-    Tenant, TenantId, Timestamp, TokenId, TokenInfo,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
+    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_sql::mysql::{MysqlPool, MysqlTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    (1, include_str!("../migrations/0001_init.sql")),
-    (2, include_str!("../migrations/0002_tenant_sso_domains.sql")),
-];
+const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
 use mttx_depot::sql::*;
 
@@ -70,12 +58,8 @@ impl MysqlDepot {
     /// Connects to the MySQL database named by a URL, applying migrations.
     ///
     /// The URL uses the standard form mysql://user:password@host:port/database.
-    pub async fn connect(url: &str) -> Result<Self, Error> {
-        Self::connect_with_clock(url, Arc::new(mttx_domain::SystemClock)).await
-    }
-
-    /// Connect using the supplied clock for all time-dependent operations.
-    pub async fn connect_with_clock(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
+    /// `clock` stamps the rows the depot writes.
+    pub async fn connect(url: &str, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         const OP: &str = "connect to MySQL depot";
         let pool = MysqlPool::connect(url, 10, 256).await.db(OP)?;
         let depot = Self { pool, clock };
@@ -99,7 +83,7 @@ impl MysqlDepot {
             .fetch_all(&self.pool)
             .await
             .db(OP)?;
-        let applied: HashSet<i64> = applied.into_iter().collect();
+        let applied: BTreeSet<i64> = applied.into_iter().collect();
 
         for (version, sql) in MIGRATIONS {
             if applied.contains(version) {
@@ -295,46 +279,65 @@ async fn backend_apple_command_next(
 ) -> Result<Option<AppleCommandRecord>, Error> {
     const OP: &str = "take next Apple command";
     let mut tx = pool.begin().await.db(OP)?;
-    let row: Option<(String,)> = mttx_sql::query_as(
-        "SELECT id FROM apple_commands
+    let sql = format!(
+        "SELECT {APPLE_COMMAND_COLUMNS} FROM apple_commands
          WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
-         ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE",
-    )
-    .bind(tenant.as_str())
-    .bind(device_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .db(OP)?;
-    let Some((command_id,)) = row else {
+         ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE"
+    );
+    let row = mttx_sql::query(sql.as_str())
+        .bind(tenant.as_str())
+        .bind(device_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .db(OP)?;
+    let Some(command) = row
+        .as_ref()
+        .map(|row| apple_command_from_row(row, OP))
+        .transpose()?
+    else {
         tx.rollback().await.db(OP)?;
         return Ok(None);
     };
-    let now_text = encode_ts(now);
-    let result = mttx_sql::query(
-        "UPDATE apple_commands SET state = 'delivered', delivered_at = ?
-         WHERE tenant_id = ? AND id = ? AND state = 'queued'",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(command_id.as_str())
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    if result.rows_affected() == 0 {
-        tx.rollback().await.db(OP)?;
-        return Ok(None);
+    let state = apple_command_machine_state(&command)?;
+    let cx = mttx_depot::machines::machine_cx(now);
+    let transition = match mttx_depot::machines::machine_run::<
+        mttx_depot::machines::apple_command::AppleCommand,
+    >(
+        Some(&state),
+        mttx_depot::machines::apple_command::Event::Deliver { at: now },
+        &cx,
+    ) {
+        Ok(transition) => transition,
+        Err(_) => {
+            tx.rollback().await.db(OP)?;
+            return Ok(None);
+        }
+    };
+    let next = transition
+        .to()
+        .ok_or_else(|| data_error(OP, "Apple command delivery produced no state".to_owned()))?
+        .clone();
+    write_apple_command_state(&mut *tx, &command, &next, OP).await?;
+    let action_id = command
+        .device_action_id
+        .as_deref()
+        .unwrap_or(command.id.as_str());
+    if let Some(action) =
+        load_device_action(&mut *tx, tenant, &command.device_id, action_id, OP).await?
+        && !action.state.is_terminal()
+    {
+        let event = mttx_depot::machines::device_action::Event::Delivered { at: now };
+        if let Some(action_transition) = step_device_action(&action, event, now)? {
+            let action_next = action_transition
+                .to()
+                .ok_or_else(|| {
+                    data_error(OP, "device action delivery produced no state".to_owned())
+                })?
+                .clone();
+            write_device_action_state(&mut *tx, &action, &action_next, OP).await?;
+        }
     }
-    mttx_sql::query(
-        "UPDATE device_actions SET delivered_at = COALESCE(delivered_at, ?)
-         WHERE tenant_id = ? AND id = ? AND platform = 'apple'",
-    )
-    .bind(&now_text)
-    .bind(tenant.as_str())
-    .bind(command_id.as_str())
-    .execute(&mut *tx)
-    .await
-    .db(OP)?;
-    let record = load_apple_command(&mut *tx, tenant, command_id.as_str(), OP).await?;
+    let record = load_apple_command(&mut *tx, tenant, &command.id, OP).await?;
     tx.commit().await.db(OP)?;
     Ok(record)
 }
@@ -487,12 +490,11 @@ async fn backend_apple_user_channel_upsert(
     let mut tx = pool.begin().await.db(OP)?;
     mttx_sql::query(
         "INSERT INTO apple_user_channels
-            (tenant_id, device_id, user_id, enrollment_id, user_short_name,
+            (tenant_id, device_id, user_id, user_short_name,
              user_long_name, topic, push_token, push_magic, configured, updated_at,
              created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
-            enrollment_id = VALUES(enrollment_id),
             user_short_name = VALUES(user_short_name),
             user_long_name = VALUES(user_long_name),
             topic = VALUES(topic),
@@ -504,7 +506,6 @@ async fn backend_apple_user_channel_upsert(
     .bind(channel.tenant_id.as_str())
     .bind(channel.device_id.as_str())
     .bind(channel.user_id.as_str())
-    .bind(channel.enrollment_id.as_deref())
     .bind(channel.user_short_name.as_deref())
     .bind(channel.user_long_name.as_deref())
     .bind(channel.topic.as_deref())
@@ -537,11 +538,20 @@ mttx_depot::depot_sql_impl!(
     "check MySQL depot"
 );
 
-mttx_depot::oauth_depot_sql!(MysqlPool);
-
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::disallowed_methods,
+        reason = "test code reads the test database URL from the environment"
+    )]
+
+    use mttx_domain::{Identifier, SystemClock, SystemEntropy};
+
     use super::*;
+
+    fn new_id<T: Identifier>() -> T {
+        T::generate(&SystemClock, &SystemEntropy)
+    }
 
     #[tokio::test]
     async fn conformance() {
@@ -549,7 +559,7 @@ mod tests {
             return;
         };
         let (url, database) = fresh_database(&url).await;
-        let depot = MysqlDepot::connect(&url)
+        let depot = MysqlDepot::connect(&url, Arc::new(SystemClock))
             .await
             .expect("connect mysql depot");
         mttx_depot::conformance::run(&depot).await;
@@ -567,6 +577,14 @@ mod tests {
         assert!(!tenants.is_empty());
         for id in tenants {
             let id = TenantId::parse(&id).expect("tenant id");
+            if depot
+                .tenant_get_any(&id)
+                .await
+                .expect("read tenant")
+                .is_some_and(|tenant| tenant.deleted_at.is_none())
+            {
+                depot.tenant_delete(&id).await.expect("delete tenant");
+            }
             assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
         }
         let tables: Vec<String> = mttx_sql::query_scalar(
@@ -590,7 +608,7 @@ mod tests {
     /// Create an empty database next to the one in `url`, so every run starts
     /// from a fresh migration and fixed ids in the suite never collide.
     async fn fresh_database(url: &str) -> (String, String) {
-        let database = format!("mttx_test_{}", TenantId::generate().as_str().to_lowercase());
+        let database = format!("mttx_test_{}", new_id::<TenantId>().as_str().to_lowercase());
         let pool = MysqlPool::connect(url, 1, 0)
             .await
             .expect("connect mysql server");

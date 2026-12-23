@@ -2,14 +2,6 @@
 
 use ruse::{Body, Errors, StatusCode};
 
-/// Read an environment variable, trimmed, treating an empty value as unset.
-pub(crate) fn env_trimmed(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
 /// Build a raw response. A header that does not parse yields an empty `200`.
 pub(crate) fn build(
     status: StatusCode,

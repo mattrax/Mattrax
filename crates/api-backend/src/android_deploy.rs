@@ -80,7 +80,7 @@ pub async fn prepare_android_compilation(
             })?;
         let policy_id = existing
             .map(|(id, _)| id)
-            .unwrap_or_else(PolicyId::generate);
+            .unwrap_or_else(|| state.new_id::<PolicyId>());
         mappings.insert(source_key.clone(), policy_id.clone());
         validated.push((policy_id, source_key, document));
     }
@@ -184,25 +184,6 @@ pub async fn store_android_compilation(
         .await
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-/// Update the tenant's discovery domain from a deployment's resolved config.
-pub async fn sync_tenant_domain(
-    state: &ApiState,
-    tenant: &TenantId,
-    config: &ResolvedConfig,
-) -> Result<(), String> {
-    let domain = config
-        .tenant
-        .domain
-        .as_ref()
-        .and_then(|text| text.as_plain())
-        .and_then(normalize_domain);
-    state
-        .depot
-        .tenant_domain_set(tenant, domain.as_deref())
-        .await
-        .map_err(|error| error.to_string())
 }
 
 /// Normalise a configured domain or URL to a lowercase host name.
