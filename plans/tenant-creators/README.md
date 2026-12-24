@@ -111,6 +111,9 @@ Two problems with how a person reaches a Mattrax server:
 | `mttx init` resume | The pending file records the creator (key ID or `services`) and the genesis answers; a resume must use the same creator. Pending files from older `mttx` must be abandoned | Creation is idempotent only for the same creator. |
 | Proof after creating | `mttx init` signs in (stored, exchanged, or the device flow for the tenant) and needs at least one permission before writing the configuration | A genesis that locks everyone out is noticed before the repository is written. |
 | Cloud Services URL in `mttx` | `MATTRAX_SERVICES_URL`, default `https://mattrax.app`, `off` turns the account off | Same variable as the server. |
+| Which servers the account exchanges for | Only a server whose `mattrax` identity has the account's Cloud Services URL as issuer (normalised) and the server's origin as audience | An ID token is never minted for a server that trusts another issuer or names another audience. |
+| Device-flow bearer tokens | Full Mattrax account sessions; the approval page says the CLI gets full access | Scoping them is a follow-up. |
+| Mattrax Cloud tenants created without a link | Unbilled until services-simplify | Creation no longer links; per-tenant billing comes with services-simplify (follow-up). |
 | Account email and sign-out | From Better Auth `GET /services/auth/get-session`; `mttx auth logout` calls `POST /services/auth/sign-out` and removes the account even if that fails | Uses Better Auth's own endpoints; nothing new on Cloud Services. |
 
 ## Follow-ups
@@ -119,3 +122,5 @@ Two problems with how a person reaches a Mattrax server:
 - Creator key as an audited recovery path.
 - Claiming a self-hosted server through Cloud Services.
 - services-simplify: connection, access index, per-tenant billing.
+- Scope device-flow bearer tokens. Today `mttx auth login` gets a full Mattrax account session, and the approval page says so; it should only be able to mint ID tokens and request grants.
+- Mattrax Cloud tenants created without a link are unbilled until services-simplify bills them per tenant.

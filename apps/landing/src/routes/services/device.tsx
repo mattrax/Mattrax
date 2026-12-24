@@ -93,8 +93,8 @@ export default function DevicePage() {
               title="Allow the Mattrax CLI?"
               description={
                 <>
-                  The CLI will act as <span class="font-medium text-foreground">{email()}</span>: it can get sign-in tokens for Mattrax servers and
-                  ask to create tenants.
+                  The CLI gets full access to your Mattrax account, <span class="font-medium text-foreground">{email()}</span>: it can do anything you
+                  can on mattrax.app, including getting sign-in tokens for Mattrax servers and creating tenants.
                 </>
               }
             >

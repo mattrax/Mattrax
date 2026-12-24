@@ -1990,6 +1990,7 @@ dependencies = [
  "mttx-api",
  "mttx-api-backend",
  "mttx-config",
+ "mttx-config-schema",
  "mttx-domain",
  "mttx-egress",
  "mttx-hardware-key",

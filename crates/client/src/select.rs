@@ -30,10 +30,31 @@ pub enum Choice {
     SignIn { mattrax: bool },
 }
 
-/// Chooses the credential for a tenant that offers `offered`, given the
-/// identities of the sessions stored on its server and whether the Mattrax
-/// account is signed in.
-pub fn choose(offered: &[SignInProvider], stored: &BTreeSet<String>, account: bool) -> Choice {
+/// Whether the Mattrax account of `services_url` can sign in to `server`
+/// through a `mattrax` provider with `identity`: its issuer must be the
+/// account's Cloud Services and its audience the server's origin, so an ID
+/// token is never minted for a server that names another issuer.
+pub fn account_serves(identity: &str, services_url: &str, server: &str) -> bool {
+    let Some((issuer, audience)) = identity
+        .strip_prefix("oidc:")
+        .and_then(|rest| rest.rsplit_once('#'))
+    else {
+        return false;
+    };
+    mttx_config_schema::normalise_issuer(issuer)
+        == mttx_config_schema::normalise_issuer(services_url)
+        && audience.trim_end_matches('/') == normalise_server(server)
+}
+
+/// Chooses the credential for a tenant on `server` that offers `offered`,
+/// given the identities of the sessions stored on it and the Cloud Services
+/// URL of the Mattrax account, when it's signed in.
+pub fn choose(
+    offered: &[SignInProvider],
+    stored: &BTreeSet<String>,
+    account: Option<&str>,
+    server: &str,
+) -> Choice {
     if let Some(provider) = offered
         .iter()
         .find(|provider| stored.contains(&provider.identity))
@@ -43,8 +64,11 @@ pub fn choose(offered: &[SignInProvider], stored: &BTreeSet<String>, account: bo
     let mattrax = offered
         .iter()
         .find(|provider| provider.id == MATTRAX_PROVIDER);
+    let serves = |provider: &&SignInProvider| {
+        account.is_some_and(|services_url| account_serves(&provider.identity, services_url, server))
+    };
     match mattrax {
-        Some(provider) if account => Choice::Exchange(provider.identity.clone()),
+        Some(provider) if serves(&provider) => Choice::Exchange(provider.identity.clone()),
         _ => Choice::SignIn {
             mattrax: mattrax.is_some(),
         },
@@ -72,7 +96,11 @@ pub async fn tenant_client(
         .sessions(&server)
         .map(|credential| credential.provider.clone())
         .collect();
-    match choose(&offered, &stored, credentials.account.is_some()) {
+    let account = credentials
+        .account
+        .as_ref()
+        .map(|account| account.services_url.as_str());
+    match choose(&offered, &stored, account, &server) {
         Choice::Stored(identity) => Ok(Client::with_credential(
             &server,
             context.clone(),
@@ -143,6 +171,12 @@ pub async fn exchange_account(
     let server = normalise_server(server);
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
     let account = credentials.account.clone().ok_or(Error::AccountSignedOut)?;
+    if !account_serves(identity, &account.services_url, &server) {
+        return Err(Error::Other(format!(
+            "{server} signs in to Mattrax with another Cloud Services than your account's ({}); run `mttx auth login --server {server}`",
+            account.services_url
+        )));
+    }
     let previous = credentials.get(&server, identity).cloned();
     let key = match &previous {
         Some(previous) => previous.key.load().map_err(Error::Credentials)?,
@@ -197,6 +231,23 @@ mod tests {
 
     use super::*;
 
+    const SERVER: &str = "https://mdm.example";
+    const SERVICES: [&str; 3] = [
+        "https://mattrax.app",
+        "https://mattrax.app/",
+        "https://evil.example",
+    ];
+    const AUDIENCES: [&str; 3] = [SERVER, "https://mdm.example/", "https://other.example"];
+
+    fn matches(identity: &str, services: &str) -> bool {
+        let (issuer, audience) = identity
+            .strip_prefix("oidc:")
+            .and_then(|rest| rest.rsplit_once('#'))
+            .expect("an OIDC identity");
+        issuer.trim_end_matches('/') == services.trim_end_matches('/')
+            && audience.trim_end_matches('/') == SERVER
+    }
+
     fn provider(seed: u8) -> SignInProvider {
         let index = seed % 6;
         let id = if index == 0 {
@@ -204,9 +255,16 @@ mod tests {
         } else {
             format!("p{index}")
         };
+        let identity = if index == 0 {
+            let issuer = SERVICES[usize::from(seed / 6) % SERVICES.len()];
+            let audience = AUDIENCES[usize::from(seed / 18) % AUDIENCES.len()];
+            format!("oidc:{issuer}#{audience}")
+        } else {
+            format!("oidc:https://idp{index}.example#mdm")
+        };
         SignInProvider {
             name: id.clone(),
-            identity: format!("oidc:https://idp{index}.example#mdm"),
+            identity,
             id,
             protocol: SignInProtocol::Oidc,
         }
@@ -216,8 +274,9 @@ mod tests {
     fn the_chosen_credential_is_always_one_the_tenant_offers(
         offered: Vec<u8>,
         stored: Vec<u8>,
-        account: bool,
+        account: Option<u8>,
     ) {
+        let account = account.map(|seed| SERVICES[usize::from(seed) % SERVICES.len()]);
         let offered: Vec<SignInProvider> = offered.into_iter().map(provider).collect();
         let stored: BTreeSet<String> = stored
             .into_iter()
@@ -233,14 +292,15 @@ mod tests {
         let any_stored = offered
             .iter()
             .any(|provider| stored.contains(&provider.identity));
-        match choose(&offered, &stored, account) {
+        match choose(&offered, &stored, account, SERVER) {
             Choice::Stored(identity) => {
                 assert!(identities.contains(identity.as_str()));
                 assert!(stored.contains(&identity));
             }
             Choice::Exchange(identity) => {
-                assert!(account);
+                let services = account.expect("exchanging needs the account");
                 assert!(!any_stored);
+                assert!(matches(&identity, services));
                 assert_eq!(
                     Some(identity.as_str()),
                     mattrax.map(|p| p.identity.as_str())
@@ -249,7 +309,10 @@ mod tests {
             Choice::SignIn { mattrax: offers } => {
                 assert!(!any_stored);
                 assert_eq!(offers, mattrax.is_some());
-                assert!(!(account && offers));
+                let serves = mattrax.is_some_and(|provider| {
+                    account.is_some_and(|services| matches(&provider.identity, services))
+                });
+                assert!(!serves);
             }
         }
     }

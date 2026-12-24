@@ -10,7 +10,7 @@ use crate::context::Context;
 use crate::credentials::Credentials;
 use crate::dpop::KeyStore;
 use crate::error::Error;
-use crate::select::{exchange_account, mattrax_identity};
+use crate::select::{account_serves, exchange_account, mattrax_identity};
 
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.
@@ -70,10 +70,11 @@ pub async fn list_all(
     }
     let mut skipped = Vec::new();
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let mattrax = if credentials.account.is_some() {
-        mattrax_identity(context, &server).await?
-    } else {
-        None
+    let mattrax = match &credentials.account {
+        Some(account) => mattrax_identity(context, &server)
+            .await?
+            .filter(|identity| account_serves(identity, &account.services_url, &server)),
+        None => None,
     };
     if let Some(identity) = &mattrax
         && credentials.get(&server, identity).is_none()
