@@ -364,7 +364,9 @@ pub fn token_providers(
         }
         let Some(oidc) = &provider.oidc else { continue };
         let provider_issuer = oidc.issuer.as_plain().unwrap_or_default();
-        if provider_issuer.trim_end_matches('/') != issuer.trim_end_matches('/') {
+        if mttx_config_schema::normalise_issuer(provider_issuer)
+            != mttx_config_schema::normalise_issuer(issuer)
+        {
             continue;
         }
         let audience = match &oidc.audience {
@@ -1360,7 +1362,10 @@ pub async fn refresh_claims(
         || claims
             .get("iss")
             .and_then(Value::as_str)
-            .is_some_and(|iss| iss.trim_end_matches('/') != runtime.issuer.trim_end_matches('/'))
+            .is_some_and(|iss| {
+                mttx_config_schema::normalise_issuer(iss)
+                    != mttx_config_schema::normalise_issuer(&runtime.issuer)
+            })
     {
         return Err(RefreshError::Refused);
     }

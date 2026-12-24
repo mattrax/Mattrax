@@ -333,7 +333,9 @@ pub async fn verify(
     if issuer.starts_with("key:") {
         return verify_key_grant(token, &creators.keys, check);
     }
-    if !creators.services || !state.services_enabled() || issuer != state.services_url {
+    if !creators.services || !state.services_enabled() || mttx_config_schema::normalise_issuer(&issuer)
+            != mttx_config_schema::normalise_issuer(&state.services_url)
+    {
         return Err(GrantError::Untrusted);
     }
     let header = grant_header(token)?;

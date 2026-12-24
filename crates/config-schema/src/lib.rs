@@ -83,14 +83,26 @@ pub fn mattrax_identity(services_url: &str, public_url: &str) -> String {
 /// The claim that Mattrax SSO uses to say which organisations a person belongs to.
 pub const MATTRAX_ORGS_CLAIM: &str = "https://mattrax.app/orgs";
 
+/// An OIDC issuer as every comparison and identity key uses it: trimmed, without a trailing `/`.
+pub fn normalise_issuer(issuer: &str) -> &str {
+    issuer.trim().trim_end_matches('/')
+}
+
 /// The identity key of an OIDC sign-in provider: `oidc:{issuer}#{client_id}`.
 pub fn oidc_identity(issuer: &str, client_id: &str) -> String {
-    format!("oidc:{issuer}#{client_id}")
+    format!("oidc:{}#{client_id}", normalise_issuer(issuer))
 }
 
 /// The identity key of an OIDC token provider: `oidc-token:{issuer}#{audience}`.
 pub fn oidc_token_identity(issuer: &str, audience: &str) -> String {
-    format!("oidc-token:{issuer}#{audience}")
+    format!("oidc-token:{}#{audience}", normalise_issuer(issuer))
+}
+
+fn could_be_equal(left: Option<&str>, right: Option<&str>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => normalise_issuer(left) == normalise_issuer(right),
+        _ => true,
+    }
 }
 
 /// Parses `max_session_age`, such as `12h`, into seconds. Accepts `s`, `m`, `h` and `d`.
@@ -252,68 +264,74 @@ impl ResolvedConfig {
             }
         }
 
-        // Identity keys: sign-in providers can't repeat, token providers can't
-        // overlap sign-in providers, and no tenant provider is Mattrax SSO.
         let mut sign_in_keys: BTreeMap<String, usize> = BTreeMap::new();
-        let mut token_keys: BTreeMap<String, usize> = BTreeMap::new();
         for (index, provider) in providers.iter().enumerate() {
-            let pointer = format!("/tenant/providers/{index}");
-            if provider.is_token_provider() {
-                if let Some(key) = provider.identity_key(public_url) {
-                    token_keys.entry(key).or_insert(index);
-                }
-            } else if let Some(key) = provider.identity_key(public_url)
-                && sign_in_keys.insert(key.clone(), index).is_some()
+            if !provider.is_token_provider()
+                && let Some(key) = provider.identity_key(public_url)
+                && sign_in_keys.insert(key, index).is_some()
             {
                 issue(
                     "provider-duplicate-identity",
-                    pointer.clone(),
+                    format!("/tenant/providers/{index}"),
                     "another provider in this tenant has the same identity (issuer and client, or metadata URL)".to_owned(),
                 );
             }
         }
-        if let ServerContext::Known {
-            public_url,
-            services_url: Some(services_url),
-        } = server
-        {
-            let mattrax = mattrax_identity(services_url, public_url);
-            for (index, provider) in providers.iter().enumerate() {
-                let pointer = format!("/tenant/providers/{index}");
-                if provider.is_token_provider() {
-                    let Some(oidc) = &provider.oidc else { continue };
-                    let audience = oidc
-                        .audience
-                        .as_ref()
-                        .and_then(Text::as_plain)
-                        .unwrap_or(public_url);
-                    if oidc.issuer.as_plain() == Some(services_url.as_str())
-                        && audience == public_url
-                    {
-                        issue(
-                            "token-provider-overlaps-sign-in",
-                            pointer,
-                            "this token provider has Mattrax SSO's issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
-                        );
-                    }
-                } else if provider.identity_key(Some(public_url)).as_deref()
-                    == Some(mattrax.as_str())
+        let services_url = match server {
+            ServerContext::Known {
+                services_url: Some(services_url),
+                ..
+            } => Some(services_url.as_str()),
+            _ => None,
+        };
+        let sign_in_audiences: Vec<(Option<&str>, Option<&str>)> = providers
+            .iter()
+            .filter(|provider| !provider.is_token_provider())
+            .filter_map(|provider| provider.oidc.as_ref())
+            .map(|oidc| {
+                (
+                    oidc.issuer.as_plain(),
+                    oidc.client_id.as_ref().and_then(Text::as_plain),
+                )
+            })
+            .collect();
+        for (index, provider) in providers.iter().enumerate() {
+            let pointer = format!("/tenant/providers/{index}");
+            if provider.is_token_provider() {
+                let Some(oidc) = &provider.oidc else { continue };
+                let issuer = oidc.issuer.as_plain();
+                let audience = match &oidc.audience {
+                    Some(audience) => Some(audience.as_plain()),
+                    None => public_url.map(Some),
+                };
+                let Some(audience) = audience else { continue };
+                if let (Some(services_url), Some(public_url)) = (services_url, public_url)
+                    && could_be_equal(issuer, Some(services_url))
+                    && could_be_equal(audience, Some(public_url))
                 {
                     issue(
-                        "provider-is-mattrax",
+                        "token-provider-overlaps-sign-in",
                         pointer,
-                        "this is Mattrax SSO, which is built in; use `provider: mattrax` instead"
-                            .to_owned(),
+                        "this token provider could have Mattrax SSO's issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
+                    );
+                } else if sign_in_audiences.iter().any(|(sign_in_issuer, client_id)| {
+                    could_be_equal(issuer, *sign_in_issuer) && could_be_equal(audience, *client_id)
+                }) {
+                    issue(
+                        "token-provider-overlaps-sign-in",
+                        pointer,
+                        "this token provider's issuer and audience could match a sign-in provider's issuer and client, so sign-in tokens would be accepted as bearer tokens".to_owned(),
                     );
                 }
-            }
-        }
-        for (key, index) in &token_keys {
-            if sign_in_keys.contains_key(key) {
+            } else if let (Some(services_url), Some(public_url)) = (services_url, public_url)
+                && provider.identity_key(Some(public_url)).as_deref()
+                    == Some(mattrax_identity(services_url, public_url).as_str())
+            {
                 issue(
-                    "token-provider-overlaps-sign-in",
-                    format!("/tenant/providers/{index}"),
-                    "this token provider's issuer and audience match a sign-in provider, so sign-in tokens would be accepted as bearer tokens".to_owned(),
+                    "provider-is-mattrax",
+                    pointer,
+                    "this is Mattrax SSO, which is built in; use `provider: mattrax` instead"
+                        .to_owned(),
                 );
             }
         }

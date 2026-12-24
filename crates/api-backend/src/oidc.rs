@@ -57,7 +57,7 @@ pub struct Issuers {
 
 fn cache_key(issuer: &str, policy: Policy) -> (String, bool) {
     (
-        issuer.trim_end_matches('/').to_owned(),
+        mttx_config_schema::normalise_issuer(issuer).to_owned(),
         policy == Policy::Trusted,
     )
 }
@@ -136,8 +136,8 @@ impl Issuers {
         let named = discovery
             .get("issuer")
             .and_then(Value::as_str)
-            .map(|named| named.trim_end_matches('/'));
-        if named != Some(issuer.trim_end_matches('/')) {
+            .map(mttx_config_schema::normalise_issuer);
+        if named != Some(mttx_config_schema::normalise_issuer(issuer)) {
             return Err(BearerError::Invalid);
         }
         let jwks_uri = discovery
@@ -200,7 +200,7 @@ impl Issuers {
 fn discovery_url(issuer: &str) -> String {
     format!(
         "{}/.well-known/openid-configuration",
-        issuer.trim_end_matches('/')
+        mttx_config_schema::normalise_issuer(issuer)
     )
 }
 
@@ -237,6 +237,9 @@ pub async fn verify_bearer(
     ) {
         return Err(BearerError::Malformed);
     }
+    if !bearer_type_allowed(header.typ.as_deref()) {
+        return Err(BearerError::Invalid);
+    }
     let jwk = issuer_key(
         issuers,
         egress,
@@ -250,7 +253,7 @@ pub async fn verify_bearer(
     let decoding = DecodingKey::from_jwk(&jwk).map_err(|_| BearerError::NoKey)?;
 
     let mut validation = Validation::new(header.alg);
-    validation.set_issuer(&[issuer.trim_end_matches('/')]);
+    validation.set_issuer(&[mttx_config_schema::normalise_issuer(issuer)]);
     validation.set_audience(&[audience]);
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.leeway = 0;
@@ -266,6 +269,12 @@ pub async fn verify_bearer(
         return Err(BearerError::Invalid);
     }
     Ok(claims)
+}
+
+/// Whether a bearer or ID token's `typ` header is one this server accepts:
+/// absent or `JWT`, so a creation grant is never taken for an ID token.
+pub fn bearer_type_allowed(typ: Option<&str>) -> bool {
+    typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT"))
 }
 
 /// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
@@ -429,6 +438,15 @@ mod tests {
         assert!(find_key(&jwks, Some("p256"), Algorithm::ES256).is_some());
         assert!(find_key(&jwks, Some("p256"), Algorithm::ES384).is_none());
         assert!(find_key(&jwks, Some("missing"), Algorithm::RS256).is_none());
+    }
+
+    #[tear_pbt::test]
+    fn only_an_absent_or_jwt_type_is_accepted_as_a_bearer_token(typ: Option<String>) {
+        let accepted = bearer_type_allowed(typ.as_deref());
+        let upper = typ.as_deref().map(str::to_ascii_uppercase);
+        assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
+        assert!(!bearer_type_allowed(Some(crate::creation::GRANT_TYPE)));
+        assert!(bearer_type_allowed(Some("jwt")));
     }
 
     #[test]

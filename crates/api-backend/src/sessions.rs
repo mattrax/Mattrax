@@ -416,13 +416,9 @@ pub async fn bearer(
 
 /// Exchanges a Mattrax SSO ID token for this server for a DPoP-bound session
 /// through `mattrax` (RFC 8693). The session has no refresh token, so it ends
-/// at its first claims recheck. A creation grant is never an ID token.
+/// at its first claims recheck.
 pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<String, PollError> {
     let mattrax = state.mattrax.as_ref().ok_or(PollError::InvalidGrant)?;
-    let header = jsonwebtoken::decode_header(id_token).map_err(|_| PollError::InvalidGrant)?;
-    if header.typ.as_deref() == Some(crate::creation::GRANT_TYPE) {
-        return Err(PollError::InvalidGrant);
-    }
     let Some(oidc) = &mattrax.oidc else {
         return Err(PollError::InvalidGrant);
     };
