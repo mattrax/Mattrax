@@ -12,8 +12,8 @@ use super::{
 };
 use crate::error::{Error, Usage};
 use crate::prompt;
+use mttx_client::CallError;
 use mttx_client::deployment;
-use mttx_client::{CallError, Client};
 
 pub const COMMAND: Command = Command {
     name: "deployment",
@@ -105,8 +105,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     })?;
     let server = server_url(&resolved);
 
-    block_on(async {
-        let mut client = Client::new(&server, crate::host::context()?)?;
+    block_on(super::signed_in(&server, &tenant, true, async |client| {
         if super::apple::uses_apple(&resolved.config)
             && let Ok(status) = client.get_apple_apns(&tenant).await
         {
@@ -114,7 +113,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 eprintln!("warning: {warning}");
             }
         }
-        let deployment = deployment::create(&mut client, &tenant, &resolved, message, jobs)
+        let deployment = deployment::create(client, &tenant, &resolved, message.clone(), jobs)
             .await
             .map_err(crate::error::client)?;
         println!(
@@ -129,7 +128,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
             );
         }
         Ok::<(), Error>(())
-    })
+    }))
 }
 
 fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {

@@ -4,7 +4,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "production wiring: reads the MTTX_* and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
+    reason = "production wiring: reads the MTTX_*, MATTRAX_SERVICES_URL and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
 )]
 
 use std::fs::{self, OpenOptions};
@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use mttx_client::{Context, Files, GithubOidc, Mode};
+use mttx_client::services::DEFAULT_SERVICES_URL;
+use mttx_client::{Context, Credentials, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
 use mttx_domain::{SystemClock, SystemEntropy};
 use mttx_egress::ReqwestEgress;
@@ -48,22 +49,22 @@ impl Host {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let egress = ReqwestEgress::new()
             .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
+        let context = Context {
+            clock: Arc::new(SystemClock),
+            entropy: Arc::new(SystemEntropy),
+            egress: Arc::new(egress),
+            files: Arc::new(FsFiles),
+            credentials_path: credentials_path()?,
+            oidc_token: env_value("MTTX_OIDC_TOKEN"),
+            github_oidc: env_value("ACTIONS_ID_TOKEN_REQUEST_URL").map(|request_url| GithubOidc {
+                request_url,
+                request_token: env_value("ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap_or_default(),
+            }),
+            services_url: services_url(),
+        };
+        discard_older_credentials(&context);
         Ok(Self {
-            context: Context {
-                clock: Arc::new(SystemClock),
-                entropy: Arc::new(SystemEntropy),
-                egress: Arc::new(egress),
-                files: Arc::new(FsFiles),
-                credentials_path: credentials_path()?,
-                oidc_token: env_value("MTTX_OIDC_TOKEN"),
-                github_oidc: env_value("ACTIONS_ID_TOKEN_REQUEST_URL").map(|request_url| {
-                    GithubOidc {
-                        request_url,
-                        request_token: env_value("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-                            .unwrap_or_default(),
-                    }
-                }),
-            },
+            context,
             upload_jobs: env_value("MTTX_UPLOAD_JOBS").and_then(|value| value.parse().ok()),
         })
     }
@@ -128,6 +129,29 @@ fn credentials_path() -> Result<PathBuf, String> {
     let home = env_value("HOME")
         .ok_or_else(|| "HOME is not set; cannot locate the credentials file".to_owned())?;
     Ok(PathBuf::from(home).join(".config/mattrax/credentials.json"))
+}
+
+/// `MATTRAX_SERVICES_URL`, defaulting to Mattrax Cloud Services. `off` turns it off.
+fn services_url() -> Option<String> {
+    match env_value("MATTRAX_SERVICES_URL") {
+        Some(value) if value.eq_ignore_ascii_case("off") => None,
+        Some(value) => Some(value),
+        None => Some(DEFAULT_SERVICES_URL.to_owned()),
+    }
+}
+
+/// Replaces a credentials file an older `mttx` wrote, saying so once.
+fn discard_older_credentials(context: &Context) {
+    if let Ok(mut credentials) = Credentials::load(context)
+        && credentials.discarded_older_file()
+    {
+        eprintln!(
+            "note: your saved sign-ins were made by an older mttx and have been removed; sign in again with `mttx auth login`"
+        );
+        if let Err(error) = credentials.save(context) {
+            eprintln!("warning: {error}");
+        }
+    }
 }
 
 fn env_value(name: &str) -> Option<String> {

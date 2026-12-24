@@ -1,8 +1,10 @@
-//! `mttx tenants ...`: the tenants the signed-in person can reach.
+//! `mttx tenants ...`: the tenants the signed-in person can reach, across
+//! every session on the server and the Mattrax account.
 
 use lexopt::prelude::*;
+use mttx_client::KeyStore;
 
-use super::{Action, Command, print_action_help, with_server};
+use super::{Action, Command, block_on, print_action_help, target_server};
 use crate::error::{Error, Usage};
 
 pub const COMMAND: Command = Command {
@@ -40,12 +42,16 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
-    with_server(server, async |client| {
-        let list = client
-            .list_tenants(deleted)
+    let server = target_server(server)?;
+    block_on(async {
+        let context = crate::host::context()?;
+        let listed = mttx_client::tenants::list_all(&context, &server, deleted, KeyStore::Hardware)
             .await
             .map_err(crate::error::client)?;
-        if list.items.is_empty() {
+        for (provider, error) in &listed.skipped {
+            eprintln!("warning: could not list tenants through {provider}: {error}");
+        }
+        if listed.list.items.is_empty() {
             println!("No tenants.");
             return Ok(());
         }
@@ -53,7 +59,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
             "{:<28} {:<24} {:<8} {:<8} DELETED",
             "ID", "NAME", "ACTIVE", "PERMS"
         );
-        for entry in list.items {
+        for entry in listed.list.items {
             let tenant = entry.tenant;
             let active = tenant
                 .active_deployment

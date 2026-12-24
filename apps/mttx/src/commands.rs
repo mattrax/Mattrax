@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use lexopt::prelude::*;
-use mttx_client::{CLOUD_URL, Client};
+use mttx_client::{CLOUD_URL, Client, KeyStore, normalise_server, select};
 use mttx_config::Resolved;
 use mttx_domain::TenantId;
 
@@ -19,6 +19,7 @@ use crate::error::{Error, Reported, Usage, not_implemented};
 
 mod apple;
 mod auth;
+mod creator_key;
 mod deployment;
 mod devices;
 mod groups;
@@ -57,6 +58,7 @@ pub struct Command {
 const COMMANDS: &[Command] = &[
     apple::COMMAND,
     auth::COMMAND,
+    creator_key::COMMAND,
     init::COMMAND,
     validate::COMMAND,
     deployment::COMMAND,
@@ -170,7 +172,7 @@ pub fn with_tenant<T>(
         ))
     })?;
     let server = server_url(&resolved);
-    block_on(signed_in(&server, Some(&tenant), async |client| {
+    block_on(signed_in(&server, &tenant, true, async |client| {
         run(client, &tenant).await
     }))
 }
@@ -179,7 +181,7 @@ pub fn with_tenant<T>(
 /// configuration's server, else Mattrax Cloud when there is no configuration.
 pub fn target_server(server: Option<String>) -> Result<String, Error> {
     if let Some(server) = server {
-        return Ok(server);
+        return Ok(normalise_server(&server));
     }
     match crate::host::config_path()? {
         Some(path) => Ok(server_url(&resolve_config(&path)?)),
@@ -187,37 +189,54 @@ pub fn target_server(server: Option<String>) -> Result<String, Error> {
     }
 }
 
-/// Runs `run` with a client for a server that a tenantless command names. See
-/// [`target_server`].
-pub fn with_server<T>(
-    server: Option<String>,
-    run: impl AsyncFn(&mut Client) -> Result<T, Error>,
-) -> Result<T, Error> {
-    let server = target_server(server)?;
-    block_on(signed_in(&server, None, async |client| run(client).await))
+/// A client for `tenant` on `server` with the credential `mttx` chooses: a
+/// stored session through one of the tenant's providers, else one exchanged
+/// for the Mattrax account.
+pub async fn tenant_client(server: &str, tenant: &TenantId) -> Result<Client, Error> {
+    let context = crate::host::context()?;
+    select::tenant_client(&context, server, tenant, KeyStore::Hardware)
+        .await
+        .map_err(crate::error::client)
 }
 
-/// Runs `run` as the stored session for `server`. When that session has
-/// expired, signs in again (through `tenant`'s sign-in options when given) and
-/// runs `run` once more. Any other failure is returned as it is.
+/// Runs `run` as the credential [`tenant_client`] chooses. When its session
+/// has expired, a session from the Mattrax account is exchanged again; any
+/// other session is removed and, when `interactive`, signed in again through
+/// the tenant's sign-in options. Then `run` runs once more. Any other failure
+/// is returned as it is.
 pub async fn signed_in<T>(
     server: &str,
-    tenant: Option<&TenantId>,
+    tenant: &TenantId,
+    interactive: bool,
     run: impl AsyncFn(&mut Client) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let context = crate::host::context()?;
-    let mut client = Client::new(server, context.clone()).map_err(crate::error::client)?;
+    let mut client = tenant_client(server, tenant).await?;
     match run(&mut client).await {
         Err(error) if is_session_expired(&error) => {
+            if let Some(mut fresh) = select::reexchange(&context, &client, KeyStore::Hardware)
+                .await
+                .map_err(crate::error::client)?
+            {
+                return run(&mut fresh).await;
+            }
+            let Some(expired) = client.stored() else {
+                return Err(error);
+            };
+            mttx_client::sign_out(&context, server, Some(&expired.provider))
+                .await
+                .map_err(crate::error::client)?;
+            if !interactive {
+                return Err(error);
+            }
             eprintln!("Your sign-in to {server} has expired. Signing in again.");
-            crate::signin::sign_in_and_store(server, tenant).await?;
-            let mut client = Client::new(server, context).map_err(crate::error::client)?;
+            crate::signin::sign_in_and_store(server, Some(tenant)).await?;
+            let mut client = tenant_client(server, tenant).await?;
             run(&mut client).await
         }
         other => other,
     }
 }
-
 fn is_session_expired(error: &Error) -> bool {
     error
         .downcast_ref::<mttx_client::Error>()

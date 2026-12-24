@@ -73,7 +73,7 @@ Permissions decide what a person or CI run can do. They're set here, never on th
 
 - **Permissions** include `deployments:read`, `deployments:write`, `deployments:approve`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `devices:self-enroll`, `apns:read`, `apns:write` and `tenants:write`.
 - **Roles** are named sets of permissions. `administrator` has all of them, and `self-enrollment` has `devices:self-enroll`. Define your own in `tenant.roles`.
-- **Access entries** in `tenant.access` give a role to someone. `provider` is a provider's `id` in `tenant.providers`, or `server` for the server's sign-in. An entry can narrow the match with `subject`, `claims`, `email` or `email_domain`.
+- **Access entries** in `tenant.access` give a role to someone. `provider` is a provider's `id` in `tenant.providers`, or `mattrax` for Mattrax SSO when the server has Cloud Services on. Every `mattrax` entry must be narrowed. An entry can narrow the match with `subject`, `claims`, `email` or `email_domain`.
 - A person's permissions are the union of every entry that matches them.
 
 Rules that `mttx validate` checks:
@@ -133,7 +133,7 @@ A deployment can only reference the latest version of each secret. Secrets work 
 | `mttx devices list` / `get <id>` | Show devices and what they report. |
 | `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services link and warnings. |
 | `mttx apple apns status` | Show the Apple push certificate and its expiry. |
-| `mttx auth status` | Show who is signed in and what they can do in this tenant. |
+| `mttx auth status` | Show your Mattrax account, your sessions on each server, and what you can do in this tenant. |
 
 Device actions such as `mttx devices wipe` or `mttx devices unenroll` affect real devices. Only run them when the person has asked for that exact action on those exact devices.
 
