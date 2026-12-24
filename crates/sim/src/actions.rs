@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The people in the world. Each one signs in through the server's provider
-/// and has their own email on `example.test`.
+/// The people in the world. Each one signs in through the world's people
+/// provider (each tenant's `sso`, or `mattrax`) and has their own email on
+/// `example.test`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
@@ -27,7 +28,7 @@ impl Actor {
     }
 }
 
-/// A role a configuration grants on the server's provider.
+/// A role a configuration grants through the people's provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -57,7 +58,7 @@ pub struct Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Action {
-    /// Sign in again through the server's provider, adding a session.
+    /// Sign in again through the people's provider, adding a session.
     SignIn { actor: Actor },
     /// Sign out one of the actor's sessions. The actor keeps at least one.
     SignOut {
@@ -65,12 +66,16 @@ pub enum Action {
         replica: usize,
         index: usize,
     },
-    /// Create a tenant. An index past the last tenant creates a new one; an
-    /// existing index re-sends that tenant's ID, as a retry or another person would.
+    /// Create a tenant with a creation grant from `creator`, whose genesis
+    /// makes `actor` an administrator. An index past the last tenant creates
+    /// a new one; an existing index re-sends that tenant's ID, as a retry or
+    /// another creator would.
     CreateTenant {
         actor: Actor,
         replica: usize,
         tenant: usize,
+        #[serde(default, skip_serializing_if = "crate::creators::Creator::is_key")]
+        creator: crate::creators::Creator,
     },
     /// Store a configuration as a pending deployment. The tenant's creator stays
     /// an administrator in every configuration.
@@ -124,17 +129,34 @@ pub enum Action {
     /// Move the clock forward, from seconds up to two days: past the claim
     /// refresh interval and past `max_session_age`.
     Advance { seconds: u64 },
-    /// `mttx auth login` on the actor's CLI: the device sign-in, approved in a
-    /// browser through the IdP, after a wrong code first when `wrong_code`.
+    /// `mttx auth login` on the actor's CLI: the server's device sign-in,
+    /// approved in a browser through the IdP, after a wrong code first when
+    /// `wrong_code`. With `account`, the Mattrax account's sign-in on Cloud
+    /// Services, denied there when `wrong_code`.
     CliSignIn {
         actor: Actor,
         replica: usize,
         wrong_code: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account: bool,
     },
     /// `mttx tenants list` on the actor's CLI.
     CliListTenants { actor: Actor, replica: usize },
-    /// `mttx auth logout` on the actor's CLI.
-    CliSignOut { actor: Actor, replica: usize },
+    /// A tenant command on the actor's CLI, which chooses its credential from
+    /// the tenant's providers.
+    CliShowTenant {
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    },
+    /// `mttx auth logout` on the actor's CLI: every server session, or the
+    /// Mattrax account with `account`.
+    CliSignOut {
+        actor: Actor,
+        replica: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account: bool,
+    },
     /// An Android device enrolls with the tenant's enrollment token, and
     /// `actor` approves it in a browser, for themself or as a shared device.
     EnrollAndroid {

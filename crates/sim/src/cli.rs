@@ -1,7 +1,7 @@
 //! What a CLI actor runs on: `mttx-client` itself, with an egress that hands
 //! each request to a replica's router in process and an in-memory credentials
-//! file. The CLI's own flows (device sign-in, polling, saving the credential,
-//! sign-out) run unchanged.
+//! file. The CLI's own flows (device sign-in, the Mattrax account, polling,
+//! choosing and exchanging credentials, sign-out) run unchanged.
 #![expect(
     clippy::disallowed_types,
     reason = "the locks guard plain data and are never held across an await"
@@ -50,15 +50,22 @@ impl Routers {
     }
 }
 
-/// The CLI's network: every request to the server's host goes to one replica.
+/// The CLI's network: every request to the server's host goes to one
+/// replica, and requests to Cloud Services' host go to its fake.
 pub(crate) struct ReplicaEgress {
     pub routers: Arc<Routers>,
     pub replica: usize,
     pub host: &'static str,
+    pub services: Option<(&'static str, Arc<dyn Egress>)>,
 }
 
 impl Egress for ReplicaEgress {
-    fn send(&self, _policy: Policy, request: Request) -> SendFuture<'_> {
+    fn send(&self, policy: Policy, request: Request) -> SendFuture<'_> {
+        if let Some((host, services)) = &self.services
+            && request.url.host_str() == Some(*host)
+        {
+            return services.send(policy, request);
+        }
         Box::pin(async move {
             if request.url.host_str() != Some(self.host) {
                 return Err(mttx_egress::Error::new(format!(

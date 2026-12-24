@@ -1,7 +1,7 @@
 //! Links agree, only the requester's organisation, and billing (06, 07).
 
 use crate::services::{Link, ServicesFake};
-use crate::world::{Failure, ServerProvider, ServicesMode, World};
+use crate::world::{Failure, Provider, ServicesMode, World};
 use mttx_depot::TenantServiceLinkStatus;
 
 impl World {
@@ -14,7 +14,7 @@ impl World {
         }
         let rows = self.server_links().await?;
         let links: Vec<Link> = self.services.fake.state().links.clone();
-        let sso = self.config().provider == ServerProvider::MattraxSso;
+        let sso = self.config().provider == Provider::Mattrax;
         for row in &rows {
             let Some(link) = links.iter().find(|link| link.id == row.link_id) else {
                 return Err(Failure::new(
@@ -76,18 +76,6 @@ impl World {
                         link.id
                     ),
                 ));
-            }
-        }
-        if self.config().services == ServicesMode::Cloud {
-            for tenant in self.tenants.iter().filter(|tenant| !tenant.purged) {
-                if self.tenant_exists(&tenant.id).await?
-                    && !rows.iter().any(|row| row.tenant_id.as_str() == tenant.id)
-                {
-                    return Err(Failure::new(
-                        "links-agree",
-                        format!("Cloud tenant {} has no link and wasn't purged", tenant.id),
-                    ));
-                }
             }
         }
         let state = self.services.fake.state();

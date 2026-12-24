@@ -9,6 +9,19 @@
       "tenant": 0
     },
     {
+      "op": "services",
+      "kind": "link",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "approval": {
+        "approver": "mallory",
+        "org": "mallory",
+        "checkout": "succeed",
+        "twist": "none"
+      }
+    },
+    {
       "op": "cli_sign_in",
       "actor": "alice",
       "replica": 0,

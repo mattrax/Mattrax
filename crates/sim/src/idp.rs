@@ -11,18 +11,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_domain::{Clock, Entropy};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
-/// The issuer the server's provider names.
+/// The issuer of the tenants' own OIDC provider, `sso`.
 pub const ISSUER: &str = "https://sso.example.test";
-/// The host the default IdP's endpoints live on.
+/// The host the tenants' IdP's endpoints live on.
 pub const HOST: &str = "sso.example.test";
-/// The client ID the server's provider is configured with.
+/// The client ID the tenants' `sso` provider is configured with.
 pub const CLIENT_ID: &str = "mattrax";
+/// The ID of the tenants' own OIDC provider in every generated configuration.
+pub const PROVIDER_ID: &str = "sso";
+/// The `kid` of the IdP's ES256 key, which signs Mattrax SSO's ID tokens for
+/// `mttx` and Cloud Services' creation grants.
+const EC_KID: &str = "sim-ec-1";
+/// How long an ID token Cloud Services mints for `mttx` lives.
+const EXCHANGE_TOKEN_LIFETIME: i64 = 300;
+/// How long a creation grant from Cloud Services lives.
+const GRANT_LIFETIME: i64 = 600;
 /// How long an ID token is valid for, in the world's time.
 const ID_TOKEN_LIFETIME: i64 = 3600;
 
@@ -57,6 +68,7 @@ pub struct SimIdp {
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
     jwks: Value,
+    ec_key: p256::ecdsa::SigningKey,
     state: Mutex<State>,
 }
 
@@ -77,13 +89,29 @@ impl SimIdp {
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
+        let ec_key = p256::ecdsa::SigningKey::from_slice(&[0x5A; 32])
+            .unwrap_or_else(|_| unreachable!("0x5A.. is a valid P-256 scalar"));
+        let mut jwks = mttx_testkit::test_jwks();
+        let point = ec_key.verifying_key().to_sec1_point(false);
+        if let Some(keys) = jwks["keys"].as_array_mut() {
+            keys.push(json!({
+                "kty": "EC",
+                "use": "sig",
+                "alg": "ES256",
+                "crv": "P-256",
+                "kid": EC_KID,
+                "x": URL_SAFE_NO_PAD.encode(point.x().map(|x| x.to_vec()).unwrap_or_default()),
+                "y": URL_SAFE_NO_PAD.encode(point.y().map(|y| y.to_vec()).unwrap_or_default()),
+            }));
+        }
         Self {
             issuer: issuer.trim_end_matches('/').to_owned(),
             host,
             client_id: client_id.to_owned(),
             clock,
             entropy,
-            jwks: mttx_testkit::test_jwks(),
+            jwks,
+            ec_key,
             state: Mutex::new(State::default()),
         }
     }
@@ -176,15 +204,58 @@ impl SimIdp {
         (state.refreshes, state.refusals)
     }
 
-    /// The issuer this IdP answers as.
-    pub fn issuer(&self) -> &str {
-        &self.issuer
-    }
-
     /// Sets claims added to every ID token issued for `subject` from now on.
     /// Each key replaces the claim of the same name.
     pub fn set_extra_claims(&self, subject: &str, claims: Value) {
         self.state().extra.insert(subject.to_owned(), claims);
+    }
+
+    fn sign_es256(&self, typ: &str, claims: &Value) -> String {
+        mttx_testkit::sign_es256(
+            &self.ec_key,
+            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
+            claims,
+        )
+    }
+
+    /// An ID token for `subject` whose audience is the server at `audience`,
+    /// as Cloud Services mints it for `mttx` to exchange.
+    pub fn exchange_token(&self, subject: &str, audience: &str) -> String {
+        let now = self.now();
+        let mut claims = json!({
+            "iss": self.issuer,
+            "aud": audience,
+            "sub": subject,
+            "email": subject,
+            "email_verified": true,
+            "iat": now,
+            "exp": now + EXCHANGE_TOKEN_LIFETIME,
+        });
+        if let Some(Value::Object(extra)) = self.state().extra.get(subject).cloned() {
+            for (key, value) in extra {
+                claims[key] = value;
+            }
+        }
+        self.sign_es256("JWT", &claims)
+    }
+
+    /// A creation grant for `tenant` on the server at `audience`, naming the
+    /// Mattrax account `subject`, as Cloud Services signs it.
+    pub fn creation_grant(&self, subject: &str, audience: &str, tenant: &str) -> String {
+        let now = self.now();
+        self.sign_es256(
+            mttx_testkit::GRANT_TYPE,
+            &json!({
+                "iss": self.issuer,
+                "aud": audience,
+                "tenant_id": tenant,
+                "sub": subject,
+                "email": subject,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + GRANT_LIFETIME,
+            }),
+        )
     }
 
     fn id_token(&self, subject: &str, nonce: Option<&str>) -> String {
@@ -288,7 +359,7 @@ impl SimIdp {
                     "jwks_uri": format!("{}/jwks", self.issuer),
                     "response_types_supported": ["code"],
                     "subject_types_supported": ["public"],
-                    "id_token_signing_alg_values_supported": ["RS256"],
+                    "id_token_signing_alg_values_supported": ["RS256", "ES256"],
                 }),
             ),
             (&Method::GET, "/jwks") => (StatusCode::OK, self.jwks.clone()),

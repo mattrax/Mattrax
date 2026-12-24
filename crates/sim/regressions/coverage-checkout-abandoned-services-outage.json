@@ -3,11 +3,17 @@
   "property": null,
   "actions": [
     {
-      "op": "services",
-      "kind": "create",
+      "op": "create_tenant",
       "actor": "mallory",
       "replica": 2,
-      "tenant": 1,
+      "tenant": 1
+    },
+    {
+      "op": "services",
+      "kind": "link",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
       "approval": {
         "approver": "mallory",
         "org": "evil",

@@ -10,6 +10,19 @@
     },
     {
       "op": "services",
+      "kind": "link",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "approval": {
+        "approver": "alice",
+        "org": "alice",
+        "checkout": "succeed",
+        "twist": "none"
+      }
+    },
+    {
+      "op": "services",
       "kind": "unlink",
       "actor": "alice",
       "replica": 2,
@@ -20,10 +33,17 @@
       "actor": "alice"
     },
     {
-      "op": "create_tenant",
+      "op": "services",
+      "kind": "link",
       "actor": "alice",
       "replica": 1,
-      "tenant": 0
+      "tenant": 0,
+      "approval": {
+        "approver": "alice",
+        "org": "alice",
+        "checkout": "succeed",
+        "twist": "none"
+      }
     }
   ]
 }

@@ -1,9 +1,11 @@
 //! Cloud Services, in process: a Rust implementation of the part 06 contract.
 //!
 //! [`ServicesFake`] answers the server's signed calls on the Cloud Services
-//! host (`complete`, the heartbeat, APNs signing and unlinking) and, in Mattrax
-//! SSO worlds, the SSO endpoints through the world's IdP with the
-//! organisation claim. It also holds what mattrax.app holds: accounts,
+//! host (`complete`, the heartbeat, APNs signing and unlinking), Mattrax SSO
+//! through its IdP with the organisation claim, and what `mttx` calls with a
+//! Mattrax account: the device sign-in, the session and sign-out (Better
+//! Auth's paths), ID tokens and creation grants. It also holds what
+//! mattrax.app holds: accounts,
 //! organisations and their roles, subscriptions as Stripe and the Worker each
 //! see them, link drafts and links. People act on it directly, as a browser on
 //! mattrax.app would: approving a link, Checkout, the dashboard revoke and
@@ -34,8 +36,8 @@ use crate::actions::{Action, Actor, Extras, Role};
 use crate::idp::SimIdp;
 use crate::trial::Prng;
 use crate::world::{
-    Auth, Ctx, Failure, Outcome, PUBLIC_URL, Reply, SERVICES_HOST, SERVICES_URL, ServerProvider,
-    ServicesMode, TENANT_NAME, TenantModel, World, expect, expect_denied, platform_key,
+    Auth, Ctx, Failure, Outcome, PUBLIC_URL, Provider, Reply, SERVICES_HOST, SERVICES_URL,
+    ServicesMode, World, expect, expect_denied, platform_key,
 };
 
 /// The claim Mattrax SSO lists a person's organisation roles in.
@@ -55,6 +57,16 @@ const FREE_DEVICES_PER_SERVER: u64 = 5;
 /// The account that is an admin of the shared organisations but no actor.
 const CAROL: &str = "carol@example.test";
 const SIGNATURE_PREFIX: &str = "Mattrax-Signature ml-dsa-65=";
+/// Better Auth's base path on Cloud Services.
+const AUTH_PREFIX: &str = "/services/auth";
+/// Where `mttx` asks for an ID token for a server.
+const ID_TOKEN_PATH: &str = "/services/api/id-token";
+/// Where `mttx` asks for a creation grant.
+const TENANT_GRANTS_PATH: &str = "/services/api/tenant-grants";
+/// How long a device sign-in code lasts.
+const DEVICE_CODE_TTL_SECONDS: i64 = 30 * 60;
+/// How long ID tokens and grants Cloud Services mints are reported to last.
+const MINTED_TTL_SECONDS: i64 = 300;
 
 /// An organisation on mattrax.app. Each actor owns a personal one; `Acme` and
 /// `Evil` are shared. No organisation has more than one actor as owner or
@@ -81,10 +93,6 @@ impl Org {
             Org::Acme => "org_acme",
             Org::Evil => "org_evil",
         }
-    }
-
-    fn from_id(id: &str) -> Option<Org> {
-        Org::ALL.into_iter().find(|org| org.id() == id)
     }
 
     fn personal(actor: Actor) -> Org {
@@ -202,8 +210,6 @@ pub enum Twist {
     ConcurrentCallback,
     /// The callback carries a code Cloud Services never issued.
     WrongCode,
-    /// Another person starts creating the same tenant ID and finishes first.
-    Rival(Actor),
 }
 
 /// How a link approval goes on mattrax.app.
@@ -219,30 +225,10 @@ pub struct Approval {
     pub twist: Twist,
 }
 
-impl Approval {
-    /// The requester approves in their personal organisation and pays.
-    fn plain(actor: Actor) -> Self {
-        Self {
-            approver: actor,
-            org: Org::personal(actor),
-            checkout: Checkout::Succeed,
-            twist: Twist::None,
-        }
-    }
-}
-
 /// This module's actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServicesAction {
-    /// Create a tenant through the link approval. An index past the last
-    /// tenant creates a new one.
-    Create {
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        approval: Approval,
-    },
     /// Link an existing tenant (`POST /tenants/:tenant/services/link`).
     Link {
         actor: Actor,
@@ -304,7 +290,6 @@ pub(crate) const REQUIRED: &[&str] = &[
     "approval-abandoned",
     "wrong-link-code",
     "checkout-abandoned",
-    "tenant-id-taken-at-callback",
     "unlinked",
     "dashboard-revoke",
     "revoke-reached-server",
@@ -366,6 +351,17 @@ pub(crate) struct Draft {
     expires_at: i64,
 }
 
+/// A row of Better Auth's device codes.
+#[derive(Clone, Debug)]
+struct DeviceCode {
+    device_code: String,
+    user_code: String,
+    /// Who approved it on mattrax.app.
+    user: Option<String>,
+    denied: bool,
+    expires_at: i64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct State {
     pub(crate) orgs: BTreeMap<Org, Organisation>,
@@ -373,6 +369,9 @@ pub(crate) struct State {
     pub(crate) drafts: Vec<Draft>,
     pub(crate) down: bool,
     pub(crate) signed: u64,
+    devices: Vec<DeviceCode>,
+    /// Account session tokens, and whose they are.
+    accounts: BTreeMap<String, String>,
 }
 
 /// The query of an `approve_url`.
@@ -472,9 +471,8 @@ fn url_code(code: &str) -> String {
 pub(crate) struct ServicesFake {
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
-    idp: Arc<SimIdp>,
-    /// Whether the server signs in through Mattrax SSO, served here.
-    sso: bool,
+    /// Mattrax SSO: the people's IdP when they sign in through `mattrax`.
+    mattrax: Arc<SimIdp>,
     /// The platform origin, its raw public key and its key ID, in Mattrax Cloud worlds.
     platform: Option<(String, Vec<u8>, String)>,
     state: Mutex<State>,
@@ -519,11 +517,19 @@ impl ServicesFake {
                 (Actor::Bob.email(), OrgRole::Member),
             ]),
         );
+        let mattrax = match ctx.config.provider {
+            Provider::Mattrax => Arc::clone(ctx.idp),
+            Provider::Tenant => Arc::new(SimIdp::with_issuer(
+                SERVICES_URL,
+                PUBLIC_URL,
+                Arc::clone(ctx.clock),
+                Arc::clone(ctx.entropy),
+            )),
+        };
         Self {
             clock: Arc::clone(ctx.clock),
             entropy: Arc::clone(ctx.entropy),
-            idp: Arc::clone(ctx.idp),
-            sso: ctx.config.provider == ServerProvider::MattraxSso,
+            mattrax,
             platform,
             state: Mutex::new(State {
                 orgs,
@@ -655,27 +661,204 @@ impl ServicesFake {
     }
 
     fn refresh_claims(&self, state: &State) {
-        if !self.sso {
-            return;
-        }
         let mut users: BTreeSet<String> = Actor::ALL.iter().map(|actor| actor.email()).collect();
         users.insert(CAROL.to_owned());
         for user in users {
             let claim = Self::claim_for(state, &user);
-            self.idp
+            self.mattrax
                 .set_extra_claims(&user, json!({ ORGANISATION_CLAIM: claim }));
         }
     }
 
     /// Answers one request to Cloud Services' host.
     fn answer(&self, request: &Request) -> Result<Answer, mttx_egress::Error> {
-        if request.url.path().starts_with(API_PREFIX) {
+        let path = request.url.path();
+        if path.starts_with(API_PREFIX) {
             return Ok(self.api(request));
         }
-        if self.sso {
-            return self.idp.answer(request);
+        if path.starts_with(&format!("{AUTH_PREFIX}/"))
+            || path == ID_TOKEN_PATH
+            || path == TENANT_GRANTS_PATH
+        {
+            return Ok(self.account_api(request));
         }
-        Ok(error(StatusCode::NOT_FOUND, "not_found", "Not found."))
+        self.mattrax.answer(request)
+    }
+
+    /// What `mttx` calls with a Mattrax account: Better Auth's device
+    /// sign-in, session and sign-out, and the ID tokens and creation grants
+    /// an account's bearer token gets.
+    fn account_api(&self, request: &Request) -> Answer {
+        let mut state = self.state();
+        if state.down {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "services_unavailable",
+                "Mattrax Cloud Services is having an issue, try again.",
+            );
+        }
+        let now = self.now();
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let field = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_owned);
+        let token = header(request, "authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let user = token
+            .as_ref()
+            .and_then(|token| state.accounts.get(token).cloned())
+            .filter(|user| self.mattrax.is_active(user));
+        let oauth = |code: &str| (StatusCode::BAD_REQUEST, json!({ "error": code }));
+        let unauthorized = || {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "Sign in to continue.",
+            )
+        };
+        match (&request.method, request.url.path()) {
+            (&Method::POST, "/services/auth/device/code") => {
+                if field("client_id").as_deref() != Some(mttx_client::services::CLIENT_ID) {
+                    return oauth("invalid_client");
+                }
+                let device = DeviceCode {
+                    device_code: self.random_id("dc"),
+                    user_code: self.new_code(),
+                    user: None,
+                    denied: false,
+                    expires_at: now + DEVICE_CODE_TTL_SECONDS,
+                };
+                let answer = json!({
+                    "device_code": device.device_code,
+                    "user_code": device.user_code,
+                    "verification_uri": "/services/device",
+                    "verification_uri_complete": format!("/services/device?user_code={}", device.user_code),
+                    "expires_in": DEVICE_CODE_TTL_SECONDS,
+                    "interval": 5,
+                });
+                state.devices.push(device);
+                (StatusCode::OK, answer)
+            }
+            (&Method::POST, "/services/auth/device/token") => {
+                let Some(index) = field("device_code").and_then(|code| {
+                    state
+                        .devices
+                        .iter()
+                        .position(|device| device.device_code == code)
+                }) else {
+                    return oauth("invalid_grant");
+                };
+                let device = state.devices[index].clone();
+                if device.expires_at <= now {
+                    return oauth("expired_token");
+                }
+                if device.denied {
+                    state.devices.remove(index);
+                    return oauth("access_denied");
+                }
+                let Some(user) = device.user else {
+                    return oauth("authorization_pending");
+                };
+                state.devices.remove(index);
+                let token = self.random_id("bat");
+                state.accounts.insert(token.clone(), user);
+                (
+                    StatusCode::OK,
+                    json!({ "access_token": token, "token_type": "Bearer", "expires_in": 604_800, "scope": "" }),
+                )
+            }
+            (&Method::GET, "/services/auth/get-session") => match user {
+                Some(user) => (
+                    StatusCode::OK,
+                    json!({
+                        "session": { "userId": user },
+                        "user": { "id": user, "email": user, "emailVerified": true },
+                    }),
+                ),
+                None => (StatusCode::OK, Value::Null),
+            },
+            (&Method::POST, "/services/auth/sign-out") => {
+                match token.and_then(|token| state.accounts.remove(&token)) {
+                    Some(_) => (StatusCode::OK, json!({ "success": true })),
+                    None => error(
+                        StatusCode::BAD_REQUEST,
+                        "FAILED_TO_GET_SESSION",
+                        "Failed to get session",
+                    ),
+                }
+            }
+            (&Method::POST, ID_TOKEN_PATH) => {
+                let Some(user) = user else {
+                    return unauthorized();
+                };
+                let Some(audience) = field("audience").and_then(|value| server_origin(&value))
+                else {
+                    return invalid("The audience must be a Mattrax server origin.");
+                };
+                (
+                    StatusCode::OK,
+                    json!({
+                        "id_token": self.mattrax.exchange_token(&user, &audience),
+                        "expires_at": now + MINTED_TTL_SECONDS,
+                    }),
+                )
+            }
+            (&Method::POST, TENANT_GRANTS_PATH) => {
+                let Some(user) = user else {
+                    return unauthorized();
+                };
+                let (Some(server), Some(tenant)) = (
+                    field("server").and_then(|value| server_origin(&value)),
+                    field("tenant_id"),
+                ) else {
+                    return invalid("The server and tenant ID are required.");
+                };
+                (
+                    StatusCode::OK,
+                    json!({
+                        "grant": self.mattrax.creation_grant(&user, &server, &tenant),
+                        "expires_at": now + MINTED_TTL_SECONDS,
+                    }),
+                )
+            }
+            _ => error(StatusCode::NOT_FOUND, "not_found", "Not found."),
+        }
+    }
+
+    /// The person signed in as `user` on mattrax.app approves or denies the
+    /// device sign-in showing `user_code`.
+    pub(crate) fn decide_device(&self, user_code: &str, user: &str, approve: bool) {
+        let mut state = self.state();
+        if let Some(device) = state
+            .devices
+            .iter_mut()
+            .find(|device| device.user_code == user_code)
+        {
+            if approve {
+                device.user = Some(user.to_owned());
+            } else {
+                device.denied = true;
+            }
+        }
+    }
+
+    /// Whether `user` can sign in to mattrax.app: Mattrax SSO still knows them.
+    pub(crate) fn account_active(&self, user: &str) -> bool {
+        self.mattrax.is_active(user)
+    }
+
+    /// Whose account session `token` is, if it's live.
+    pub(crate) fn account_user(&self, token: &str) -> Option<String> {
+        self.state().accounts.get(token).cloned()
+    }
+
+    /// A creation grant for `tenant` on the world's server, as the browser
+    /// flow hands it to the person signed in as `user`. `None` while Cloud
+    /// Services is down.
+    pub(crate) fn creation_grant(&self, user: &str, tenant: &str) -> Option<String> {
+        if self.is_down() {
+            return None;
+        }
+        Some(self.mattrax.creation_grant(user, PUBLIC_URL, tenant))
     }
 
     fn api(&self, request: &Request) -> Answer {
@@ -1255,7 +1438,7 @@ impl Egress for ServicesFake {
                 http::header::CONTENT_TYPE,
                 HeaderValue::from_static("application/json"),
             );
-            let body = if body.is_null() {
+            let body = if status == StatusCode::NO_CONTENT {
                 Bytes::new()
             } else {
                 Bytes::from(body.to_string())
@@ -1282,9 +1465,7 @@ pub(crate) struct ServicesWorld {
 impl ServicesWorld {
     pub(crate) fn new(ctx: &Ctx<'_>) -> Self {
         let fake = Arc::new(ServicesFake::new(ctx));
-        if ctx.config.services != ServicesMode::Off
-            || ctx.config.provider == ServerProvider::MattraxSso
-        {
+        if ctx.config.services != ServicesMode::Off {
             ctx.net
                 .register(SERVICES_HOST, Arc::clone(&fake) as Arc<dyn Egress>);
         }
@@ -1300,6 +1481,12 @@ impl ServicesWorld {
     /// from the server has a cause.
     pub(crate) fn is_down(&self) -> bool {
         self.fake.is_down()
+    }
+
+    /// Whether Cloud Services can't vouch for anything it signed: its API or
+    /// Mattrax SSO, which serves the keys, is down.
+    pub(crate) fn unverifiable(&self) -> bool {
+        self.fake.is_down() || self.fake.mattrax.is_down()
     }
 }
 
@@ -1344,7 +1531,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             .collect();
         (managed, subscribed, queued)
     };
-    let approval = |prng: &mut Prng, requester: Actor, create: bool| {
+    let approval = |prng: &mut Prng, requester: Actor| {
         let approver = if prng.chance(75) {
             requester
         } else {
@@ -1363,7 +1550,6 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             64..=75 => Twist::RetryCallback,
             76..=85 => Twist::ConcurrentCallback,
             86..=92 => Twist::WrongCode,
-            _ if create => Twist::Rival(prng.pick(&Actor::ALL)),
             _ => Twist::None,
         };
         let checkout = if prng.chance(85) {
@@ -1385,31 +1571,21 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             actor
         }
     };
+    if tenants == 0 {
+        return Some(crate::goals::create(world, actor, replica));
+    }
     let action = match prng.below(100) {
-        0..=24 => {
-            let tenant = if tenants > 0 && prng.chance(20) {
-                prng.below(tenants)
-            } else {
-                tenants
-            };
-            ServicesAction::Create {
-                actor,
-                replica,
-                tenant,
-                approval: approval(prng, actor, true),
-            }
-        }
-        25..=34 if tenants > 0 => {
+        0..=44 => {
             let tenant = prng.below(tenants);
             let actor = creator_or(prng, tenant);
             ServicesAction::Link {
                 actor,
                 replica,
                 tenant,
-                approval: approval(prng, actor, false),
+                approval: approval(prng, actor),
             }
         }
-        35..=42 if tenants > 0 => {
+        45..=50 => {
             let tenant = prng.below(tenants);
             ServicesAction::Unlink {
                 actor: creator_or(prng, tenant),
@@ -1417,24 +1593,24 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                 tenant,
             }
         }
-        43..=48 if tenants > 0 => {
+        51..=54 => {
             let tenant = prng.below(tenants);
             ServicesAction::DashboardRevoke {
                 actor: creator_or(prng, tenant),
                 tenant,
             }
         }
-        49..=56 if !subscribed.is_empty() => ServicesAction::SetSubscription {
+        55..=60 if !subscribed.is_empty() => ServicesAction::SetSubscription {
             org: prng.pick(&subscribed),
             status: prng.pick(&SubscriptionStatus::ALL),
         },
-        57..=63 if !queued.is_empty() => ServicesAction::DeliverWebhooks {
+        61..=66 if !queued.is_empty() => ServicesAction::DeliverWebhooks {
             org: prng.pick(&queued),
             reversed: prng.chance(50),
             duplicate: prng.chance(25),
         },
-        64..=67 => ServicesAction::DailyCron,
-        68..=72 => {
+        67..=70 => ServicesAction::DailyCron,
+        71..=74 => {
             let org = prng.pick(&[Org::Acme, Org::Evil]);
             let member = prng.pick(&[Member::Bob, Member::Carol]);
             if prng.chance(50) {
@@ -1443,11 +1619,11 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                 ServicesAction::AddMember { org, member }
             }
         }
-        73..=77 => ServicesAction::Outage {
+        75..=78 => ServicesAction::Outage {
             down: !world.services.is_down() && prng.chance(60),
         },
-        78..=91 => ServicesAction::Heartbeat { replica },
-        92..=99 if tenants > 0 => {
+        79..=91 => ServicesAction::Heartbeat { replica },
+        92..=99 => {
             let tenant = prng.below(tenants);
             ServicesAction::SignApns {
                 actor: world.tenants[tenant].creator,
@@ -1462,16 +1638,24 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
 
 /// The next action toward a refused link that Cloud Services cleans up or,
 /// with `webhooks`, toward an organisation's webhooks arriving out of order.
+/// A link is refused after Cloud Services completed it when someone else
+/// approves a `mattrax` requester's link, so that goal needs Mattrax SSO.
 pub(crate) fn directed(prng: &mut Prng, world: &World, webhooks: bool) -> Option<Action> {
     if world.config().services == ServicesMode::Off {
         return None;
     }
     let replica = prng.below(world.replicas());
-    let tenants = world.tenants.len();
-    let create = |approval: Approval| ServicesAction::Create {
+    let Some(tenant) = world
+        .tenants
+        .iter()
+        .rposition(|tenant| tenant.live() && tenant.creator == Actor::Alice)
+    else {
+        return Some(crate::goals::create(world, Actor::Alice, replica));
+    };
+    let link = |approval: Approval| ServicesAction::Link {
         actor: Actor::Alice,
         replica,
-        tenant: tenants,
+        tenant,
         approval,
     };
     let paid = Approval {
@@ -1507,31 +1691,17 @@ pub(crate) fn directed(prng: &mut Prng, world: &World, webhooks: bool) -> Option
                 org,
                 status: prng.pick(&SubscriptionStatus::ALL),
             },
-            (None, None) => create(paid),
+            (None, None) => link(paid),
         }));
     }
-    let approval = if world.config().provider == ServerProvider::MattraxSso {
-        Approval {
-            approver: Actor::Bob,
-            org: Org::personal(Actor::Bob),
-            ..paid
-        }
-    } else {
-        Approval {
-            twist: Twist::Rival(Actor::Bob),
-            ..paid
-        }
-    };
-    Some(Action::Services(create(approval)))
-}
-
-/// Why a link is being made, as the server's `state` says.
-#[derive(Clone, Debug)]
-enum Purpose {
-    /// A new tenant with this ID.
-    Create { id: String },
-    /// The existing tenant at this index.
-    Link,
+    if world.config().provider != Provider::Mattrax {
+        return None;
+    }
+    Some(Action::Services(link(Approval {
+        approver: Actor::Bob,
+        org: Org::personal(Actor::Bob),
+        ..paid
+    })))
 }
 
 /// How a callback ended, as the browser sees it.
@@ -1570,13 +1740,10 @@ fn read_callback(reply: &Reply) -> Result<Callback, Failure> {
 struct Expectation {
     requester: Actor,
     approver: Actor,
-    purpose: Purpose,
     key_sha256: String,
     tenant_id: String,
     expired: bool,
     wrong_code: bool,
-    /// Someone else created the tenant ID first.
-    taken: bool,
 }
 
 fn parse_link_query(url: &str) -> Option<LinkQuery> {
@@ -1616,15 +1783,6 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         match action {
-            ServicesAction::Create {
-                actor,
-                replica,
-                tenant,
-                approval,
-            } => {
-                self.services_create(*actor, *replica, *tenant, *approval)
-                    .await
-            }
             ServicesAction::Link {
                 actor,
                 replica,
@@ -1704,19 +1862,7 @@ impl World {
     }
 }
 
-/// Creates a tenant through a replica with Cloud Services on: the link
-/// approval, the callback and the tenant it creates.
 impl World {
-    pub(crate) async fn services_create_tenant(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-    ) -> Result<Outcome, Failure> {
-        self.services_create(actor, replica, tenant, Approval::plain(actor))
-            .await
-    }
-
     pub(crate) fn services_on(&self, replica: usize) -> bool {
         self.replicas[self.replica(replica)]
             .state
@@ -1729,16 +1875,6 @@ impl World {
             .tenant_service_link_get(&tenant_id(tenant)?)
             .await
             .map_err(depot_error)
-    }
-
-    async fn tenant_creator(&self, tenant: &str) -> Result<Option<String>, Failure> {
-        Ok(self
-            .shared
-            .depot
-            .tenant_created_by(&tenant_id(tenant)?)
-            .await
-            .map_err(depot_error)?
-            .map(|actor| actor.subject))
     }
 
     /// Whether the tenant exists and isn't deleted.
@@ -1761,144 +1897,6 @@ impl World {
             .await
             .map_err(depot_error)?
             .is_some())
-    }
-
-    async fn services_create(
-        &mut self,
-        actor: Actor,
-        replica: usize,
-        tenant: usize,
-        approval: Approval,
-    ) -> Result<Outcome, Failure> {
-        if !self.services_on(replica) {
-            return Ok(Outcome::Skipped);
-        }
-        let existing = self.tenant(tenant);
-        let id = match existing {
-            Some(index) => self.tenants[index].id.clone(),
-            None => self.replicas[0]
-                .state
-                .new_id::<TenantId>()
-                .as_str()
-                .to_owned(),
-        };
-        let existing = existing.filter(|index| !self.tenants[*index].purged);
-        if existing.is_some() && !self.tenant_exists(&id).await? {
-            return Ok(Outcome::Skipped);
-        }
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
-        };
-        let reply = self
-            .call(
-                replica,
-                Method::POST,
-                "/api/v1/tenants",
-                Auth::Bearer(&credential),
-                Some(json!({ "tenant_id": id, "name": TENANT_NAME })),
-            )
-            .await?;
-        let status = reply
-            .body
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let approve_url = reply
-            .body
-            .get("approve_url")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(index) = existing {
-            if self.tenants[index].creator != actor {
-                if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str) != Some("tenant-id-taken")
-                {
-                    return Err(Failure::new(
-                        "tenant-id-taken",
-                        format!(
-                            "creating another person's tenant ID returned {} {}",
-                            reply.status, reply.body
-                        ),
-                    ));
-                }
-                self.coverage.insert("tenant-id-taken");
-                return Ok(Outcome::Applied);
-            }
-            expect(&reply, "tenant-create", |status| {
-                (200..300).contains(&status)
-            })?;
-            let active = self
-                .server_link(&id)
-                .await?
-                .is_some_and(|link| link.status == TenantServiceLinkStatus::Active);
-            return match (status.as_deref(), approve_url) {
-                (Some("created"), _) if active => {
-                    self.coverage.insert("tenant-retry");
-                    Ok(Outcome::Applied)
-                }
-                (Some("awaiting_approval"), Some(url)) if !active => {
-                    self.run_approval(actor, replica, &url, Purpose::Link, &id, approval, false)
-                        .await
-                }
-                _ => Err(Failure::new(
-                    "link-flow",
-                    format!(
-                        "retrying the creation of a tenant whose link is {} returned {}",
-                        if active { "active" } else { "not active" },
-                        reply.body
-                    ),
-                )),
-            };
-        }
-        expect(&reply, "tenant-create", |status| {
-            (200..300).contains(&status)
-        })?;
-        let Some(url) = approve_url.filter(|_| status.as_deref() == Some("awaiting_approval"))
-        else {
-            return Err(Failure::new(
-                "link-flow",
-                format!(
-                    "creating a tenant with Cloud Services on returned {}",
-                    reply.body
-                ),
-            ));
-        };
-        let mut taken = false;
-        if let Twist::Rival(rival) = approval.twist
-            && rival != actor
-            && let Some(rival_credential) = self.first_credential(rival).cloned()
-        {
-            let raced = self
-                .call(
-                    replica + 1,
-                    Method::POST,
-                    "/api/v1/tenants",
-                    Auth::Bearer(&rival_credential),
-                    Some(json!({ "tenant_id": id, "name": TENANT_NAME })),
-                )
-                .await?;
-            expect(&raced, "tenant-create", |status| {
-                (200..300).contains(&status)
-            })?;
-            if let Some(rival_url) = raced.body.get("approve_url").and_then(Value::as_str) {
-                let rival_url = rival_url.to_owned();
-                let purpose = Purpose::Create { id: id.clone() };
-                self.run_approval(
-                    rival,
-                    replica + 1,
-                    &rival_url,
-                    purpose,
-                    &id,
-                    Approval::plain(rival),
-                    false,
-                )
-                .await?;
-            }
-            taken = self.tenant_creator(&id).await? == Some(rival.email());
-        }
-        let purpose = Purpose::Create { id: id.clone() };
-        self.run_approval(actor, replica, &url, purpose, &id, approval, taken)
-            .await
     }
 
     async fn services_link(
@@ -1962,25 +1960,19 @@ impl World {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        self.run_approval(actor, replica, &url, Purpose::Link, &id, approval, false)
+        self.run_approval(actor, replica, &url, &id, approval)
             .await
     }
 
     /// The browser's side of a link: approval on mattrax.app, Checkout if
     /// needed, then the callback on a replica, judged against the model.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each argument is a separate choice of the flow being judged"
-    )]
     async fn run_approval(
         &mut self,
         requester: Actor,
         replica: usize,
         url: &str,
-        purpose: Purpose,
         tenant_id: &str,
         approval: Approval,
-        taken: bool,
     ) -> Result<Outcome, Failure> {
         let Some(query) = parse_link_query(url) else {
             return Err(Failure::new(
@@ -1999,7 +1991,7 @@ impl World {
         }
         if approval.twist == Twist::Abandon {
             self.coverage.insert("approval-abandoned");
-            return self.expect_not_created(&purpose, tenant_id, taken).await;
+            return Ok(Outcome::Applied);
         }
         let fake = Arc::clone(&self.services.fake);
         let approver = approval.approver.email();
@@ -2008,7 +2000,7 @@ impl World {
             Ok(Approved::Checkout(draft)) => {
                 if approval.checkout == Checkout::Abandon {
                     self.coverage.insert("checkout-abandoned");
-                    return self.expect_not_created(&purpose, tenant_id, taken).await;
+                    return Ok(Outcome::Applied);
                 }
                 fake.checkout_success(approval.org);
                 self.coverage.insert("checkout-succeeded");
@@ -2021,11 +2013,11 @@ impl World {
             }
             Err(Refusal::NotAllowed) => {
                 self.coverage.insert("approval-not-org-admin");
-                return self.expect_not_created(&purpose, tenant_id, taken).await;
+                return Ok(Outcome::Applied);
             }
             Err(Refusal::Unavailable) => {
                 self.coverage.insert("services-outage");
-                return self.expect_not_created(&purpose, tenant_id, taken).await;
+                return Ok(Outcome::Applied);
             }
             Err(refusal) => {
                 return Err(Failure::new(
@@ -2064,14 +2056,15 @@ impl World {
         let expectation = Expectation {
             requester,
             approver: approval.approver,
-            purpose: purpose.clone(),
             key_sha256: query.key_sha256.clone(),
             tenant_id: tenant_id.to_owned(),
             expired: approval.twist == Twist::Expire,
             wrong_code: approval.twist == Twist::WrongCode,
-            taken,
         };
-        let other = replica + 1;
+        let other = (1..self.replicas())
+            .map(|offset| replica + offset)
+            .find(|&other| self.services_on(other))
+            .unwrap_or(replica);
         let first = if approval.twist == Twist::ConcurrentCallback {
             let (one, two) = tokio::join!(
                 self.browser(replica, Method::GET, &path, &[], None),
@@ -2089,8 +2082,7 @@ impl World {
         } else {
             read_callback(&self.browser(replica, Method::GET, &path, &[], None).await?)?
         };
-        let linked = self
-            .judge_callback(&first, &expectation, approval.org)
+        self.judge_callback(&first, &expectation, approval.org)
             .await?;
         if approval.twist == Twist::RetryCallback {
             let again = read_callback(&self.browser(other, Method::GET, &path, &[], None).await?)?;
@@ -2102,46 +2094,17 @@ impl World {
             }
             self.coverage.insert("callback-retried");
         }
-        if linked && let Purpose::Create { id } = &purpose {
-            let model = TenantModel::genesis(id.clone(), requester);
-            match self.tenants.iter().position(|tenant| &tenant.id == id) {
-                Some(index) => self.tenants[index] = model,
-                None => self.tenants.push(model),
-            }
-            self.check_genesis(requester, replica, id, &expectation, approval.org)
-                .await?;
-        }
-        Ok(Outcome::Applied)
-    }
-
-    /// Nothing was created for an approval that never reached the callback.
-    async fn expect_not_created(
-        &self,
-        purpose: &Purpose,
-        tenant_id: &str,
-        taken: bool,
-    ) -> Result<Outcome, Failure> {
-        if matches!(purpose, Purpose::Create { .. })
-            && !taken
-            && self.tenant_exists(tenant_id).await?
-        {
-            return Err(Failure::new(
-                "link-flow",
-                format!("tenant {tenant_id} exists though its approval never completed"),
-            ));
-        }
         Ok(Outcome::Applied)
     }
 
     /// Judges one callback against the model and Cloud Services' state.
-    /// Returns whether the link (and for a creation, the tenant) now exists.
     async fn judge_callback(
         &mut self,
         callback: &Callback,
         expectation: &Expectation,
         org: Org,
-    ) -> Result<bool, Failure> {
-        let (link, link_active) = {
+    ) -> Result<(), Failure> {
+        let (link, link_active, earlier) = {
             let state = self.services.fake.state();
             let link = state
                 .drafts
@@ -2155,9 +2118,12 @@ impl World {
                     .find(|stored| &stored.id == id)
                     .map(|stored| stored.active)
             });
-            (link, active)
+            let earlier = state.links.iter().any(|stored| {
+                stored.tenant_id == expectation.tenant_id && Some(&stored.id) != link.as_ref()
+            });
+            (link, active, earlier)
         };
-        let sso = self.config().provider == ServerProvider::MattraxSso;
+        let sso = self.config().provider == Provider::Mattrax;
         let mismatch = sso && expectation.approver != expectation.requester;
         let row = self.server_link(&expectation.tenant_id).await?;
         let held = row
@@ -2181,7 +2147,7 @@ impl World {
                         ),
                     ));
                 }
-                if expectation.expired || expectation.wrong_code || expectation.taken {
+                if expectation.expired || expectation.wrong_code {
                     return Err(Failure::new(
                         "link-flow",
                         "a callback that should have been refused linked",
@@ -2195,15 +2161,7 @@ impl World {
                         ),
                     ));
                 }
-                if let Purpose::Create { id } = &expectation.purpose
-                    && self.tenant_creator(id).await? != Some(expectation.requester.email())
-                {
-                    return Err(Failure::new(
-                        "link-flow",
-                        format!("tenant {id} isn't created by its requester"),
-                    ));
-                }
-                if let Purpose::Link = expectation.purpose {
+                if earlier {
                     self.coverage.insert("relinked");
                 }
                 self.coverage.insert("link-created");
@@ -2213,7 +2171,7 @@ impl World {
                 if org != Org::personal(expectation.approver) {
                     self.coverage.insert("link-shared-org");
                 }
-                Ok(true)
+                Ok(())
             }
             Callback::Refused(reason) => {
                 if held == Some(true) {
@@ -2225,8 +2183,7 @@ impl World {
                     ));
                 }
                 if link.is_some() {
-                    let expected = (mismatch && reason == "approver_mismatch")
-                        || (expectation.taken && reason == "tenant_id_taken");
+                    let expected = mismatch && reason == "approver_mismatch";
                     if !expected {
                         return Err(Failure::new(
                             "link-flow",
@@ -2238,8 +2195,7 @@ impl World {
                     }
                 } else {
                     let expected = reason == "services_unavailable"
-                        || (expectation.wrong_code && reason == "forbidden")
-                        || (expectation.taken && reason == "tenant_id_taken");
+                        || (expectation.wrong_code && reason == "forbidden");
                     if !expected {
                         return Err(Failure::new(
                             "link-flow",
@@ -2251,20 +2207,8 @@ impl World {
                     if expectation.wrong_code {
                         self.coverage.insert("wrong-link-code");
                     }
-                    if expectation.taken {
-                        self.coverage.insert("tenant-id-taken-at-callback");
-                    }
                 }
-                if let Purpose::Create { id } = &expectation.purpose
-                    && !expectation.taken
-                    && self.tenant_exists(id).await?
-                {
-                    return Err(Failure::new(
-                        "link-flow",
-                        format!("tenant {id} exists though its callback was refused ({reason})"),
-                    ));
-                }
-                Ok(false)
+                Ok(())
             }
             Callback::Rejected => {
                 if !expectation.expired {
@@ -2280,88 +2224,9 @@ impl World {
                     ));
                 }
                 self.coverage.insert("approval-expired");
-                Ok(false)
+                Ok(())
             }
         }
-    }
-
-    /// Genesis grants the requester, and on Mattrax SSO the organisation they
-    /// approved with when they approved it themselves. Never another one.
-    async fn check_genesis(
-        &mut self,
-        requester: Actor,
-        replica: usize,
-        tenant: &str,
-        expectation: &Expectation,
-        org: Org,
-    ) -> Result<(), Failure> {
-        let Some(credential) = self.first_credential(requester).cloned() else {
-            return Ok(());
-        };
-        let reply = self
-            .call(
-                replica,
-                Method::GET,
-                &format!("/api/v1/tenants/{tenant}/deployments/1/config"),
-                Auth::Bearer(&credential),
-                None,
-            )
-            .await?;
-        expect(&reply, "only-requester-org", |status| status == 200)?;
-        let granted: BTreeSet<String> = reply
-            .body
-            .pointer("/tenant/access")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.get("claims"))
-            .filter_map(|claims| claims.get(ORGANISATION_CLAIM))
-            .flat_map(|value| match value {
-                Value::Array(values) => values.clone(),
-                other => vec![other.clone()],
-            })
-            .filter_map(|value| value.as_str().map(str::to_owned))
-            .collect();
-        let sso = self.config().provider == ServerProvider::MattraxSso;
-        let expected: BTreeSet<String> = if sso && expectation.approver == requester {
-            ["owner", "admin"]
-                .iter()
-                .map(|role| format!("{}/{role}", org.id()))
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        if granted != expected {
-            return Err(Failure::new(
-                "only-requester-org",
-                format!("genesis of {tenant} grants {granted:?}, expected {expected:?}"),
-            ));
-        }
-        let outsider = {
-            let state = self.services.fake.state();
-            granted
-                .iter()
-                .find(|grant| {
-                    grant
-                        .split_once('/')
-                        .and_then(|(id, _)| Org::from_id(id))
-                        .and_then(|org| ServicesFake::role(&state, org, &requester.email()))
-                        .is_none()
-                })
-                .cloned()
-        };
-        if let Some(grant) = outsider {
-            return Err(Failure::new(
-                "only-requester-org",
-                format!(
-                    "genesis of {tenant} grants {grant}, an organisation {requester:?} isn't in"
-                ),
-            ));
-        }
-        if !granted.is_empty() {
-            self.coverage.insert("genesis-org-grant");
-        }
-        Ok(())
     }
 
     async fn services_unlink(

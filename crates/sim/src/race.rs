@@ -13,6 +13,7 @@ use mttx_testkit::Credential;
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, DeviceActionKind, Role};
+use crate::creators::CreatedBy;
 use crate::faults::Task;
 use crate::world::{
     ActionState, Auth, DeploymentModel, Failure, Reply, TenantModel, World, deploy_access,
@@ -29,8 +30,9 @@ struct Prepared {
     body: Option<Value>,
     actor: Actor,
     tenant: Option<usize>,
-    /// The tenant ID a create asked for.
-    created: Option<String>,
+    /// The tenant ID a create asked for, and who the server records as its
+    /// creator when it trusts the grant.
+    created: Option<(String, Option<CreatedBy>)>,
     /// The enrollment token a rotation replaces.
     token_before: Option<String>,
 }
@@ -58,7 +60,6 @@ impl World {
     /// the depot, so it can race others in one step.
     pub(crate) fn can_race(&self, action: &Action) -> bool {
         match action {
-            Action::CreateTenant { replica, .. } => !self.replicas[self.replica(*replica)].services,
             Action::QueueDeviceAction {
                 tenant,
                 device,
@@ -71,7 +72,8 @@ impl World {
                         devices.is_empty() || !devices[device % devices.len()].unenrolled
                     })
             }
-            Action::Deploy { .. }
+            Action::CreateTenant { .. }
+            | Action::Deploy { .. }
             | Action::Approve { .. }
             | Action::DeleteTenant { .. }
             | Action::RestoreTenant { .. }
@@ -106,6 +108,7 @@ impl World {
                 actor,
                 replica,
                 tenant,
+                ..
             }
             | Action::Deploy {
                 actor,
@@ -166,18 +169,14 @@ impl World {
             created: None,
             token_before: None,
         };
-        if let Action::CreateTenant { .. } = action {
-            let id = match self.tenant(tenant) {
-                Some(index) => self.tenants[index].id.clone(),
-                None => self.replicas[0]
-                    .state
-                    .new_id::<mttx_domain::TenantId>()
-                    .as_str()
-                    .to_owned(),
+        if let Action::CreateTenant { creator, .. } = action {
+            let id = self.creation_id(tenant);
+            let Some((body, created_by)) = self.creation(actor, replica, *creator, &id) else {
+                return Ok(None);
             };
             prepared.path = "/api/v1/tenants".to_owned();
-            prepared.body = Some(json!({ "tenant_id": id, "name": crate::world::TENANT_NAME }));
-            prepared.created = Some(id);
+            prepared.body = Some(body);
+            prepared.created = Some((id, created_by));
             return Ok(Some(prepared));
         }
         let Some(tenant) = self.tenant(tenant) else {
@@ -340,21 +339,47 @@ impl World {
             };
             match &part.action {
                 Action::CreateTenant { actor, .. } if ok(reply) => {
-                    let Some(id) = &part.created else { continue };
+                    let Some((id, created_by)) = &part.created else {
+                        continue;
+                    };
+                    let Some(created_by) = *created_by else {
+                        return Err(Failure::new(
+                            "tenant-creators",
+                            format!(
+                                "a racing creation of {id} with a grant the server mustn't trust returned {}",
+                                reply.status
+                            ),
+                        ));
+                    };
                     match self.tenants.iter().position(|tenant| &tenant.id == id) {
                         Some(index) if self.tenants[index].purged => {
-                            self.tenants[index] = TenantModel::genesis(id.clone(), *actor);
+                            self.tenants[index] =
+                                TenantModel::genesis(id.clone(), *actor, created_by);
                             self.coverage.insert("purged-id-reused");
+                        }
+                        Some(index) if self.tenants[index].created_by != created_by => {
+                            return Err(Failure::new(
+                                "tenant-id-taken",
+                                format!("a racing creation of {id} by another creator returned {}", reply.status),
+                            ));
                         }
                         Some(_) => {
                             self.coverage.insert("tenant-retry");
                         }
-                        None => self.tenants.push(TenantModel::genesis(id.clone(), *actor)),
+                        None => self
+                            .tenants
+                            .push(TenantModel::genesis(id.clone(), *actor, created_by)),
                     }
                 }
                 Action::CreateTenant { .. } => {
-                    if reply.body.get("code").and_then(Value::as_str) == Some("tenant-id-taken") {
-                        self.coverage.insert("tenant-id-taken");
+                    match reply.body.get("code").and_then(Value::as_str) {
+                        Some("tenant-id-taken") => {
+                            self.coverage.insert("tenant-id-taken");
+                        }
+                        Some("invalid-grant") => {
+                            self.coverage.insert("grant-refused");
+                        }
+                        _ => {}
                     }
                 }
                 Action::Deploy {

@@ -25,6 +25,7 @@ use crate::actions::EnrollTwist;
 use crate::actions::Extras;
 use crate::actions::{Action, Actor, Grant, Role};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
+use crate::creators::{CreatedBy, Creator, CreatorKey};
 use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
@@ -55,6 +56,8 @@ impl Entropy for FixedEntropy {
     }
 }
 const CRYPTO_KEY: [u8; 32] = [7; 32];
+/// The home tenant's administrator, who is none of the actors.
+const HOME_ADMIN: &str = "operator@example.test";
 pub(crate) const TENANT_NAME: &str = "Acme";
 pub(crate) const EVIL_ORIGIN: &str = "https://evil.example";
 pub(crate) const SESSION_COOKIE: &str = "__Host-mattrax_session";
@@ -116,7 +119,11 @@ impl fmt::Display for Failure {
 #[derive(Clone, Debug)]
 pub(crate) struct TenantModel {
     pub id: String,
+    /// The actor its genesis made administrator. Every generated
+    /// configuration keeps them one.
     pub creator: Actor,
+    /// Whose creation grant created it, as the server must record.
+    pub created_by: CreatedBy,
     pub deployments: Vec<DeploymentModel>,
     pub active: Option<u32>,
     pub devices: Vec<DeviceModel>,
@@ -131,11 +138,13 @@ pub(crate) struct TenantModel {
 }
 
 impl TenantModel {
-    /// A tenant whose genesis grants `creator` administrator.
-    pub fn genesis(id: String, creator: Actor) -> Self {
+    /// A tenant whose genesis grants `creator` administrator, created with a
+    /// grant from `created_by`.
+    pub fn genesis(id: String, creator: Actor, created_by: CreatedBy) -> Self {
         Self {
             id,
             creator,
+            created_by,
             deployments: vec![DeploymentModel {
                 version: 1,
                 access: BTreeMap::from([(creator, Role::Administrator)]),
@@ -303,28 +312,31 @@ pub enum ServicesMode {
     Cloud,
 }
 
-/// Who signs people in at `/login`.
+/// The provider the people sign in through. There is no server-level
+/// provider: a tenant's own OIDC provider, or the built-in `mattrax`, which
+/// needs Cloud Services.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ServerProvider {
-    /// The world's own OIDC IdP.
-    Oidc,
-    /// Mattrax SSO on Cloud Services.
-    MattraxSso,
+pub enum Provider {
+    /// Each tenant's own OIDC provider, `sso`, on the world's IdP. Every
+    /// tenant names the same identity, so one session serves them all.
+    Tenant,
+    /// Mattrax SSO, the built-in `mattrax` provider on Cloud Services.
+    Mattrax,
 }
 
 /// The environment a world starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldConfig {
     pub services: ServicesMode,
-    pub provider: ServerProvider,
+    pub provider: Provider,
 }
 
 impl Default for WorldConfig {
     fn default() -> Self {
         Self {
             services: ServicesMode::Off,
-            provider: ServerProvider::Oidc,
+            provider: Provider::Tenant,
         }
     }
 }
@@ -337,15 +349,15 @@ impl WorldConfig {
             0..=3 => Self::default(),
             4 | 5 => Self {
                 services: ServicesMode::SelfHosted,
-                provider: ServerProvider::Oidc,
+                provider: Provider::Tenant,
             },
             6 => Self {
                 services: ServicesMode::SelfHosted,
-                provider: ServerProvider::MattraxSso,
+                provider: Provider::Mattrax,
             },
             _ => Self {
                 services: ServicesMode::Cloud,
-                provider: ServerProvider::MattraxSso,
+                provider: Provider::Mattrax,
             },
         }
     }
@@ -361,11 +373,62 @@ pub(crate) struct Ctx<'a> {
     pub config: WorldConfig,
 }
 
-/// One person's CLI: its credentials file, and the IdP grant behind the
-/// session it holds.
+/// The session a CLI holds through the people's provider, as the world knows it.
+#[derive(Clone)]
+enum CliSession {
+    /// From the server's device sign-in: the IdP grant behind it, and the
+    /// tenant whose provider it came through (`None` for `mattrax`).
+    SignedIn {
+        refresh: String,
+        tenant: Option<String>,
+    },
+    /// Exchanged for the Mattrax account at `at`. It has no IdP grant, so it
+    /// ends when its claims are due for the recheck.
+    Exchanged { at: i64 },
+}
+
+/// One person's CLI: its credentials file, the session it holds and whether
+/// it's signed in to the Mattrax account.
 struct CliModel {
     files: Arc<MemFiles>,
-    refresh: Option<String>,
+    session: Option<CliSession>,
+    account: bool,
+}
+
+/// The sessions a CLI stores for the world's server: each one's token, by
+/// provider identity.
+fn stored_sessions(context: &Context) -> Result<BTreeMap<String, String>, Failure> {
+    Ok(mttx_client::Credentials::load(context)
+        .map_err(|error| Failure::new("cli", error))?
+        .sessions(PUBLIC_URL)
+        .map(|credential| (credential.provider.clone(), credential.token.clone()))
+        .collect())
+}
+
+/// A sign-in replaces only the session for its own server and provider: every
+/// other stored session is untouched, and the new one is stored under its
+/// provider. `signed` is the new session's provider identity and token.
+fn judge_replacement(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    signed: Option<(&str, &str)>,
+) -> Result<(), Failure> {
+    let mut expected = before.clone();
+    if let Some((identity, token)) = signed {
+        expected.insert(identity.to_owned(), token.to_owned());
+    }
+    if *after != expected {
+        return Err(Failure::new(
+            "sign-in-replaces-same-provider",
+            format!(
+                "a sign-in through {:?} left the CLI with sessions through {:?}, before it held {:?}",
+                signed.map(|(identity, _)| identity),
+                after.keys().collect::<Vec<_>>(),
+                before.keys().collect::<Vec<_>>()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The routes the server mounts, as `mattrax serve` mounts them.
@@ -391,7 +454,7 @@ pub(crate) struct Shared {
     pub clock: Arc<dyn Clock>,
     pub entropy: Arc<dyn Entropy>,
     pub background: Arc<Background>,
-    /// The server provider's IdP: the world's own, or Mattrax SSO.
+    /// The people's IdP: the tenants' own, or Mattrax SSO.
     pub idp: Arc<SimIdp>,
     pub net: Arc<Net>,
     pub config: WorldConfig,
@@ -408,10 +471,12 @@ impl Shared {
             spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
         };
         let mut settings = self.settings.clone();
-        if !services && self.config.provider == ServerProvider::Oidc {
+        let services = services || self.config.provider == Provider::Mattrax;
+        if !services {
             settings.services_url = "off".to_owned();
             settings.cloud_platform_key = None;
         }
+        settings.tenant_creators = crate::creators::creators_setting(self.config.services, services);
         let mut state = ApiState::new(
             &settings,
             Arc::clone(&self.storage),
@@ -439,6 +504,10 @@ pub struct World {
     /// Every secret ever issued. No response may contain one.
     pub(crate) secrets: Vec<String>,
     pub(crate) tenants: Vec<TenantModel>,
+    /// In worlds whose people sign in through a tenant provider, the tenant
+    /// their sessions come from. No action touches it, and no actor has
+    /// access to it, as a tenant another team runs on the same server.
+    pub(crate) home: Option<String>,
     /// The replicas' routers, as the CLI's network sees them.
     pub(crate) routers: Arc<Routers>,
     clis: BTreeMap<Actor, CliModel>,
@@ -528,12 +597,12 @@ impl World {
         );
         settings.dns_url = format!("https://{}/dns-query", crate::lifecycle::DNS_HOST);
         let idp = match config.provider {
-            ServerProvider::Oidc => {
+            Provider::Tenant => {
                 let idp = Arc::new(SimIdp::new(Arc::clone(&clock), Arc::clone(&entropy)));
                 net.register(idp::HOST, Arc::clone(&idp) as Arc<dyn mttx_egress::Egress>);
                 idp
             }
-            ServerProvider::MattraxSso => Arc::new(SimIdp::with_issuer(
+            Provider::Mattrax => Arc::new(SimIdp::with_issuer(
                 SERVICES_URL,
                 PUBLIC_URL,
                 Arc::clone(&clock),
@@ -590,6 +659,7 @@ impl World {
             ended: Vec::new(),
             secrets: Vec::new(),
             tenants: Vec::new(),
+            home: None,
             routers,
             clis: BTreeMap::new(),
             coverage: BTreeSet::new(),
@@ -609,10 +679,76 @@ impl World {
             ci,
             saml,
         };
+        if config.provider == Provider::Tenant {
+            world.create_home().await?;
+        }
         for actor in Actor::ALL {
             world.sign_in(actor).await?;
         }
         Ok(world)
+    }
+
+    /// Creates the home tenant with the operator's key: its genesis names the
+    /// `sso` provider and makes someone who isn't an actor its administrator.
+    async fn create_home(&mut self) -> Result<(), Failure> {
+        let id = self.replicas[0]
+            .state
+            .new_id::<TenantId>()
+            .as_str()
+            .to_owned();
+        let mut config = json!({ "tenant": {
+            "id": id,
+            "name": "Home",
+            "access": [{ "provider": idp::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
+        } });
+        config["tenant"]["providers"] = json!([sso_provider()]);
+        let grant = CreatorKey::operator().grant(PUBLIC_URL, &id, self.now_unix(), false);
+        let reply = self
+            .browser(
+                0,
+                Method::POST,
+                "/api/v1/tenants",
+                &[],
+                Some(json!({ "tenant_id": id, "name": "Home", "grant": grant, "config": config })),
+            )
+            .await?;
+        expect(&reply, "setup", |status| status == 201)?;
+        self.home = Some(id);
+        Ok(())
+    }
+
+    /// The identity key of the people's provider, as sessions record it.
+    pub(crate) fn people_identity(&self) -> String {
+        match self.config().provider {
+            Provider::Tenant => mttx_config_schema::oidc_identity(idp::ISSUER, idp::CLIENT_ID),
+            Provider::Mattrax => mttx_config_schema::oidc_identity(SERVICES_URL, PUBLIC_URL),
+        }
+    }
+
+    /// The provider ID access entries for the people name.
+    pub(crate) fn people_provider(&self) -> &'static str {
+        match self.config().provider {
+            Provider::Tenant => idp::PROVIDER_ID,
+            Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
+        }
+    }
+
+    /// The body of `POST /auth/sso/start` through the people's provider:
+    /// `mattrax`, or the `sso` provider of `tenant` (the home tenant when none
+    /// is given).
+    pub(crate) fn sso_start_body(&self, tenant: Option<&str>, approval: Option<&str>) -> Value {
+        let mut body = match (self.config().provider, tenant.or(self.home.as_deref())) {
+            (Provider::Tenant, Some(tenant)) => json!({
+                "provider": format!("{tenant}/{}", idp::PROVIDER_ID),
+                "tenant": tenant,
+                "return_to": "/",
+            }),
+            _ => json!({ "provider": mttx_config_schema::MATTRAX_PROVIDER, "return_to": "/" }),
+        };
+        if let Some(approval) = approval {
+            body["approval"] = json!(approval);
+        }
+        body
     }
 
     /// The environment this world was built with.
@@ -643,14 +779,16 @@ impl World {
         let state = Arc::clone(&self.replicas[0].state);
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-        let provider = state
-            .mattrax_identity()
-            .unwrap_or_else(|| mttx_config_schema::oidc_identity(idp::ISSUER, idp::CLIENT_ID));
-        let identity = sessions::identity_from_claims(&provider, email.as_str(), &claims);
+        let identity =
+            sessions::identity_from_claims(&self.people_identity(), email.as_str(), &claims);
+        let origin = match &self.home {
+            Some(home) => format!("{home}/{}", idp::PROVIDER_ID),
+            None => mttx_config_schema::MATTRAX_PROVIDER.to_owned(),
+        };
         let secret = sessions::create(
             &state,
             &identity,
-            "mattrax",
+            &origin,
             Some(key.thumbprint()),
             Some(&refresh),
         )
@@ -871,7 +1009,7 @@ impl World {
             && (self.outage
                 || (self.shared.idp.is_down() && code.as_deref() == Some("idp-unavailable")));
         let outage = outage
-            || (self.services.is_down()
+            || (self.services.unverifiable()
                 && status == 503
                 && text.contains("\"services-unavailable\""))
             || (status == 503 && code.as_deref() == Some("session-refreshing"));
@@ -896,13 +1034,19 @@ impl World {
         })
     }
 
-    /// A browser signs in through the server's provider to decide `approval`,
-    /// and approves it with `user_code`, after a wrong code first when
-    /// `wrong_code_first`. Returns `None` when the IdP refused the sign-in.
+    /// A browser signs in through the people's provider, from `tenant`'s
+    /// sign-in page when given, to decide `approval`, and approves it with
+    /// `user_code`, after a wrong code first when `wrong_code_first`. Returns
+    /// `None` when the IdP refused the sign-in.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate choice of the flow being judged"
+    )]
     pub(crate) async fn browser_approve(
         &self,
         replica: usize,
         actor: Actor,
+        tenant: Option<&str>,
         approval: &str,
         user_code: &str,
         device_user: Option<&str>,
@@ -915,7 +1059,7 @@ impl World {
                 Method::POST,
                 "/auth/sso/start",
                 std::slice::from_ref(&origin),
-                Some(json!({ "provider": "mattrax", "return_to": "/", "approval": approval })),
+                Some(self.sso_start_body(tenant, Some(approval))),
             )
             .await?;
         if start.status != 303 {
@@ -1043,6 +1187,7 @@ impl World {
             .get(&actor)
             .map(|cli| Arc::clone(&cli.files))
             .unwrap_or_else(|| Arc::new(MemFiles::new(Arc::clone(&self.shared.clock))));
+        let services_on = self.config().services != ServicesMode::Off;
         Context {
             clock: Arc::clone(&self.shared.clock),
             entropy: Arc::clone(&self.shared.entropy),
@@ -1050,21 +1195,36 @@ impl World {
                 routers: Arc::clone(&self.routers),
                 replica: self.replica(replica),
                 host: PUBLIC_HOST,
+                services: services_on.then(|| {
+                    (
+                        SERVICES_HOST,
+                        Arc::clone(&self.services.fake) as Arc<dyn mttx_egress::Egress>,
+                    )
+                }),
             }),
             files: files as Arc<dyn mttx_client::Files>,
             credentials_path: CLI_CREDENTIALS.into(),
             oidc_token: None,
             github_oidc: None,
-            services_url: None,
+            services_url: services_on.then(|| SERVICES_URL.to_owned()),
         }
     }
 
-    /// Whether the actor's CLI holds a session the server accepts now.
-    pub(crate) fn cli_usable(&self, actor: Actor) -> bool {
-        self.clis
-            .get(&actor)
-            .and_then(|cli| cli.refresh.clone())
-            .is_some_and(|refresh| {
+    /// The actor's CLI, made with an empty credentials file if it has none.
+    fn cli(&mut self, actor: Actor) -> &mut CliModel {
+        let clock = Arc::clone(&self.shared.clock);
+        self.clis.entry(actor).or_insert_with(|| CliModel {
+            files: Arc::new(MemFiles::new(clock)),
+            session: None,
+            account: false,
+        })
+    }
+
+    /// Whether the actor's CLI holds a session through the people's provider
+    /// that the server accepts now.
+    pub(crate) fn cli_session_usable(&self, actor: Actor) -> bool {
+        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
+            Some(CliSession::SignedIn { refresh, tenant }) => {
                 let session = Session {
                     credential: Credential {
                         secret: String::new(),
@@ -1073,7 +1233,44 @@ impl World {
                     refresh,
                 };
                 self.usable(actor, &session)
-            })
+                    && tenant.is_none_or(|tenant| {
+                        self.tenants
+                            .iter()
+                            .any(|model| model.id == tenant && model.live())
+                    })
+            }
+            Some(CliSession::Exchanged { at }) => self.now_unix() - at <= REFRESH_AFTER,
+            None => false,
+        }
+    }
+
+    /// Whether the actor's CLI is signed in to the Mattrax account.
+    pub(crate) fn cli_account(&self, actor: Actor) -> bool {
+        self.clis.get(&actor).is_some_and(|cli| cli.account)
+    }
+
+    /// Whether the actor's CLI holds a device-flow session another request is
+    /// refreshing, which answers `503` until it's done.
+    fn cli_refreshing(&self, actor: Actor) -> bool {
+        match self.clis.get(&actor).and_then(|cli| cli.session.clone()) {
+            Some(CliSession::SignedIn { refresh, .. }) => self.refreshing(&Session {
+                credential: Credential {
+                    secret: String::new(),
+                    key: DpopKey::generate_from(&FixedEntropy),
+                },
+                refresh,
+            }),
+            _ => false,
+        }
+    }
+
+    /// Whether anything outside the server would make a CLI step fail: an
+    /// outage, or an IdP that no longer knows the actor.
+    fn cli_disturbed(&self, actor: Actor) -> bool {
+        self.shared.idp.is_down()
+            || self.services.is_down()
+            || !self.shared.idp.is_active(&actor.email())
+            || self.cli_refreshing(actor)
     }
 
     /// Fails the step if the CLI saw a server error that no outage explains.
@@ -1093,34 +1290,50 @@ impl World {
         }
     }
 
-    /// `mttx auth login`: the CLI's device sign-in, approved in a browser.
+    /// `mttx auth login`: the Mattrax account with `account`; otherwise the
+    /// server's device sign-in, from one of the actor's tenants when people
+    /// sign in through a tenant provider, approved in a browser.
     async fn cli_sign_in(
         &mut self,
         actor: Actor,
         replica: usize,
         wrong_code: bool,
+        account: bool,
     ) -> Result<Outcome, Failure> {
-        if self.cli_usable(actor) {
+        if account {
+            return self.cli_account_sign_in(actor, wrong_code).await;
+        }
+        if self.cli_session_usable(actor) {
             return Ok(Outcome::Skipped);
         }
-        let files = Arc::new(MemFiles::new(Arc::clone(&self.shared.clock)));
-        self.clis.insert(
-            actor,
-            CliModel {
-                files,
-                refresh: None,
+        let tenant = match self.config().provider {
+            Provider::Tenant => match self.visible(actor).into_iter().next() {
+                Some(tenant) => Some(tenant),
+                None => return Ok(Outcome::Skipped),
             },
-        );
+            Provider::Mattrax => None,
+        };
+        let tenant_id = tenant
+            .as_deref()
+            .map(TenantId::parse)
+            .transpose()
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.cli(actor);
         let context = self.cli_context(actor, replica);
+        let before = stored_sessions(&context)?;
         let (decision, signed) = {
             let (sender, receiver) = tokio::sync::oneshot::channel::<(String, String)>();
-            let cli =
-                mttx_client::signin::sign_in(&context, PUBLIC_URL, None, move |authorization| {
+            let cli = mttx_client::signin::sign_in(
+                &context,
+                PUBLIC_URL,
+                tenant_id.as_ref(),
+                move |authorization| {
                     let _ = sender.send((
                         authorization.user_code.clone(),
                         authorization.verification_uri_complete.clone(),
                     ));
-                });
+                },
+            );
             tokio::pin!(cli);
             let browser = async {
                 let Ok((user_code, approve_url)) = receiver.await else {
@@ -1131,8 +1344,16 @@ impl World {
                     .next()
                     .unwrap_or_default()
                     .to_owned();
-                self.browser_approve(replica, actor, &approval, &user_code, None, wrong_code)
-                    .await
+                self.browser_approve(
+                    replica,
+                    actor,
+                    tenant.as_deref(),
+                    &approval,
+                    &user_code,
+                    None,
+                    wrong_code,
+                )
+                .await
             };
             tokio::pin!(browser);
             let mut finished = None;
@@ -1171,6 +1392,7 @@ impl World {
                     "the CLI signed in after a wrong code denied its approval",
                 ));
             }
+            judge_replacement(&before, &stored_sessions(&context)?, None)?;
             self.coverage.insert("wrong-code");
             return Ok(Outcome::Applied);
         }
@@ -1181,12 +1403,22 @@ impl World {
             ));
         }
         let credential = signed.map_err(|error| Failure::new("cli-sign-in", error.to_string()))?;
-        if credential.email.as_deref() != Some(actor.email().as_str()) {
+        if credential.email.as_deref() != Some(actor.email().as_str())
+            || credential.provider != self.people_identity()
+        {
             return Err(Failure::new(
                 "cli-identity",
-                format!("{actor:?} signed in to the CLI as {:?}", credential.email),
+                format!(
+                    "{actor:?} signed in to the CLI as {:?} through {}",
+                    credential.email, credential.provider
+                ),
             ));
         }
+        judge_replacement(
+            &before,
+            &stored_sessions(&context)?,
+            Some((&credential.provider, &credential.token)),
+        )?;
         let refresh = self
             .shared
             .idp
@@ -1194,19 +1426,86 @@ impl World {
             .ok_or_else(|| Failure::new("cli-sign-in", "the IdP granted nothing"))?;
         self.secrets.push(credential.token.clone());
         self.secrets.push(refresh.clone());
-        if let Some(cli) = self.clis.get_mut(&actor) {
-            cli.refresh = Some(refresh);
-        }
+        self.cli(actor).session = Some(CliSession::SignedIn { refresh, tenant });
         self.coverage.insert("cli-sign-in");
         Ok(Outcome::Applied)
     }
 
-    /// `mttx tenants list`: the CLI lists exactly the tenants the active
-    /// configurations grant the actor.
-    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
-        if !self.cli_usable(actor) {
+    /// `mttx auth login` with no server: the Mattrax account's device sign-in
+    /// on Cloud Services, approved on mattrax.app, or denied there after a
+    /// wrong code. No server session changes.
+    async fn cli_account_sign_in(
+        &mut self,
+        actor: Actor,
+        wrong_code: bool,
+    ) -> Result<Outcome, Failure> {
+        if self.config().services == ServicesMode::Off
+            || self.cli_account(actor)
+            || self.services.is_down()
+            || !self.services.fake.account_active(&actor.email())
+        {
             return Ok(Outcome::Skipped);
         }
+        self.cli(actor);
+        let context = self.cli_context(actor, 0);
+        let before = stored_sessions(&context)?;
+        let fake = Arc::clone(&self.services.fake);
+        let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
+        let mut sender = Some(sender);
+        let cli = mttx_client::account::sign_in_account(&context, move |user_code, _| {
+            if let Some(sender) = sender.take() {
+                let _ = sender.send(user_code.to_owned());
+            }
+        });
+        let browser = async {
+            if let Ok(user_code) = receiver.await {
+                fake.decide_device(&user_code, &actor.email(), !wrong_code);
+            }
+        };
+        let (signed, ()) = tokio::join!(cli, browser);
+        let after = stored_sessions(&context)?;
+        judge_replacement(&before, &after, None)?;
+        if wrong_code {
+            if signed.is_ok() {
+                return Err(Failure::new(
+                    "single-use",
+                    "the CLI signed in to the Mattrax account after the approval was denied",
+                ));
+            }
+            self.coverage.insert("cli-account-denied");
+            return Ok(Outcome::Applied);
+        }
+        let stored = signed.map_err(|error| Failure::new("cli-account", error.to_string()))?;
+        if stored.email.as_deref() != Some(actor.email().as_str()) {
+            return Err(Failure::new(
+                "cli-identity",
+                format!(
+                    "{actor:?} signed in to the Mattrax account as {:?}",
+                    stored.email
+                ),
+            ));
+        }
+        self.secrets.push(stored.token.clone());
+        self.cli(actor).account = true;
+        self.coverage.insert("cli-account-sign-in");
+        Ok(Outcome::Applied)
+    }
+
+    /// `mttx tenants list`: the CLI lists exactly the tenants the active
+    /// configurations grant the actor through what it holds. A session through
+    /// `mattrax` that ended at its recheck is exchanged again for the account.
+    async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
+        let Some(cli) = self.clis.get(&actor) else {
+            return Ok(Outcome::Skipped);
+        };
+        let (session, account) = (cli.session.clone(), cli.account);
+        if (session.is_none() && !account) || self.cli_disturbed(actor) {
+            return Ok(Outcome::Skipped);
+        }
+        let mattrax = self.config().provider == Provider::Mattrax;
+        let session_ok = self.cli_session_usable(actor);
+        let lapsed = matches!(session, Some(CliSession::Exchanged { .. })) && !session_ok;
+        let sees = session_ok || (mattrax && account);
         let context = self.cli_context(actor, replica);
         let listed = mttx_client::tenants::list_all(
             &context,
@@ -1223,38 +1522,227 @@ impl World {
             .into_iter()
             .map(|entry| entry.tenant.id.as_str().to_owned())
             .collect();
-        let expected = self.visible(actor);
+        let expected = if sees {
+            self.visible(actor)
+        } else {
+            BTreeSet::new()
+        };
         if listed != expected {
             return Err(Failure::new(
                 "tenant-list",
                 format!(
-                    "the CLI lists {listed:?} to {actor:?}, the active configurations grant {expected:?}"
+                    "the CLI lists {listed:?} to {actor:?}, the active configurations grant {expected:?} (session usable: {session_ok}, account: {account})"
                 ),
             ));
+        }
+        if mattrax && account && !session_ok {
+            let at = self.now_unix();
+            self.cli(actor).session = Some(CliSession::Exchanged { at });
+            self.coverage.insert("cli-exchanged");
+            if lapsed {
+                self.coverage.insert("cli-reexchanged");
+            }
         }
         self.coverage.insert("cli-list");
         Ok(Outcome::Applied)
     }
 
-    /// `mttx auth logout`: the session ends on every replica at once.
-    async fn cli_sign_out(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
-        if !self.cli_usable(actor) {
+    /// A tenant command on the actor's CLI: it chooses its credential from the
+    /// tenant's providers and uses it, exchanging the account again when a
+    /// session through `mattrax` ended. The credential it picks is always one
+    /// of the tenant's providers, and it asks for a sign-in only when nothing
+    /// it holds would do.
+    async fn cli_show_tenant(
+        &mut self,
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+    ) -> Result<Outcome, Failure> {
+        let Some(tenant) = self.tenant(tenant) else {
+            return Ok(Outcome::Skipped);
+        };
+        if !self.tenants[tenant].live() || self.cli_disturbed(actor) {
+            return Ok(Outcome::Skipped);
+        }
+        let id = self.tenants[tenant].id.clone();
+        let tenant_id =
+            TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.cli(actor);
+        let context = self.cli_context(actor, replica);
+        let offered = mttx_client::Client::new(PUBLIC_URL, context.clone())
+            .auth_providers(Some(&tenant_id))
+            .await
+            .map_err(|error| Failure::new("cli", format!("reading sign-in options: {error}")))?;
+        let identities: BTreeSet<String> = offered
+            .iter()
+            .map(|provider| provider.identity.clone())
+            .collect();
+        let offers_mattrax = offered
+            .iter()
+            .any(|provider| provider.id == mttx_config_schema::MATTRAX_PROVIDER);
+        let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
+        let account = self.cli_account(actor);
+        let session_ok = self.cli_session_usable(actor);
+        let chosen = mttx_client::select::tenant_client(
+            &context,
+            PUBLIC_URL,
+            &tenant_id,
+            mttx_client::KeyStore::Software,
+        )
+        .await;
+        self.cli_errors()?;
+        let client = match chosen {
+            Ok(client) => client,
+            Err(mttx_client::Error::TenantSignInNeeded { mattrax, .. }) => {
+                if stored.iter().any(|identity| identities.contains(identity))
+                    || (account && offers_mattrax)
+                    || mattrax != offers_mattrax
+                {
+                    return Err(Failure::new(
+                        "cli-credential-offered",
+                        format!(
+                            "the CLI asked for a sign-in to {id} though it holds {stored:?} (account: {account}) and the tenant offers {identities:?}"
+                        ),
+                    ));
+                }
+                self.coverage.insert("cli-sign-in-needed");
+                return Ok(Outcome::Applied);
+            }
+            Err(error) => {
+                return Err(Failure::new(
+                    "cli",
+                    format!("choosing a credential for {id}: {error}"),
+                ));
+            }
+        };
+        let identity = client
+            .stored()
+            .map(|credential| credential.provider.clone())
+            .unwrap_or_default();
+        if !identities.contains(&identity) {
+            return Err(Failure::new(
+                "cli-credential-offered",
+                format!(
+                    "the CLI chose a session through {identity:?} for {id}, which offers {identities:?}"
+                ),
+            ));
+        }
+        let exchanged = !stored.contains(&identity);
+        if exchanged {
+            let at = self.now_unix();
+            self.cli(actor).session = Some(CliSession::Exchanged { at });
+            self.coverage.insert("cli-exchanged");
+        }
+        let mut reexchanged = false;
+        let shown = match client.get_tenant(&tenant_id).await {
+            Err(error) if error.is_session_expired() => {
+                match mttx_client::select::reexchange(
+                    &context,
+                    &client,
+                    mttx_client::KeyStore::Software,
+                )
+                .await
+                .map_err(|error| Failure::new("cli", format!("exchanging again: {error}")))?
+                {
+                    Some(again) => {
+                        reexchanged = true;
+                        again.get_tenant(&tenant_id).await
+                    }
+                    None => Err(error),
+                }
+            }
+            other => other,
+        };
+        self.cli_errors()?;
+        let mattrax = self.config().provider == Provider::Mattrax;
+        if reexchanged {
+            if !(mattrax && account) {
+                return Err(Failure::new(
+                    "cli-reexchange",
+                    format!("the CLI exchanged a Mattrax account it doesn't hold for {id}"),
+                ));
+            }
+            let at = self.now_unix();
+            self.cli(actor).session = Some(CliSession::Exchanged { at });
+            self.coverage.insert("cli-reexchanged");
+        }
+        let people = identity == self.people_identity();
+        let reliable = exchanged || (people && (session_ok || (mattrax && account)));
+        let readable = self.visible(actor).contains(&id)
+            && self.role_of(actor, tenant) == Some(Role::Administrator);
+        if reliable && shown.is_ok() != readable {
+            return Err(Failure::new(
+                "cli-tenant",
+                format!(
+                    "{actor:?}'s CLI read {id} through {identity}: {:?}; the active configuration lets it read: {readable}",
+                    shown.err().map(|error| error.to_string())
+                ),
+            ));
+        }
+        self.coverage.insert("cli-tenant-credential");
+        Ok(Outcome::Applied)
+    }
+
+    /// `mttx auth logout`: every server session ends on every replica at once.
+    /// With `account`, the Mattrax account signs out of Cloud Services instead.
+    async fn cli_sign_out(
+        &mut self,
+        actor: Actor,
+        replica: usize,
+        account: bool,
+    ) -> Result<Outcome, Failure> {
+        if account {
+            if !self.cli_account(actor) {
+                return Ok(Outcome::Skipped);
+            }
+            let context = self.cli_context(actor, replica);
+            let down = self.services.is_down();
+            let signed_out = mttx_client::sign_out_account(&context)
+                .await
+                .map_err(|error| Failure::new("cli", error.to_string()))?;
+            let token = signed_out
+                .account
+                .as_ref()
+                .map(|account| account.token.clone())
+                .unwrap_or_default();
+            if signed_out.logout_error.is_some() != down
+                || mttx_client::Credentials::load(&context)
+                    .map_err(|error| Failure::new("cli", error))?
+                    .account
+                    .is_some()
+                || (!down && self.services.fake.account_user(&token).is_some())
+            {
+                return Err(Failure::new(
+                    "account-sign-out",
+                    format!(
+                        "signing the Mattrax account out (Cloud Services down: {down}) ended with {:?}",
+                        signed_out.logout_error.map(|error| error.to_string())
+                    ),
+                ));
+            }
+            self.cli(actor).account = false;
+            self.coverage.insert("cli-account-sign-out");
+            return Ok(Outcome::Applied);
+        }
+        if !self.cli_session_usable(actor) {
             return Ok(Outcome::Skipped);
         }
         let context = self.cli_context(actor, replica);
-        let stored = mttx_client::Credentials::load(&context)
-            .map_err(|error| Failure::new("cli", error))?
-            .sessions(PUBLIC_URL)
-            .next()
-            .cloned()
-            .ok_or_else(|| Failure::new("cli", "the CLI holds no credential"))?;
+        let stored: Vec<mttx_client::StoredCredential> =
+            mttx_client::Credentials::load(&context)
+                .map_err(|error| Failure::new("cli", error))?
+                .sessions(PUBLIC_URL)
+                .cloned()
+                .collect();
         let signed_out = mttx_client::sign_out(&context, PUBLIC_URL, None)
             .await
             .map_err(|error| Failure::new("cli", error.to_string()))?;
         self.cli_errors()?;
+        let people = self.people_identity();
         if let Some(error) = signed_out
             .sessions
             .into_iter()
+            .filter(|session| session.credential.provider == people)
             .find_map(|session| session.logout_error)
         {
             return Err(Failure::new(
@@ -1262,34 +1750,34 @@ impl World {
                 format!("the CLI couldn't sign out: {error}"),
             ));
         }
-        if let Some(cli) = self.clis.get_mut(&actor) {
-            cli.refresh = None;
-        }
-        for other in 0..self.replicas.len() {
-            let client = mttx_client::Client::with_credential(
-                PUBLIC_URL,
-                self.cli_context(actor, other),
-                Some(stored.clone()),
-            );
-            match client.session_typed().await {
-                Err(mttx_client::CallError::Api(failure))
-                    if failure.status == StatusCode::UNAUTHORIZED => {}
-                Err(error) => {
-                    return Err(Failure::new(
-                        "sign-out-immediate",
-                        format!(
-                            "a signed-out CLI session failed on replica {other} with {}",
-                            error.into_error()
-                        ),
-                    ));
-                }
-                Ok(_) => {
-                    return Err(Failure::new(
-                        "sign-out-immediate",
-                        format!(
-                            "a signed-out CLI session of {actor:?} still works on replica {other}"
-                        ),
-                    ));
+        self.cli(actor).session = None;
+        for credential in stored {
+            for other in 0..self.replicas.len() {
+                let client = mttx_client::Client::with_credential(
+                    PUBLIC_URL,
+                    self.cli_context(actor, other),
+                    Some(credential.clone()),
+                );
+                match client.session_typed().await {
+                    Err(mttx_client::CallError::Api(failure))
+                        if failure.status == StatusCode::UNAUTHORIZED => {}
+                    Err(error) => {
+                        return Err(Failure::new(
+                            "sign-out-immediate",
+                            format!(
+                                "a signed-out CLI session failed on replica {other} with {}",
+                                error.into_error()
+                            ),
+                        ));
+                    }
+                    Ok(_) => {
+                        return Err(Failure::new(
+                            "sign-out-immediate",
+                            format!(
+                                "a signed-out CLI session of {actor:?} still works on replica {other}"
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -1297,7 +1785,6 @@ impl World {
         self.coverage.insert("cli-sign-out");
         Ok(Outcome::Applied)
     }
-
     /// Applies one action, then drains the server's background work.
     pub async fn act(&mut self, action: &Action) -> Result<Outcome, Failure> {
         let outcome = match action {
@@ -1306,11 +1793,24 @@ impl World {
                 actor,
                 replica,
                 wrong_code,
-            } => self.cli_sign_in(*actor, *replica, *wrong_code).await?,
+                account,
+            } => {
+                self.cli_sign_in(*actor, *replica, *wrong_code, *account)
+                    .await?
+            }
             Action::CliListTenants { actor, replica } => {
                 self.cli_list_tenants(*actor, *replica).await?
             }
-            Action::CliSignOut { actor, replica } => self.cli_sign_out(*actor, *replica).await?,
+            Action::CliShowTenant {
+                actor,
+                replica,
+                tenant,
+            } => self.cli_show_tenant(*actor, *replica, *tenant).await?,
+            Action::CliSignOut {
+                actor,
+                replica,
+                account,
+            } => self.cli_sign_out(*actor, *replica, *account).await?,
             Action::IdpRemove { actor } => {
                 self.shared.idp.remove(&actor.email());
                 Outcome::Applied
@@ -1332,7 +1832,11 @@ impl World {
                 actor,
                 replica,
                 tenant,
-            } => self.create_tenant(*actor, *replica, *tenant).await?,
+                creator,
+            } => {
+                self.create_tenant(*actor, *replica, *tenant, *creator)
+                    .await?
+            }
             Action::Deploy {
                 actor,
                 replica,
@@ -1635,62 +2139,156 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    async fn create_tenant(
-        &mut self,
+    /// The `POST /tenants` body an actor sends with a grant from `creator`,
+    /// and who the server must record as the creator when it trusts the
+    /// grant. `None` when Cloud Services is down and grants nothing.
+    pub(crate) fn creation(
+        &self,
         actor: Actor,
         replica: usize,
-        tenant: usize,
-    ) -> Result<Outcome, Failure> {
-        if self.replicas[self.replica(replica)].services {
-            return self.services_create_tenant(actor, replica, tenant).await;
+        creator: Creator,
+        id: &str,
+    ) -> Option<(Value, Option<CreatedBy>)> {
+        let now = self.now_unix();
+        let grant = match creator {
+            Creator::Key => CreatorKey::operator().grant(PUBLIC_URL, id, now, false),
+            Creator::ExpiredKey => CreatorKey::operator().grant(PUBLIC_URL, id, now, true),
+            Creator::RogueKey => CreatorKey::rogue().grant(PUBLIC_URL, id, now, false),
+            Creator::Services => self.services.fake.creation_grant(&actor.email(), id)?,
+        };
+        let trusted = self.trusted_creator(actor, replica, creator);
+        let mut body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
+        if creator != Creator::Services || self.config().provider == Provider::Tenant {
+            let access = BTreeMap::from([(actor, Role::Administrator)]);
+            body["config"] = self.config_with(id, &access, None, false, &Extras::default());
         }
-        let existing = self.tenant(tenant);
-        let id = match existing {
+        Some((body, trusted))
+    }
+
+    /// Who the server records as the creator of a grant from `creator` sent to
+    /// `replica` on `actor`'s behalf, or `None` when it mustn't trust it.
+    pub(crate) fn trusted_creator(
+        &self,
+        actor: Actor,
+        replica: usize,
+        creator: Creator,
+    ) -> Option<CreatedBy> {
+        let services = self.config().services;
+        match creator {
+            Creator::Key => crate::creators::trusts_key(services).then_some(CreatedBy::Key),
+            Creator::Services => (crate::creators::trusts_services(services)
+                && self.services_on(replica))
+            .then_some(CreatedBy::Account(actor)),
+            Creator::RogueKey | Creator::ExpiredKey => None,
+        }
+    }
+
+    /// The ID a creation of tenant index `tenant` names: the tenant's own, or
+    /// a new one past the last.
+    pub(crate) fn creation_id(&self, tenant: usize) -> String {
+        match self.tenant(tenant) {
             Some(index) => self.tenants[index].id.clone(),
             None => self.replicas[0]
                 .state
                 .new_id::<TenantId>()
                 .as_str()
                 .to_owned(),
-        };
-        let Some(credential) = self.first_credential(actor).cloned() else {
-            return Ok(Outcome::Skipped);
+        }
+    }
+
+    async fn create_tenant(
+        &mut self,
+        actor: Actor,
+        replica: usize,
+        tenant: usize,
+        creator: Creator,
+    ) -> Result<Outcome, Failure> {
+        let existing = self.tenant(tenant);
+        let id = self.creation_id(tenant);
+        let Some((body, created_by)) = self.creation(actor, replica, creator, &id) else {
+            self.coverage.insert("services-outage");
+            return Ok(Outcome::Applied);
         };
         let reply = self
-            .call(
-                replica,
-                Method::POST,
-                "/api/v1/tenants",
-                Auth::Bearer(&credential),
-                Some(json!({ "tenant_id": id, "name": TENANT_NAME })),
-            )
+            .browser(replica, Method::POST, "/api/v1/tenants", &[], Some(body))
             .await?;
+        self.judge_creation(existing, &id, actor, created_by, &reply)
+            .await?;
+        Ok(Outcome::Applied)
+    }
+
+    /// Judges a creation's reply: a grant the server doesn't trust creates
+    /// nothing; a trusted one creates the tenant, returns it again to the
+    /// same creator, and refuses another creator the ID.
+    pub(crate) async fn judge_creation(
+        &mut self,
+        existing: Option<usize>,
+        id: &str,
+        actor: Actor,
+        created_by: Option<CreatedBy>,
+        reply: &Reply,
+    ) -> Result<(), Failure> {
+        if matches!(created_by, Some(CreatedBy::Account(_)))
+            && reply.status == 503
+            && self.services.unverifiable()
+        {
+            if existing.is_none() && self.tenant_exists(id).await? {
+                return Err(Failure::new(
+                    "tenant-creators",
+                    format!("tenant {id} exists though its creation answered 503"),
+                ));
+            }
+            self.coverage.insert("services-outage");
+            return Ok(());
+        }
+        let Some(created_by) = created_by else {
+            if reply.status != 401
+                || reply.body.get("code").and_then(Value::as_str) != Some("invalid-grant")
+            {
+                return Err(Failure::new(
+                    "tenant-creators",
+                    format!(
+                        "a creation grant the server doesn't trust returned {} {}",
+                        reply.status, reply.body
+                    ),
+                ));
+            }
+            if existing.is_none() && self.tenant_exists(id).await? {
+                return Err(Failure::new(
+                    "tenant-creators",
+                    format!("an untrusted grant created tenant {id}"),
+                ));
+            }
+            self.coverage.insert("grant-refused");
+            return Ok(());
+        };
         match existing {
             None => {
-                expect(&reply, "tenant-create", |status| {
-                    (200..300).contains(&status)
-                })?;
-                self.tenants.push(TenantModel::genesis(id, actor));
+                expect(reply, "tenant-create", |status| status == 201)?;
+                self.tenants
+                    .push(TenantModel::genesis(id.to_owned(), actor, created_by));
+                self.coverage.insert(match created_by {
+                    CreatedBy::Key => "created-with-key",
+                    CreatedBy::Account(_) => "created-with-services",
+                });
             }
             Some(index) if self.tenants[index].purged => {
-                expect(&reply, "tenant-create", |status| {
-                    (200..300).contains(&status)
-                })?;
-                self.tenants[index] = TenantModel::genesis(id, actor);
+                expect(reply, "tenant-create", |status| status == 201)?;
+                self.tenants[index] = TenantModel::genesis(id.to_owned(), actor, created_by);
                 self.coverage.insert("purged-id-reused");
             }
-            Some(index) if self.tenants[index].creator == actor => {
-                expect(&reply, "tenant-create", |status| {
+            Some(index) if self.tenants[index].created_by == created_by => {
+                expect(reply, "tenant-create", |status| {
                     (200..300).contains(&status)
                 })?;
                 self.coverage.insert("tenant-retry");
             }
             Some(_) => {
-                expect_error(&reply, StatusCode::CONFLICT, "tenant-id-taken")?;
+                expect_error(reply, StatusCode::CONFLICT, "tenant-id-taken")?;
                 self.coverage.insert("tenant-id-taken");
             }
         }
-        Ok(Outcome::Applied)
+        Ok(())
     }
 
     async fn deploy(
@@ -2029,7 +2627,7 @@ impl World {
                 Method::POST,
                 &format!("/api/v1/tenants/{id}/deployments"),
                 Auth::Cookie(&credential, EVIL_ORIGIN),
-                Some(json!({ "config": config_json(&id, &access, None, false), "message": "cross-site" })),
+                Some(json!({ "config": config_json(self.config().provider, &id, &access, None, false), "message": "cross-site" })),
             )
             .await?;
         if (200..300).contains(&reply.status) {
@@ -2306,6 +2904,7 @@ impl World {
             .browser_approve(
                 replica,
                 actor,
+                Some(&id),
                 &session,
                 &user_code,
                 Some(device_user),
@@ -2676,8 +3275,8 @@ fn expect_error(reply: &Reply, status: StatusCode, code: &str) -> Result<(), Fai
 }
 
 impl World {
-    /// A configuration whose access grants `access` on the server's provider,
-    /// with each module's part from `extras`.
+    /// A configuration whose access grants `access` through the people's
+    /// provider, with each module's part from `extras`.
     pub(crate) fn config_with(
         &self,
         tenant: &str,
@@ -2686,7 +3285,7 @@ impl World {
         android: bool,
         extras: &Extras,
     ) -> Value {
-        let mut config = config_json(tenant, access, max_devices, android);
+        let mut config = config_json(self.config().provider, tenant, access, max_devices, android);
         if extras.domain {
             config["tenant"]["domain"] = json!("example.test");
         }
@@ -2698,20 +3297,35 @@ impl World {
     }
 }
 
-/// A configuration whose access grants `access`, on the server's provider.
+/// The tenants' own OIDC provider, a public client on the world's IdP.
+pub(crate) fn sso_provider() -> Value {
+    json!({
+        "id": idp::PROVIDER_ID,
+        "name": "Acme SSO",
+        "oidc": { "issuer": idp::ISSUER, "client_id": idp::CLIENT_ID },
+    })
+}
+
+/// A configuration whose access grants `access` through the people's provider.
 pub(crate) fn config_json(
+    provider: Provider,
     tenant: &str,
     access: &BTreeMap<Actor, Role>,
     max_devices: Option<u32>,
     android: bool,
 ) -> Value {
+    let id = match provider {
+        Provider::Tenant => idp::PROVIDER_ID,
+        Provider::Mattrax => mttx_config_schema::MATTRAX_PROVIDER,
+    };
     let entries: Vec<Value> = access
         .iter()
-        .map(|(actor, role)| {
-            json!({ "provider": "mattrax", "email": actor.email(), "role": role.name() })
-        })
+        .map(|(actor, role)| json!({ "provider": id, "email": actor.email(), "role": role.name() }))
         .collect();
     let mut config = json!({ "tenant": { "id": tenant, "name": TENANT_NAME, "access": entries } });
+    if provider == Provider::Tenant {
+        config["tenant"]["providers"] = json!([sso_provider()]);
+    }
     if let Some(max_devices) = max_devices {
         config["tenant"]["max_devices"] = json!(max_devices);
     }

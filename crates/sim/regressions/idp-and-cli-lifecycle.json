@@ -10,13 +10,13 @@
     },
     {
       "op": "cli_sign_in",
-      "actor": "bob",
+      "actor": "alice",
       "replica": 1,
       "wrong_code": false
     },
     {
       "op": "cli_list_tenants",
-      "actor": "bob",
+      "actor": "alice",
       "replica": 2
     },
     {
@@ -29,7 +29,7 @@
     },
     {
       "op": "cli_sign_in",
-      "actor": "mallory",
+      "actor": "alice",
       "replica": 0,
       "wrong_code": false
     },
@@ -55,13 +55,13 @@
     },
     {
       "op": "cli_sign_in",
-      "actor": "mallory",
+      "actor": "alice",
       "replica": 2,
       "wrong_code": true
     },
     {
       "op": "cli_sign_out",
-      "actor": "bob",
+      "actor": "alice",
       "replica": 0
     },
     {

@@ -6,6 +6,7 @@
 mod access;
 mod apple;
 mod ci;
+mod creators;
 mod devices;
 mod links;
 mod liveness;
@@ -34,6 +35,7 @@ impl World {
         self.check_ci().await?;
         self.check_saml().await?;
         self.check_core().await?;
+        self.check_creators().await?;
         self.check_devices(self.steps % self.replicas.len()).await?;
         self.check_access().await?;
         self.check_signed_out().await

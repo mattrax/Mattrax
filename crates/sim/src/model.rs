@@ -284,6 +284,9 @@ impl World {
         .map_err(fail)?;
         let now = self.now_unix();
         for (id, active, deleted_at, domain) in rows {
+            if self.home.as_deref() == Some(id.as_str()) {
+                continue;
+            }
             let index = match self
                 .tenants
                 .iter()
@@ -291,10 +294,22 @@ impl World {
             {
                 Some(index) => index,
                 None => {
-                    let Action::CreateTenant { actor, .. } = action else {
+                    let Action::CreateTenant {
+                        actor,
+                        replica,
+                        creator,
+                        ..
+                    } = action
+                    else {
                         continue;
                     };
-                    let mut model = TenantModel::genesis(id.clone(), *actor);
+                    let Some(created_by) = self.trusted_creator(*actor, *replica, *creator) else {
+                        return Err(Failure::new(
+                            "tenant-creators",
+                            format!("tenant {id} exists after a creation with a grant the server mustn't trust"),
+                        ));
+                    };
+                    let mut model = TenantModel::genesis(id.clone(), *actor, created_by);
                     model.deployments.clear();
                     match self.tenants.iter().position(|tenant| tenant.id == id) {
                         Some(index) => self.tenants[index] = model,
@@ -331,7 +346,8 @@ impl World {
                     },
                     _ => {
                         let creator = self.tenants[index].creator;
-                        let mut genesis = TenantModel::genesis(id.clone(), creator);
+                        let created_by = self.tenants[index].created_by;
+                        let mut genesis = TenantModel::genesis(id.clone(), creator, created_by);
                         genesis.deployments.remove(0)
                     }
                 };

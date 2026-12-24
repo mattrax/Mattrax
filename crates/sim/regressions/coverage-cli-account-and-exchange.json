@@ -1,0 +1,387 @@
+{
+  "seed": 185,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "enroll_by_domain",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "creator": "services"
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "default",
+        "subject": {
+          "person": "bob"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "advance",
+      "seconds": 72
+    },
+    {
+      "op": "apple",
+      "kind": "install_apns",
+      "tenant": 1
+    },
+    {
+      "op": "csrf",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "target": "approve"
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 1,
+      "replica": 2,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "bob",
+      "replica": 2,
+      "wrong_code": false,
+      "account": true
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "link",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "approval": {
+        "approver": "bob",
+        "org": "bob",
+        "checkout": "succeed",
+        "twist": "none"
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 1,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "custom",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": true,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 0,
+      "wrong_code": false,
+      "account": true
+    },
+    {
+      "op": "advance",
+      "seconds": 86400
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "enroll_android",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "shared": false,
+      "twist": "agent_crash_after_persist"
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 0,
+      "route": "write",
+      "token": {
+        "issuer": "aws",
+        "audience": "default",
+        "subject": "other",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "default",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 2,
+      "route": {
+        "approve": {
+          "version": 1,
+          "force": true
+        }
+      },
+      "token": {
+        "issuer": "unknown",
+        "audience": "default",
+        "subject": "deploy",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "cross_site_write",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 1,
+      "index": 3
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "csrf",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 1,
+      "target": "sign_out"
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "sign_out",
+      "actor": "mallory",
+      "replica": 2,
+      "index": 3
+    },
+    {
+      "op": "sign_out",
+      "actor": "mallory",
+      "replica": 2,
+      "index": 2
+    },
+    {
+      "op": "cli_sign_out",
+      "actor": "mallory",
+      "replica": 1,
+      "account": true
+    },
+    {
+      "op": "enroll_by_domain",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2,
+      "creator": "services"
+    },
+    {
+      "op": "deploy",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "administrator"
+        }
+      ],
+      "max_devices": null,
+      "extras": {
+        "apple": true,
+        "domain": false,
+        "ci": [
+          {
+            "issuer": "aws",
+            "audience": "custom",
+            "subject": "other",
+            "claim": false,
+            "role": "self_enrollment"
+          },
+          {
+            "issuer": "aws",
+            "audience": "default",
+            "subject": "other",
+            "claim": false,
+            "role": "self_enrollment"
+          }
+        ]
+      }
+    },
+    {
+      "op": "services",
+      "kind": "link",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1,
+      "approval": {
+        "approver": "bob",
+        "org": "bob",
+        "checkout": "succeed",
+        "twist": "wrong_code"
+      }
+    },
+    {
+      "op": "services",
+      "kind": "link",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2,
+      "approval": {
+        "approver": "bob",
+        "org": "bob",
+        "checkout": "succeed",
+        "twist": "wrong_code"
+      }
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 0,
+      "route": {
+        "approve": {
+          "version": 1,
+          "force": false
+        }
+      },
+      "token": {
+        "issuer": "unknown",
+        "audience": "custom",
+        "subject": {
+          "person": "bob"
+        },
+        "claim": false,
+        "expired": false,
+        "tampered": true
+      }
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "alice",
+      "replica": 0,
+      "wrong_code": false
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 0,
+      "route": "read",
+      "token": {
+        "issuer": "custom",
+        "audience": "default",
+        "subject": {
+          "person": "mallory"
+        },
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": false,
+      "twist": "complete_early"
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "version": 1,
+      "force": true
+    }
+  ]
+}

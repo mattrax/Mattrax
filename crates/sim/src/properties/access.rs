@@ -146,9 +146,11 @@ impl World {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(|entry| entry.get("provider").and_then(Value::as_str) == Some("server"))
+                .filter(|entry| {
+                    entry.get("provider").and_then(Value::as_str) == Some(self.people_provider())
+                })
                 .filter_map(|entry| {
-                    // The server stores a server-provider email as either `email` or `subject`.
+                    // A services grant's default genesis names its account by `subject`.
                     let email = ["email", "subject"]
                         .iter()
                         .find_map(|field| entry.get(*field).and_then(Value::as_str))?

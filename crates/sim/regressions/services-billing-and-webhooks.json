@@ -11,8 +11,14 @@
       "actor": "bob"
     },
     {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
       "op": "services",
-      "kind": "create",
+      "kind": "link",
       "actor": "bob",
       "replica": 0,
       "tenant": 0,

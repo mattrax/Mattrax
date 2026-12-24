@@ -8,7 +8,8 @@
 
 use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Role};
 use crate::trial::Prng;
-use crate::world::{DeploymentModel, ServicesMode, World};
+use crate::creators::Creator;
+use crate::world::{DeploymentModel, Provider, ServicesMode, World};
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +42,18 @@ const GOALS: [Goal; 7] = [
 
 fn goal(world: &World) -> Goal {
     let services = world.config().services != ServicesMode::Off;
-    let goals: Vec<Goal> = GOALS
+    let mattrax = world.config().provider == Provider::Mattrax;
+    let mut goals: Vec<Goal> = GOALS
         .into_iter()
-        .filter(|goal| services || !matches!(goal, Goal::LinkRefused | Goal::Webhooks))
+        .filter(|goal| match goal {
+            Goal::LinkRefused => mattrax,
+            Goal::Webhooks => services,
+            _ => true,
+        })
         .collect();
+    if mattrax {
+        goals.push(Goal::LinkRefused);
+    }
     let index = crate::seams::splitmix(world.seed ^ 0x6041_0000) % goals.len() as u64;
     goals[index as usize]
 }
@@ -147,11 +156,17 @@ fn owned(world: &World, creator: Actor) -> Option<usize> {
         .rposition(|tenant| tenant.live() && tenant.creator == creator)
 }
 
-fn create(world: &World, actor: Actor, replica: usize) -> Action {
+/// A new tenant for `actor`, with a grant the world's server trusts.
+pub(crate) fn create(world: &World, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
         tenant: world.tenants.len(),
+        creator: if crate::creators::trusts_key(world.config().services) {
+            Creator::Key
+        } else {
+            Creator::Services
+        },
     }
 }
 

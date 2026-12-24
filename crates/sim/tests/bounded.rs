@@ -47,7 +47,7 @@ fn recorded_coverage() -> BTreeSet<&'static str> {
 }
 
 /// Labels that the trials must reach, or the run proves nothing about them.
-const REQUIRED: [&str; 26] = [
+const REQUIRED: [&str; 36] = [
     "check-in",
     "replay-refused",
     "enrolled-self",
@@ -74,6 +74,16 @@ const REQUIRED: [&str; 26] = [
     "denied-approve",
     "restart",
     "sign-out",
+    "created-with-key",
+    "created-with-services",
+    "grant-refused",
+    "cli-account-sign-in",
+    "cli-account-denied",
+    "cli-account-sign-out",
+    "cli-exchanged",
+    "cli-reexchanged",
+    "cli-sign-in-needed",
+    "cli-tenant-credential",
 ];
 
 /// Random trials, as actions and as choices through the machine simulator,

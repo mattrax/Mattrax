@@ -1183,7 +1183,7 @@ impl World {
             .map_err(|error| failure("setup", format!("APNs key: {error}")))?;
         let id = format!("aar_{}", self.jti());
         let actor = mttx_domain::Actor {
-            provider: "server".to_owned(),
+            provider: self.people_identity(),
             subject: owner.as_str().to_owned(),
             email: Some(owner),
         };
