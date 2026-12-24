@@ -217,8 +217,10 @@ async fn init(
                 } => {
                     let client =
                         Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let result = client.create_tenant_typed(&tenant_id, &name).await;
-                    if let Ok(CreateTenantResponse::Created { tenant }) = &result {
+                    let result = client
+                        .create_tenant_typed(&tenant_id, &name, "", None)
+                        .await;
+                    if let Ok(CreateTenantResponse { tenant }) = &result {
                         created_tenant = Some(tenant.clone());
                     }
                     next_event = Some(InitEvent::TenantCreated(result));

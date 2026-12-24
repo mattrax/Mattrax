@@ -529,8 +529,6 @@ impl World {
         settings.dns_url = format!("https://{}/dns-query", crate::lifecycle::DNS_HOST);
         let idp = match config.provider {
             ServerProvider::Oidc => {
-                settings.sso_oidc_issuer = Some(idp::ISSUER.to_owned());
-                settings.sso_oidc_client_id = Some(idp::CLIENT_ID.to_owned());
                 let idp = Arc::new(SimIdp::new(Arc::clone(&clock), Arc::clone(&entropy)));
                 net.register(idp::HOST, Arc::clone(&idp) as Arc<dyn mttx_egress::Egress>);
                 idp
@@ -552,8 +550,6 @@ impl World {
                     .to_pkcs8_base64()
                     .map_err(|error| Failure::new("setup", error.to_string()))?,
             );
-        } else {
-            settings.login_claim = Some("email_domain=example.test".to_owned());
         }
         let ctx = Ctx {
             seed,
@@ -647,16 +643,14 @@ impl World {
         let state = Arc::clone(&self.replicas[0].state);
         let claims =
             json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-        let identity = sessions::identity_from_claims(
-            &state.server_provider.identity,
-            email.as_str(),
-            &claims,
-            true,
-        );
+        let provider = state
+            .mattrax_identity()
+            .unwrap_or_else(|| mttx_config_schema::oidc_identity(idp::ISSUER, idp::CLIENT_ID));
+        let identity = sessions::identity_from_claims(&provider, email.as_str(), &claims);
         let secret = sessions::create(
             &state,
             &identity,
-            "server",
+            "mattrax",
             Some(key.thumbprint()),
             Some(&refresh),
         )
@@ -921,7 +915,7 @@ impl World {
                 Method::POST,
                 "/auth/sso/start",
                 std::slice::from_ref(&origin),
-                Some(json!({ "provider": "server", "return_to": "/", "approval": approval })),
+                Some(json!({ "provider": "mattrax", "return_to": "/", "approval": approval })),
             )
             .await?;
         if start.status != 303 {
@@ -2704,7 +2698,7 @@ pub(crate) fn config_json(
     let entries: Vec<Value> = access
         .iter()
         .map(|(actor, role)| {
-            json!({ "provider": "server", "email": actor.email(), "role": role.name() })
+            json!({ "provider": "mattrax", "email": actor.email(), "role": role.name() })
         })
         .collect();
     let mut config = json!({ "tenant": { "id": tenant, "name": TENANT_NAME, "access": entries } });

@@ -6,10 +6,9 @@ use crate::machines::{
     LinkEvent, LinkReport, LinkState, SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
 use mttx_api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, GetTenantError, Health,
-    HealthStatus, Issue, PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem,
-    ServerProviderKind, ServicesMode, SessionInfo, StartTenantLinkResponse, TenantLinkInfo,
-    TenantLinkStatus, TenantView, Version,
+    DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, Health, HealthStatus, Issue,
+    PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem, ServicesMode, SessionInfo,
+    StartTenantLinkResponse, TenantLinkInfo, TenantLinkStatus, TenantView, Version,
 };
 use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, run};
@@ -69,9 +68,6 @@ fn session(provider: &str, subject: &str) -> SessionInfo {
         subject: subject.to_owned(),
         email: None,
         claims_checked_at: timestamp(1),
-        via_server: true,
-        server_provider: ServerProviderKind::Oidc,
-        can_create_tenants: true,
     }
 }
 
@@ -391,6 +387,10 @@ fn health() -> Health {
         storage: HealthStatus::Ok,
         depot: HealthStatus::Ok,
         services: ServicesMode::Off,
+        tenant_creation: mttx_api::TenantCreation {
+            services: false,
+            keys: Vec::new(),
+        },
     }
 }
 
@@ -444,228 +444,6 @@ fn finish_signin(
         cx,
         coverage,
     )
-}
-
-#[test]
-fn init_fresh_run_creates_waits_and_writes() {
-    let mut coverage = Coverage::new::<Init>();
-    let cx = cx_at(0);
-    let context = init_context(Some("Acme"));
-    let (state, effects) = step::<Init>(None, InitEvent::Begin { context }, &cx, &mut coverage);
-    assert!(matches!(effects.as_slice(), [InitEffect::CheckPath { .. }]));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: None,
-        },
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CheckHealth { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::HealthChecked(Ok(health())),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CheckSession { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(None)),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::SignIn(SignInEffect::CreateKey)]
-    ));
-    let (state, effects) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::WritePending { .. }]
-    ));
-    assert!(matches!(state, Some(InitState::Reserving { .. })));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PendingWritten(Ok(())),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CreateTenant { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse::AwaitingApproval {
-            tenant_id: tenant_id(),
-            approve_url: "https://mdm.example/approve".to_owned(),
-            expires_at: timestamp(30),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, InitEffect::PollTenant { .. }))
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Err(api_failure(GetTenantError::TenantNotFound {
-            detail: "not yet".to_owned(),
-        }))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(2), &mut coverage);
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Ok(tenant_view(false))),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::ExportConfig { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::WriteConfig { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Written(Ok(())),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::RemovePending { .. }]
-    ));
-    assert!(matches!(state, Some(InitState::Done)));
-}
-
-#[test]
-fn init_waits_recreate_after_expiry_and_resume_reuses_the_tenant_id() {
-    let mut coverage = Coverage::new::<Init>();
-    let cx = cx_at(0);
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(Some("Acme")),
-        },
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: None,
-        },
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::HealthChecked(Ok(health())),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(None)),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PendingWritten(Ok(())),
-        &cx,
-        &mut coverage,
-    );
-    let state = state.expect("creating");
-    let pending_id = match &state {
-        InitState::Creating { pending, .. } => pending.tenant_id.clone(),
-        _ => panic!("expected creating"),
-    };
-    let (state, _) = step::<Init>(
-        Some(&state),
-        InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse::AwaitingApproval {
-            tenant_id: pending_id.clone(),
-            approve_url: "https://mdm.example/approve".to_owned(),
-            expires_at: timestamp(10),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Err(api_failure(GetTenantError::TenantNotFound {
-            detail: "not yet".to_owned(),
-        }))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(10), &mut coverage);
-    assert!(
-        matches!(effects.as_slice(), [InitEffect::CreateTenant { tenant_id, .. }] if *tenant_id == pending_id)
-    );
-    assert!(matches!(state, Some(InitState::Creating { .. })));
-
-    let mut coverage = Coverage::new::<Init>();
-    let mut p = pending();
-    p.tenant_id = pending_id.clone();
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(None),
-        },
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: Some(p.clone()),
-        },
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CheckSession { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(Some(session("server", "subject-1")))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CreateTenant { tenant_id, name, .. }] if *tenant_id == pending_id && name == "Acme"
-    ));
-    assert!(matches!(state, Some(InitState::Creating { .. })));
 }
 
 #[test]

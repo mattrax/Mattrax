@@ -72,7 +72,7 @@ macro_rules! platform_ruse_client {
         use mttx_api::access::{
             ApnsRead, ApnsWrite, DeploymentsApprove, DeploymentsRead, DeploymentsWrite, DevicesManage,
             DevicesRead, DevicesSelfEnroll, SecretsRead, SecretsWrite, Session, TenantAdmin,
-            TenantCreator, TenantPermission, TenantPermissionIncludingDeleted, TenantsWrite,
+            TenantPermission, TenantPermissionIncludingDeleted, TenantsWrite,
         };
         let empty = || Redacted::new(String::new());
         let session_credentials = || Two::A(empty());
@@ -80,7 +80,6 @@ macro_rules! platform_ruse_client {
         RuseClient::new($transport)
             .base_url($base)
             .authenticate::<Session>(session_credentials())
-            .authenticate::<TenantCreator>(session_credentials())
             .authenticate::<TenantAdmin>(tenant_credentials())
             .authenticate::<TenantPermission<ApnsRead>>(tenant_credentials())
             .authenticate::<TenantPermission<ApnsWrite>>(tenant_credentials())
@@ -460,17 +459,20 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
-    /// Creates a tenant under the client-chosen `tenant_id`. Retrying with the
-    /// same ID is recognised by the server.
+    /// Creates a tenant under the client-chosen `tenant_id` with a creation
+    /// grant. Retrying with the same ID and grant is recognised by the server.
     pub async fn create_tenant_typed(
         &self,
         tenant_id: &TenantId,
         name: &str,
+        grant: &str,
+        config: Option<ResolvedConfig>,
     ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
         let payload = CreateTenantRequest {
             tenant_id: tenant_id.clone(),
             name: name.to_owned(),
-            return_to: None,
+            grant: grant.to_owned(),
+            config,
         };
         api!(self, CREATE_TENANT, CreateTenantError, (), (), payload).and_then(take)
     }
@@ -480,8 +482,10 @@ impl Client {
         &self,
         tenant_id: &TenantId,
         name: &str,
+        grant: &str,
+        config: Option<ResolvedConfig>,
     ) -> Result<CreateTenantResponse, Error> {
-        self.create_tenant_typed(tenant_id, name)
+        self.create_tenant_typed(tenant_id, name, grant, config)
             .await
             .map_err(CallError::into_error)
     }

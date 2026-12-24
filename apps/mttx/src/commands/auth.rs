@@ -130,14 +130,6 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
                 );
             }
         }
-        println!(
-            "Server sign-in: {}",
-            if session.can_create_tenants {
-                "can create tenants"
-            } else {
-                "no"
-            }
-        );
         if let Some(tenant) = tenant {
             let view = client
                 .get_tenant(&tenant)

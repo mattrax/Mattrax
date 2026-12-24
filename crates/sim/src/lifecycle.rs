@@ -1021,7 +1021,7 @@ impl World {
             Method::POST,
             "/auth/sso/start",
             &[("origin", PUBLIC_URL.to_owned())],
-            Some(json!({ "provider": "server", "return_to": "/" })),
+            Some(json!({ "provider": "mattrax", "return_to": "/" })),
         )
         .await
     }

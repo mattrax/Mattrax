@@ -4,12 +4,12 @@ use mttx_api::{
     CommonError, CreateTenantError, CreateTenantResponse, GetDeploymentConfigYamlError,
     GetSessionError, GetTenantError, Health, HealthStatus, SessionInfo, TenantView,
 };
-use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_domain::{Tenant, TenantId};
 use mttx_machine::{
     Answer, Cx, Embed, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
     embed,
 };
-use time::{Duration, OffsetDateTime};
+use time::Duration;
 
 use super::sign_in::{SignIn, SignInError, SignInEvent, SignInState};
 use crate::client::CLOUD_URL;
@@ -211,10 +211,6 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
     })
 }
 
-fn offset(timestamp: Timestamp) -> OffsetDateTime {
-    timestamp.to_offset_date_time()
-}
-
 impl Embed<SignIn> for Init {
     fn lift_effect(effect: crate::machines::sign_in::SignInEffect) -> Self::Effect {
         InitEffect::SignIn(effect)
@@ -232,12 +228,6 @@ fn after_session(
     from_wrong_identity: bool,
     cx: &Cx<'_>,
 ) -> Result<Next<Init>, InitError> {
-    if !session.can_create_tenants {
-        return Err(InitError::CannotCreateTenants(format!(
-            "this sign-in can't create tenants on {}; the server's `MATTRAX_LOGIN_CLAIM` doesn't match it",
-            context.server
-        )));
-    }
     if let Some(pending) = pending {
         if session.provider != pending.requester_provider
             || session.subject != pending.requester_subject
@@ -623,52 +613,18 @@ impl Machine for Init {
             (Some(InitState::Creating { context, pending }), InitEvent::TenantCreated(result)) => {
                 let response = result
                     .map_err(|error| init_error(error, CreateTenantError::is_session_expired))?;
-                match response {
-                    CreateTenantResponse::Created { tenant } => Ok(Next::new(
-                        Some(InitState::Exporting {
-                            context: context.clone(),
-                            pending: pending.clone(),
-                            tenant: tenant.clone(),
-                        }),
-                        vec![InitEffect::ExportConfig {
-                            server: context.server.clone(),
-                            tenant_id: tenant.id,
-                        }],
-                    )),
-                    CreateTenantResponse::AwaitingApproval {
-                        approve_url,
-                        expires_at,
-                        ..
-                    } => {
-                        let mut pending = pending.clone();
-                        pending.approve_url = Some(approve_url.clone());
-                        pending.expires_at = Some(expires_at);
-                        let deadline = offset(expires_at);
-                        let interval = Duration::seconds(2);
-                        let wait_state = Wait::<()>::start(interval, deadline, cx)
-                            .map_err(InitError::Invalid)?;
-                        Ok(Next::new(
-                            Some(InitState::AwaitingLink {
-                                context: context.clone(),
-                                pending: pending.clone(),
-                                wait: wait_state,
-                            }),
-                            vec![
-                                InitEffect::WritePending {
-                                    path: context.pending_path.clone(),
-                                    pending: pending.clone(),
-                                },
-                                InitEffect::OpenBrowser {
-                                    approve_url: approve_url.clone(),
-                                },
-                                InitEffect::PollTenant {
-                                    server: context.server.clone(),
-                                    tenant_id: pending.tenant_id.clone(),
-                                },
-                            ],
-                        ))
-                    }
-                }
+                let tenant = response.tenant;
+                Ok(Next::new(
+                    Some(InitState::Exporting {
+                        context: context.clone(),
+                        pending: pending.clone(),
+                        tenant: tenant.clone(),
+                    }),
+                    vec![InitEffect::ExportConfig {
+                        server: context.server.clone(),
+                        tenant_id: tenant.id,
+                    }],
+                ))
             }
             (
                 Some(InitState::AwaitingLink {

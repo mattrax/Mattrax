@@ -27,6 +27,7 @@ http = "1"
 mttx-api.workspace = true
 mttx-api-backend.workspace = true
 mttx-client.workspace = true
+mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true
