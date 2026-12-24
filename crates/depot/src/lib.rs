@@ -1048,7 +1048,7 @@ pub struct NewSession {
     pub jkt: Option<String>,
     /// The identity key of the provider the session came through.
     pub provider: String,
-    /// `server`, `server@<tenant_id>` or `<tenant_id>/<provider_id>`.
+    /// `mattrax` or `<tenant_id>/<provider_id>`.
     pub origin: String,
     pub subject: String,
     pub email: Option<Email>,

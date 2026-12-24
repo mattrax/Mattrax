@@ -9,29 +9,27 @@ use mttx_api::{
     LIST_TENANTS, Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView,
     Tenants,
 };
-use mttx_config_schema::ResolvedConfig;
+use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate, TenantDelete, TenantRestore};
 use mttx_domain::{Actor, Permission, Sha256, Tenant, TenantId};
 use ruse::response::Created;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::access::{SessionRef, Who};
+use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
-    SessionLayer, TenantAdminLayer, TenantCreatorLayer, TenantPermissionIncludingDeletedLayer,
-    TenantPermissionLayer, internal, problem, problem_with, tenant_not_found,
+    PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
+    TenantPermissionLayer, invalid_config, problem, problem_with, tenant_not_found,
 };
+use crate::creation::{self, Creator, GrantError, VerifiedGrant};
+use crate::handlers_deployments::collect_config;
 use crate::handlers_services;
 use crate::http_util::OrInternal as _;
-use crate::services::{self, Purpose};
+use crate::services;
 use crate::sessions;
 use crate::state::{ApiState, config_key};
-
-/// The Mattrax Cloud claim that lists an organisation's roles.
-const ORGANISATION_CLAIM: &str = "https://mattrax.app/orgs";
-/// The longest tenant name Cloud Services accepts for a link.
-const LINK_NAME_LIMIT: usize = 64;
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
     Group::<Tenants>::new()
@@ -71,7 +69,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
                         "this session has ended",
                     )
                 })?;
-            let identity = sessions::identity_of(&record, &state.server_provider.identity);
+            let identity = sessions::identity_of(&record);
             let who = Who {
                 identity: identity.clone(),
                 session: Some(SessionRef {
@@ -110,16 +108,22 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
 }
 
 fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
-    let layer = TenantCreatorLayer::new(&state);
-    CREATE_TENANT.handle_with((layer,), move |req| {
+    CREATE_TENANT.handle_with((PublicLayer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &Caller = req.provided.get();
             let CreateTenantRequest {
                 tenant_id,
                 name,
-                return_to,
+                grant,
+                config,
             } = req.payload;
+            if state.tenant_creators.is_off() {
+                return Err(problem(
+                    StatusCode::FORBIDDEN,
+                    "tenant-creation-off",
+                    "this server doesn't allow creating tenants; set MATTRAX_TENANT_CREATORS",
+                ));
+            }
             let name = name.trim().to_owned();
             if name.is_empty() || name.chars().count() > 200 {
                 return Err(problem_with(
@@ -136,140 +140,95 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     &[],
                 ));
             }
-            let requester = caller.actor().clone();
+            let grant = creation::verify(&state, &grant, &tenant_id)
+                .await
+                .map_err(|error| match error {
+                    GrantError::Unreachable(_) => problem(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "services-unavailable",
+                        error.to_string(),
+                    ),
+                    _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
+                })?;
+            let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 
-            if let Some(creator) = state
+            if let Some(created_by) = state
                 .depot
                 .tenant_created_by(&tenant_id)
                 .await
                 .or_internal()?
             {
-                if !same_requester(&creator, &requester) {
-                    return Err(problem(
-                        StatusCode::CONFLICT,
-                        "tenant-id-taken",
-                        "this tenant ID belongs to another requester",
-                    ));
-                }
-                if !state.services_enabled() || link_is_active(&state, &tenant_id).await? {
-                    return existing_tenant(&state, &tenant_id).await;
-                }
-                // The tenant exists but its link never completed: approve the link again.
-                return awaiting_link(
-                    &state,
-                    &tenant_id,
-                    &name,
-                    &requester,
-                    return_to.as_deref(),
-                    Purpose::Link,
-                );
-            }
-            if state.services_enabled() {
-                return awaiting_link(
-                    &state,
-                    &tenant_id,
-                    &name,
-                    &requester,
-                    return_to.as_deref(),
-                    Purpose::Create,
-                );
+                return existing_tenant(&state, &tenant_id, &created_by, &creator).await;
             }
 
-            match create_genesis(&state, &tenant_id, &name, &requester, None, None)
-                .await
-                .map_err(internal)?
-            {
+            let config = match (config, grant.creator()) {
+                (Some(config), _) => config,
+                (None, Creator::Account { subject, .. }) => {
+                    account_genesis(&tenant_id, &name, subject).or_internal()?
+                }
+                (None, Creator::Key { .. }) => {
+                    return Err(problem(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "config-required",
+                        "a key grant needs the genesis configuration in `config`",
+                    ));
+                }
+            };
+
+            match create_genesis(&state, &grant, &name, config).await? {
                 TenantCreated::Created(tenant) => {
-                    Ok(Responses::new(CreateTenantResponse::Created { tenant }))
+                    Ok(Responses::new(CreateTenantResponse { tenant }))
                 }
                 TenantCreated::Exists { created_by } => {
-                    if !same_requester(&created_by, &requester) {
-                        return Err(problem(
-                            StatusCode::CONFLICT,
-                            "tenant-id-taken",
-                            "this tenant ID belongs to another requester",
-                        ));
-                    }
-                    existing_tenant(&state, &tenant_id).await
+                    existing_tenant(&state, &tenant_id, &created_by, &creator).await
                 }
             }
         }
     })
 }
 
-/// A retried creation by the same requester returns the existing tenant.
+/// A retried creation by the same creator returns the existing tenant; anyone else gets a conflict.
 async fn existing_tenant(
     state: &ApiState,
     tenant: &TenantId,
+    created_by: &Actor,
+    creator: &Actor,
 ) -> Result<Responses<Created<CreateTenantResponse>>, Errors<()>> {
+    if !same_requester(created_by, creator) {
+        return Err(problem(
+            StatusCode::CONFLICT,
+            "tenant-id-taken",
+            "this tenant ID belongs to another creator",
+        ));
+    }
     let tenant = state
         .depot
         .tenant_get_any(tenant)
         .await
         .or_internal()?
         .ok_or_else(tenant_not_found)?;
-    Ok(Responses::new(CreateTenantResponse::Created { tenant }))
-}
-
-async fn link_is_active(state: &ApiState, tenant: &TenantId) -> Result<bool, Errors<()>> {
-    let link = state
-        .depot
-        .tenant_service_link_get(tenant)
-        .await
-        .or_internal()?;
-    Ok(link.is_some_and(|link| link.status == mttx_depot::TenantServiceLinkStatus::Active))
-}
-
-/// Starts the link approval that creates (or links) the tenant on Cloud Services.
-fn awaiting_link(
-    state: &ApiState,
-    tenant: &TenantId,
-    name: &str,
-    requester: &Actor,
-    return_to: Option<&str>,
-    purpose: Purpose,
-) -> Result<Responses<Created<CreateTenantResponse>>, Errors<()>> {
-    if name.chars().count() > LINK_NAME_LIMIT {
-        return Err(problem_with(
-            Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid-tenant",
-                "a tenant linked to Mattrax Cloud Services can be named with at most 64 characters",
-            )
-            .with_issues(vec![Issue {
-                code: "invalid-name".to_owned(),
-                pointer: "/name".to_owned(),
-                message: "name must be at most 64 characters when Cloud Services is on".to_owned(),
-            }]),
-            &[],
-        ));
-    }
-    let return_to = match return_to {
-        Some(path) if services::same_origin_path(path) => path.to_owned(),
-        Some(_) => {
-            return Err(problem(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid-return-to",
-                "return_to must be a path on this server",
-            ));
-        }
-        None => match purpose {
-            Purpose::Create => format!("/new?tenant={tenant}"),
-            Purpose::Link => format!("/t/{tenant}"),
-        },
-    };
-    let approval =
-        services::start(state, purpose, tenant, name, requester, &return_to).map_err(internal)?;
-    Ok(Responses::new(CreateTenantResponse::AwaitingApproval {
-        tenant_id: tenant.clone(),
-        approve_url: approval.approve_url,
-        expires_at: approval.expires_at,
-    }))
+    Ok(Responses::new(CreateTenantResponse { tenant }))
 }
 
 /// Two identities are the same person when the provider and subject match. The email can change.
 fn same_requester(left: &Actor, right: &Actor) -> bool {
     left.provider == right.provider && left.subject == right.subject
+}
+
+/// The genesis a services grant gets by default: its Mattrax account is `administrator`.
+fn account_genesis(id: &TenantId, name: &str, subject: &str) -> Result<ResolvedConfig, String> {
+    serde_json::from_value(json!({
+        "tenant": {
+            "id": id.as_str(),
+            "name": name,
+            "access": [{
+                "role": "administrator",
+                "provider": MATTRAX_PROVIDER,
+                "subject": subject,
+            }],
+        },
+    }))
+    .map_err(|error| error.to_string())
 }
 
 /// The outcome of creating a tenant's genesis.
@@ -278,58 +237,84 @@ pub(crate) enum TenantCreated {
     Exists { created_by: Actor },
 }
 
-/// Creates a tenant whose genesis deployment grants the creator `administrator` by
-/// subject. With `organization`, it also grants that organisation's owners and admins.
-/// With `link`, the tenant's Cloud Services link is stored in the same transaction.
-/// The configuration goes through the same validation and compilation as a deployment.
+/// Creates the tenant a verified grant names, activated with `config` as its
+/// genesis deployment. The configuration goes through the same validation and
+/// compilation as a deployment, and may reference no secrets or files.
 pub(crate) async fn create_genesis(
     state: &ApiState,
-    id: &TenantId,
+    grant: &VerifiedGrant,
     name: &str,
-    creator: &Actor,
-    organization: Option<&str>,
-    link: Option<&mttx_depot::TenantServiceLink>,
-) -> Result<TenantCreated, String> {
-    let mut access: Vec<Value> = vec![json!({
-        "role": "administrator",
-        "provider": "server",
-        "subject": creator.subject,
-    })];
-    if let Some(organization) = organization {
-        for role in ["owner", "admin"] {
-            access.push(json!({
-                "role": "administrator",
-                "provider": "server",
-                "claims": { ORGANISATION_CLAIM: format!("{organization}/{role}") },
-            }));
-        }
+    mut config: ResolvedConfig,
+) -> Result<TenantCreated, Errors<()>> {
+    let id = grant.tenant();
+    let mut issues: Vec<Issue> = Vec::new();
+    match &config.tenant.id {
+        Some(configured) if configured != id => issues.push(Issue {
+            code: "tenant-mismatch".to_owned(),
+            pointer: "/tenant/id".to_owned(),
+            message: format!("configuration is for tenant {configured}, not {id}"),
+        }),
+        Some(_) => {}
+        None => config.tenant.id = Some(id.clone()),
     }
-    let resolved: ResolvedConfig = serde_json::from_value(json!({
-        "tenant": {
-            "id": id.as_str(),
-            "name": name,
-            "access": access,
-        },
-    }))
-    .map_err(|error| error.to_string())?;
-    let issues: Vec<_> = resolved
-        .validate(&state.server_validation())
-        .into_iter()
-        .filter(|issue| !issue.warning)
-        .collect();
+    issues.extend(
+        config
+            .validate(&state.server_context())
+            .into_iter()
+            .filter(|issue| !issue.warning)
+            .map(Issue::from),
+    );
+    let collected = collect_config(&config);
+    issues.extend(collected.issues);
+    issues.extend(collected.secrets.iter().map(|(reference, pointer)| Issue {
+        code: "genesis-secret".to_owned(),
+        pointer: pointer.clone(),
+        message: format!(
+            "the genesis configuration can't reference secret '{}'; deploy it after creating the tenant",
+            reference.name
+        ),
+    }));
+    issues.extend(collected.files.iter().map(|file| Issue {
+        code: "genesis-file".to_owned(),
+        pointer: String::new(),
+        message: format!(
+            "the genesis configuration can't reference file {}; deploy it after creating the tenant",
+            file.sha256
+        ),
+    }));
+    let has_apple = config
+        .policies
+        .iter()
+        .any(|entry| matches!(entry, PolicyEntry::Apple(_)))
+        || config
+            .tenant
+            .apple
+            .as_ref()
+            .and_then(|apple| apple.enrollment.as_ref())
+            .is_some();
+    if has_apple {
+        issues.push(Issue {
+            code: "missing-apns".to_owned(),
+            pointer: "/tenant/apple".to_owned(),
+            message: "Apple policies and enrollment need an APNs certificate, which a new tenant doesn't have; deploy them after `mttx apple apns setup`".to_owned(),
+        });
+    }
     if !issues.is_empty() {
-        return Err(format!("the genesis configuration is invalid: {issues:?}"));
+        return Err(invalid_config(issues));
     }
+    let prepared = prepare_android_compilation(state, id, &config)
+        .await
+        .map_err(invalid_config)?;
     let access = state
-        .compile_access(&resolved, &BTreeMap::new())
-        .map_err(|_| "the genesis configuration does not compile".to_owned())?;
-    let bytes = serde_json::to_vec(&resolved).map_err(|error| error.to_string())?;
+        .compile_access(&config, &BTreeMap::new())
+        .map_err(|issues| invalid_config(issues.into_iter().map(Issue::from).collect()))?;
+    let bytes = serde_json::to_vec(&config).or_internal()?;
     let sha = Sha256::from_bytes(&bytes);
     state
         .storage
         .put(&config_key(id, &sha), &bytes)
         .await
-        .map_err(|error| error.to_string())?;
+        .or_internal()?;
     let created = state
         .depot
         .tenant_create(
@@ -346,14 +331,21 @@ pub(crate) async fn create_genesis(
                 files: Vec::new(),
                 warnings: Vec::new(),
             },
-            creator,
+            &grant.actor(&state.mattrax_identity().unwrap_or_default()),
             &access.index_rows(),
-            link,
+            None,
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .or_internal()?;
     Ok(match created {
-        TenantCreate::Created(tenant) => TenantCreated::Created(tenant),
+        TenantCreate::Created(tenant) => {
+            if let Some(version) = tenant.active_deployment {
+                store_android_compilation(state, id, version, &prepared)
+                    .await
+                    .or_internal()?;
+            }
+            TenantCreated::Created(tenant)
+        }
         TenantCreate::Exists { created_by } => TenantCreated::Exists { created_by },
     })
 }

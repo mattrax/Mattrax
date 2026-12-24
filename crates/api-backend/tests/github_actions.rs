@@ -22,7 +22,7 @@ fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec
 
 fn ci_config(tenant: &TenantId, owner: &str, providers: Value, access: Value) -> ResolvedConfig {
     let mut entries =
-        vec![json!({ "provider": "server", "email": owner, "role": "administrator" })];
+        vec![json!({ "provider": "mattrax", "email": owner, "role": "administrator" })];
     entries.extend(access.as_array().cloned().unwrap_or_default());
     serde_json::from_value(json!({
         "tenant": {
@@ -115,7 +115,7 @@ async fn an_id_token_from_a_sign_in_provider_is_not_a_bearer_credential() {
             "providers": [{ "id": "entra", "name": "Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }],
             "roles": { "helpdesk": ["devices:read"] },
             "access": [
-                { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+                { "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" },
                 { "provider": "entra", "email": alice, "role": "helpdesk" },
             ],
         },
@@ -162,7 +162,7 @@ async fn a_token_provider_on_a_private_address_is_never_fetched() {
 #[tokio::test]
 async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
     let server = TestServer::builder()
-        .server_oidc("https://idp.test", PUBLIC_URL)
+        .services_url("https://idp.test")
         .build()
         .await;
     let tenant = new_id::<TenantId>();

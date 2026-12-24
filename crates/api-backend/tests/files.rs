@@ -47,7 +47,7 @@ async fn deploy_with_roles(
     config["tenant"]["roles"] = roles;
     let access = config["tenant"]["access"].as_array_mut().unwrap();
     for (email, role) in grants {
-        access.push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+        access.push(json!({ "provider": "mattrax", "email": email.as_str(), "role": role }));
     }
     server.deploy(tenant, &config).await;
 }

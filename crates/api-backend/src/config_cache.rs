@@ -25,7 +25,7 @@ pub struct CachedConfig {
     access: Mutex<Option<Compiled>>,
 }
 
-/// Access rules compiled against one server provider identity. `until` is
+/// Access rules compiled against one `mattrax` identity. `until` is
 /// the earliest `validUntil` of inline SAML metadata the rules depend on.
 #[derive(Clone)]
 struct Compiled {
@@ -47,9 +47,9 @@ impl CachedConfig {
         }
     }
 
-    /// The access rules compiled against `server` (the server provider's
-    /// identity key). They are compiled on first use, and again when the
-    /// server provider differs or `now` reaches the `validUntil` of inline
+    /// The access rules compiled against `server` (the `mattrax` provider's
+    /// identity key, empty when it's off). They are compiled on first use, and
+    /// again when it differs or `now` reaches the `validUntil` of inline
     /// SAML metadata they used. Failures are not kept.
     pub async fn access(
         &self,
@@ -180,24 +180,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use mttx_config_schema::{ResolvedConfig, ServerProviderKind};
+    use mttx_config_schema::ResolvedConfig;
     use mttx_domain::Timestamp;
 
     use super::{CachedConfig, Lru};
-    use crate::access::{CompiledAccess, ServerSignIn};
-
-    fn server(identity: &str) -> ServerSignIn {
-        ServerSignIn {
-            kind: ServerProviderKind::Oidc {
-                issuer: "https://idp.example.test".to_owned(),
-                client_id: "client".to_owned(),
-            },
-            identity: identity.to_owned(),
-            public_url: "https://mattrax.example.test".to_owned(),
-            max_session_age: 3600,
-            login_claim: None,
-        }
-    }
+    use crate::access::CompiledAccess;
 
     fn config() -> CachedConfig {
         let config: ResolvedConfig = serde_json::from_value(serde_json::json!({
@@ -212,14 +199,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compiled_access_is_reused_until_the_server_or_its_validity_changes() {
+    async fn compiled_access_is_reused_until_the_mattrax_identity_or_its_validity_changes() {
         let cached = config();
         let compiles = Cell::new(0);
-        let compile = |identity: &'static str, until: Option<Timestamp>| {
+        let compile = |_identity: &'static str, until: Option<Timestamp>| {
             let compiles = &compiles;
             move || {
                 compiles.set(compiles.get() + 1);
-                Ok((CompiledAccess::empty(&server(identity)), until))
+                Ok((CompiledAccess::empty(), until))
             }
         };
 
@@ -244,7 +231,7 @@ mod tests {
             .access("oidc:b", at(101), compile("oidc:b", None))
             .await
             .unwrap();
-        assert_eq!(compiles.get(), 3, "recompiled for another server provider");
+        assert_eq!(compiles.get(), 3, "recompiled for another mattrax identity");
 
         cached
             .access("oidc:b", at(10_000), compile("oidc:b", None))
@@ -259,9 +246,7 @@ mod tests {
         let failed = cached.access("oidc:a", at(0), || Err(Vec::new())).await;
         assert!(failed.is_err());
         let compiled = cached
-            .access("oidc:a", at(0), || {
-                Ok((CompiledAccess::empty(&server("oidc:a")), None))
-            })
+            .access("oidc:a", at(0), || Ok((CompiledAccess::empty(), None)))
             .await;
         assert!(compiled.is_ok());
     }

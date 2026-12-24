@@ -9,26 +9,34 @@
 
 use mttx_domain::{Email, Tenant, TenantId};
 use mttx_testkit::{
-    Credential, DpopKey, StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant,
+    StatusCode, TestCreatorKey, TestResponse, TestResponseExt as _, TestServer, TestTenant,
     minimal_config, new_id, unique_email,
 };
 use serde_json::{Value, json};
 
-async fn server() -> TestServer {
+async fn server_with(creators: &str) -> TestServer {
     TestServer::builder()
-        .services_url("off")
-        .server_oidc("https://sso.example.test", "mattrax")
-        .login_claim("email_domain=example.test")
+        .fake_oidc()
+        .tenant_creators(creators)
         .build()
         .await
 }
 
-async fn create_tenant(server: &TestServer, credential: &Credential, body: Value) -> TestResponse {
-    server
-        .post_as("/api/v1/tenants", credential)
-        .json(&body)
-        .send()
-        .await
+async fn server() -> TestServer {
+    TestServer::new().await
+}
+
+async fn create_tenant(server: &TestServer, body: Value) -> TestResponse {
+    server.post("/api/v1/tenants").json(&body).send().await
+}
+
+fn key_body(server: &TestServer, key: &TestCreatorKey, tenant: &TenantId, owner: &Email) -> Value {
+    json!({
+        "tenant_id": tenant,
+        "name": "Acme",
+        "grant": key.grant(server.public_url(), tenant),
+        "config": minimal_config(tenant, owner),
+    })
 }
 
 fn tenant_path(tenant: &TestTenant) -> String {
@@ -51,25 +59,32 @@ async fn list_tenant_ids(server: &TestServer, tenant: &TestTenant, deleted: bool
 }
 
 #[tokio::test]
-async fn created_tenant_is_active_and_readable_by_its_creator() {
-    let server = server().await;
-    let credential = server.session_for(&unique_email("owner")).await;
+async fn a_key_grant_creates_the_tenant_its_genesis_configuration_describes() {
+    let key = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let owner = unique_email("owner");
     let tenant_id = new_id::<TenantId>();
+    let mut body = key_body(&server, &key, &tenant_id, &owner);
+    body["name"] = json!("  Acme  ");
 
-    let created = create_tenant(
-        &server,
-        &credential,
-        json!({ "tenant_id": tenant_id, "name": "  Acme  " }),
-    )
-    .await
-    .assert_status(StatusCode::CREATED)
-    .json_value();
-
-    assert_eq!(created["status"], "created");
+    let created = create_tenant(&server, body)
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json_value();
     assert_eq!(created["tenant"]["id"], tenant_id.as_str());
     assert_eq!(created["tenant"]["name"], "Acme");
     assert_eq!(created["tenant"]["active_deployment"], 1);
 
+    let creator = server
+        .depot()
+        .tenant_created_by(&tenant_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(creator.provider, "creator-key");
+    assert_eq!(creator.subject, key.id());
+
+    let credential = server.session_for(&owner).await;
     let view = server
         .get_as(format!("/api/v1/tenants/{tenant_id}"), &credential)
         .send()
@@ -93,123 +108,271 @@ async fn created_tenant_is_active_and_readable_by_its_creator() {
 }
 
 #[tokio::test]
-async fn retrying_a_creation_returns_the_same_tenant() {
-    let server = server().await;
-    let credential = server.session_for(&unique_email("owner")).await;
+async fn a_services_grant_creates_a_tenant_its_mattrax_account_administers() {
+    let server = server_with("services").await;
+    let owner = unique_email("owner");
     let tenant_id = new_id::<TenantId>();
-    let body = json!({ "tenant_id": tenant_id, "name": "Acme" });
+    let grant = server.mattrax_idp().services_grant(
+        server.public_url(),
+        &tenant_id,
+        owner.as_str(),
+        owner.as_str(),
+    );
 
-    let first = create_tenant(&server, &credential, body.clone())
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
-    let retried = create_tenant(&server, &credential, body)
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
+    create_tenant(
+        &server,
+        json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant }),
+    )
+    .await
+    .assert_status(StatusCode::CREATED);
 
-    assert_eq!(first, retried);
-    let list = server
-        .get_as("/api/v1/tenants", &credential)
+    let creator = server
+        .depot()
+        .tenant_created_by(&tenant_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(creator.provider, server.mattrax_identity());
+    assert_eq!(creator.subject, owner.as_str());
+    let credential = server.session_for(&owner).await;
+    server
+        .get_as(format!("/api/v1/tenants/{tenant_id}"), &credential)
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        .assert_status(StatusCode::OK);
 }
 
 #[tokio::test]
-async fn another_requester_cannot_claim_an_existing_tenant_id() {
-    let server = server().await;
-    let owner = server.session_for(&unique_email("owner")).await;
-    let other = server.session_for(&unique_email("other")).await;
+async fn retrying_a_creation_returns_the_same_tenant() {
+    let key = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let owner = unique_email("owner");
     let tenant_id = new_id::<TenantId>();
-    let body = json!({ "tenant_id": tenant_id, "name": "Acme" });
 
-    create_tenant(&server, &owner, body.clone())
+    let first = create_tenant(&server, key_body(&server, &key, &tenant_id, &owner))
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json_value();
+    let retried = create_tenant(&server, key_body(&server, &key, &tenant_id, &owner))
+        .await
+        .assert_status(StatusCode::CREATED)
+        .json_value();
+    assert_eq!(first, retried);
+}
+
+#[tokio::test]
+async fn another_creator_cannot_claim_an_existing_tenant_id() {
+    let first = TestCreatorKey::generate();
+    let second = TestCreatorKey::generate();
+    let server = server_with(&format!(
+        "{},{}",
+        first.creators_value(),
+        second.creators_value()
+    ))
+    .await;
+    let owner = unique_email("owner");
+    let tenant_id = new_id::<TenantId>();
+
+    create_tenant(&server, key_body(&server, &first, &tenant_id, &owner))
         .await
         .assert_status(StatusCode::CREATED);
-    create_tenant(&server, &other, body)
+    create_tenant(&server, key_body(&server, &second, &tenant_id, &owner))
         .await
         .assert_error(StatusCode::CONFLICT, "tenant-id-taken");
 }
 
 #[tokio::test]
-async fn tenant_creation_requires_a_session() {
-    let server = server().await;
-    let body = json!({ "tenant_id": new_id::<TenantId>(), "name": "Acme" });
-
-    server
-        .post("/api/v1/tenants")
-        .json(&body)
+async fn tenant_creation_is_off_without_tenant_creators() {
+    let key = TestCreatorKey::generate();
+    let server = TestServer::new().await;
+    let tenant_id = new_id::<TenantId>();
+    create_tenant(
+        &server,
+        key_body(&server, &key, &tenant_id, &unique_email("owner")),
+    )
+    .await
+    .assert_error(StatusCode::FORBIDDEN, "tenant-creation-off");
+    let health = server
+        .get("/api/v1/health")
         .send()
         .await
-        .assert_status(StatusCode::UNAUTHORIZED);
-    server
-        .post("/api/v1/tenants")
-        .header("authorization", "Bearer not-a-session")
-        .json(&body)
-        .send()
-        .await
-        .assert_status(StatusCode::UNAUTHORIZED);
-    let unknown = Credential {
-        secret: "not-a-session".to_owned(),
-        key: DpopKey::generate(),
-    };
-    create_tenant(&server, &unknown, body)
-        .await
-        .assert_status(StatusCode::UNAUTHORIZED);
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(
+        health["tenant_creation"],
+        json!({ "services": false, "keys": [] })
+    );
 }
 
 #[tokio::test]
-async fn login_claim_decides_who_can_create_tenants() {
-    let server = TestServer::builder()
-        .services_url("off")
-        .server_oidc("https://sso.example.test", "mattrax")
-        .login_claim("email=admin@example.test")
-        .build()
-        .await;
-    let stranger = server.session_for(&unique_email("stranger")).await;
-    let admin = server
-        .session_for(&Email::parse("admin@example.test").unwrap())
-        .await;
-    let body = json!({ "tenant_id": new_id::<TenantId>(), "name": "Acme" });
+async fn health_lists_who_may_create_tenants() {
+    let key = TestCreatorKey::generate();
+    let server = server_with(&format!("services,{}", key.creators_value())).await;
+    let health = server
+        .get("/api/v1/health")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(
+        health["tenant_creation"],
+        json!({ "services": true, "keys": [key.id()] })
+    );
+}
 
-    create_tenant(&server, &stranger, body.clone())
+#[tokio::test]
+async fn only_a_grant_from_a_trusted_creator_for_this_tenant_creates_it() {
+    let key = TestCreatorKey::generate();
+    let stranger = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let owner = unique_email("owner");
+    let tenant_id = new_id::<TenantId>();
+    let config = minimal_config(&tenant_id, &owner);
+
+    let refused = [
+        stranger.grant(server.public_url(), &tenant_id),
+        key.grant(server.public_url(), &new_id::<TenantId>()),
+        key.grant("https://another.example.test", &tenant_id),
+        server.mattrax_idp().services_grant(
+            server.public_url(),
+            &tenant_id,
+            "user-1",
+            owner.as_str(),
+        ),
+        server
+            .mattrax_idp()
+            .id_token(server.public_url(), "user-1", owner.as_str()),
+        "not-a-jwt".to_owned(),
+    ];
+    for grant in refused {
+        create_tenant(
+            &server,
+            json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant, "config": config }),
+        )
         .await
-        .assert_error(StatusCode::FORBIDDEN, "tenant-creation-denied");
-    create_tenant(&server, &admin, body)
+        .assert_error(StatusCode::UNAUTHORIZED, "invalid-grant");
+    }
+    assert!(
+        server
+            .depot()
+            .tenant_get_any(&tenant_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_id_token_is_never_a_services_grant() {
+    let server = server_with("services").await;
+    let tenant_id = new_id::<TenantId>();
+    let id_token =
+        server
+            .mattrax_idp()
+            .id_token(server.public_url(), "user-1", "user@example.test");
+    create_tenant(
+        &server,
+        json!({ "tenant_id": tenant_id, "name": "Acme", "grant": id_token }),
+    )
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "invalid-grant");
+}
+
+#[tokio::test]
+async fn a_key_grant_needs_a_genesis_configuration() {
+    let key = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let tenant_id = new_id::<TenantId>();
+    create_tenant(
+        &server,
+        json!({
+            "tenant_id": tenant_id,
+            "name": "Acme",
+            "grant": key.grant(server.public_url(), &tenant_id),
+        }),
+    )
+    .await
+    .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "config-required");
+}
+
+#[tokio::test]
+async fn a_genesis_configuration_is_validated_like_a_deployment() {
+    let key = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let owner = unique_email("owner");
+    let tenant_id = new_id::<TenantId>();
+
+    let other_tenant = serde_json::to_value(minimal_config(&new_id::<TenantId>(), &owner)).unwrap();
+    let no_administrator = json!({ "tenant": { "id": tenant_id, "name": "Acme", "access": [] } });
+    let mut with_secret = serde_json::to_value(minimal_config(&tenant_id, &owner)).unwrap();
+    with_secret["tenant"]["providers"] = json!([{
+        "id": "entra",
+        "oidc": {
+            "issuer": "https://login.example.test",
+            "client_id": "client",
+            "client_secret": { "$secret": "entra-secret", "version": 1 },
+        },
+    }]);
+    for (config, code) in [
+        (other_tenant, "tenant-mismatch"),
+        (no_administrator, "sign-in-admin-required"),
+        (with_secret, "genesis-secret"),
+    ] {
+        let problem = create_tenant(
+            &server,
+            json!({
+                "tenant_id": tenant_id,
+                "name": "Acme",
+                "grant": key.grant(server.public_url(), &tenant_id),
+                "config": config,
+            }),
+        )
         .await
-        .assert_status(StatusCode::CREATED);
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-config")
+        .json_value();
+        let codes: Vec<&str> = problem["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|issue| issue["code"].as_str())
+            .collect();
+        assert!(codes.contains(&code), "{code} not in {codes:?}");
+    }
+    assert!(
+        server
+            .depot()
+            .tenant_get_any(&tenant_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn tenant_name_must_be_between_1_and_200_characters() {
-    let server = server().await;
-    let credential = server.session_for(&unique_email("owner")).await;
+    let key = TestCreatorKey::generate();
+    let server = server_with(&key.creators_value()).await;
+    let owner = unique_email("owner");
 
     for name in [String::new(), " \t ".to_owned(), "a".repeat(201)] {
-        create_tenant(
-            &server,
-            &credential,
-            json!({ "tenant_id": new_id::<TenantId>(), "name": name }),
-        )
-        .await
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-tenant");
+        let tenant_id = new_id::<TenantId>();
+        let mut body = key_body(&server, &key, &tenant_id, &owner);
+        body["name"] = json!(name);
+        create_tenant(&server, body)
+            .await
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-tenant");
     }
     for name in ["a".repeat(200), "é".repeat(200), "x".to_owned()] {
-        let created = create_tenant(
-            &server,
-            &credential,
-            json!({ "tenant_id": new_id::<TenantId>(), "name": name }),
-        )
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json_value();
+        let tenant_id = new_id::<TenantId>();
+        let mut body = key_body(&server, &key, &tenant_id, &owner);
+        body["name"] = json!(name);
+        let created = create_tenant(&server, body)
+            .await
+            .assert_status(StatusCode::CREATED)
+            .json_value();
         assert_eq!(created["tenant"]["name"], name.as_str());
     }
 }
-
 #[tokio::test]
 async fn list_tenants_shows_only_the_callers_tenants_with_their_permissions() {
     let server = server().await;
@@ -350,7 +513,7 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
         .insert("viewer".to_owned(), vec!["deployments:read".to_owned()]);
     config.tenant.access.push(
         serde_json::from_value(json!({
-            "provider": "server",
+            "provider": "mattrax",
             "email": viewer.as_str(),
             "role": "viewer",
         }))
@@ -382,7 +545,7 @@ async fn delete_and_restore_require_the_tenants_write_permission() {
         .insert("viewer".to_owned(), vec!["deployments:read".to_owned()]);
     config.tenant.access.push(
         serde_json::from_value(json!({
-            "provider": "server",
+            "provider": "mattrax",
             "email": viewer.as_str(),
             "role": "viewer",
         }))

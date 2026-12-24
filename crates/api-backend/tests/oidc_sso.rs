@@ -39,9 +39,7 @@ impl Clock for TestClock {
 }
 
 fn builder(fake: &OidcIssuer) -> TestServerBuilder {
-    TestServer::builder()
-        .server_oidc(fake.issuer(), "client-123")
-        .login_claim("email_domain=example.test")
+    TestServer::builder().services_url(fake.issuer())
 }
 
 fn query(url: &str, key: &str) -> String {
@@ -81,7 +79,7 @@ async fn start(server: &TestServer) -> TestResponse {
     server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": "server", "return_to": "/" }))
+        .json(json!({ "provider": "mattrax", "return_to": "/" }))
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER)
@@ -97,7 +95,7 @@ async fn finish(
     let binding = cookie_value(&set_cookie(started, SIGNIN_COOKIE).expect("binding cookie"));
     let nonce = location_param(started, "nonce");
     let state = location_param(started, "state");
-    fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
+    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -127,7 +125,7 @@ async fn the_sign_in_page_form_post_signs_a_browser_in() {
     let started = server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .form(&[("provider", "server"), ("return_to", "/")])
+        .form(&[("provider", "mattrax"), ("return_to", "/")])
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
@@ -148,7 +146,7 @@ async fn the_sign_in_page_form_post_signs_a_browser_in() {
 }
 
 #[tokio::test]
-async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
+async fn a_mattrax_sign_in_starts_at_cloud_services_with_pkce_state_and_nonce() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let started = start(&server).await;
@@ -157,7 +155,7 @@ async fn the_server_sign_in_starts_at_the_provider_with_pkce_state_and_nonce() {
         location.starts_with(&format!("{}/authorize?", fake.issuer())),
         "{location}"
     );
-    assert_eq!(query(location, "client_id"), "client-123");
+    assert_eq!(query(location, "client_id"), PUBLIC_URL);
     assert_eq!(query(location, "response_type"), "code");
     assert_eq!(
         query(location, "redirect_uri"),
@@ -197,7 +195,7 @@ async fn the_redirect_uri_given_to_the_identity_provider_is_served_by_this_serve
 }
 
 #[tokio::test]
-async fn signing_in_through_the_server_creates_a_cookie_session_and_returns_to_the_path() {
+async fn signing_in_through_mattrax_creates_a_cookie_session_and_returns_to_the_path() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let owner = unique_email("owner");
@@ -220,27 +218,45 @@ async fn signing_in_through_the_server_creates_a_cookie_session_and_returns_to_t
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(body["email"], json!(owner.as_str()));
-    assert_eq!(body["via_server"], json!(true));
-    assert_eq!(body["can_create_tenants"], json!(true));
+    assert_eq!(body["provider"], json!(server.mattrax_identity()));
 }
 
 #[tokio::test]
-async fn the_login_claim_refuses_accounts_outside_it_and_unverified_emails() {
+async fn any_mattrax_account_signs_in_without_a_tenant_and_an_unverified_email_doesnt_count() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let outsider = Email::parse("outsider@elsewhere.test").expect("email");
     let started = start(&server).await;
-    let refused = finish(&server, &fake, &started, outsider.as_str(), true)
+    let finished = finish(&server, &fake, &started, outsider.as_str(), false)
         .await
-        .assert_error(StatusCode::FORBIDDEN, "login-denied");
-    assert!(set_cookie(&refused, SESSION_COOKIE).is_none());
+        .assert_status(StatusCode::SEE_OTHER);
+    let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
+    let body = session_request(&server, &secret)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(body["subject"], json!(outsider.as_str()));
+    assert_eq!(body["email"], json!(null));
+}
 
-    let owner = unique_email("owner");
-    let started = start(&server).await;
-    let unverified = finish(&server, &fake, &started, owner.as_str(), false)
+#[tokio::test]
+async fn mattrax_sign_in_is_unavailable_with_cloud_services_off() {
+    let server = TestServer::builder().services_url("off").build().await;
+    server
+        .post("/auth/sso/start")
+        .header("origin", PUBLIC_URL)
+        .json(json!({ "provider": "mattrax", "return_to": "/" }))
+        .send()
         .await
-        .assert_error(StatusCode::FORBIDDEN, "login-denied");
-    assert!(set_cookie(&unverified, SESSION_COOKIE).is_none());
+        .assert_error(StatusCode::NOT_FOUND, "provider-not-found");
+    let offered = server
+        .get("/auth/providers")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(offered["providers"], json!([]));
 }
 
 #[tokio::test]
@@ -250,7 +266,7 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
     let owner = unique_email("owner");
     let started = start(&server).await;
     let state = location_param(&started, "state");
-    fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
     fake.set_identity(
         Some(&location_param(&started, "nonce")),
         owner.as_str(),
@@ -278,7 +294,7 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
     let started = start(&server).await;
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
-    fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
     fake.set_identity(
         Some(&location_param(&started, "nonce")),
         owner.as_str(),
@@ -345,7 +361,7 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     fake.set_token_status(200);
 
     let started = start(&server).await;
-    let nonce_mismatch = json!({ "aud": "client-123", "sub": owner.as_str() });
+    let nonce_mismatch = json!({ "aud": PUBLIC_URL, "sub": owner.as_str() });
     fake.set_claims(nonce_mismatch);
     fake.set_identity(Some("some-other-nonce"), owner.as_str(), true);
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
@@ -591,7 +607,6 @@ async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified
     assert_eq!(fake.requests_to("/userinfo"), 1);
     assert_eq!(body["claims_checked_at"], json!(clock.now().to_string()));
     assert_eq!(body["email"], json!(owner.as_str()));
-    assert_eq!(body["can_create_tenants"], json!(true));
 
     fake.set_userinfo(
         200,
@@ -610,7 +625,6 @@ async fn a_refresh_without_an_id_token_reads_userinfo_and_counts_only_a_verified
         json!(null),
         "an unverified email doesn't count"
     );
-    assert_eq!(body["can_create_tenants"], json!(false));
 }
 
 #[tokio::test]
@@ -696,7 +710,7 @@ async fn discovery_and_keys_are_fetched_once_per_ten_minutes() {
 }
 
 #[tokio::test]
-async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_only() {
+async fn the_providers_offered_are_mattrax_and_the_tenants_sign_in_providers_only() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let server_only = server
@@ -707,8 +721,9 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
         .json_value();
     let providers = server_only["providers"].as_array().unwrap();
     assert_eq!(providers.len(), 1, "{server_only}");
-    assert_eq!(providers[0]["id"], json!("server"));
+    assert_eq!(providers[0]["id"], json!("mattrax"));
     assert_eq!(providers[0]["protocol"], json!("oidc"));
+    assert_eq!(providers[0]["identity"], json!(server.mattrax_identity()));
 
     let tenant = server.tenant().await;
     let config: ResolvedConfig = serde_json::from_value(json!({
@@ -721,7 +736,7 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
             ],
             "roles": { "ci": ["deployments:write"] },
             "access": [
-                { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+                { "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" },
                 { "provider": "ci", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" },
             ],
         },
@@ -740,7 +755,17 @@ async fn the_providers_offered_are_the_server_and_the_tenants_sign_in_providers_
         .iter()
         .map(|provider| provider["id"].as_str().unwrap())
         .collect();
-    assert!(ids.contains(&"server"), "{ids:?}");
+    assert!(ids.contains(&"mattrax"), "{ids:?}");
+    let entra = offered["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["id"] == "entra")
+        .unwrap();
+    assert_eq!(
+        entra["identity"],
+        json!("oidc:https://login.acme.test#acme-app")
+    );
     assert!(
         !ids.contains(&"ci"),
         "a token provider can't sign people in: {ids:?}"

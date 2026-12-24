@@ -23,7 +23,7 @@ fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" }],
             "android": { "enrollment": { "mode": mode.as_str() } },
         },
         "policies": policies,
@@ -38,11 +38,7 @@ async fn android_tenant(server: &TestServer) -> TestTenant {
 }
 
 async fn new_server() -> TestServer {
-    TestServer::builder()
-        .fake_oidc()
-        .login_claim("groups=mattrax-admins")
-        .build()
-        .await
+    TestServer::builder().fake_oidc().build().await
 }
 
 fn sync_path() -> String {

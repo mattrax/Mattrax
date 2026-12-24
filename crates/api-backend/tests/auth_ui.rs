@@ -13,13 +13,8 @@ use serde_json::json;
 
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(
-        &server.state.server_provider.identity,
-        email,
-        &claims,
-        true,
-    );
-    sessions::create(&server.state, &identity, "server", None, None)
+    let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
+    sessions::create(&server.state, &identity, "mattrax", None, None)
         .await
         .expect("session")
 }
@@ -88,7 +83,7 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
     let alice = unique_email("alice");
     let secret = cookie_session(&server, alice.as_str()).await;
     let cookie = format!("__Host-mattrax_session={secret}");
-    let start = json!({ "provider": "server", "return_to": "/" });
+    let start = json!({ "provider": "mattrax", "return_to": "/" });
 
     server
         .post("/auth/sso/start")
@@ -116,7 +111,7 @@ async fn sign_in_starts_and_approval_decisions_need_the_origin_even_with_a_cooki
 #[tokio::test]
 async fn form_posted_sign_in_starts_need_the_origin_too() {
     let server = TestServer::builder().build().await;
-    let fields = [("provider", "server"), ("return_to", "/")];
+    let fields = [("provider", "mattrax"), ("return_to", "/")];
     server
         .post("/auth/sso/start")
         .form(&fields)

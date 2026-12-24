@@ -30,6 +30,7 @@ mod admin;
 mod android;
 mod apple;
 mod auth;
+mod creator;
 mod dpop;
 mod fake_http;
 mod oidc;
@@ -49,6 +50,7 @@ pub use apple::{
     ScepClient, ScepReply, fake_apple_device_ca, mdm_signature, plist_xml, pstr,
 };
 pub use auth::{Browser, Credential};
+pub use creator::{GRANT_TYPE, TestCreatorKey, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 pub use oidc::{GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};

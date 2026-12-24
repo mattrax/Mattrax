@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::diagnostic::{Diagnostic, Diagnostics, SourceFile, Span};
 use crate::files::ConfigFiles;
-use mttx_config_schema::{AssetFile, ResolvedConfig, ServerProvider};
+use mttx_config_schema::{AssetFile, ResolvedConfig, ServerContext};
 
 use crate::node::{MapEntry, Node, NodeKind, parse_document};
 
@@ -132,7 +132,7 @@ pub fn resolve(path: impl AsRef<Path>, files: &dyn ConfigFiles) -> Result<Resolv
             resolver.diagnostics.extend(conversion_diagnostics);
             match deserialize_config(value) {
                 Ok(parsed) => {
-                    for issue in parsed.validate(&ServerProvider::Unknown) {
+                    for issue in parsed.validate(&ServerContext::Unknown) {
                         let span = pointer_span(&resolved_node, &issue.pointer)
                             .unwrap_or_else(|| resolved_node.span.clone());
                         resolver

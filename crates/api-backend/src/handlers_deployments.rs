@@ -36,13 +36,13 @@ pub fn deployments(state: Arc<ApiState>) -> Group<Deployments> {
         .with(approve_deployment(state))
 }
 
-struct Collected {
-    secrets: Vec<(SecretRef, String)>,
-    files: Vec<FileInfo>,
-    issues: Vec<Issue>,
+pub(crate) struct Collected {
+    pub(crate) secrets: Vec<(SecretRef, String)>,
+    pub(crate) files: Vec<FileInfo>,
+    pub(crate) issues: Vec<Issue>,
 }
 
-fn collect_config(config: &ResolvedConfig) -> Collected {
+pub(crate) fn collect_config(config: &ResolvedConfig) -> Collected {
     let mut collected = Collected {
         secrets: Vec::new(),
         files: Vec::new(),
@@ -211,7 +211,7 @@ fn create_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
             if let Some(issue) = validate_tenant_id(&config, &tenant) {
                 issues.push(issue);
             }
-            issues.extend(config.validate(&state.server_validation()).into_iter().filter(|issue| !issue.warning).map(Issue::from));
+            issues.extend(config.validate(&state.server_context()).into_iter().filter(|issue| !issue.warning).map(Issue::from));
             let collected = collect_config(&config);
             issues.extend(collected.issues);
             if !issues.is_empty() {

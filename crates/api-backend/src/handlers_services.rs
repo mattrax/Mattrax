@@ -19,7 +19,7 @@ use ruse_openapi::OpenAPI;
 use crate::apple_push::active_record;
 use crate::auth::{TenantPermissionLayer, internal, problem, tenant_not_found};
 use crate::http_util::{OrInternal as _, build};
-use crate::services::{self, Finish, Purpose};
+use crate::services::{self, Finish};
 use crate::state::ApiState;
 
 /// Warn this many days before the APNs certificate expires.
@@ -173,7 +173,6 @@ fn start_link(state: Arc<ApiState>) -> Handled<Services> {
             };
             let approval = services::start(
                 &state,
-                Purpose::Link,
                 tenant,
                 &record.name,
                 caller.actor(),

@@ -30,7 +30,7 @@ fn with_admin(tenant: &TestTenant, email: &Email) -> Value {
     config["tenant"]["access"]
         .as_array_mut()
         .unwrap()
-        .push(json!({ "provider": "server", "email": email.as_str(), "role": "administrator" }));
+        .push(json!({ "provider": "mattrax", "email": email.as_str(), "role": "administrator" }));
     config
 }
 

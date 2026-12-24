@@ -76,10 +76,10 @@ pub struct Problem {
     /// Where to fix billing, on `402 billing-required` responses.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub billing_url: Option<String>,
-    /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for the server's provider outside a tenant.
+    /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
-    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `server` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
+    /// On `401 session-expired`, the provider to send with `POST /auth/sso/start` to sign in again: `mattrax` or `<tenant_id>/<provider_id>`. Absent when no provider can renew the session.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
 }
@@ -230,6 +230,15 @@ pub enum ServicesMode {
     Cloud,
 }
 
+/// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TenantCreation {
+    /// Whether Mattrax Cloud Services may grant creation to any Mattrax account.
+    pub services: bool,
+    /// The IDs of the operator keys that may sign creation grants: base64url (no padding) of SHA-256 over the 65-byte P-256 public key.
+    pub keys: Vec<String>,
+}
+
 /// The server's version, the state of its dependencies, and how it uses Cloud Services.
 #[derive(Debug, Serialize, Deserialize, Type)]
 pub struct Health {
@@ -238,6 +247,8 @@ pub struct Health {
     /// State of the metadata database.
     pub depot: HealthStatus,
     pub services: ServicesMode,
+    /// Who may create tenants. Creation is off when `services` is false and `keys` is empty.
+    pub tenant_creation: TenantCreation,
 }
 
 /// An unhealthy [`Health`] report, sent with `503 Service Unavailable`.
@@ -260,7 +271,7 @@ pub const GET_HEALTH: Endpoint<
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
     .annotate(OpenAPI::Description(
-        "Reports the server version, whether file storage and the metadata database are reachable, and whether Mattrax Cloud Services is off, self-hosted or Mattrax Cloud. Does not require authentication.",
+        "Reports the server version, whether file storage and the metadata database are reachable, whether Mattrax Cloud Services is off, self-hosted or Mattrax Cloud, and who may create tenants. Does not require authentication.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description(
         "The server and its dependencies are healthy.",
@@ -305,23 +316,17 @@ pub struct CreateTenantRequest {
     pub tenant_id: TenantId,
     /// Display name for the tenant.
     pub name: String,
-    /// Same-origin path to return to after linking. Defaults to `/new?tenant=<id>`. Used only when Cloud Services is on.
-    #[serde(default)]
-    pub return_to: Option<String>,
+    /// The creation grant: an ES256 JWT with `typ: mattrax-tenant-grant+jwt`, signed by a creator key in `MATTRAX_TENANT_CREATORS` or by Mattrax Cloud Services.
+    pub grant: String,
+    /// The genesis configuration, a resolved configuration with no secrets or files whose `tenant.id` is `tenant_id`. Required with a key grant. With a services grant it defaults to granting the Mattrax account `administrator` through `provider: mattrax`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ResolvedConfig>,
 }
 
-/// The outcome of creating a tenant.
+/// The created tenant, activated with its genesis deployment.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum CreateTenantResponse {
-    /// The tenant exists, activated with its genesis deployment.
-    Created { tenant: Tenant },
-    /// Cloud Services is on. Open `approve_url` to link the tenant, which creates it.
-    AwaitingApproval {
-        tenant_id: TenantId,
-        approve_url: String,
-        expires_at: Timestamp,
-    },
+pub struct CreateTenantResponse {
+    pub tenant: Tenant,
 }
 
 /// A tenant as its administrators see it.
@@ -354,12 +359,12 @@ pub const LIST_TENANTS: OkRoute<
 pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
     CreateTenantResponse,
-    With<Tenants, (TenantCreator,)>,
+    With<Tenants, (Public,)>,
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
-    "Creates a tenant with a genesis deployment that grants the caller administrator. Retrying with the same `tenant_id` and requester returns the existing tenant. Only a session through the server's sign-in provider that matches `MATTRAX_LOGIN_CLAIM` may create tenants. With Cloud Services on, the response is `awaiting_approval` until the link is approved.",
-    "The tenant, or the approval to open.",
+    "Creates a tenant with a genesis deployment, authorised by the creation grant in the body rather than a session. A key grant needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is empty.",
+    "The tenant.",
 );
 
 pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
@@ -1165,10 +1170,10 @@ pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
 
 public_group!(Auth, "Auth", V1);
 
-/// Which sign-in options a tenant, or the server, offers.
+/// Which sign-in options a tenant offers, or the server without a tenant.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct SignInProvidersQuery {
-    /// The tenant whose providers to list. Omit for the server's sign-in provider.
+    /// The tenant whose providers to list. Omit for the providers that sign in without a tenant: `mattrax` when Cloud Services is on.
     pub tenant: Option<TenantId>,
 }
 
@@ -1183,37 +1188,27 @@ pub enum SignInProtocol {
 /// One way to sign in.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvider {
-    /// `server` for the server's provider, or the tenant provider's `id`. Used in `POST /auth/sso/start`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`. Used in `POST /auth/sso/start`.
     pub id: String,
     /// Name shown on the sign-in screen.
     pub name: String,
     pub protocol: SignInProtocol,
+    /// The provider's identity key, as sessions through it report `provider`: `oidc:{issuer}#{client_id}` or `saml:…`.
+    pub identity: String,
 }
 
-/// The sign-in options for the server or a tenant.
+/// The sign-in options for a tenant, or without one.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SignInProvidersResponse {
     pub providers: Vec<SignInProvider>,
 }
 
-/// Which provider the server signs people in with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "kebab-case")]
-pub enum ServerProviderKind {
-    /// Mattrax SSO, provided by Mattrax Cloud Services.
-    MattraxSso,
-    /// An OpenID Connect provider set in the server's environment.
-    Oidc,
-    /// A SAML provider set in the server's environment.
-    Saml,
-}
-
 /// Starts a sign-in through one provider.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct SsoStartRequest {
-    /// `server`, or `<tenant_id>/<provider_id>` (the tenant's provider).
+    /// `mattrax`, or `<tenant_id>/<provider_id>` (the tenant's provider).
     pub provider: String,
-    /// The tenant whose start URL the sign-in began at. Required for tenant providers.
+    /// The tenant whose start URL the sign-in began at. Required for every provider except `mattrax`.
     pub tenant: Option<TenantId>,
     /// Path on this server to return to after signing in. Must be on the same origin.
     pub return_to: String,
@@ -1242,12 +1237,6 @@ pub struct SessionInfo {
     pub email: Option<Email>,
     /// When the claims were last checked with the provider.
     pub claims_checked_at: Timestamp,
-    /// Whether the session came through the server's provider.
-    pub via_server: bool,
-    /// The server's provider kind, so the web UI knows whether it can refresh silently.
-    pub server_provider: ServerProviderKind,
-    /// Whether the session may create tenants: it came through the server provider and matches `MATTRAX_LOGIN_CLAIM`.
-    pub can_create_tenants: bool,
 }
 
 /// The kind of approval.
@@ -1367,7 +1356,7 @@ pub const GET_AUTH_PROVIDERS: OkRoute<
 > = described(
     Endpoint::get("getAuthProviders", "/auth/providers"),
     "List sign-in options",
-    "Lists the ways to sign in to the server (no tenant) or to a tenant. Tenant token providers aren't listed.",
+    "Lists the ways to sign in to a tenant, or without a tenant (`mattrax` when Cloud Services is on). Tenant token providers aren't listed. Each provider carries its identity key.",
     "The sign-in options.",
 );
 
@@ -1462,7 +1451,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
     described(
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
-        "Exchanges an approved device code for a DPoP-bound access token (RFC 8628). Takes a form-encoded body with `grant_type=urn:ietf:params:oauth:grant-type:device_code`, and a `DPoP` proof header.",
+        "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`), or a Mattrax SSO ID token for this server (RFC 8693, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token` and `subject_token`), for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header. An exchanged session goes through `mattrax` and ends at its 5-minute claims recheck.",
         "The issued token.",
     );
 
@@ -1545,7 +1534,7 @@ pub const START_TENANT_SERVICES_LINK: OkRoute<
 > = described(
     Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link"),
     "Link a tenant to Mattrax Cloud Services",
-    "Returns the approval to open in a browser. Refused while the tenant's link is active. Opening the approval links the tenant, and a tenant that is not yet created is created by the approval.",
+    "Returns the approval to open in a browser. Refused while the tenant's link is active. Opening the approval links the tenant.",
     "The approval to open.",
 );
 

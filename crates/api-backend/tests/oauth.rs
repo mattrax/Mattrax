@@ -20,6 +20,8 @@ const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
 const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
 const TOKEN_PATH: &str = "/oauth/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 const CODE_ALPHABET: &str = "BCDFGHJKLMNPQRSTVWXZ";
 
 struct TestClock(Mutex<i64>);
@@ -41,9 +43,7 @@ impl Clock for TestClock {
 }
 
 fn builder(fake: &OidcIssuer) -> mttx_testkit::TestServerBuilder {
-    TestServer::builder()
-        .server_oidc(fake.issuer(), "client-123")
-        .login_claim("email_domain=example.test")
+    TestServer::builder().services_url(fake.issuer())
 }
 
 fn location_param(response: &TestResponse, key: &str) -> String {
@@ -87,6 +87,20 @@ async fn poll(server: &TestServer, device_code: &str, key: &DpopKey) -> TestResp
         .await
 }
 
+async fn exchange(server: &TestServer, id_token: &str, key: &DpopKey) -> TestResponse {
+    let url = format!("{PUBLIC_URL}{TOKEN_PATH}");
+    server
+        .post(TOKEN_PATH)
+        .header("dpop", key.proof("POST", &url, None))
+        .form(&[
+            ("grant_type", EXCHANGE_GRANT),
+            ("subject_token_type", ID_TOKEN_TYPE),
+            ("subject_token", id_token),
+        ])
+        .send()
+        .await
+}
+
 async fn sign_in(
     server: &TestServer,
     fake: &OidcIssuer,
@@ -97,14 +111,14 @@ async fn sign_in(
     let start = server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
+        .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
     let binding = start.cookie(SIGNIN_COOKIE).expect("binding cookie");
     let nonce = location_param(&start, "nonce");
     let state = location_param(&start, "state");
-    fake.set_claims(json!({ "aud": "client-123", "sub": email, "name": "Person" }));
+    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -224,7 +238,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
             .as_array()
             .unwrap()
             .iter()
-            .any(|provider| provider["id"] == json!("server"))
+            .any(|provider| provider["id"] == json!("mattrax"))
     );
 
     let owner = unique_email("owner");
@@ -329,7 +343,7 @@ async fn a_typed_code_approves_and_the_terminal_gets_one_dpop_session() {
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(session["email"], json!(owner.as_str()));
-    assert_eq!(session["via_server"], json!(true));
+    assert_eq!(session["provider"], json!(server.mattrax_identity()));
 
     let reused = poll(&server, &device_code, &credential.key).await;
     assert_eq!(reused.status, StatusCode::BAD_REQUEST);
@@ -365,7 +379,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     let start = server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)
-        .json(json!({ "provider": "server", "return_to": "/", "approval": id }))
+        .json(json!({ "provider": "mattrax", "return_to": "/", "approval": id }))
         .send()
         .await
         .assert_status(StatusCode::SEE_OTHER);
@@ -383,7 +397,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     let owner = unique_email("owner");
     let nonce = location_param(&start, "nonce");
     let state = location_param(&start, "state");
-    fake.set_claims(json!({ "aud": "client-123", "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -428,4 +442,109 @@ async fn approvals_expire_ten_minutes_after_they_start() {
     decide(&server, &id, Some(&cookie), true, "approve", &user_code)
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
+}
+
+#[tokio::test]
+async fn a_mattrax_id_token_exchanges_for_a_dpop_session_that_ends_at_its_recheck() {
+    let clock = TestClock::start();
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).clock(clock.clone()).build().await;
+    let tenant = server.tenant().await;
+    let key = DpopKey::generate();
+    let id_token = fake.id_token(PUBLIC_URL, tenant.owner.as_str(), tenant.owner.as_str());
+
+    let token = exchange(&server, &id_token, &key)
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(token["token_type"], json!("DPoP"));
+    let credential = Credential {
+        secret: token["access_token"].as_str().unwrap().to_owned(),
+        key,
+    };
+    let session = server
+        .get_as("/auth/session", &credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(session["provider"], json!(server.mattrax_identity()));
+    assert_eq!(session["email"], json!(tenant.owner.as_str()));
+    server
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+
+    clock.advance(301);
+    let url = format!("{PUBLIC_URL}/auth/session");
+    let expired = server
+        .get("/auth/session")
+        .header("authorization", format!("DPoP {}", credential.secret))
+        .header(
+            "dpop",
+            credential.key.proof_at(
+                "GET",
+                &url,
+                Some(&credential.secret),
+                clock.now().unix_timestamp(),
+                "after-recheck",
+            ),
+        )
+        .send()
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
+        .json_value();
+    assert_eq!(expired["provider"], json!("mattrax"));
+}
+
+#[tokio::test]
+async fn only_a_mattrax_id_token_for_this_server_exchanges() {
+    let fake = OidcIssuer::start().await;
+    let server = builder(&fake).build().await;
+    let other = OidcIssuer::start().await;
+    let tenant_id = mttx_testkit::new_id::<mttx_domain::TenantId>();
+    let now = mttx_testkit::now().unix_timestamp();
+    let refused = [
+        fake.id_token("https://another.example.test", "user-1", "user@example.test"),
+        other.id_token(PUBLIC_URL, "user-1", "user@example.test"),
+        fake.services_grant(PUBLIC_URL, &tenant_id, "user-1", "user@example.test"),
+        fake.sign_es256(
+            "JWT",
+            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now - 600, "exp": now - 1 }),
+        ),
+        "not-a-jwt".to_owned(),
+    ];
+    for id_token in refused {
+        let response = exchange(&server, &id_token, &DpopKey::generate()).await;
+        assert_eq!(
+            response.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            response.text()
+        );
+        assert_eq!(oauth_error(&response), "invalid_grant");
+    }
+
+    let id_token = fake.id_token(PUBLIC_URL, "user-1", "user@example.test");
+    let unproven = server
+        .post(TOKEN_PATH)
+        .form(&[
+            ("grant_type", EXCHANGE_GRANT),
+            ("subject_token_type", ID_TOKEN_TYPE),
+            ("subject_token", id_token.as_str()),
+        ])
+        .send()
+        .await;
+    assert_eq!(oauth_error(&unproven), "invalid_grant");
+}
+
+#[tokio::test]
+async fn token_exchange_is_refused_with_cloud_services_off() {
+    let fake = OidcIssuer::start().await;
+    let server = TestServer::builder().services_url("off").build().await;
+    let id_token = fake.id_token(PUBLIC_URL, "user-1", "user@example.test");
+    let response = exchange(&server, &id_token, &DpopKey::generate()).await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert_eq!(oauth_error(&response), "invalid_grant");
 }

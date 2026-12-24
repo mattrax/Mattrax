@@ -45,28 +45,39 @@ impl From<ConfigIssue> for Issue {
     }
 }
 
-/// The server's own sign-in provider, which access entries name as `server`.
+/// The server a configuration is validated for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServerProvider {
+pub enum ServerContext {
     /// Offline (`mttx validate`): the server isn't known, so rules that need it are skipped.
     Unknown,
     /// The server is known.
     Known {
-        kind: ServerProviderKind,
-        /// The server's origin. It is the default token audience.
+        /// The server's origin. It is the default token audience and Mattrax SSO's client ID.
         public_url: String,
+        /// `MATTRAX_SERVICES_URL`, or `None` when Cloud Services is off and `mattrax` is unavailable.
+        services_url: Option<String>,
     },
 }
 
-/// What the server's sign-in provider is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServerProviderKind {
-    /// Mattrax SSO, which signs in any Mattrax account. Its claims are restricted.
-    MattraxSso { issuer: String, client_id: String },
-    /// An OIDC provider set in the environment.
-    Oidc { issuer: String, client_id: String },
-    /// A SAML provider set in the environment.
-    Saml { metadata_url: Option<String> },
+impl ServerContext {
+    /// The identity key of the built-in `mattrax` provider, when it's available.
+    pub fn mattrax_identity(&self) -> Option<String> {
+        match self {
+            Self::Known {
+                public_url,
+                services_url: Some(services_url),
+            } => Some(mattrax_identity(services_url, public_url)),
+            _ => None,
+        }
+    }
+}
+
+/// The built-in provider every tenant may name when Cloud Services is on: Mattrax SSO.
+pub const MATTRAX_PROVIDER: &str = "mattrax";
+
+/// The identity key of Mattrax SSO on a server: issuer `services_url`, client ID `public_url`.
+pub fn mattrax_identity(services_url: &str, public_url: &str) -> String {
+    oidc_identity(services_url, public_url)
 }
 
 /// The claim that Mattrax SSO uses to say which organisations a person belongs to.
@@ -131,7 +142,7 @@ impl ResolvedConfig {
     /// Check rules the types alone cannot express. The CLI reports these
     /// against the source files and the server refuses deployments that have
     /// any errors (warnings don't block).
-    pub fn validate(&self, server: &ServerProvider) -> Vec<ConfigIssue> {
+    pub fn validate(&self, server: &ServerContext) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
         let mut issue = |code, pointer: String, message: String| {
             issues.push(ConfigIssue {
@@ -151,9 +162,16 @@ impl ResolvedConfig {
         }
 
         let public_url = match server {
-            ServerProvider::Known { public_url, .. } => Some(public_url.as_str()),
-            ServerProvider::Unknown => None,
+            ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
+            ServerContext::Unknown => None,
         };
+        let mattrax_available = !matches!(
+            server,
+            ServerContext::Known {
+                services_url: None,
+                ..
+            }
+        );
 
         // Providers.
         let providers = self.tenant.providers.as_slice();
@@ -175,11 +193,11 @@ impl ResolvedConfig {
                     format!("provider id `{}` is used more than once", provider.id),
                 );
             }
-            if provider.id == "server" {
+            if provider.id == MATTRAX_PROVIDER {
                 issue(
                     "provider-invalid-id",
                     format!("{pointer}/id"),
-                    "`server` names the server's own provider and can't be a tenant provider id"
+                    "`mattrax` names the built-in Mattrax SSO provider and can't be a tenant provider id"
                         .to_owned(),
                 );
             }
@@ -235,7 +253,7 @@ impl ResolvedConfig {
         }
 
         // Identity keys: sign-in providers can't repeat, token providers can't
-        // overlap sign-in providers, and no tenant provider is the server's.
+        // overlap sign-in providers, and no tenant provider is Mattrax SSO.
         let mut sign_in_keys: BTreeMap<String, usize> = BTreeMap::new();
         let mut token_keys: BTreeMap<String, usize> = BTreeMap::new();
         for (index, provider) in providers.iter().enumerate() {
@@ -254,54 +272,39 @@ impl ResolvedConfig {
                 );
             }
         }
-        if let ServerProvider::Known { kind, public_url } = server {
-            let server_identity = match kind {
-                ServerProviderKind::MattraxSso { issuer, client_id }
-                | ServerProviderKind::Oidc { issuer, client_id } => {
-                    Some(oidc_identity(issuer, client_id))
-                }
-                ServerProviderKind::Saml { metadata_url } => {
-                    metadata_url.as_ref().map(|url| format!("saml:{url}"))
-                }
-            };
+        if let ServerContext::Known {
+            public_url,
+            services_url: Some(services_url),
+        } = server
+        {
+            let mattrax = mattrax_identity(services_url, public_url);
             for (index, provider) in providers.iter().enumerate() {
                 let pointer = format!("/tenant/providers/{index}");
-                let identity = provider.identity_key(Some(public_url));
-                if identity.is_some()
-                    && identity == server_identity
-                    && !provider.is_token_provider()
-                {
-                    issue(
-                        "provider-is-server",
-                        pointer.clone(),
-                        "this is the server's own sign-in provider; use `provider: server` instead"
-                            .to_owned(),
-                    );
-                }
-            }
-            if let ServerProviderKind::MattraxSso { issuer, client_id }
-            | ServerProviderKind::Oidc { issuer, client_id } = kind
-            {
-                for (index, provider) in providers.iter().enumerate() {
-                    let Some(oidc) = provider
-                        .oidc
-                        .as_ref()
-                        .filter(|_| provider.is_token_provider())
-                    else {
-                        continue;
-                    };
+                if provider.is_token_provider() {
+                    let Some(oidc) = &provider.oidc else { continue };
                     let audience = oidc
                         .audience
                         .as_ref()
                         .and_then(Text::as_plain)
                         .unwrap_or(public_url);
-                    if oidc.issuer.as_plain() == Some(issuer.as_str()) && audience == client_id {
+                    if oidc.issuer.as_plain() == Some(services_url.as_str())
+                        && audience == public_url
+                    {
                         issue(
                             "token-provider-overlaps-sign-in",
-                            format!("/tenant/providers/{index}"),
-                            "this token provider has the server's sign-in issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
+                            pointer,
+                            "this token provider has Mattrax SSO's issuer and audience, so ID tokens issued for sign-in would be accepted as bearer tokens".to_owned(),
                         );
                     }
+                } else if provider.identity_key(Some(public_url)).as_deref()
+                    == Some(mattrax.as_str())
+                {
+                    issue(
+                        "provider-is-mattrax",
+                        pointer,
+                        "this is Mattrax SSO, which is built in; use `provider: mattrax` instead"
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -351,7 +354,7 @@ impl ResolvedConfig {
             .keys()
             .map(|k| (k.as_str(), false))
             .collect();
-        let mut server_admin = false;
+        let mut sign_in_admin = false;
 
         // Access.
         for (index, entry) in self.tenant.access.iter().enumerate() {
@@ -397,26 +400,25 @@ impl ResolvedConfig {
                 || entry.email_domain.is_some()
                 || !entry.claims.is_empty();
 
-            if entry.provider == "server" {
-                if !narrowed {
+            if entry.provider == MATTRAX_PROVIDER {
+                if !mattrax_available {
                     issue(
-                        "server-entry-not-narrowed",
-                        pointer.clone(),
-                        "an entry for `provider: server` must narrow with `subject`, `email`, `email_domain` or `claims`, or it would match every Mattrax account".to_owned(),
+                        "mattrax-unavailable",
+                        format!("{pointer}/provider"),
+                        "`provider: mattrax` needs Mattrax Cloud Services, which this server has turned off".to_owned(),
                     );
                 }
-                let mattrax_sso = matches!(
-                    server,
-                    ServerProvider::Known {
-                        kind: ServerProviderKind::MattraxSso { .. },
-                        ..
-                    }
-                );
-                let claims_allowed =
-                    !mattrax_sso || entry.claims.keys().all(|claim| claim == MATTRAX_ORGS_CLAIM);
+                if !narrowed {
+                    issue(
+                        "mattrax-entry-not-narrowed",
+                        pointer.clone(),
+                        "an entry for `provider: mattrax` must narrow with `subject`, `email`, `email_domain` or `claims`, or it would match every Mattrax account".to_owned(),
+                    );
+                }
+                let claims_allowed = entry.claims.keys().all(|claim| claim == MATTRAX_ORGS_CLAIM);
                 if !claims_allowed {
                     issue(
-                        "server-claim-not-allowed",
+                        "mattrax-claim-not-allowed",
                         format!("{pointer}/claims"),
                         format!(
                             "Mattrax SSO only narrows by `{MATTRAX_ORGS_CLAIM}`; its other claims are the same for every Mattrax account"
@@ -424,21 +426,28 @@ impl ResolvedConfig {
                     );
                 }
                 if narrowed && claims_allowed && mttx_domain::is_administrator(&grants) {
-                    server_admin = true;
+                    sign_in_admin = true;
                 }
             } else {
                 match providers.iter().find(|provider| provider.id == entry.provider) {
                     None => issue(
                         "access-unknown-provider",
                         format!("{pointer}/provider"),
-                        format!("`{}` is not a provider in `tenant.providers`; use `server` for the server's provider", entry.provider),
+                        format!("`{}` is not a provider in `tenant.providers`; use `mattrax` for Mattrax SSO", entry.provider),
                     ),
                     Some(provider) if provider.is_token_provider() && entry.subject.is_none() => issue(
                         "token-provider-needs-subject",
                         format!("{pointer}/subject"),
                         "entries on a token provider must pin `subject`, the token's exact `sub`; claims alone would match every token from that issuer".to_owned(),
                     ),
-                    Some(_) => {}
+                    Some(provider) => {
+                        if !provider.is_token_provider()
+                            && narrowed
+                            && mttx_domain::is_administrator(&grants)
+                        {
+                            sign_in_admin = true;
+                        }
+                    }
                 }
                 if !narrowed {
                     issue(
@@ -451,14 +460,13 @@ impl ResolvedConfig {
             }
         }
 
-        if !server_admin {
+        if !sign_in_admin {
             issue(
-                "server-admin-required",
+                "sign-in-admin-required",
                 "/tenant/access".to_owned(),
-                "at least one administrator must be granted through `provider: server` with narrowing, so a sign-in provider outage can't lock the tenant out".to_owned(),
+                "at least one administrator must be granted, with narrowing, through a sign-in provider (`mattrax` or a tenant sign-in provider)".to_owned(),
             );
         }
-
         for (name, used) in used_roles {
             if !used {
                 issues.push(ConfigIssue {
@@ -656,7 +664,7 @@ pub struct Provider {
     /// OpenID Connect settings.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
-    /// How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to the server's.
+    /// How long a session through this provider lasts without a fresh check, such as `12h`. Defaults to `12h`.
     #[serde(default)]
     pub max_session_age: Option<String>,
 }
@@ -703,7 +711,7 @@ pub struct AccessEntry {
     /// Roles to grant, by name. Combine with `role`, or use instead of it.
     #[serde(default)]
     pub roles: Vec<String>,
-    /// The tenant provider's `id`, or `server` for the server's own sign-in provider.
+    /// The tenant provider's `id`, or `mattrax` for Mattrax SSO.
     pub provider: String,
     /// The provider's subject: `sub` for OIDC, the NameID for SAML.
     #[serde(default)]

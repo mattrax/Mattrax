@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
+use p256::elliptic_curve::Generate as _;
 use pkcs1::der::Decode as _;
 use serde_json::{Value, json};
 
@@ -11,6 +12,7 @@ use crate::now;
 use crate::server::PUBLIC_URL;
 
 const KID: &str = "test-key";
+const EC_KID: &str = "test-ec-key";
 
 const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDKeIPCo0R1Vjqb
@@ -69,6 +71,7 @@ struct Responses {
 pub struct OidcIssuer {
     http: FakeHttp,
     key: Arc<apple_certs::PrivateKey>,
+    ec_key: p256::ecdsa::SigningKey,
     responses: Arc<Mutex<Responses>>,
 }
 
@@ -76,7 +79,22 @@ impl OidcIssuer {
     pub async fn start() -> Self {
         let key =
             Arc::new(apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key"));
-        let jwks = jwks(&key);
+        let ec_key = p256::ecdsa::SigningKey::generate_from_rng(&mut mttx_domain::EntropyRng::new(
+            &mttx_domain::SystemEntropy,
+        ));
+        let mut jwks = jwks(&key);
+        let point = ec_key.verifying_key().to_sec1_point(false);
+        if let Some(keys) = jwks["keys"].as_array_mut() {
+            keys.push(json!({
+                "kty": "EC",
+                "use": "sig",
+                "alg": "ES256",
+                "crv": "P-256",
+                "kid": EC_KID,
+                "x": URL_SAFE_NO_PAD.encode(point.x().expect("uncompressed point")),
+                "y": URL_SAFE_NO_PAD.encode(point.y().expect("uncompressed point")),
+            }));
+        }
         let http = FakeHttp::start().await;
         let base = http.url().to_owned();
         let responses = Arc::new(Mutex::new(Responses {
@@ -169,8 +187,62 @@ impl OidcIssuer {
         Self {
             http,
             key,
+            ec_key,
             responses,
         }
+    }
+
+    /// Signs `claims` as an ES256 JWT with `typ`, exactly as given, as Cloud
+    /// Services signs ID tokens and creation grants.
+    pub fn sign_es256(&self, typ: &str, claims: &Value) -> String {
+        crate::creator::sign_es256(
+            &self.ec_key,
+            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
+            claims,
+        )
+    }
+
+    /// A services grant for `tenant` on the server at `audience`, naming the
+    /// Mattrax account `subject` with a verified `email`.
+    pub fn services_grant(
+        &self,
+        audience: &str,
+        tenant: &mttx_domain::TenantId,
+        subject: &str,
+        email: &str,
+    ) -> String {
+        let now = now().unix_timestamp();
+        self.sign_es256(
+            crate::creator::GRANT_TYPE,
+            &json!({
+                "iss": self.issuer(),
+                "aud": audience,
+                "tenant_id": tenant.as_str(),
+                "sub": subject,
+                "email": email,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + 300,
+            }),
+        )
+    }
+
+    /// A Mattrax SSO ID token for the server at `audience`, as Cloud Services
+    /// mints it for `mttx` to exchange.
+    pub fn id_token(&self, audience: &str, subject: &str, email: &str) -> String {
+        let now = now().unix_timestamp();
+        self.sign_es256(
+            "JWT",
+            &json!({
+                "iss": self.issuer(),
+                "aud": audience,
+                "sub": subject,
+                "email": email,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + 300,
+            }),
+        )
     }
 
     /// The issuer identifier, which is also the base URL.

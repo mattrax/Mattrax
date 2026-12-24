@@ -135,7 +135,7 @@ impl TestServer {
         let id = format!("aar_{}", crate::new_ulid());
         let now = crate::now();
         let actor = Actor {
-            provider: "server".to_owned(),
+            provider: self.mattrax_identity(),
             subject: tenant.owner.as_str().to_owned(),
             email: Some(tenant.owner.clone()),
         };

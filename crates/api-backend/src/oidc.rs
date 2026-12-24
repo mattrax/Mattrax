@@ -237,14 +237,16 @@ pub async fn verify_bearer(
     ) {
         return Err(BearerError::Malformed);
     }
-    let documents = issuers.documents(egress, now, issuer, policy).await?;
-    let mut key = find_key(&documents.jwks, header.kid.as_deref(), header.alg);
-    if key.is_none()
-        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
-    {
-        key = find_key(&refreshed, header.kid.as_deref(), header.alg);
-    }
-    let jwk = key.ok_or(BearerError::NoKey)?;
+    let jwk = issuer_key(
+        issuers,
+        egress,
+        now,
+        policy,
+        issuer,
+        header.kid.as_deref(),
+        header.alg,
+    )
+    .await?;
     let decoding = DecodingKey::from_jwk(&jwk).map_err(|_| BearerError::NoKey)?;
 
     let mut validation = Validation::new(header.alg);
@@ -264,6 +266,27 @@ pub async fn verify_bearer(
         return Err(BearerError::Invalid);
     }
     Ok(claims)
+}
+
+/// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
+/// refetches the JWKS, at most once a minute.
+pub async fn issuer_key(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    issuer: &str,
+    kid: Option<&str>,
+    alg: Algorithm,
+) -> Result<jsonwebtoken::jwk::Jwk, BearerError> {
+    let documents = issuers.documents(egress, now, issuer, policy).await?;
+    let mut key = find_key(&documents.jwks, kid, alg);
+    if key.is_none()
+        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
+    {
+        key = find_key(&refreshed, kid, alg);
+    }
+    key.ok_or(BearerError::NoKey)
 }
 
 /// The key a token names, if the JWKS has one of the algorithm's type.

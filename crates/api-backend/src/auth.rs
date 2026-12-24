@@ -10,13 +10,14 @@ use std::sync::Arc;
 use mttx_api::Problem;
 use mttx_api::access::{
     Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller,
-    TenantCreator, TenantPermission, TenantPermissionIncludingDeleted,
+    TenantPermission, TenantPermissionIncludingDeleted,
 };
+use mttx_config_schema::MATTRAX_PROVIDER;
 use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, SERVER_KEY, Who};
+use crate::access::{CompiledAccess, Who};
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -87,16 +88,18 @@ pub fn session_expired<L: ruse::ResponseSet>(
 fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &Who) -> Errors<L> {
     let tenant = &context.tenant.id;
     let provider = who.session.as_ref().and_then(|_| {
-        if who.identity.via_server {
-            context.access.uses_server().then(|| SERVER_KEY.to_owned())
-        } else {
-            context
-                .access
-                .providers
-                .iter()
-                .find(|provider| !provider.token && provider.identity == who.identity.provider)
-                .map(|provider| format!("{tenant}/{}", provider.id))
-        }
+        context
+            .access
+            .providers
+            .iter()
+            .find(|provider| !provider.token && provider.identity == who.identity.provider)
+            .map(|provider| {
+                if provider.id == MATTRAX_PROVIDER {
+                    MATTRAX_PROVIDER.to_owned()
+                } else {
+                    format!("{tenant}/{}", provider.id)
+                }
+            })
     });
     session_expired(
         "this sign-in has expired for this tenant; sign in again",
@@ -244,11 +247,7 @@ impl Authenticated {
     /// The API's view of the caller.
     pub fn caller(&self) -> Caller {
         match &self.who.session {
-            Some(session) => Caller::__from_session(
-                self.who.identity.actor(),
-                session.id.clone(),
-                self.who.identity.via_server,
-            ),
+            Some(session) => Caller::__from_session(self.who.identity.actor(), session.id.clone()),
             None => Caller::__from_bearer(self.who.identity.actor()),
         }
     }
@@ -345,7 +344,6 @@ macro_rules! layer_struct {
 }
 
 layer_struct!(SessionLayer);
-layer_struct!(TenantCreatorLayer);
 layer_struct!(TenantAdminLayer);
 /// Checks one named permission in the tenant from the path.
 pub struct TenantPermissionLayer<P: PermissionMarker> {
@@ -488,30 +486,6 @@ impl ruse::Layer for SessionLayer {
             .state
             .authenticate(&headers, &method, &uri, None)
             .await?;
-        let caller = authenticated.caller();
-        Ok(next.run(request, (caller,)).await)
-    }
-}
-
-impl ruse::Layer for TenantCreatorLayer {
-    type Middleware = TenantCreator;
-
-    async fn call(
-        &self,
-        request: LayerRequest,
-        next: Next<TenantCreator>,
-    ) -> Result<http::Response<Body>, Errors<()>> {
-        let (headers, method, uri) = parts(&request);
-        let authenticated = self
-            .state
-            .authenticate(&headers, &method, &uri, None)
-            .await?;
-        if !self.state.can_create_tenants(&authenticated.who) {
-            return Err(forbidden(
-                "tenant-creation-denied",
-                "this sign-in can't create tenants",
-            ));
-        }
         let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }

@@ -17,13 +17,13 @@ use crate::server::{PUBLIC_URL, TestServer, TestTenant};
 use http::StatusCode;
 
 /// The smallest valid resolved configuration for `tenant` as JSON, whose
-/// access grants the owner administrator on the server's provider.
+/// access grants the owner administrator through `mattrax`.
 pub fn config_json(tenant: &TestTenant) -> Value {
     json!({
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
     })
 }

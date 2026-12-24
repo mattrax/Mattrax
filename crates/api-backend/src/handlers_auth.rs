@@ -8,10 +8,10 @@ use mttx_api::{
     ApprovalContext, ApprovalDecision, ApprovalPath, ApprovalState, Auth, DELETE_SESSION,
     DeviceAuthorization, DeviceAuthorizationRequest, GET_APPROVAL, GET_AUTH_PROVIDERS, GET_SESSION,
     GET_SSO_CALLBACK, GET_SSO_METADATA, OAuth, POST_APPROVAL, POST_OAUTH_DEVICE_AUTHORIZATION,
-    POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, ServerProviderKind as ApiServerKind,
-    SessionInfo, SignInProvidersQuery, SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
+    POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, SessionInfo, SignInProvidersQuery,
+    SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
 };
-use mttx_config_schema::ServerProviderKind;
+use mttx_config_schema::MATTRAX_PROVIDER;
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
@@ -44,7 +44,9 @@ pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
 
 pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
     Group::<OAuth>::new()
-        .annotate(OpenAPI::Description("The device-code grant for mttx."))
+        .annotate(OpenAPI::Description(
+            "The device-code grant and the Mattrax SSO token exchange for mttx.",
+        ))
         .with(device_authorization(Arc::clone(&state)))
         .with(token(state))
 }
@@ -127,21 +129,28 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
         async move {
             require_origin(&state, &req.raw().headers)?;
             let body: SsoStartRequest = req.payload;
-            let (provider, tenant) = if body.provider == "server" {
+            let (provider, tenant) = if body.provider == MATTRAX_PROVIDER {
+                let mattrax = state.mattrax.clone().ok_or_else(|| {
+                    problem(
+                        StatusCode::NOT_FOUND,
+                        "provider-not-found",
+                        "Mattrax SSO needs Mattrax Cloud Services, which this server has turned off",
+                    )
+                })?;
                 let tenant = match body.tenant {
                     Some(tenant) => {
                         let context = state.tenant_context(&tenant, false).await?;
-                        if !context.access.uses_server() {
+                        if !context.access.offers_mattrax() {
                             return Err(forbidden(
                                 "provider-not-offered",
-                                "this tenant doesn't accept the server's sign-in",
+                                "this tenant doesn't accept Mattrax SSO",
                             ));
                         }
                         Some(tenant)
                     }
                     None => None,
                 };
-                (state.server_provider.clone(), tenant)
+                (mattrax, tenant)
             } else {
                 let tenant = body.tenant.ok_or_else(|| {
                     bad_request("tenant-required", "a tenant provider needs the tenant")
@@ -238,11 +247,7 @@ fn acs(state: Arc<ApiState>) -> Handled<Auth> {
 }
 
 /// Turns a finished sign-in into its result: an approval's signed-in state, or a session.
-async fn finish(
-    state: &ApiState,
-    mut signed: SignedIn,
-) -> Result<http::Response<Body>, Errors<()>> {
-    signed.identity.via_server = signed.provider.identity == state.server_provider.identity;
+async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Body>, Errors<()>> {
     let clear = clear_cookie(BINDING_COOKIE, "None");
     if let Some(approval) = signed.approval.clone() {
         let secret = approvals::signed_in(state, &approval, &signed).await?;
@@ -252,36 +257,19 @@ async fn finish(
         );
         return redirect(&location, &[clear, approval_cookie(&secret)]);
     }
-    let origin = match (&signed.tenant, signed.provider.id == "server") {
-        (Some(tenant), true) => {
-            let context = state.tenant_context(tenant, false).await?;
-            if !sso::accepts_identity(&context.access, &signed.identity) {
-                return Err(forbidden(
-                    "not-granted",
-                    "this sign-in isn't granted access to this tenant",
-                ));
-            }
-            format!("server@{tenant}")
+    let mattrax = signed.provider.tenant.is_none();
+    if let Some(tenant) = &signed.tenant {
+        let context = state.tenant_context(tenant, false).await?;
+        if !sso::accepts_identity(&context.access, &signed.identity) {
+            return Err(forbidden(
+                "not-granted",
+                "this sign-in isn't granted access to this tenant",
+            ));
         }
-        (Some(tenant), false) => {
-            let context = state.tenant_context(tenant, false).await?;
-            if !sso::accepts_identity(&context.access, &signed.identity) {
-                return Err(forbidden(
-                    "not-granted",
-                    "this sign-in isn't granted access to this tenant",
-                ));
-            }
-            format!("{tenant}/{}", signed.provider.id)
-        }
-        (None, true) => {
-            if !state.login_allows(&signed.identity) {
-                return Err(forbidden(
-                    "login-denied",
-                    "this sign-in isn't allowed to sign in to the server; use your organisation's sign-in link",
-                ));
-            }
-            "server".to_owned()
-        }
+    }
+    let origin = match (&signed.tenant, mattrax) {
+        (_, true) => MATTRAX_PROVIDER.to_owned(),
+        (Some(tenant), false) => format!("{tenant}/{}", signed.provider.id),
         (None, false) => {
             return Err(bad_request(
                 "tenant-required",
@@ -335,8 +323,7 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
                 .await
                 .map_err(internal)?
                 .ok_or_else(|| unauthorized_code("session-revoked", "this session has ended"))?;
-            let identity = sessions::identity_of(&record, &state.server_provider.identity);
-            let via_server = caller.via_server();
+            let identity = sessions::identity_of(&record);
             Ok(Responses::new(SessionInfo {
                 provider: identity.provider.clone(),
                 subject: identity.subject.clone(),
@@ -345,20 +332,9 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
                     .as_deref()
                     .and_then(|email| mttx_domain::Email::parse(email).ok()),
                 claims_checked_at: record.claims_checked_at,
-                via_server,
-                server_provider: api_kind(&state.server_sign_in.kind),
-                can_create_tenants: via_server && state.login_allows(&identity),
             }))
         }
     })
-}
-
-fn api_kind(kind: &ServerProviderKind) -> ApiServerKind {
-    match kind {
-        ServerProviderKind::MattraxSso { .. } => ApiServerKind::MattraxSso,
-        ServerProviderKind::Oidc { .. } => ApiServerKind::Oidc,
-        ServerProviderKind::Saml { .. } => ApiServerKind::Saml,
-    }
 }
 
 fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
@@ -459,9 +435,8 @@ async fn token_inner(
     uri: &http::Uri,
     form: &BTreeMap<String, String>,
 ) -> Result<String, PollError> {
-    if form.get("grant_type").map(String::as_str)
-        != Some("urn:ietf:params:oauth:grant-type:device_code")
-    {
+    let grant_type = form.get("grant_type").map(String::as_str);
+    if grant_type != Some(DEVICE_CODE_GRANT) && grant_type != Some(TOKEN_EXCHANGE_GRANT) {
         return Err(PollError::InvalidGrant);
     }
     let proof = headers
@@ -471,9 +446,20 @@ async fn token_inner(
     let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
     let verified = dpop::verify(proof, method.as_str(), &url, None, state.now())
         .map_err(|_| PollError::InvalidGrant)?;
+    if grant_type == Some(TOKEN_EXCHANGE_GRANT) {
+        if form.get("subject_token_type").map(String::as_str) != Some(ID_TOKEN_TYPE) {
+            return Err(PollError::InvalidGrant);
+        }
+        let id_token = form.get("subject_token").ok_or(PollError::InvalidGrant)?;
+        return sessions::exchange(state, id_token, &verified.jkt).await;
+    }
     let device_code = form.get("device_code").ok_or(PollError::InvalidGrant)?;
     approvals::token(state, device_code, &verified.jkt).await
 }
+
+const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 
 fn json(status: StatusCode, value: &serde_json::Value) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());

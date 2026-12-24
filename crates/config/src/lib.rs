@@ -17,7 +17,7 @@ pub use files::{CONFIG_NAMES, ConfigFiles, DiskFiles, discover};
 pub use mttx_config_schema::{
     AccessEntry, AndroidConfig, AndroidEnrollment, AndroidEnrollmentMode, AndroidPolicy,
     AppleConfig, AppleEnrollment, ApplePolicy, ApplePolicyContent, Asset, AssetFile, ClaimValue,
-    ConfigSecretRef, OidcConfig, PolicyEntry, Provider, ResolvedConfig, SamlConfig, ServerProvider,
-    ServerProviderKind, Support, TenantConfig, Text,
+    ConfigSecretRef, OidcConfig, PolicyEntry, Provider, ResolvedConfig, SamlConfig, ServerContext,
+    Support, TenantConfig, Text,
 };
 pub use resolve::{AssetPath, Resolved, SecretRefSite, resolve};

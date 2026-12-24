@@ -40,7 +40,6 @@ macro_rules! endpoint_error {
                 "insufficient-permission" => InsufficientPermission {},
                 "no-access" => NoAccess {},
                 "not-allowed" => NotAllowed {},
-                "tenant-creation-denied" => TenantCreationDenied {},
                 "tenant-not-found" => TenantNotFound {},
                 "invalid-config" => InvalidConfig { issues: Vec<Issue> },
                 "invalid-request" => InvalidRequest {},
@@ -144,8 +143,10 @@ endpoint_error!(CommonError {});
 endpoint_error!(ListTenantsError {});
 endpoint_error!(CreateTenantError {
     "tenant-id-taken" => TenantIdTaken,
+    "tenant-creation-off" => TenantCreationOff,
+    "invalid-grant" => InvalidGrant,
+    "config-required" => ConfigRequired,
     "services-unavailable" => ServicesUnavailable,
-    "services-error" => ServicesError,
 });
 endpoint_error!(GetTenantError {});
 endpoint_error!(DeleteTenantError {});
@@ -252,13 +253,11 @@ endpoint_error!(GetSsoCallbackError {
     "invalid-state" => InvalidState,
     "invalid-response" => InvalidResponse,
     "idp-rejected" => IdpRejected,
-    "login-denied" => LoginDenied,
 });
 endpoint_error!(PostSsoAcsError {
     "invalid-state" => InvalidState,
     "invalid-response" => InvalidResponse,
     "saml-rejected" => SamlRejected,
-    "login-denied" => LoginDenied,
 });
 endpoint_error!(GetSsoMetadataError {});
 endpoint_error!(GetSessionError {});

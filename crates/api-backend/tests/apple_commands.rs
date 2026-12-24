@@ -16,15 +16,9 @@ use mttx_testkit::{
     eventually,
 };
 
-const LOGIN_CLAIM: &str = "groups=mattrax-users";
-
 async fn server() -> (TestServer, FakeHttp) {
     let apns = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .login_claim(LOGIN_CLAIM)
-        .apns_url(apns.url())
-        .build()
-        .await;
+    let server = TestServer::builder().apns_url(apns.url()).build().await;
     (server, apns)
 }
 

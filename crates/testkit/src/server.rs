@@ -36,10 +36,7 @@ pub struct TestServerBuilder {
     crypto_key: [u8; 32],
     clock: Option<Arc<dyn Clock>>,
     cloud_platform_key: Option<String>,
-    sso_oidc_issuer: Option<String>,
-    sso_oidc_client_id: Option<String>,
-    sso_max_session_age: Option<String>,
-    login_claim: Option<String>,
+    tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
 }
@@ -69,23 +66,9 @@ impl TestServerBuilder {
         self
     }
 
-    /// Make the server's own sign-in an OIDC provider: `MATTRAX_SSO_OIDC_ISSUER`
-    /// and `MATTRAX_SSO_OIDC_CLIENT_ID`.
-    pub fn server_oidc(mut self, issuer: impl Into<String>, client_id: impl Into<String>) -> Self {
-        self.sso_oidc_issuer = Some(issuer.into());
-        self.sso_oidc_client_id = Some(client_id.into());
-        self
-    }
-
-    /// Set `MATTRAX_SSO_MAX_SESSION_AGE`, such as `"1h"`.
-    pub fn max_session_age(mut self, age: impl Into<String>) -> Self {
-        self.sso_max_session_age = Some(age.into());
-        self
-    }
-
-    /// Set `MATTRAX_LOGIN_CLAIM`, such as `"groups=mattrax-users"`.
-    pub fn login_claim(mut self, claim: impl Into<String>) -> Self {
-        self.login_claim = Some(claim.into());
+    /// Set `MATTRAX_TENANT_CREATORS`, such as `"services"` or `"p256:<key>"`.
+    pub fn tenant_creators(mut self, creators: impl Into<String>) -> Self {
+        self.tenant_creators = Some(creators.into());
         self
     }
 
@@ -97,9 +80,9 @@ impl TestServerBuilder {
         self
     }
 
-    /// Sign people in through a fake OIDC issuer, as the server provider.
-    /// Owners of test tenants sign in with `email_domain=example.test`. Needed
-    /// to approve enrollments with [`TestServer::approve_enrollment`].
+    /// Make a fake OIDC issuer Mattrax SSO: `MATTRAX_SERVICES_URL` is its URL,
+    /// so `mattrax` signs people in through it. Needed to approve enrollments
+    /// with [`TestServer::approve_enrollment`].
     pub fn fake_oidc(mut self) -> Self {
         self.fake_oidc = true;
         self
@@ -141,19 +124,10 @@ impl TestServerBuilder {
         settings.services_url = self.services_url;
         settings.apns_url = self.apns_url;
         settings.cloud_platform_key = self.cloud_platform_key;
-        match &oidc {
-            Some(issuer) => {
-                settings.sso_oidc_issuer = Some(issuer.issuer().to_owned());
-                settings.sso_oidc_client_id = Some("client-123".to_owned());
-                settings.login_claim = Some("email_domain=example.test".to_owned());
-            }
-            None => {
-                settings.sso_oidc_issuer = self.sso_oidc_issuer;
-                settings.sso_oidc_client_id = self.sso_oidc_client_id;
-                settings.login_claim = self.login_claim;
-            }
+        settings.tenant_creators = self.tenant_creators;
+        if let Some(issuer) = &oidc {
+            settings.services_url = issuer.issuer().to_owned();
         }
-        settings.sso_max_session_age = self.sso_max_session_age;
         let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
         let seams = Seams {
             clock: Arc::clone(&clock),
@@ -255,10 +229,7 @@ impl TestServer {
             crypto_key: [7u8; 32],
             clock: None,
             cloud_platform_key: None,
-            sso_oidc_issuer: None,
-            sso_oidc_client_id: None,
-            sso_max_session_age: None,
-            login_claim: Some("groups=mattrax-users".to_owned()),
+            tenant_creators: None,
             fake_oidc: false,
             listen: false,
         }
@@ -343,12 +314,16 @@ impl TestServer {
     }
 
     /// Create a tenant whose genesis deployment grants a fresh owner the
-    /// `administrator` role on the server provider, and return the owner's
-    /// credential.
+    /// `administrator` role through `mattrax`, and return the owner's
+    /// credential. With Cloud Services off, the owner is granted through a
+    /// tenant OIDC provider, `test-idp`, instead.
     pub async fn tenant_named(&self, name: &str) -> TestTenant {
         let owner = unique_email("owner");
         let id = crate::new_id::<TenantId>();
-        let mut config = minimal_config(&id, &owner);
+        let mut config = match self.state.mattrax {
+            Some(_) => minimal_config(&id, &owner),
+            None => offline_config(&id, &owner),
+        };
         config.tenant.name = name.to_owned();
         let access = self
             .state
@@ -381,7 +356,17 @@ impl TestServer {
             matches!(created, mttx_depot::TenantCreate::Created(_)),
             "tenant was not created"
         );
-        let token = self.session_for(&owner).await;
+        let token = match self.state.mattrax {
+            Some(_) => self.session_for(&owner).await,
+            None => {
+                self.session_through(
+                    &format!("{id}/{TEST_IDP}"),
+                    &mttx_config_schema::oidc_identity(TEST_IDP_ISSUER, TEST_IDP_CLIENT),
+                    &owner,
+                )
+                .await
+            }
+        };
         TestTenant { id, owner, token }
     }
 
@@ -449,28 +434,66 @@ impl TestServer {
         sha
     }
 
-    /// A credential for `email` signed in through the server's provider. The
-    /// session is bound to a fresh DPoP key.
+    /// The identity key of the `mattrax` provider. Panics when Cloud Services is off.
+    pub fn mattrax_identity(&self) -> String {
+        self.state
+            .mattrax_identity()
+            .expect("Mattrax SSO needs Cloud Services on")
+    }
+
+    /// The fake issuer that is Mattrax SSO. Panics unless the server was built
+    /// with [`TestServerBuilder::fake_oidc`].
+    pub fn mattrax_idp(&self) -> &OidcIssuer {
+        self.oidc
+            .as_ref()
+            .expect("build the server with fake_oidc() to use Mattrax SSO")
+    }
+
+    /// The server's public origin.
+    pub fn public_url(&self) -> &str {
+        &self.public_url
+    }
+
+    /// A credential for `email` signed in through `mattrax`. The session is
+    /// bound to a fresh DPoP key.
     pub async fn session_for(&self, email: &Email) -> Credential {
+        self.session_through("mattrax", &self.mattrax_identity(), email)
+            .await
+    }
+
+    /// A credential for `email` signed in through the provider with identity
+    /// key `provider`, from `origin` (`mattrax` or `<tenant>/<provider id>`).
+    pub async fn session_through(&self, origin: &str, provider: &str, email: &Email) -> Credential {
         let key = crate::dpop::DpopKey::generate();
         let claims = serde_json::json!({ "sub": email.as_str(), "email": email.as_str(), "email_verified": true });
-        let identity = sessions::identity_from_claims(
-            &self.state.server_provider.identity,
-            email.as_str(),
-            &claims,
-            true,
-        );
-        let secret = sessions::create(
-            &self.state,
-            &identity,
-            "server",
-            Some(key.thumbprint()),
-            None,
-        )
-        .await
-        .expect("create session");
+        let identity = sessions::identity_from_claims(provider, email.as_str(), &claims);
+        let secret = sessions::create(&self.state, &identity, origin, Some(key.thumbprint()), None)
+            .await
+            .expect("create session");
         Credential { secret, key }
     }
+}
+
+const TEST_IDP: &str = "test-idp";
+const TEST_IDP_ISSUER: &str = "https://test-idp.example.test";
+const TEST_IDP_CLIENT: &str = "mattrax";
+
+/// A tenant's configuration for a server with Cloud Services off: the owner
+/// is an administrator through the tenant's own OIDC provider, `test-idp`.
+fn offline_config(tenant: &TenantId, owner: &Email) -> mttx_config_schema::ResolvedConfig {
+    serde_json::from_value(serde_json::json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": "Acme",
+            "providers": [{
+                "id": TEST_IDP,
+                "name": "Test IdP",
+                "oidc": { "issuer": TEST_IDP_ISSUER, "client_id": TEST_IDP_CLIENT },
+            }],
+            "access": [{ "provider": TEST_IDP, "email": owner.as_str(), "role": "administrator" }],
+        },
+    }))
+    .expect("offline config")
 }
 
 /// The actor that records the genesis deployment.

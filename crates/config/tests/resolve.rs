@@ -67,7 +67,7 @@ fn yaml_tags_and_files_resolve() {
         "mattrax.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -143,7 +143,7 @@ fn extends_merges_and_reports_conflicts() {
         "base.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -183,7 +183,7 @@ tenant:
   - ./base.yaml
 tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: other@example.com
       role: administrator
   name: Other
@@ -206,7 +206,7 @@ tenant:
         r#"extends: ./base.yaml
 tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: other@example.com
       role: administrator"#,
     );
@@ -221,7 +221,7 @@ fn extends_diamond_loads_shared_file_once() {
         "shared.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme"#,
@@ -287,7 +287,7 @@ fn json_tags_resolve() {
         "mattrax.json",
         r#"{
   "tenant": {
-    "access": [{ "provider": "server", "email": "admin@example.com", "role": "administrator" }],
+    "access": [{ "provider": "mattrax", "email": "admin@example.com", "role": "administrator" }],
     "name": "Acme",
     "icon": { "$file": "./logo.bin" },
     "domain": { "$secret": "acme-domain", "version": 1 },
@@ -520,7 +520,7 @@ fn apple_policies_conditions_and_warnings() {
         "mattrax.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -632,7 +632,7 @@ fn android_enrollment_config_defaults_and_overrides() {
         "defaults.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -656,7 +656,7 @@ fn android_enrollment_config_defaults_and_overrides() {
         "explicit.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -699,7 +699,7 @@ fn policies_in_an_extended_file_resolve_from_that_file() {
     );
     let root = dir.write(
         "mattrax.yaml",
-        "extends: shared/base.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
+        "extends: shared/base.yaml\ntenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
 
     let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
@@ -723,7 +723,7 @@ fn policy_sources_are_normalised_so_one_file_has_one_identity() {
     dir.write("policies/android.yaml", ANDROID_POLICY);
     let root = dir.write(
         "mattrax.yaml",
-        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml",
+        "tenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme\npolicies:\n  - ./policies/../policies/android.yaml",
     );
     let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
     let [mttx_config::PolicyEntry::Android(policy)] = resolved.config.policies.as_slice() else {
@@ -739,7 +739,7 @@ fn files_in_an_extended_file_resolve_from_that_file() {
     dir.write("brand/brand.yaml", "tenant:\n  icon: !File ./logo.png\n");
     let root = dir.write(
         "mattrax.yaml",
-        "extends: brand/brand.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
+        "extends: brand/brand.yaml\ntenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
 
     let resolved = resolve(&root, &DiskFiles).expect("config should resolve");
@@ -800,7 +800,7 @@ fn extends_problems_point_at_the_extends_entry() {
     let dir = TempDir::new();
     let missing = dir.write(
         "missing.yaml",
-        "extends:\n  - ./nope.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
+        "extends:\n  - ./nope.yaml\ntenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
     let diagnostics = resolve(&missing, &DiskFiles).expect_err("missing extends");
     assert_eq!(codes(&diagnostics), ["io"]);
@@ -810,7 +810,7 @@ fn extends_problems_point_at_the_extends_entry() {
 
     let not_path = dir.write(
         "bad.yaml",
-        "extends:\n  - 3\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
+        "extends:\n  - 3\ntenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
     assert_eq!(
         codes(&resolve(&not_path, &DiskFiles).expect_err("bad extends")),
@@ -819,7 +819,7 @@ fn extends_problems_point_at_the_extends_entry() {
 
     let self_extend = dir.write(
         "self.yaml",
-        "extends: ./self.yaml\ntenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme",
+        "extends: ./self.yaml\ntenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme",
     );
     assert_eq!(
         codes(&resolve(&self_extend, &DiskFiles).expect_err("self cycle")),
@@ -874,7 +874,7 @@ fn secret_references_are_collected_in_source_order_from_every_form() {
         r#"extends: ./base.yaml
 tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -907,7 +907,7 @@ fn file_objects_cannot_be_written_by_hand() {
         "mattrax.yaml",
         r#"tenant:
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   name: Acme
@@ -941,7 +941,7 @@ fn apns_is_not_configuration() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  max_devices: 5\n  apple:\n    enrollment: {}",
+        "tenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: Acme\n  max_devices: 5\n  apple:\n    enrollment: {}",
     );
     resolve(&path, &DiskFiles).expect("apple enrollment needs no apns block");
 
@@ -1008,7 +1008,7 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
         r#"tenant:
   name: Acme
   access:
-    - provider: server
+    - provider: mattrax
       email: admin@example.com
       role: administrator
   domain: !Secret current@2
@@ -1028,7 +1028,7 @@ fn check_secrets_requires_the_latest_version_of_a_live_secret() {
 
 fn providers_config(providers: &str) -> String {
     format!(
-        "tenant:\n  name: Acme\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  providers:\n{providers}"
+        "tenant:\n  name: Acme\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  providers:\n{providers}"
     )
 }
 
@@ -1078,7 +1078,7 @@ fn tenant_name_must_not_be_blank() {
     let dir = TempDir::new();
     let path = dir.write(
         "mattrax.yaml",
-        "tenant:\n  access:\n    - provider: server\n      email: admin@example.com\n      role: administrator\n  name: \"  \"",
+        "tenant:\n  access:\n    - provider: mattrax\n      email: admin@example.com\n      role: administrator\n  name: \"  \"",
     );
     assert_eq!(
         codes(&resolve(&path, &DiskFiles).expect_err("blank name")),
@@ -1087,11 +1087,11 @@ fn tenant_name_must_not_be_blank() {
 }
 
 #[test]
-fn a_configuration_must_grant_an_administrator_on_the_server_provider() {
+fn a_configuration_must_grant_an_administrator_through_a_sign_in_provider() {
     let dir = TempDir::new();
     let path = dir.write("mattrax.yaml", "tenant:\n  name: Acme\n");
     assert_eq!(
         codes(&resolve(&path, &DiskFiles).expect_err("no administrator")),
-        ["server-admin-required"]
+        ["sign-in-admin-required"]
     );
 }

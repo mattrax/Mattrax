@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
+use mttx_api::{
+    GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, TenantCreation, Version,
+};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -39,6 +41,10 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                 storage,
                 depot,
                 services: state.services_mode(),
+                tenant_creation: TenantCreation {
+                    services: state.tenant_creators.services,
+                    keys: state.tenant_creators.key_ids(),
+                },
             };
             if storage == HealthStatus::Ok && depot == HealthStatus::Ok {
                 Ok(Responses::new(health))

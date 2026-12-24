@@ -9,14 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use mttx_config_schema::ServerProviderKind;
 use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
 use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
 use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, Transport, types};
 use serde::{Deserialize, Serialize};
 
 use crate::apple_push::active_record;
-use crate::handlers_tenants::{TenantCreated, create_genesis};
 use crate::lease;
 use crate::state::ApiState;
 
@@ -31,22 +29,11 @@ const HEARTBEAT_LEASE: &str = "services/heartbeat";
 const ACTIVE_DEVICE_WINDOW_SECONDS: i64 = 30 * 24 * 3600;
 const STATE_PURPOSE: &str = "mattrax services link state";
 
-/// Why a link is being made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    /// A new tenant, created when the approval completes.
-    Create,
-    /// An existing tenant that has no active link.
-    Link,
-}
-
 /// What the approval's sealed `state` carries. Only this server can open it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LinkState {
     /// The 32-byte ML-DSA-65 seed of the link's key, base64.
     pub seed: String,
-    pub purpose: Purpose,
     pub tenant_id: TenantId,
     pub name: String,
     pub requester: Actor,
@@ -127,10 +114,9 @@ fn open(state: &ApiState, sealed: &str) -> Result<LinkState, String> {
     serde_json::from_slice(&json).map_err(|_| "this link approval is not valid".to_owned())
 }
 
-/// Starts a link. Nothing is stored: the approval is sealed into its URL.
+/// Starts linking an existing tenant. Nothing is stored: the approval is sealed into its URL.
 pub fn start(
     state: &ApiState,
-    purpose: Purpose,
     tenant: &TenantId,
     name: &str,
     requester: &Actor,
@@ -147,7 +133,6 @@ pub fn start(
         state,
         &LinkState {
             seed: base64::engine::general_purpose::STANDARD.encode(seed),
-            purpose,
             tenant_id: tenant.clone(),
             name: name.to_owned(),
             requester: requester.clone(),
@@ -315,17 +300,6 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
     let tenant = link_state.tenant_id.clone();
     let requester = link_state.requester.clone();
 
-    if link_state.purpose == Purpose::Create
-        && let Some(creator) = state
-            .depot
-            .tenant_created_by(&tenant)
-            .await
-            .map_err(|error| error.to_string())?
-        && (creator.provider != requester.provider || creator.subject != requester.subject)
-    {
-        return Ok(Finish::Refused("tenant_id_taken".to_owned()));
-    }
-
     let attestation = match &state.cloud {
         Some(cloud) => Some(cloud.attest(
             code,
@@ -358,17 +332,11 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
     if state.cloud.is_some() && !completed.hosted {
         return Ok(refuse(state, key, &link_id, "not_hosted").await);
     }
-    let mattrax_sso = matches!(
-        state.server_sign_in.kind,
-        ServerProviderKind::MattraxSso { .. }
-    );
-    let approved_by_requester = completed.approver.user_id == requester.subject;
-    if mattrax_sso && !approved_by_requester {
+    let requested_through_mattrax =
+        state.mattrax_identity().as_deref() == Some(requester.provider.as_str());
+    if requested_through_mattrax && completed.approver.user_id != requester.subject {
         return Ok(refuse(state, key, &link_id, "approver_mismatch").await);
     }
-    // Only Mattrax SSO carries organisation claims, so only it can grant them.
-    let organization =
-        (mattrax_sso && approved_by_requester).then_some(completed.organization_id.as_str());
     let row = TenantServiceLink {
         tenant_id: tenant.clone(),
         link_id: link_id.clone(),
@@ -380,47 +348,14 @@ async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result
         last_error: None,
     };
 
-    match link_state.purpose {
-        Purpose::Create => {
-            if state
-                .depot
-                .tenant_get_any(&tenant)
-                .await
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                match create_genesis(
-                    state,
-                    &tenant,
-                    &link_state.name,
-                    &requester,
-                    organization,
-                    Some(&row),
-                )
-                .await?
-                {
-                    TenantCreated::Created(_) => {}
-                    TenantCreated::Exists { created_by } => {
-                        let same = created_by.provider == requester.provider
-                            && created_by.subject == requester.subject;
-                        if !same {
-                            return Ok(refuse(state, key, &link_id, "tenant_id_taken").await);
-                        }
-                    }
-                }
-            }
-        }
-        Purpose::Link => {
-            if state
-                .depot
-                .tenant_get_any(&tenant)
-                .await
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                return Ok(refuse(state, key, &link_id, "tenant_not_found").await);
-            }
-        }
+    if state
+        .depot
+        .tenant_get_any(&tenant)
+        .await
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Ok(refuse(state, key, &link_id, "tenant_not_found").await);
     }
 
     let existing = state

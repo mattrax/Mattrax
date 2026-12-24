@@ -16,12 +16,9 @@ use mttx_testkit::{
     TestServer, unique_email,
 };
 
-const LOGIN_CLAIM: &str = "groups=mattrax-users";
-
 async fn with_services() -> (TestServer, FakeHttp, AppleTenant) {
     let services = FakeHttp::start().await;
     let server = TestServer::builder()
-        .login_claim(LOGIN_CLAIM)
         .services_url(services.url())
         .build()
         .await;
@@ -53,7 +50,6 @@ fn expect(response: TestResponse, granted: bool, status: StatusCode, code: &str)
 async fn apns_endpoints_need_the_apns_permissions() {
     let services = FakeHttp::start().await;
     let server = TestServer::builder()
-        .login_claim(LOGIN_CLAIM)
         .services_url(services.url())
         .build()
         .await;
@@ -71,7 +67,7 @@ async fn apns_endpoints_need_the_apns_permissions() {
                     .insert(role.clone(), vec![permission.name().to_owned()]);
                 config.tenant.access.push(
                     serde_json::from_value(serde_json::json!({
-                        "provider": "server",
+                        "provider": "mattrax",
                         "email": email.as_str(),
                         "role": role,
                     }))

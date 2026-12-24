@@ -18,7 +18,7 @@ fn new_session(secret: [u8; 32], subject: &str, checked_at: Timestamp) -> NewSes
         secret_sha256: secret,
         jkt: None,
         provider: "oidc:https://idp.example.test#client".to_owned(),
-        origin: "server".to_owned(),
+        origin: "mattrax".to_owned(),
         subject: subject.to_owned(),
         email: Some(email(subject)),
         claims: "{}".to_owned(),

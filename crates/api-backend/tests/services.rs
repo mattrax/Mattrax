@@ -52,11 +52,7 @@ async fn start_link_returns_an_approval_for_this_origin() {
 
 #[tokio::test]
 async fn start_link_is_refused_when_services_are_off() {
-    let server = TestServer::builder()
-        .services_url("off")
-        .server_oidc("https://idp.example.test", "mattrax")
-        .build()
-        .await;
+    let server = TestServer::builder().services_url("off").build().await;
     let tenant = server.tenant().await;
 
     server

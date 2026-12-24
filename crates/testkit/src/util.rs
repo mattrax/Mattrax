@@ -59,13 +59,13 @@ impl Drop for TestDir {
 }
 
 /// The smallest valid resolved configuration for `tenant`, whose access grants
-/// `owner` the administrator role on the server's provider.
+/// `owner` the administrator role through `mattrax`.
 pub fn minimal_config(tenant: &TenantId, owner: &Email) -> ResolvedConfig {
     serde_json::from_value(serde_json::json!({
         "tenant": {
             "id": tenant.as_str(),
             "name": "Acme",
-            "access": [{ "provider": "server", "email": owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": owner.as_str(), "role": "administrator" }],
         },
     }))
     .expect("minimal config")
