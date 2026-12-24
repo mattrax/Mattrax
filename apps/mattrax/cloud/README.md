@@ -52,10 +52,10 @@ systemd and holds:
 - `MATTRAX_SECRET_KEY`
 - the database URL (`MATTRAX_DATABASE_URL`) and the storage URL
   (`MATTRAX_STORAGE_URL`, see [Storage and tracing](#storage-and-tracing))
+- `MATTRAX_TENANT_CREATORS=services`, so any Mattrax account can create tenants
 
-Everything else takes its default. In Cloud mode Mattrax SSO is the server
-provider and needs no `MATTRAX_SSO_*` or `MATTRAX_LOGIN_CLAIM`. The server
-sends no email, so there's no mail or SES configuration. The key ID is derived
+Everything else takes its default. Mattrax SSO is available to every tenant as
+`provider: mattrax` because Cloud Services is on. The server sends no email, so there's no mail or SES configuration. The key ID is derived
 from the platform key, so there's no separate key ID to set.
 
 ## Analytics

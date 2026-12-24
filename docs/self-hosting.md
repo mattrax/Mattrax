@@ -12,9 +12,9 @@ image. A self-hosted server is a complete MDM: enrollment, policies, software,
 deployments and device actions all run on your own infrastructure, and the
 server never needs Mattrax to be online to manage devices.
 
-The server stores no passwords and sends no email. People sign in through an
-identity provider that you configure: your own SAML or OIDC provider, or Mattrax
-SSO, which is provided by Mattrax Cloud Services. A few jobs need something from
+The server stores no passwords and sends no email. People sign in to a tenant
+through the identity providers its configuration names: your own SAML or OIDC
+provider, or Mattrax SSO, which is provided by Mattrax Cloud Services. A few jobs need something from
 outside your network. Apple only issues push certificates to requests signed by
 an MDM vendor, and Mattrax Cloud Services does that signing for you if you link
 a tenant to it. You can also do without it and supply the certificate yourself.
@@ -23,7 +23,7 @@ a tenant to it. You can also do without it and supply the certificate yourself.
 
 |                               | With Mattrax Cloud Services                                    | Without Mattrax Cloud Services                                                     |
 | ----------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Sign-in to the server         | Mattrax SSO by default, or your own provider                   | Your own SAML or OIDC provider, set with `MATTRAX_SSO_*`                           |
+| Sign-in to tenants            | Mattrax SSO (`provider: mattrax`), or your own provider        | Your own SAML or OIDC provider, set in each tenant's configuration                 |
 | Apple push (APNs) certificate | `mttx apple apns setup` gets the request vendor-signed for you | You need your own Apple MDM vendor certificate and must sign each request yourself |
 | Warnings                      | Shown in `mttx tenant show`, the dashboard and `mttx validate` | Shown in `mttx apple apns status`, `mttx validate` and the dashboard               |
 | Windows and Android management | Unchanged                                                     | Unchanged                                                                          |
@@ -53,13 +53,12 @@ docker run -d --name mattrax \
   -v mattrax-data:/opt/mattrax \
   -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
   -e MATTRAX_SECRET_KEY="$(openssl rand -base64 32)" \
-  -e MATTRAX_LOGIN_CLAIM="email=you@example.com" \
+  -e MATTRAX_TENANT_CREATORS="p256:<your creator key>" \
   ghcr.io/mattrax/mattrax:latest
 ```
 
-This example uses Mattrax SSO, which is the default when Cloud Services is on.
-Sign-in then needs `MATTRAX_LOGIN_CLAIM`, which says who may use `/login` and
-create tenants. See [Sign-in](#sign-in) for the other option.
+`MATTRAX_TENANT_CREATORS` says who may create tenants. See
+[Creating tenants](#creating-tenants).
 
 The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
 runs without a database or object store. Point it at MySQL and S3 when you need
@@ -111,13 +110,11 @@ and never holds server settings.
 | `MATTRAX_SERVICES_URL` | `https://mattrax.app` | `off` disables Cloud Services. |
 | `MATTRAX_APNS_URL` | Apple production | For testing only. |
 | `MATTRAX_CLOUD_PLATFORM_KEY` | Unset | Setting it turns on Cloud mode. See [Mattrax Cloud](#mattrax-cloud-hosted). |
-| `MATTRAX_SSO_*` | Mattrax SSO, when Cloud Services is on | Your own server sign-in provider. See [Sign-in](#sign-in). |
-| `MATTRAX_LOGIN_CLAIM` | Required outside Cloud mode | Who may sign in at `/login` and create tenants. See [Sign-in](#sign-in). |
+| `MATTRAX_TENANT_CREATORS` | Unset: tenant creation is off | Who may create tenants. See [Creating tenants](#creating-tenants). |
 | `AWS_*`, `OTEL_*`, `RUST_LOG` | | Standard variables, read by their libraries. |
 
-Every value is a flat string. `MATTRAX_SECRET_KEY`, `MATTRAX_SSO_SAML_METADATA`
-and `MATTRAX_SSO_OIDC_CLIENT_SECRET` accept `@/path`, which reads the value from
-a file. That's how systemd credentials and Docker or Kubernetes secrets can be
+Every value is a flat string. `MATTRAX_SECRET_KEY` accepts `@/path`, which
+reads the value from a file. That's how systemd credentials and Docker or Kubernetes secrets can be
 mounted without putting them in the environment. Use `-e` or `--env-file` with
 Docker. Mattrax Cloud uses a systemd `EnvironmentFile`.
 
@@ -136,59 +133,38 @@ the endpoint, and `AWS_REGION` sets the region.
 The server creates missing database tables on startup. Back up the data
 directory, or the configured database and storage backend.
 
+## Creating tenants
+
+Tenant creation needs a creation grant: a short-lived token signed by a creator
+the server trusts. `MATTRAX_TENANT_CREATORS` lists the creators, separated by
+commas:
+
+| Entry | Meaning |
+| --- | --- |
+| `p256:<base64url>` | A creator key. Create one with `mttx creator-key create`, which prints this value. Whoever holds the key can create tenants with `mttx init`. |
+| `services` | Cloud Services grants creation to any Mattrax account. Needs Cloud Services on. |
+
+Unset or empty turns tenant creation off. A tenant created with a creator key
+starts from the configuration `mttx init` builds: its sign-in provider and first
+administrator. A tenant created through Cloud Services makes the Mattrax account
+that created it its administrator.
+
 ## Sign-in
 
-People sign in to the server at `/login`, which the server offers through one
-provider, called the server provider. Tenants have their own sign-in options
-(see [Single sign-on](./guide.md#single-sign-on) in the guide). The server
-provider is set in one of two ways:
+People sign in to a tenant through the providers its configuration names (see
+[Single sign-on](./guide.md#single-sign-on) in the guide). When Cloud Services is
+on, every tenant can also use Mattrax SSO, `provider: mattrax`, which signs in
+any Mattrax account. It's the only provider that signs in at `/login` without a
+tenant. A tenant's own sign-in link is `/login/<tenant>`.
 
-- **Mattrax SSO**, when Cloud Services is on and no `MATTRAX_SSO_*` variable is
-  set. Anyone with a Mattrax account can attempt sign-in, and the login claim
-  decides who may create tenants.
-- **Your own provider**, set with `MATTRAX_SSO_*`. Use it when Cloud Services is
-  off, or when you want your company's identity provider to be the server's
-  sign-in.
-
-| Variable | Meaning |
-| --- | --- |
-| `MATTRAX_SSO_NAME` | Display name for the provider. |
-| `MATTRAX_SSO_SAML_METADATA_URL` or `MATTRAX_SSO_SAML_METADATA` | A SAML provider, by metadata URL, or by the XML itself (`@/path` reads a file). |
-| `MATTRAX_SSO_OIDC_ISSUER`, `MATTRAX_SSO_OIDC_CLIENT_ID`, `MATTRAX_SSO_OIDC_CLIENT_SECRET` | An OIDC provider. The secret is optional for public clients. |
-| `MATTRAX_SSO_OIDC_AUTHORIZATION_PARAMS` | Extra query parameters for the authorization request, in query-string form. |
-| `MATTRAX_SSO_MAX_SESSION_AGE` | The longest a SAML sign-in lasts before the person signs in again. Default `12h`. |
-| `MATTRAX_LOGIN_CLAIM` | One rule: `name=value` (the claim equals the value, or contains it when the claim is a list), `email=…` or `email_domain=…`. |
-
-`MATTRAX_LOGIN_CLAIM` is required unless the server is in Cloud mode. It decides
-who can create tenants on the server, so it's the main access control for
-`/login`. Anyone who doesn't match is told to use their organisation's sign-in
-link instead.
-
-With `MATTRAX_SERVICES_URL=off`, a `MATTRAX_SSO_*` provider is required, and the
-server won't start without one.
-
-Configure your provider with the server's own URLs. Register one application
-per server, not one per tenant:
+Configure your identity provider with the server's own URLs. Register one
+application per server, not one per tenant:
 
 | Setting in your identity provider | Value |
 | --- | --- |
 | SAML entity ID (identifier) | `<public-url>/auth/sso/metadata` |
 | SAML reply URL (ACS URL) | `<public-url>/auth/sso/acs` |
 | OIDC redirect URI | `<public-url>/auth/sso/callback` |
-
-### Bootstrapping with Mattrax SSO
-
-On a server that uses Mattrax SSO, the organisation claim matches nobody until
-the server is linked to an organisation. So the first sign-in uses an email:
-
-1. Set `MATTRAX_LOGIN_CLAIM=email=you@example.com`, or `email_domain=example.com`
-   to let everyone on a domain in.
-2. Sign in at `/login` and create your first tenant with `mttx init`. Linking
-   happens in the same step, so the approver is the Mattrax account that ran
-   the command.
-3. Switch the claim to your organisation so that its owners and admins can sign
-   in: `MATTRAX_LOGIN_CLAIM=https://mattrax.app/orgs=<organisation>/admin`.
-   Restart the server with the new value.
 
 ## Running more than one replica
 
@@ -224,9 +200,7 @@ itself makes outbound connections only for the features you use:
 | Your database and S3 endpoint                           | —    | When configured                                                 |
 
 Mattrax refuses to contact private, loopback or link-local addresses when the
-address comes from a tenant's configuration. The server's own `MATTRAX_SSO_*`
-provider is the one exception, so it can point at an identity provider on your
-internal network.
+address comes from a tenant's configuration.
 
 Managed Apple devices also need to reach Apple's own services, including push
 notifications on TCP 5223. Apple lists the hosts and ports in
@@ -291,7 +265,8 @@ A linked tenant uses it for two things:
   tenant's push certificate requests with it. Your APNs private key is generated
   on your server and never leaves it. Services only sees the certificate request.
 - **Mattrax SSO and organisations.** Mattrax accounts and organisations sign in
-  to your server through Mattrax SSO, if you use it as the server provider.
+  to your tenants through Mattrax SSO, if their access entries use
+  `provider: mattrax`.
 
 Pushes still go straight from your server to Apple, and device traffic never
 passes through Services. The server calls Services synchronously. If Services is
@@ -306,14 +281,13 @@ From the tenant's configuration directory, run:
 mttx services link
 ```
 
-`mttx init` starts this step when it creates a tenant, and skips it if you
-choose. The command opens an approval page on mattrax.app. There you:
+The command opens an approval page on mattrax.app. There you:
 
 1. Sign in to mattrax.app with a Mattrax account, and pick an organisation where
    you are an owner or admin.
-2. Check the server address and tenant name shown on the page. If your server
-   signs in with Mattrax SSO, only the account that ran `mttx services link`
-   can approve, so a leaked link can't attach someone else's organisation.
+2. Check the server address and tenant name shown on the page. If you signed in
+   to the tenant with Mattrax SSO, only that account can approve, so a leaked
+   link can't attach someone else's organisation.
 3. Approve the link. If the organisation has no subscription, Stripe Checkout
    runs first, with a 30-day free trial that each organisation gets once.
 
@@ -373,14 +347,15 @@ links too.
 
 ## Without Mattrax Cloud Services
 
-Set `MATTRAX_SERVICES_URL=off` and the server never contacts mattrax.app. A
-`MATTRAX_SSO_*` provider is required, and you take on the one job Services would
-have done: the Apple push certificate.
+Set `MATTRAX_SERVICES_URL=off` and the server never contacts mattrax.app. Each
+tenant signs in through its own provider, and you take on the one job Services
+would have done: the Apple push certificate.
 
 Here is the setup, start to finish:
 
-1. Start the container with `MATTRAX_SERVICES_URL=off`, your public URL, a secret
-   key, and your identity provider:
+1. Create a creator key with `mttx creator-key create`, then start the
+   container with `MATTRAX_SERVICES_URL=off`, your public URL, a secret key,
+   and the key:
 
    ```bash
    docker run -d --name mattrax \
@@ -389,19 +364,16 @@ Here is the setup, start to finish:
      -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
      -e MATTRAX_SECRET_KEY="$(openssl rand -base64 32)" \
      -e MATTRAX_SERVICES_URL=off \
-     -e MATTRAX_SSO_NAME="Acme" \
-     -e MATTRAX_SSO_SAML_METADATA="@/run/secrets/idp-metadata.xml" \
-     -e MATTRAX_LOGIN_CLAIM="email_domain=acme.example" \
+     -e MATTRAX_TENANT_CREATORS="p256:<your creator key>" \
      ghcr.io/mattrax/mattrax:latest
    ```
 
 2. Register the server in your identity provider using the URLs under
    [Sign-in](#sign-in). Assign the people who should be able to sign in.
-3. Sign in at `https://mdm.example.com/login`. The login claim decides whether
-   you can create tenants.
-4. From an empty directory, run `mttx init --server https://mdm.example.com`.
-   Give the tenant a name. The tenant is created at once, unlinked.
-5. Add `tenant.access` entries for your administrators and deploy. See the
+3. From an empty directory, run `mttx init --server https://mdm.example.com`.
+   Give the tenant a name, your identity provider and its first administrator.
+   The tenant is created at once, unlinked.
+4. Add more `tenant.access` entries and deploy. See the
    [guide](./guide.md#roles-and-access).
 
 ### Apple push certificate
@@ -441,10 +413,9 @@ Mattrax Cloud runs the same binary and code paths as a self-hosted server, in
 Cloud mode. Cloud mode is on when `MATTRAX_CLOUD_PLATFORM_KEY` is set, and it
 turns on these defaults:
 
-- Mattrax SSO is always the server provider, with no login claim. Cloud Services
-  gates tenant creation through Mattrax accounts and organisations.
-- Every new tenant is linked when it's created. A linked tenant can't be unlinked,
-  except by deleting it.
+- It sets `MATTRAX_TENANT_CREATORS=services`, so Cloud Services grants tenant
+  creation to Mattrax accounts.
+- A linked tenant can't be unlinked, except by deleting it.
 - Link completions carry a platform attestation, so the links are hosted and
   metered instead of billed per self-hosted link.
 

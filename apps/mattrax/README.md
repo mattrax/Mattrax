@@ -18,13 +18,12 @@ Every setting comes from environment variables. A `.env` file in the working dir
 | Cloud Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app`. `off` disables it. |
 | APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
 | Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | Unset. Setting it turns on Cloud mode. |
-| Server sign-in provider | `MATTRAX_SSO_*` | Mattrax SSO when Cloud Services is on |
-| Login claim | `MATTRAX_LOGIN_CLAIM` | Required outside Cloud mode |
+| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated) | Unset: tenant creation is off |
 
 `mattrax serve` takes no arguments, and there is no server config file. See
 [Self-hosting](../../docs/self-hosting.md#configuration) for every variable and
-[sign-in](../../docs/self-hosting.md#sign-in) for `MATTRAX_SSO_*` and
-`MATTRAX_LOGIN_CLAIM`.
+[creating tenants](../../docs/self-hosting.md#creating-tenants) for
+`MATTRAX_TENANT_CREATORS`.
 
 The data directory holds the development secret key (`secret.key`) and the
 default local database and storage when their URLs are not overridden.
