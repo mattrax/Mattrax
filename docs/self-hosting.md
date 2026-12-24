@@ -57,7 +57,8 @@ docker run -d --name mattrax \
   ghcr.io/mattrax/mattrax:latest
 ```
 
-`MATTRAX_TENANT_CREATORS` says who may create tenants. See
+`MATTRAX_TENANT_CREATORS` says who may create tenants. Without it, any Mattrax
+account Cloud Services grants creation to can create tenants. See
 [Creating tenants](#creating-tenants).
 
 The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
@@ -110,7 +111,7 @@ and never holds server settings.
 | `MATTRAX_SERVICES_URL` | `https://mattrax.app` | `off` disables Cloud Services. |
 | `MATTRAX_APNS_URL` | Apple production | For testing only. |
 | `MATTRAX_CLOUD_PLATFORM_KEY` | Unset | Setting it turns on Cloud mode. See [Mattrax Cloud](#mattrax-cloud-hosted). |
-| `MATTRAX_TENANT_CREATORS` | Unset: tenant creation is off | Who may create tenants. See [Creating tenants](#creating-tenants). |
+| `MATTRAX_TENANT_CREATORS` | `services` with Cloud Services on. Required with `MATTRAX_SERVICES_URL=off`. | Who may create tenants. See [Creating tenants](#creating-tenants). |
 | `AWS_*`, `OTEL_*`, `RUST_LOG` | | Standard variables, read by their libraries. |
 
 Every value is a flat string. `MATTRAX_SECRET_KEY` accepts `@/path`, which
@@ -137,14 +138,18 @@ directory, or the configured database and storage backend.
 
 Tenant creation needs a creation grant: a short-lived token signed by a creator
 the server trusts. `MATTRAX_TENANT_CREATORS` lists the creators, separated by
-commas:
+commas, or is `none`:
 
 | Entry | Meaning |
 | --- | --- |
 | `p256:<base64url>` | A creator key. Create one with `mttx creator-key create`, which prints this value. Whoever holds the key can create tenants with `mttx init`. |
 | `services` | Cloud Services grants creation to any Mattrax account. Needs Cloud Services on. |
+| `none` | Tenant creation is off. Can't be combined with other entries. |
 
-Unset or empty turns tenant creation off. A tenant created with a creator key
+Unset or empty means `services` when Cloud Services is on. With
+`MATTRAX_SERVICES_URL=off` the server doesn't start until you set a creator key
+or `none`. Setting the variable replaces the default: with only a creator key,
+Cloud Services grants aren't accepted. A tenant created with a creator key
 starts from the configuration `mttx init` builds: its sign-in provider and first
 administrator. A tenant created through Cloud Services makes the Mattrax account
 that created it its administrator.
@@ -413,8 +418,6 @@ Mattrax Cloud runs the same binary and code paths as a self-hosted server, in
 Cloud mode. Cloud mode is on when `MATTRAX_CLOUD_PLATFORM_KEY` is set, and it
 turns on these defaults:
 
-- It sets `MATTRAX_TENANT_CREATORS=services`, so Cloud Services grants tenant
-  creation to Mattrax accounts.
 - A linked tenant can't be unlinked, except by deleting it.
 - Link completions carry a platform attestation, so the links are hosted and
   metered instead of billed per self-hosted link.

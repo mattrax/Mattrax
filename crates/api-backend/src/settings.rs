@@ -26,7 +26,7 @@ pub struct Settings {
     /// DNS-over-HTTPS endpoint used to verify `_mattrax.<domain>` TXT records.
     pub dns_url: String,
     pub cloud_platform_key: Option<String>,
-    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`: `services` and `p256:<base64url>` keys, comma-separated.
+    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`: `services` and `p256:<base64url>` keys, comma-separated, or `none`. Unset means `services` with Cloud Services on.
     pub tenant_creators: Option<String>,
 }
 

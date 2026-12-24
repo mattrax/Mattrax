@@ -132,13 +132,10 @@ impl ApiState {
                     .to_owned(),
             );
         }
-        let tenant_creators = TenantCreators::parse(settings.tenant_creators.as_deref())?;
-        if tenant_creators.services && settings.services_url == "off" {
-            return Err(
-                "MATTRAX_TENANT_CREATORS=services needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
-                    .to_owned(),
-            );
-        }
+        let tenant_creators = TenantCreators::resolve(
+            settings.tenant_creators.as_deref(),
+            settings.services_url != "off",
+        )?;
         let mattrax = sso::mattrax_runtime(settings);
         let management_key = ManagementKey::new(
             Arc::clone(&depot),

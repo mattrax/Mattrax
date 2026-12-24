@@ -121,7 +121,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 return Err(problem(
                     StatusCode::FORBIDDEN,
                     "tenant-creation-off",
-                    "this server doesn't allow creating tenants; set MATTRAX_TENANT_CREATORS",
+                    "this server doesn't allow creating tenants: MATTRAX_TENANT_CREATORS is none",
                 ));
             }
             let name = name.trim().to_owned();

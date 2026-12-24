@@ -254,9 +254,24 @@ async fn another_creator_cannot_claim_an_existing_tenant_id() {
 }
 
 #[tokio::test]
-async fn tenant_creation_is_off_without_tenant_creators() {
+async fn tenant_creators_default_to_cloud_services() {
+    let health = TestServer::new()
+        .await
+        .get("/api/v1/health")
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(
+        health["tenant_creation"],
+        json!({ "services": true, "keys": [] })
+    );
+}
+
+#[tokio::test]
+async fn tenant_creation_is_off_with_none() {
     let key = TestCreatorKey::generate();
-    let server = TestServer::new().await;
+    let server = server_with("none").await;
     let tenant_id = new_id::<TenantId>();
     create_tenant(
         &server,

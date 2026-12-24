@@ -66,7 +66,8 @@ impl TestServerBuilder {
         self
     }
 
-    /// Set `MATTRAX_TENANT_CREATORS`, such as `"services"` or `"p256:<key>"`.
+    /// Set `MATTRAX_TENANT_CREATORS`, such as `"services"`, `"p256:<key>"` or `"none"`.
+    /// Unset, the server's default applies (`services`), or `none` with Cloud Services off.
     pub fn tenant_creators(mut self, creators: impl Into<String>) -> Self {
         self.tenant_creators = Some(creators.into());
         self
@@ -124,7 +125,9 @@ impl TestServerBuilder {
         settings.services_url = self.services_url;
         settings.apns_url = self.apns_url;
         settings.cloud_platform_key = self.cloud_platform_key;
-        settings.tenant_creators = self.tenant_creators;
+        settings.tenant_creators = self
+            .tenant_creators
+            .or_else(|| (settings.services_url == "off").then(|| "none".to_owned()));
         if let Some(issuer) = &oidc {
             settings.services_url = issuer.issuer().to_owned();
         }

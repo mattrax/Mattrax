@@ -225,7 +225,7 @@ export default function NewTenantPage() {
                   <Match when={true}>
                     <EmptyState
                       title="This server doesn't create tenants"
-                      description="Tenant creation is off. The server's operator turns it on with MATTRAX_TENANT_CREATORS."
+                      description="Tenant creation is off: MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by unsetting it to let Mattrax accounts create tenants, or by listing a key from mttx creator-key create."
                     />
                   </Match>
                 </Switch>

@@ -123,15 +123,23 @@ pub(crate) fn trusts_services(services: ServicesMode) -> bool {
     services != ServicesMode::Off
 }
 
-/// `MATTRAX_TENANT_CREATORS` for a world's replica. A replica with Cloud
-/// Services off can't trust it: that's a startup error.
+/// `MATTRAX_TENANT_CREATORS` for a world's replica. Mattrax Cloud leaves it
+/// unset, so Cloud Services is the default; with Cloud Services off a replica
+/// must name a key or `none`.
 pub(crate) fn creators_setting(services: ServicesMode, replica_services: bool) -> Option<String> {
     let mut items = Vec::new();
     if trusts_services(services) && replica_services {
+        if !trusts_key(services) {
+            return None;
+        }
         items.push("services".to_owned());
     }
     if trusts_key(services) {
         items.push(CreatorKey::operator().creators_value());
     }
-    (!items.is_empty()).then(|| items.join(","))
+    Some(if items.is_empty() {
+        "none".to_owned()
+    } else {
+        items.join(",")
+    })
 }

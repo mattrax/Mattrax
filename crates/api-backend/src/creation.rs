@@ -67,16 +67,43 @@ pub struct TenantCreators {
 }
 
 impl TenantCreators {
-    /// Parses a comma-separated list of `services` and `p256:<base64url>`.
-    /// Unset or empty turns tenant creation off.
-    pub fn parse(value: Option<&str>) -> Result<Self, String> {
+    /// Who may create tenants from `MATTRAX_TENANT_CREATORS` and whether Cloud
+    /// Services is on. A comma-separated list of `services` and
+    /// `p256:<base64url>`, or `none` alone to turn creation off. Unset or
+    /// empty means `services` with Cloud Services on, and is an error with it off.
+    pub fn resolve(value: Option<&str>, services_on: bool) -> Result<Self, String> {
+        let items: Vec<&str> = value
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .collect();
+        if items.is_empty() {
+            return if services_on {
+                Ok(Self {
+                    services: true,
+                    keys: Vec::new(),
+                })
+            } else {
+                Err("MATTRAX_TENANT_CREATORS is required when MATTRAX_SERVICES_URL=off: set it to an operator key from `mttx creator-key create` (p256:...) or `none`".to_owned())
+            };
+        }
+        if items.contains(&"none") {
+            return if items.len() == 1 {
+                Ok(Self::default())
+            } else {
+                Err("MATTRAX_TENANT_CREATORS=none can't be combined with other entries".to_owned())
+            };
+        }
         let mut creators = Self::default();
-        for item in value.unwrap_or_default().split(',') {
-            let item = item.trim();
-            if item.is_empty() {
-                continue;
-            }
+        for item in items {
             if item == "services" {
+                if !services_on {
+                    return Err(
+                        "MATTRAX_TENANT_CREATORS=services needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
+                            .to_owned(),
+                    );
+                }
                 creators.services = true;
             } else if let Some(encoded) = item.strip_prefix("p256:") {
                 let bytes = URL_SAFE_NO_PAD
@@ -91,7 +118,7 @@ impl TenantCreators {
                 }
             } else {
                 return Err(format!(
-                    "MATTRAX_TENANT_CREATORS entry `{item}` must be `services` or `p256:<base64url key>`"
+                    "MATTRAX_TENANT_CREATORS entry `{item}` must be `services`, `p256:<base64url key>` or `none`"
                 ));
             }
         }
@@ -516,39 +543,71 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn creators_parse_back_to_the_keys_and_services_they_list(seeds: Vec<u8>, services: bool) {
-        let mut items: Vec<String> = seeds
+    fn creators_resolve_from_the_setting_and_whether_services_is_on(
+        entries: Vec<u8>,
+        unset: bool,
+        services_on: bool,
+    ) {
+        let entries = if unset { Vec::new() } else { entries };
+        let items: Vec<String> = entries
             .iter()
-            .map(|seed| {
-                format!(
+            .map(|entry| match entry % 4 {
+                0 => "services".to_owned(),
+                1 => "none".to_owned(),
+                2 => String::new(),
+                _ => format!(
                     "p256:{}",
-                    URL_SAFE_NO_PAD.encode(public(&signing_key(*seed)))
-                )
+                    URL_SAFE_NO_PAD.encode(public(&signing_key(entry / 4)))
+                ),
             })
             .collect();
-        if services {
-            items.push("services".to_owned());
-        }
-        let creators = TenantCreators::parse(Some(&items.join(", "))).unwrap();
-        assert_eq!(creators.services, services);
-        assert_eq!(creators.is_off(), !services && seeds.is_empty());
-        for seed in &seeds {
-            assert!(
-                creators
-                    .key_ids()
-                    .contains(&key_id(&public(&signing_key(*seed))))
-            );
+        let listed: Vec<&String> = items.iter().filter(|item| !item.is_empty()).collect();
+        let has_none = listed.iter().any(|item| *item == "none");
+        let has_services = listed.iter().any(|item| *item == "services");
+        let key_ids: Vec<String> = entries
+            .iter()
+            .filter(|entry| *entry % 4 == 3)
+            .map(|entry| key_id(&public(&signing_key(entry / 4))))
+            .collect();
+        let value = items.join(", ");
+        let resolved = TenantCreators::resolve((!unset).then_some(value.as_str()), services_on);
+        match resolved {
+            Ok(creators) => {
+                if listed.is_empty() {
+                    assert!(services_on);
+                    assert!(creators.services && creators.keys.is_empty());
+                } else if has_none {
+                    assert_eq!(listed.len(), 1);
+                    assert!(creators.is_off());
+                } else {
+                    assert!(services_on || !has_services);
+                    assert_eq!(creators.services, has_services);
+                    assert!(!creators.is_off());
+                    for id in &key_ids {
+                        assert!(creators.key_ids().contains(id));
+                    }
+                    assert!(creators.key_ids().iter().all(|id| key_ids.contains(id)));
+                }
+            }
+            Err(_) => assert!(
+                (listed.is_empty() && !services_on)
+                    || (has_none && listed.len() > 1)
+                    || (!has_none && has_services && !services_on)
+            ),
         }
     }
 
     #[tear_pbt::test]
-    fn an_entry_that_is_neither_services_nor_a_p256_key_is_refused(entry: String) {
+    fn an_entry_that_is_not_services_none_or_a_p256_key_is_refused(
+        entry: String,
+        services_on: bool,
+    ) {
         let entry = entry.trim();
-        if entry.is_empty() || entry.contains(',') || entry == "services" {
+        if entry.is_empty() || entry.contains(',') || entry == "services" || entry == "none" {
             return;
         }
         if !entry.starts_with("p256:") {
-            assert!(TenantCreators::parse(Some(entry)).is_err());
+            assert!(TenantCreators::resolve(Some(entry), services_on).is_err());
         }
     }
 }

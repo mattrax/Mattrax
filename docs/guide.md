@@ -47,7 +47,7 @@ It then does the following:
 2. Asks for the tenant's name. With a creator key, it also asks for the tenant's sign-in provider and first administrator.
 3. Creates the tenant, then signs you in to it. Through Cloud Services, your Mattrax account becomes its first administrator.
 
-On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds a creator key, or any Mattrax account when it lists `services`. If you can't, ask your server's operator. Mattrax Cloud lets any Mattrax account create tenants.
+On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds a creator key, or any Mattrax account when it lists `services`. A server with Cloud Services on lists `services` unless its operator sets the variable. If you can't, ask your server's operator. Mattrax Cloud lets any Mattrax account create tenants.
 
 `mttx init` writes two files:
 

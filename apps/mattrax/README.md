@@ -18,7 +18,7 @@ Every setting comes from environment variables. A `.env` file in the working dir
 | Cloud Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app`. `off` disables it. |
 | APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
 | Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | Unset. Setting it turns on Cloud mode. |
-| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated) | Unset: tenant creation is off |
+| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated, or `none`) | `services` with Cloud Services on. Required with `MATTRAX_SERVICES_URL=off`. |
 
 `mattrax serve` takes no arguments, and there is no server config file. See
 [Self-hosting](../../docs/self-hosting.md#configuration) for every variable and

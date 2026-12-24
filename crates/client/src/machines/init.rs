@@ -249,7 +249,7 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
 
 fn creation_off(server: &str) -> InitError {
     InitError::CreationOff(format!(
-        "tenant creation is off on {server}. Its operator turns it on with MATTRAX_TENANT_CREATORS: `services` lets Mattrax accounts create tenants, and `mttx creator-key create` makes a key to list there"
+        "tenant creation is off on {server} (MATTRAX_TENANT_CREATORS=none). Its operator turns it on by setting MATTRAX_TENANT_CREATORS to `services` (the default with Cloud Services on), which lets Mattrax accounts create tenants, or to a key from `mttx creator-key create`"
     ))
 }
 

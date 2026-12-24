@@ -199,8 +199,8 @@ mod tests {
         let key = software_key(seed);
         let sec1 = public_sec1(&key).unwrap_or_else(|error| unreachable!("{error}"));
         let value = format!("p256:{}", URL_SAFE_NO_PAD.encode(&sec1));
-        let creators =
-            TenantCreators::parse(Some(&value)).unwrap_or_else(|error| unreachable!("{error}"));
+        let creators = TenantCreators::resolve(Some(&value), false)
+            .unwrap_or_else(|error| unreachable!("{error}"));
         assert_eq!(creators.key_ids(), vec![key_id(&sec1)]);
         let tenant = |pick: bool| {
             TenantId::parse(TENANTS[usize::from(pick)])

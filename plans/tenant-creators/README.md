@@ -14,9 +14,12 @@ Two problems with how a person reaches a Mattrax server:
 
 - **Tenant creation is one signed request.** `POST /tenants` carries a **creation grant**: a short-lived ES256 JWT signed by a key the server trusts. No session is involved.
 - **Who may create tenants** is `MATTRAX_TENANT_CREATORS`, a comma-separated list of:
-  - `services`: Cloud Services may grant creation to any Mattrax account. Mattrax Cloud sets this. Needs Cloud Services on.
+  - `services`: Cloud Services may grant creation to any Mattrax account. Needs Cloud Services on.
   - `p256:<base64url>`: an operator's P-256 public key (65-byte uncompressed SEC1 point), made by `mttx creator-key create` (hardware-backed when available).
-  - Unset or empty: tenant creation is off (`403 tenant-creation-off`).
+  - `none` alone: tenant creation is off (`403 tenant-creation-off`). It can't be combined with other entries (startup error).
+  - Unset or empty: `services` when Cloud Services is on (Mattrax Cloud leaves it unset); a startup error with `MATTRAX_SERVICES_URL=off`, which must name a key or `none`.
+  - A set value replaces the default completely: only `p256:...` means Cloud Services grants aren't accepted.
+  - One pure function, `TenantCreators::resolve`, turns the setting and whether Cloud Services is on into the creators or a startup error.
 - **Mattrax SSO is a built-in tenant provider named `mattrax`**, available to every tenant when Cloud Services is on. `provider: mattrax` replaces `provider: server` in `tenant.access`. Its identity is issuer `MATTRAX_SERVICES_URL`, audience `MATTRAX_PUBLIC_URL`. It's the only provider that signs in without a tenant, because it isn't owned by one.
 - **There is no server provider.** `MATTRAX_SSO_*`, `MATTRAX_LOGIN_CLAIM`, `via_server`, `server` session origins and `TenantCreatorLayer` are deleted.
 
@@ -75,7 +78,9 @@ Two problems with how a person reaches a Mattrax server:
 
 | Decision | Choice | Why |
 |---|---|---|
-| Unset `MATTRAX_TENANT_CREATORS` | Creation off | Safe default. The setup-token default (option 2) is a follow-up if wanted. |
+| Unset `MATTRAX_TENANT_CREATORS` | `services` with Cloud Services on; startup error with it off | Creation works out of the box when Cloud Services is on, and a Services-off server names its creator explicitly. `none` is the only way to turn creation off. |
+| Who can create on a self-hosted server with Services on and the default | Any Mattrax account Cloud Services issues a grant for | Cloud Services grants for every account with a verified email. Restricting which accounts Cloud Services grants for (per server or organisation) is an open question for the owner. |
+| `none` combined with other entries | Startup error | An ambiguous setting is caught before anyone tries to create. |
 | Single tenant on self-hosted | Not enforced | Whoever holds a creator key decides. Nothing else needs to know. |
 | Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A creator-key "break glass" deployment is a follow-up. |
 | Grant transport | Body field `grant` | `Authorization: Bearer` means a token-provider identity on tenant routes. |
