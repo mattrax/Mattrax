@@ -17,6 +17,8 @@ use crate::state::ApiState;
 pub const GRANT_TYPE: &str = "mattrax-tenant-grant+jwt";
 /// The longest a grant may live, `exp - iat`.
 pub const MAX_GRANT_LIFETIME_SECONDS: i64 = 600;
+/// How far in the future a grant's `iat` may be, for clock skew.
+pub const GRANT_CLOCK_LEEWAY_SECONDS: i64 = 60;
 /// The provider a key grant's creator is recorded under.
 pub const CREATOR_KEY_PROVIDER: &str = "creator-key";
 
@@ -238,6 +240,12 @@ fn check_claims(header: &Header, claims: &Value, check: GrantCheck<'_>) -> Resul
         .get("exp")
         .and_then(Value::as_i64)
         .ok_or(GrantError::Invalid("no exp"))?;
+    if issued > check.now.saturating_add(GRANT_CLOCK_LEEWAY_SECONDS) {
+        return Err(GrantError::Invalid("issued in the future"));
+    }
+    if expires <= issued {
+        return Err(GrantError::Invalid("expires before it was issued"));
+    }
     if expires.saturating_sub(issued) > MAX_GRANT_LIFETIME_SECONDS {
         return Err(GrantError::Invalid("lives longer than 10 minutes"));
     }
@@ -404,8 +412,8 @@ mod tests {
             "typ": if right_typ { GRANT_TYPE } else { "JWT" },
             "kid": if right_kid { signer_id.clone() } else { key_id(b"another key") },
         });
-        let lifetime = i64::from(times.0 % 1200);
-        let iat = NOW - i64::from(times.1 % 1200);
+        let lifetime = i64::from(times.0 % 1400) - 200;
+        let iat = NOW + 200 - i64::from(times.1 % 1400);
         let claims = json!({
             "iss": if right_iss { format!("key:{signer_id}") } else { format!("key:{}", key_id(b"x")) },
             "aud": if right_aud { AUDIENCE } else { "https://other.example.test" },
@@ -425,7 +433,9 @@ mod tests {
             && right_typ
             && right_iss
             && right_aud
+            && lifetime > 0
             && lifetime <= MAX_GRANT_LIFETIME_SECONDS
+            && iat <= NOW + GRANT_CLOCK_LEEWAY_SECONDS
             && iat + lifetime > NOW
             && tenant(tenants.0) == wanted;
         let outcome = verify_key_grant(&token, &trusted_keys, check);
