@@ -8,7 +8,7 @@ import { hostOf, isServerOrigin } from "~/lib/server-origin";
 import { session } from "~/services/auth-client";
 import { servicesFetch } from "~/services/client";
 import { TENANT_GRANTS_PATH } from "~/services/paths";
-import { displayTenantName, isReturnPath, parseTenantId, tenantGrantRedirect } from "~/services/tokens";
+import { displayTenantName, parseTenantId, tenantGrantRedirect } from "~/services/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 
@@ -16,7 +16,6 @@ interface GrantRequest {
   readonly server: string;
   readonly tenantId: string;
   readonly name: string;
-  readonly returnTo: string;
 }
 
 export default function TenantGrantPage() {
@@ -25,9 +24,8 @@ export default function TenantGrantPage() {
     const server = text(search.server);
     const tenantId = parseTenantId(text(search.tenant_id));
     const name = displayTenantName(text(search.name));
-    const returnTo = text(search.return_to);
-    if (!isServerOrigin(server) || !tenantId || !name || !isReturnPath(returnTo)) return null;
-    return { server: new URL(server).origin, tenantId, name, returnTo };
+    if (!isServerOrigin(server) || !tenantId || !name) return null;
+    return { server: new URL(server).origin, tenantId, name };
   };
   const account = () => {
     const current = session();
@@ -41,7 +39,7 @@ export default function TenantGrantPage() {
         method: "POST",
         body: { server: value.server, tenant_id: value.tenantId },
       });
-      window.location.assign(tenantGrantRedirect({ server: value.server, returnTo: value.returnTo, grant, tenantId: value.tenantId, name: value.name }));
+      window.location.assign(tenantGrantRedirect({ server: value.server, grant, tenantId: value.tenantId, name: value.name }));
     });
 
   return (
@@ -53,7 +51,7 @@ export default function TenantGrantPage() {
           fallback={
             <AuthShell title="This request is not valid">
               <Alert tone="destructive" icon={<TriangleAlert />} title="Start again from the server">
-                The server did not send a valid address, tenant or return page.
+                The server did not send a valid address or tenant.
               </Alert>
             </AuthShell>
           }

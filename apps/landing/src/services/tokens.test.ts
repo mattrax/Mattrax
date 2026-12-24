@@ -1,9 +1,8 @@
 import { assert, boolean, constantFrom, integer, property, record, string, stringMatching } from "fast-check";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, it } from "vite-plus/test";
 import {
   ID_TOKEN_TTL_SECONDS,
   idToken,
-  isReturnPath,
   ORGS_CLAIM,
   parseTenantId,
   TENANT_GRANT_TTL_SECONDS,
@@ -23,7 +22,6 @@ const account = record({
   emailVerified: boolean(),
 });
 const now = integer({ min: 1_600_000_000, max: 2_000_000_000 });
-const returnPath = stringMatching(/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,60}$/).filter((path) => !path.startsWith("//"));
 
 describe("tenant grants", () => {
   it("always bind the grant typ, the server, the tenant and a ten-minute lifetime", async () => {
@@ -86,38 +84,13 @@ describe("parseTenantId", () => {
   });
 });
 
-describe("isReturnPath", () => {
-  it("keeps every accepted path on the server's origin", async () => {
-    await assert(
-      property(server, string({ unit: "binary", maxLength: 40 }), (origin, value) => {
-        if (!isReturnPath(value)) return true;
-        const url = new URL(`${origin}${value}`);
-        return url.origin === origin && url.hash === "";
-      }),
-    );
-  });
-
-  it("accepts ordinary paths with queries", async () => {
-    await assert(property(returnPath, (path) => isReturnPath(path)));
-  });
-
-  it("refuses protocol-relative paths, backslashes, fragments and control characters", async () => {
-    await assert(
-      property(returnPath, constantFrom("\\", "#", "\u0000", "\n", "\t", "\u007f"), (path, bad) => !isReturnPath(`${path}${bad}`) && !isReturnPath(`/${path}`.replace(/^\/+/, "//"))),
-    );
-    expect(isReturnPath("")).toBe(false);
-    expect(isReturnPath("new")).toBe(false);
-    expect(isReturnPath("https://evil.example.com/")).toBe(false);
-  });
-});
-
 describe("tenantGrantRedirect", () => {
-  it("lands on the server's path and carries the grant, tenant and name intact in the fragment", async () => {
+  it("always lands on the server's /new and carries the grant, tenant and name intact in the fragment", async () => {
     await assert(
-      property(server, returnPath, tenantId, string({ unit: "grapheme", maxLength: 40 }), stringMatching(/^[A-Za-z0-9_.-]{10,80}$/), (origin, path, tenant, name, grant) => {
-        const url = new URL(tenantGrantRedirect({ server: origin, returnTo: path, grant, tenantId: tenant, name }));
+      property(server, tenantId, string({ unit: "grapheme", maxLength: 40 }), stringMatching(/^[A-Za-z0-9_.-]{10,80}$/), (origin, tenant, name, grant) => {
+        const url = new URL(tenantGrantRedirect({ server: origin, grant, tenantId: tenant, name }));
         const fragment = new URLSearchParams(url.hash.slice(1));
-        return url.origin === origin && fragment.get("grant") === grant && fragment.get("tenant_id") === tenant && fragment.get("name") === name;
+        return url.origin === origin && url.pathname === "/new" && url.search === "" && fragment.get("grant") === grant && fragment.get("tenant_id") === tenant && fragment.get("name") === name;
       }),
     );
   });

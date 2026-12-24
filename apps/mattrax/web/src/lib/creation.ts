@@ -36,7 +36,6 @@ export function tenantGrantUrl(input: {
     server: input.server,
     tenant_id: input.tenantId,
     name: input.name,
-    return_to: "/new",
   }).toString();
   return url.toString();
 }

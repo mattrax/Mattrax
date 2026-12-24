@@ -61,7 +61,6 @@ describe("tenant grant round trip", () => {
       server: "https://mdm.example.com",
       tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
       name: "Acme & Co",
-      return_to: "/new",
     });
   });
 });

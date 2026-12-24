@@ -13,19 +13,11 @@ export function parseTenantId(value: string): string | null {
   return CROCKFORD.test(ulid) ? `${TENANT_PREFIX}${ulid}` : null;
 }
 
-const MAX_RETURN_PATH = 2048;
-
 const hasControlCharacter = (value: string) =>
   Array.from(value).some((character) => {
     const code = character.codePointAt(0) ?? 0;
     return code < 0x20 || code === 0x7f;
   });
-
-export function isReturnPath(value: string): boolean {
-  if (value.length === 0 || value.length > MAX_RETURN_PATH) return false;
-  if (!value.startsWith("/") || value.startsWith("//")) return false;
-  return !value.includes("\\") && !value.includes("#") && !hasControlCharacter(value);
-}
 
 export function displayTenantName(value: string): string | null {
   const trimmed = value.trim();
@@ -93,7 +85,6 @@ export function idToken(input: {
 
 export function tenantGrantRedirect(input: {
   readonly server: string;
-  readonly returnTo: string;
   readonly grant: string;
   readonly tenantId: string;
   readonly name: string;
@@ -105,5 +96,5 @@ export function tenantGrantRedirect(input: {
   ]
     .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
     .join("&");
-  return `${input.server}${input.returnTo}#${fragment}`;
+  return `${new URL("/new", input.server).toString()}#${fragment}`;
 }
