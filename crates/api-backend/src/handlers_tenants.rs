@@ -11,7 +11,7 @@ use mttx_api::{
 };
 use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate, TenantDelete, TenantRestore};
-use mttx_domain::{Actor, Permission, Sha256, Tenant, TenantId};
+use mttx_domain::{Actor, DeploymentVersion, Permission, Sha256, Tenant, TenantId};
 use ruse::response::Created;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -187,7 +187,9 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
     })
 }
 
-/// A retried creation by the same creator returns the existing tenant; anyone else gets a conflict.
+/// A retried creation by the same creator returns the existing tenant,
+/// storing the genesis compilation if an earlier attempt stopped before it;
+/// anyone else gets a conflict.
 async fn existing_tenant(
     state: &ApiState,
     tenant: &TenantId,
@@ -201,6 +203,7 @@ async fn existing_tenant(
             "this tenant ID belongs to another creator",
         ));
     }
+    store_missing_genesis_compilation(state, tenant).await?;
     let tenant = state
         .depot
         .tenant_get_any(tenant)
@@ -208,6 +211,47 @@ async fn existing_tenant(
         .or_internal()?
         .ok_or_else(tenant_not_found)?;
     Ok(Responses::new(CreateTenantResponse { tenant }))
+}
+
+/// Compiles and stores the genesis deployment's Android declarations when it
+/// has no manifest, which happens when creation stopped after the tenant was
+/// committed.
+async fn store_missing_genesis_compilation(
+    state: &ApiState,
+    tenant: &TenantId,
+) -> Result<(), Errors<()>> {
+    let genesis = DeploymentVersion::new(1).or_internal()?;
+    if state
+        .depot
+        .deployment_manifest_get(tenant, genesis)
+        .await
+        .or_internal()?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let Some(sha) = state
+        .depot
+        .deployment_config(tenant, genesis)
+        .await
+        .or_internal()?
+    else {
+        return Ok(());
+    };
+    let bytes = state
+        .storage
+        .get(&config_key(tenant, &sha))
+        .await
+        .or_internal()?
+        .ok_or("the genesis configuration is missing from storage")
+        .or_internal()?;
+    let config: ResolvedConfig = serde_json::from_slice(&bytes).or_internal()?;
+    let prepared = prepare_android_compilation(state, tenant, &config)
+        .await
+        .map_err(invalid_config)?;
+    store_android_compilation(state, tenant, genesis, &prepared)
+        .await
+        .or_internal()
 }
 
 /// Two identities are the same person when the provider and subject match. The email can change.
