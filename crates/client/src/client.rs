@@ -5,8 +5,8 @@
 //! error is decoded into that endpoint's typed error enum. Every request
 //! presents one credential, chosen in this order: the OIDC token in
 //! `MTTX_OIDC_TOKEN`, then a token GitHub Actions issues for this job, then
-//! the session stored for the server. A stored session is sent as
-//! `Authorization: DPoP` with a proof made by its key.
+//! the stored session the client was made with (see `select`). A stored
+//! session is sent as `Authorization: DPoP` with a proof made by its key.
 
 use std::sync::OnceLock;
 
@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::context::{Context, GithubOidc};
-use crate::credentials::{Credentials, StoredCredential};
+use crate::credentials::StoredCredential;
 use crate::deployment::ApproveDeploymentError;
 use crate::dpop::DpopKey;
 use crate::error::{ApiError, ApiFailure, CallError, Error};
@@ -42,7 +42,7 @@ pub const CLOUD_URL: &str = "https://manage.mattrax.app";
 pub struct Client {
     /// Normalised server base URL, without a trailing slash.
     server: String,
-    /// The session stored for this server, if any.
+    /// The stored session this client presents, if any.
     stored: Option<StoredCredential>,
     /// The stored session's key, once opened. A hardware key is opened once
     /// per client rather than once per request.
@@ -146,19 +146,11 @@ macro_rules! api {
 }
 
 impl Client {
-    /// A client for `server` that presents the session stored for it.
-    pub fn new(server: impl Into<String>, context: Context) -> Result<Self, Error> {
-        let server = normalise_server(&server.into());
-        let credentials = Credentials::load(&context).map_err(Error::Credentials)?;
-        let stored = credentials.get(&server).cloned();
-        Ok(Self {
-            server,
-            stored,
-            key: OnceLock::new(),
-            context,
-        })
+    /// A client for `server` that presents no stored session: only a token
+    /// from the environment or CI, when there is one.
+    pub fn new(server: impl Into<String>, context: Context) -> Self {
+        Self::with_credential(server, context, None)
     }
-
     /// A client that presents `stored` (or no session) rather than the record on disk.
     pub fn with_credential(
         server: impl Into<String>,
@@ -182,7 +174,7 @@ impl Client {
         &self.context
     }
 
-    /// The session stored for this server.
+    /// The stored session this client presents.
     pub fn stored(&self) -> Option<&StoredCredential> {
         self.stored.as_ref()
     }
@@ -315,7 +307,8 @@ impl Client {
     }
 
     /// Starts a device sign-in. With a tenant, the approval offers that tenant's
-    /// sign-in options. Without one, it offers the server's.
+    /// sign-in options. Without one, it offers Mattrax SSO when Cloud Services
+    /// is on.
     pub async fn device_authorization(
         &self,
         tenant: Option<&TenantId>,
@@ -342,6 +335,45 @@ impl Client {
         key: &DpopKey,
         device_code: &str,
     ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+        self.oauth_token(
+            key,
+            &[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", device_code),
+            ],
+        )
+        .await
+    }
+
+    /// Exchanges a Mattrax SSO ID token for this server for a session through
+    /// `mattrax`, bound to `key`.
+    pub async fn exchange_id_token(
+        &self,
+        key: &DpopKey,
+        id_token: &str,
+    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+        self.oauth_token(
+            key,
+            &[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:id_token",
+                ),
+                ("subject_token", id_token),
+            ],
+        )
+        .await
+    }
+
+    async fn oauth_token(
+        &self,
+        key: &DpopKey,
+        form: &[(&str, &str)],
+    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
         let transport = RuseTransport {
             context: self.context.clone(),
             auth: Auth::ProofOnly { key: key.clone() },
@@ -349,10 +381,7 @@ impl Client {
         let client = platform_ruse_client!(transport, self.server.clone());
         let body = ruse::Body::from(
             url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs([
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                    ("device_code", device_code),
-                ])
+                .extend_pairs(form.iter().copied())
                 .finish(),
         );
         let response = POST_OAUTH_TOKEN
@@ -443,6 +472,30 @@ impl Client {
             .map_err(CallError::into_error)
     }
 
+    /// The ways to sign in to `tenant`, or without a tenant, each with the
+    /// identity its sessions report.
+    pub async fn auth_providers(
+        &self,
+        tenant: Option<&TenantId>,
+    ) -> Result<Vec<SignInProvider>, Error> {
+        let query = SignInProvidersQuery {
+            tenant: tenant.cloned(),
+        };
+        call!(
+            self,
+            self.server.clone(),
+            Auth::None,
+            GET_AUTH_PROVIDERS,
+            GetAuthProvidersError,
+            (),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take::<SignInProvidersResponse, GetAuthProvidersError, _, _>)
+        .map(|response| response.providers)
+        .map_err(CallError::into_error)
+    }
+
     pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
         let query = ListTenantsQuery {
             deleted: deleted.then_some(true),
@@ -474,7 +527,17 @@ impl Client {
             grant: grant.to_owned(),
             config,
         };
-        api!(self, CREATE_TENANT, CreateTenantError, (), (), payload).and_then(take)
+        call!(
+            self,
+            self.api_base(),
+            Auth::None,
+            CREATE_TENANT,
+            CreateTenantError,
+            (),
+            (),
+            payload
+        )
+        .and_then(take)
     }
 
     /// Creates a tenant under the client-chosen `tenant_id`.
@@ -1085,7 +1148,7 @@ fn url_escape(input: &str) -> String {
     out
 }
 
-fn json_request(method: Method, url: &str) -> Result<Request, Error> {
+pub(crate) fn json_request(method: Method, url: &str) -> Result<Request, Error> {
     let mut request = Request::new(method, parse_url(url)?);
     request
         .headers
@@ -1097,7 +1160,7 @@ pub(crate) fn parse_url(url: &str) -> Result<Url, Error> {
     Url::parse(url).map_err(|error| Error::Other(format!("invalid URL '{url}': {error}")))
 }
 
-fn header_value(value: &str) -> Result<HeaderValue, Error> {
+pub(crate) fn header_value(value: &str) -> Result<HeaderValue, Error> {
     HeaderValue::from_str(value).map_err(|error| Error::Other(format!("invalid header: {error}")))
 }
 

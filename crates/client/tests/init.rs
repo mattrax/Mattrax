@@ -12,8 +12,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mttx_client::Context;
-use mttx_client::init::{self, PendingInit};
-use mttx_domain::{Clock, TenantId, Timestamp};
+use mttx_client::init::{self, Genesis, GenesisProvider, PendingCreator, PendingInit};
+use mttx_domain::{Clock, Email, TenantId};
 use support::{FixedEntropy, MemoryFiles, clock_at};
 
 const EXPORT: &str = "tenant:\n  name: Acme\npolicies:\n  - kind: apple\n";
@@ -32,6 +32,7 @@ fn context(clock: Arc<dyn Clock>) -> (Context, Arc<MemoryFiles>) {
         credentials_path: "/virtual/credentials.json".into(),
         oidc_token: None,
         github_oidc: None,
+        services_url: None,
     };
     (context, files)
 }
@@ -68,10 +69,16 @@ fn a_pending_tenant_survives_a_round_trip_through_the_file() {
         server: "https://mdm.example".to_owned(),
         name: "Acme".to_owned(),
         tenant_id: tenant(),
-        requester_provider: "oidc:https://idp.example#mdm".to_owned(),
-        requester_subject: "subject-1".to_owned(),
-        approve_url: Some("https://mdm.example/approve".to_owned()),
-        expires_at: Some(Timestamp::from_unix_timestamp(1_000_600).unwrap()),
+        creator: PendingCreator::Key {
+            id: "key-1".to_owned(),
+        },
+        genesis: Some(Genesis {
+            provider: GenesisProvider::Oidc {
+                issuer: "https://idp.example".to_owned(),
+                client_id: "mdm".to_owned(),
+            },
+            administrator: Email::parse("ada@example.com").unwrap(),
+        }),
     };
 
     init::write_pending(&context, path, &pending).unwrap();

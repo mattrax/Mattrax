@@ -30,4 +30,6 @@ ulid = "3"
 url = "2"
 
 [dev-dependencies]
+mttx-api-backend.workspace = true
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "test-util"] }

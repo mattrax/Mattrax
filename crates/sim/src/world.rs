@@ -1055,6 +1055,7 @@ impl World {
             credentials_path: CLI_CREDENTIALS.into(),
             oidc_token: None,
             github_oidc: None,
+            services_url: None,
         }
     }
 
@@ -1207,10 +1208,14 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let context = self.cli_context(actor, replica);
-        let listed = mttx_client::Client::new(PUBLIC_URL, context)
-            .map_err(|error| Failure::new("cli", error.to_string()))?
-            .list_tenants(false)
-            .await;
+        let listed = mttx_client::tenants::list_all(
+            &context,
+            PUBLIC_URL,
+            false,
+            mttx_client::KeyStore::Software,
+        )
+        .await
+        .map(|listed| listed.list);
         self.cli_errors()?;
         let listed: BTreeSet<String> = listed
             .map_err(|error| Failure::new("cli", format!("listing tenants: {error}")))?
@@ -1239,14 +1244,19 @@ impl World {
         let context = self.cli_context(actor, replica);
         let stored = mttx_client::Credentials::load(&context)
             .map_err(|error| Failure::new("cli", error))?
-            .get(PUBLIC_URL)
+            .sessions(PUBLIC_URL)
+            .next()
             .cloned()
             .ok_or_else(|| Failure::new("cli", "the CLI holds no credential"))?;
-        let signed_out = mttx_client::sign_out(&context, PUBLIC_URL)
+        let signed_out = mttx_client::sign_out(&context, PUBLIC_URL, None)
             .await
             .map_err(|error| Failure::new("cli", error.to_string()))?;
         self.cli_errors()?;
-        if let Some(error) = signed_out.logout_error {
+        if let Some(error) = signed_out
+            .sessions
+            .into_iter()
+            .find_map(|session| session.logout_error)
+        {
             return Err(Failure::new(
                 "sign-out",
                 format!("the CLI couldn't sign out: {error}"),

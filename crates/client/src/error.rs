@@ -84,6 +84,16 @@ pub enum Error {
     NotSignedIn {
         server: String,
     },
+    /// No stored session works for the tenant, and the Mattrax account can't
+    /// stand in for one.
+    TenantSignInNeeded {
+        server: String,
+        tenant: mttx_domain::TenantId,
+        /// Whether the tenant offers Mattrax SSO, so `mttx auth login` would do.
+        mattrax: bool,
+    },
+    /// The Mattrax account isn't signed in, or its session ended.
+    AccountSignedOut,
     Other(String),
     /// Configuration diagnostics produced before a request was sent.
     Config(Diagnostics),
@@ -124,7 +134,27 @@ impl fmt::Display for Error {
             Self::Api(error) => write!(f, "{error}"),
             Self::Credentials(message) | Self::Other(message) => f.write_str(message),
             Self::NotSignedIn { server } => {
-                write!(f, "not signed in to {server}; run `mttx auth login`")
+                write!(
+                    f,
+                    "not signed in to {server}; run `mttx auth login --server {server}`"
+                )
+            }
+            Self::TenantSignInNeeded {
+                server,
+                tenant,
+                mattrax,
+            } => {
+                write!(
+                    f,
+                    "not signed in to tenant {tenant} on {server}; run `mttx auth login --server {server} --tenant {tenant}`"
+                )?;
+                if *mattrax {
+                    f.write_str(", or `mttx auth login` to use your Mattrax account")?;
+                }
+                Ok(())
+            }
+            Self::AccountSignedOut => {
+                f.write_str("not signed in to your Mattrax account; run `mttx auth login`")
             }
             Self::Config(diagnostics) => f.write_str(&diagnostics.render()),
         }

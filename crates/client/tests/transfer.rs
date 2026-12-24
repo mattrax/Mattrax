@@ -63,6 +63,7 @@ fn context(files: Arc<MemoryFiles>, egress: Arc<Canned>) -> Context {
         credentials_path: "/virtual/credentials.json".into(),
         oidc_token: None,
         github_oidc: None,
+        services_url: None,
     }
 }
 

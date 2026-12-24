@@ -1,5 +1,6 @@
-//! The credentials file: one signed-in session per server, with the DPoP key
-//! that its requests are bound to.
+//! The credentials file: the Mattrax account, and the sessions held on each
+//! server, keyed by the identity of the provider each came through, with the
+//! DPoP key its requests are bound to.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +16,7 @@ use crate::context::Context;
 use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
-/// The session `mttx` holds for one server.
+/// A session `mttx` holds on one server, through one provider.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredCredential {
     /// The verified email address, when the provider asserted one.
@@ -112,46 +113,139 @@ impl fmt::Debug for StoredCredential {
     }
 }
 
-/// The credentials file, keyed by normalised server URL.
+/// The Mattrax account `mttx` is signed in to on Cloud Services.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredAccount {
+    /// The Cloud Services URL the account signed in at.
+    pub services_url: String,
+    /// The account's bearer token.
+    pub token: String,
+    pub email: Option<String>,
+}
+
+impl fmt::Debug for StoredAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredAccount")
+            .field("services_url", &self.services_url)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
+const VERSION: u32 = 2;
+
+/// The credentials file.
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
 pub struct Credentials {
-    pub servers: BTreeMap<String, StoredCredential>,
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<StoredAccount>,
+    /// Sessions by normalised server URL, then by provider identity.
+    #[serde(default)]
+    pub servers: BTreeMap<String, BTreeMap<String, StoredCredential>>,
+    /// Keys of an older credentials file that was found and discarded. They
+    /// are deleted when this file is next saved.
+    #[serde(skip)]
+    discarded: Option<Vec<StoredKey>>,
 }
 
 impl Credentials {
-    /// Load the credentials file, returning an empty map if it doesn't exist.
+    /// Load the credentials file, returning an empty file if it doesn't exist.
+    /// A file from an older `mttx` is discarded; see [`Credentials::discarded_older_file`].
     pub fn load(context: &Context) -> Result<Self, String> {
         let path = &context.credentials_path;
-        match context.files.read(path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|error| io_error("parse", path, error))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(io_error("read", path, error)),
+        let bytes = match context.files.read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::empty()),
+            Err(error) => return Err(io_error("read", path, error)),
+        };
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|error| io_error("parse", path, error))?;
+        if value.get("version").and_then(serde_json::Value::as_u64) == Some(u64::from(VERSION)) {
+            return serde_json::from_value(value).map_err(|error| io_error("parse", path, error));
+        }
+        let keys = serde_json::from_value::<BTreeMap<String, StoredCredential>>(value)
+            .map(|older| {
+                older
+                    .into_values()
+                    .map(|credential| credential.key)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            discarded: Some(keys),
+            ..Self::empty()
+        })
+    }
+
+    fn empty() -> Self {
+        Self {
+            version: VERSION,
+            ..Self::default()
         }
     }
 
+    /// Whether the file on disk was written by an older `mttx` and has been
+    /// discarded. Its sessions are gone; sign in again.
+    pub fn discarded_older_file(&self) -> bool {
+        self.discarded.is_some()
+    }
+
     /// Write the credentials file atomically with mode 0600.
-    pub fn save(&self, context: &Context) -> Result<(), String> {
+    pub fn save(&mut self, context: &Context) -> Result<(), String> {
+        self.version = VERSION;
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("could not encode credentials: {error}"))?;
         context
             .files
             .write(&context.credentials_path, &bytes, Mode::Private)
-            .map_err(|error| io_error("write", &context.credentials_path, error))
+            .map_err(|error| io_error("write", &context.credentials_path, error))?;
+        for key in self.discarded.take().unwrap_or_default() {
+            let _ = key.delete();
+        }
+        Ok(())
     }
 
-    pub fn get(&self, server: &str) -> Option<&StoredCredential> {
-        self.servers.get(server)
+    /// The session on `server` through the provider with `identity`.
+    pub fn get(&self, server: &str, identity: &str) -> Option<&StoredCredential> {
+        self.servers.get(server)?.get(identity)
     }
 
-    pub fn insert(&mut self, server: impl Into<String>, credential: StoredCredential) {
-        self.servers.insert(server.into(), credential);
+    /// Every session on `server`, by provider identity.
+    pub fn sessions(&self, server: &str) -> impl Iterator<Item = &StoredCredential> {
+        self.servers
+            .get(server)
+            .into_iter()
+            .flat_map(BTreeMap::values)
     }
 
-    pub fn remove(&mut self, server: &str) -> Option<StoredCredential> {
-        self.servers.remove(server)
+    /// Stores `credential` under its provider, returning the session it replaced.
+    pub fn insert(
+        &mut self,
+        server: impl Into<String>,
+        credential: StoredCredential,
+    ) -> Option<StoredCredential> {
+        self.servers
+            .entry(server.into())
+            .or_default()
+            .insert(credential.provider.clone(), credential)
+    }
+
+    pub fn remove(&mut self, server: &str, identity: &str) -> Option<StoredCredential> {
+        let sessions = self.servers.get_mut(server)?;
+        let removed = sessions.remove(identity);
+        if sessions.is_empty() {
+            self.servers.remove(server);
+        }
+        removed
+    }
+
+    /// Removes every session on `server`.
+    pub fn remove_server(&mut self, server: &str) -> Vec<StoredCredential> {
+        self.servers
+            .remove(server)
+            .map(|sessions| sessions.into_values().collect())
+            .unwrap_or_default()
     }
 }
 

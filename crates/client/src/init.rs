@@ -1,4 +1,5 @@
-//! The state `mttx init` keeps between runs.
+//! The state `mttx init` keeps between runs, and the genesis configuration it
+//! creates a tenant with.
 //!
 //! The tenant ID is chosen and recorded in `<config>.pending` before the server
 //! is asked to create it. A run that stops part way resumes from this file, so a
@@ -6,12 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
-use mttx_domain::{TenantId, Timestamp};
+use mttx_config::ResolvedConfig;
+use mttx_domain::{Email, TenantId};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::context::Context;
 use crate::error::Error;
 use crate::files::Mode;
+use crate::select::MATTRAX_PROVIDER;
 
 /// A tenant `mttx init` has started creating.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,16 +24,73 @@ pub struct PendingInit {
     pub server: String,
     pub name: String,
     pub tenant_id: TenantId,
-    /// The identity that asked for the tenant. Its approval, when Cloud
-    /// Services is on, must come from this identity.
-    pub requester_provider: String,
-    pub requester_subject: String,
-    /// Where the requester approves the link, once the server has said so.
+    /// Who grants the creation. A retry must be granted by the same creator.
+    pub creator: PendingCreator,
+    /// The genesis configuration's choices, with a creator key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approve_url: Option<String>,
-    /// When that approval stops working.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<Timestamp>,
+    pub genesis: Option<Genesis>,
+}
+
+/// Who grants a tenant's creation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PendingCreator {
+    /// A local creator key, by key ID.
+    Key { id: String },
+    /// Cloud Services, for the signed-in Mattrax account.
+    Services,
+}
+
+/// What a key grant's genesis configuration grants: the first administrator,
+/// by email, through one sign-in provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Genesis {
+    pub provider: GenesisProvider,
+    pub administrator: Email,
+}
+
+/// The sign-in provider of a genesis configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum GenesisProvider {
+    /// Mattrax SSO, when Cloud Services is on.
+    Mattrax,
+    /// An OpenID Connect provider.
+    Oidc { issuer: String, client_id: String },
+}
+
+/// The ID the genesis configuration gives an OpenID Connect provider.
+pub const GENESIS_OIDC_PROVIDER: &str = "sso";
+
+/// The genesis configuration for a key grant: the provider, and an
+/// `administrator` access entry through it narrowed to the administrator's email.
+pub fn genesis_config(
+    tenant: &TenantId,
+    name: &str,
+    genesis: &Genesis,
+) -> Result<ResolvedConfig, Error> {
+    let (providers, provider) = match &genesis.provider {
+        GenesisProvider::Mattrax => (json!([]), MATTRAX_PROVIDER),
+        GenesisProvider::Oidc { issuer, client_id } => (
+            json!([{
+                "id": GENESIS_OIDC_PROVIDER,
+                "oidc": { "issuer": issuer, "client_id": client_id },
+            }]),
+            GENESIS_OIDC_PROVIDER,
+        ),
+    };
+    Ok(serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": name,
+            "providers": providers,
+            "access": [{
+                "role": "administrator",
+                "provider": provider,
+                "email": genesis.administrator.as_str(),
+            }],
+        },
+    }))?)
 }
 
 /// The pending file beside the configuration: `mattrax.yaml` gives
@@ -116,4 +177,69 @@ pub fn render_config(
         out.push('\n');
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use mttx_config::ServerContext;
+
+    use super::*;
+
+    const TENANT: &str = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    #[tear_pbt::test]
+    fn a_genesis_configuration_validates_and_grants_its_administrator(
+        local: String,
+        oidc: bool,
+        client: String,
+    ) {
+        let local: String = local
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(20)
+            .collect();
+        let local = if local.is_empty() {
+            "admin".to_owned()
+        } else {
+            local
+        };
+        let administrator = Email::parse(format!("{local}@example.com"))
+            .unwrap_or_else(|_| unreachable!("the address is well formed"));
+        let client_id: String = client.chars().filter(char::is_ascii_alphanumeric).collect();
+        let client_id = if client_id.is_empty() {
+            "mdm".to_owned()
+        } else {
+            client_id
+        };
+        let provider = if oidc {
+            GenesisProvider::Oidc {
+                issuer: "https://idp.example.com".to_owned(),
+                client_id,
+            }
+        } else {
+            GenesisProvider::Mattrax
+        };
+        let tenant = TenantId::parse(TENANT).unwrap_or_else(|_| unreachable!("valid ID"));
+        let genesis = Genesis {
+            provider,
+            administrator: administrator.clone(),
+        };
+        let config = genesis_config(&tenant, "Acme", &genesis)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let server = ServerContext::Known {
+            public_url: "https://mdm.example.com".to_owned(),
+            services_url: (!oidc).then(|| "https://mattrax.app".to_owned()),
+        };
+        let errors: Vec<_> = config
+            .validate(&server)
+            .into_iter()
+            .filter(|issue| !issue.warning)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let [entry] = config.tenant.access.as_slice() else {
+            unreachable!("one access entry")
+        };
+        assert_eq!(entry.role.as_deref(), Some("administrator"));
+        assert_eq!(entry.email.as_deref(), Some(administrator.as_str()));
+    }
 }
