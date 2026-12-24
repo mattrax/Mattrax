@@ -28,9 +28,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
 use crate::trial::Prng;
-use crate::world::{
-    Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, Reply, World,
-};
+use crate::world::{Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, Reply, World};
 
 /// The audience a token provider names when it isn't the default.
 const CUSTOM_AUDIENCE: &str = "https://ci.mattrax.test";

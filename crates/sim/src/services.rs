@@ -1960,8 +1960,7 @@ impl World {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        self.run_approval(actor, replica, &url, &id, approval)
-            .await
+        self.run_approval(actor, replica, &url, &id, approval).await
     }
 
     /// The browser's side of a link: approval on mattrax.app, Checkout if

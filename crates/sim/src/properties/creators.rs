@@ -37,8 +37,8 @@ impl World {
                     }
                 }
             };
-            let tenant =
-                TenantId::parse(&id).map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+            let tenant = TenantId::parse(&id)
+                .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
             let recorded = self
                 .shared
                 .depot

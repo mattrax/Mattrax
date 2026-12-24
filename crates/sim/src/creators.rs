@@ -32,7 +32,10 @@ pub enum Creator {
 
 impl Creator {
     /// Whether this is the operator's key, which a trace leaves unsaid.
-    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes fields by reference")]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes fields by reference"
+    )]
     pub(crate) fn is_key(&self) -> bool {
         *self == Self::Key
     }

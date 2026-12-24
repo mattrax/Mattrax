@@ -7,8 +7,8 @@
 //! so the goal's chain is interleaved with everything else.
 
 use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Role};
-use crate::trial::Prng;
 use crate::creators::Creator;
+use crate::trial::Prng;
 use crate::world::{DeploymentModel, Provider, ServicesMode, World};
 
 /// What a trial steers toward.

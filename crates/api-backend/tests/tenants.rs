@@ -176,7 +176,10 @@ async fn a_retry_stores_the_genesis_compilation_a_stopped_creation_left_out() {
     server
         .state
         .storage
-        .put(&mttx_api_backend::state::config_key(&tenant_id, &sha), &bytes)
+        .put(
+            &mttx_api_backend::state::config_key(&tenant_id, &sha),
+            &bytes,
+        )
         .await
         .unwrap();
     server

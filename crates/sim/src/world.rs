@@ -476,7 +476,8 @@ impl Shared {
             settings.services_url = "off".to_owned();
             settings.cloud_platform_key = None;
         }
-        settings.tenant_creators = crate::creators::creators_setting(self.config.services, services);
+        settings.tenant_creators =
+            crate::creators::creators_setting(self.config.services, services);
         let mut state = ApiState::new(
             &settings,
             Arc::clone(&self.storage),
@@ -1728,12 +1729,11 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let context = self.cli_context(actor, replica);
-        let stored: Vec<mttx_client::StoredCredential> =
-            mttx_client::Credentials::load(&context)
-                .map_err(|error| Failure::new("cli", error))?
-                .sessions(PUBLIC_URL)
-                .cloned()
-                .collect();
+        let stored: Vec<mttx_client::StoredCredential> = mttx_client::Credentials::load(&context)
+            .map_err(|error| Failure::new("cli", error))?
+            .sessions(PUBLIC_URL)
+            .cloned()
+            .collect();
         let signed_out = mttx_client::sign_out(&context, PUBLIC_URL, None)
             .await
             .map_err(|error| Failure::new("cli", error.to_string()))?;

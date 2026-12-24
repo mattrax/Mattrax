@@ -360,15 +360,19 @@ impl World {
                         Some(index) if self.tenants[index].created_by != created_by => {
                             return Err(Failure::new(
                                 "tenant-id-taken",
-                                format!("a racing creation of {id} by another creator returned {}", reply.status),
+                                format!(
+                                    "a racing creation of {id} by another creator returned {}",
+                                    reply.status
+                                ),
                             ));
                         }
                         Some(_) => {
                             self.coverage.insert("tenant-retry");
                         }
-                        None => self
-                            .tenants
-                            .push(TenantModel::genesis(id.clone(), *actor, created_by)),
+                        None => {
+                            self.tenants
+                                .push(TenantModel::genesis(id.clone(), *actor, created_by))
+                        }
                     }
                 }
                 Action::CreateTenant { .. } => {

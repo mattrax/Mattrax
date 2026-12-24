@@ -306,7 +306,9 @@ impl World {
                     let Some(created_by) = self.trusted_creator(*actor, *replica, *creator) else {
                         return Err(Failure::new(
                             "tenant-creators",
-                            format!("tenant {id} exists after a creation with a grant the server mustn't trust"),
+                            format!(
+                                "tenant {id} exists after a creation with a grant the server mustn't trust"
+                            ),
                         ));
                     };
                     let mut model = TenantModel::genesis(id.clone(), *actor, created_by);

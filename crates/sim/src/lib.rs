@@ -29,11 +29,11 @@ pub mod trial;
 pub mod world;
 
 pub use actions::{Action, Actor, EnrollTwist, Grant, Role};
+pub use creators::Creator;
 pub use model::{
     ChoiceRun, Recorded, RecordedRun, explore_choices, property_of, replay_choices, shrink_choices,
 };
 pub use trial::{Explored, REPLICAS, Trace, block_on, explore, replay, replay_run, shrink};
-pub use creators::Creator;
 pub use world::{Failure, Outcome, Provider, ServicesMode, World, WorldConfig};
 
 /// The notable events every bounded run must reach, under tear and under

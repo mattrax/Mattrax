@@ -571,7 +571,11 @@ async fn a_credentials_file_from_a_newer_mttx_is_kept_and_refused() {
     let path = std::path::Path::new(CREDENTIALS);
     world
         .files
-        .write(path, newer.to_string().as_bytes(), mttx_client::Mode::Private)
+        .write(
+            path,
+            newer.to_string().as_bytes(),
+            mttx_client::Mode::Private,
+        )
         .unwrap();
 
     let error = Credentials::load(&world.context).err().unwrap();

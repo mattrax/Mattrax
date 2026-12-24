@@ -87,7 +87,9 @@ pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
         0..=7 => Creator::RogueKey,
         8..=13 => Creator::ExpiredKey,
         14..=19 => Creator::Services,
-        _ if crate::creators::trusts_key(services) && crate::creators::trusts_services(services) => {
+        _ if crate::creators::trusts_key(services)
+            && crate::creators::trusts_services(services) =>
+        {
             if prng.chance(50) {
                 Creator::Key
             } else {
