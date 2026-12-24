@@ -1,0 +1,97 @@
+{
+  "cases": [
+    {
+      "access": [
+        {
+          "subject": "usr_1",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_1",
+        "email": "x@y.com",
+        "email_verified": true
+      },
+      "permissions": [
+        "a"
+      ]
+    },
+    {
+      "access": [
+        {
+          "email": "x@y.com",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_2",
+        "email": "X@Y.com",
+        "email_verified": true
+      },
+      "permissions": [
+        "a"
+      ]
+    },
+    {
+      "access": [
+        {
+          "email": "x@y.com",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_2",
+        "email": "x@y.com",
+        "email_verified": false
+      },
+      "permissions": []
+    },
+    {
+      "access": [
+        {
+          "email_domain": "y.com",
+          "permissions": [
+            "a"
+          ]
+        },
+        {
+          "subject": "usr_3",
+          "permissions": [
+            "b"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_3",
+        "email": "z@y.com",
+        "email_verified": true
+      },
+      "permissions": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "access": [
+        {
+          "email_domain": "y.com",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_4",
+        "email": "z@sub.y.com",
+        "email_verified": true
+      },
+      "permissions": []
+    }
+  ]
+}

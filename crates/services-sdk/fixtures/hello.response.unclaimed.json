@@ -1,0 +1,9 @@
+{
+  "id": "1",
+  "ok": {
+    "hosted": false,
+    "claimed": false,
+    "claim_url": "https://mattrax.app/services/claim?code=ABCD-EFGH",
+    "limits": []
+  }
+}

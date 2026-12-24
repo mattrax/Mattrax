@@ -1,0 +1,8 @@
+{
+  "id": "1",
+  "type": "hello",
+  "body": {
+    "origin": "https://mdm.acme.com",
+    "version": "0.1.0"
+  }
+}

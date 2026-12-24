@@ -1,0 +1,11 @@
+{
+  "id": "c2",
+  "ok": {
+    "tenants": [
+      {
+        "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
+        "active_devices": 12
+      }
+    ]
+  }
+}

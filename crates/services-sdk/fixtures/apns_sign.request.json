@@ -1,0 +1,8 @@
+{
+  "id": "3",
+  "type": "apns_sign",
+  "body": {
+    "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
+    "csr": "MIIBfake"
+  }
+}

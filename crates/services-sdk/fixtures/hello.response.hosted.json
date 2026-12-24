@@ -1,0 +1,13 @@
+{
+  "id": "1",
+  "ok": {
+    "hosted": true,
+    "claimed": false,
+    "limits": [
+      {
+        "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
+        "limit": 5
+      }
+    ]
+  }
+}
