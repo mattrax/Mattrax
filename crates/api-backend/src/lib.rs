@@ -91,9 +91,7 @@ pub fn validate_access_control(router: &Router) -> Result<(), String> {
             .any(|name| name.contains("::TenantAdmin") || name.contains("::TenantPermission"));
         if !is_public
             && !is_tenant_scoped
-            && !middleware
-                .iter()
-                .any(|name| name.ends_with("::Session") || name.contains("::TenantCreator"))
+            && !middleware.iter().any(|name| name.ends_with("::Session"))
         {
             return Err(format!(
                 "endpoint {:?} {} names no access middleware",

@@ -13,7 +13,6 @@ export function canCreateTenants(creation: TenantCreation): boolean {
   return creation.services || creation.keys.length > 0;
 }
 
-/** Mattrax SSO's identity is `oidc:{services_url}#{public_url}`, so its issuer is the Cloud Services URL. */
 export function servicesUrl(mattrax: ProviderOption | null): string | null {
   if (!mattrax) return null;
   const match = /^oidc:(.+)#[^#]*$/.exec(mattrax.identity);

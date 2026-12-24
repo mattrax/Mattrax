@@ -45,7 +45,7 @@ tenant:
     helpdesk: [devices:read, devices:manage]
   access:                # Who gets which role. See "Access" below.
     - role: administrator
-      provider: server
+      provider: mattrax
       subject: ...
     - role: helpdesk
       provider: entra
@@ -78,8 +78,8 @@ Permissions decide what a person or CI run can do. They're set here, never on th
 
 Rules that `mttx validate` checks:
 
-- Every tenant keeps at least one `administrator` entry on `provider: server`, so an identity provider outage can't lock everyone out.
-- Every `provider: server` entry must narrow the match. On Mattrax SSO, use the organisation claim `https://mattrax.app/orgs`.
+- Every tenant keeps at least one narrowed `administrator` entry on `mattrax` or on a sign-in provider (not a token provider), so someone can always sign in and administer it.
+- Every `provider: mattrax` entry must narrow the match. The only claim it may use is the organisation claim `https://mattrax.app/orgs`.
 - Entries for a token provider (such as CI) must set `subject`, the exact subject of the token.
 - Each role an entry grants must be built in or defined in `tenant.roles`, and each permission must exist.
 
