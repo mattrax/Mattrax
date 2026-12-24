@@ -565,6 +565,25 @@ async fn a_credentials_file_from_an_older_mttx_is_discarded() {
 }
 
 #[tokio::test]
+async fn a_credentials_file_from_a_newer_mttx_is_kept_and_refused() {
+    let world = world(clock_at(1_000_000), |_| (500, String::new()));
+    let newer = serde_json::json!({ "version": 3, "servers": {}, "future": true });
+    let path = std::path::Path::new(CREDENTIALS);
+    world
+        .files
+        .write(path, newer.to_string().as_bytes(), mttx_client::Mode::Private)
+        .unwrap();
+
+    let error = Credentials::load(&world.context).err().unwrap();
+
+    assert!(error.contains("upgrade mttx"), "{error}");
+    assert_eq!(
+        world.files.read(path).unwrap(),
+        newer.to_string().into_bytes()
+    );
+}
+
+#[tokio::test]
 async fn a_tenant_offering_mattrax_gets_a_session_exchanged_for_the_account() {
     let world = world(clock_at(1_000_000), |seen| {
         if seen.url.contains("/auth/providers") {

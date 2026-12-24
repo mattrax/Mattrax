@@ -161,8 +161,20 @@ impl Credentials {
         };
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|error| io_error("parse", path, error))?;
-        if value.get("version").and_then(serde_json::Value::as_u64) == Some(u64::from(VERSION)) {
-            return serde_json::from_value(value).map_err(|error| io_error("parse", path, error));
+        if let Some(version) = value.get("version") {
+            match version.as_u64() {
+                Some(version) if version == u64::from(VERSION) => {
+                    return serde_json::from_value(value)
+                        .map_err(|error| io_error("parse", path, error));
+                }
+                Some(version) if version < u64::from(VERSION) => {}
+                _ => {
+                    return Err(format!(
+                        "'{}' was written by a newer mttx (credentials version {version}); upgrade mttx",
+                        path.display()
+                    ));
+                }
+            }
         }
         let keys = serde_json::from_value::<BTreeMap<String, StoredCredential>>(value)
             .map(|older| {
