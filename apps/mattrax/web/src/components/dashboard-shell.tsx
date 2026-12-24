@@ -25,6 +25,7 @@ import { ErrorText, errorMessage } from "~/components/layout";
 import TenantSwitcher from "~/components/tenant-switcher";
 import UserMenu from "~/components/user-menu";
 import { loadShell, shell as shellState } from "~/lib/shell";
+import { canCreateTenants } from "~/lib/creation";
 import { dashboardTenants } from "~/lib/tenants";
 
 const SIDEBAR_COLLAPSED_KEY = "mattrax:sidebar-collapsed";
@@ -85,7 +86,7 @@ export default function DashboardShell(props: {
               <TenantSwitcher
                 active={active()}
                 tenants={tenants()}
-                canCreate={current().session.can_create_tenants}
+                canCreate={canCreateTenants(current().tenantCreation)}
                 collapsed={sidebarProps.collapsed}
                 onNavigate={sidebarProps.onNavigate}
               />
@@ -114,11 +115,7 @@ export default function DashboardShell(props: {
         <Show when={state}>
           {(current) => (
             <div class="border-t border-border/60 px-2.5 py-2">
-              <UserMenu
-                identity={current().session}
-                services={current().services}
-                collapsed={sidebarProps.collapsed}
-              />
+              <UserMenu shell={current()} collapsed={sidebarProps.collapsed} />
             </div>
           )}
         </Show>
@@ -187,11 +184,7 @@ export default function DashboardShell(props: {
             <Show when={shellState()}>
               {(current) => (
                 <span class="lg:hidden">
-                  <UserMenu
-                    identity={current().session}
-                    services={current().services}
-                    variant="bar"
-                  />
+                  <UserMenu shell={current()} variant="bar" />
                 </span>
               )}
             </Show>

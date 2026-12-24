@@ -3,8 +3,6 @@ import type { SignInAgain } from "~/lib/reauth";
 
 export type ServicesMode = "off" | "self-hosted" | "cloud";
 
-export type ServerProvider = "mattrax-sso" | "saml" | "oidc";
-
 export type HealthStatus = "ok" | "unavailable";
 
 export type Health = {
@@ -12,6 +10,12 @@ export type Health = {
   storage: HealthStatus;
   depot: HealthStatus;
   services: ServicesMode;
+  tenant_creation: TenantCreation;
+};
+
+export type TenantCreation = {
+  services: boolean;
+  keys: string[];
 };
 
 export type Identity = {
@@ -22,15 +26,13 @@ export type Identity = {
 
 export type Session = Identity & {
   claims_checked_at: string;
-  via_server: boolean;
-  server_provider: ServerProvider;
-  can_create_tenants: boolean;
 };
 
 export type ProviderOption = {
   id: string;
   name: string;
   protocol: "saml" | "oidc";
+  identity: string;
 };
 
 export type Tenant = {
@@ -70,10 +72,6 @@ export type TenantDetail = {
   enrollment_url: string | null;
   link: TenantLink | null;
 };
-
-export type CreateTenantResult =
-  | { status: "created"; tenant: Tenant }
-  | { status: "awaiting_approval"; tenant_id: string; approve_url: string; expires_at: string };
 
 export type ApprovalKind = "cli" | "android";
 
@@ -244,8 +242,8 @@ export const api = {
     }));
   },
   tenant: (id: string) => request<TenantDetail>(tenantPath(id)),
-  createTenant: (body: { tenant_id: string; name: string; return_to: string }) =>
-    request<CreateTenantResult>("/api/v1/tenants", { method: "POST", body }),
+  createTenant: (body: { tenant_id: string; name: string; grant: string }) =>
+    request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
   startServiceLink: (id: string) =>

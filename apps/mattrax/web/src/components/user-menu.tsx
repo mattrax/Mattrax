@@ -13,9 +13,9 @@ import {
 } from "@mattrax/ui";
 import { BookOpen, ChevronsUpDown, LogOut, User } from "~/components/icons";
 import { api } from "~/lib/api";
-import type { ServicesMode, Session } from "~/lib/api";
 import { displayName, signInLabel } from "~/lib/identity";
 import { setShell } from "~/lib/shell";
+import type { Shell } from "~/lib/shell";
 
 function initials(name: string | undefined | null) {
   if (!name) return "?";
@@ -25,8 +25,7 @@ function initials(name: string | undefined | null) {
 }
 
 export default function UserMenu(props: {
-  identity: Session;
-  services: ServicesMode;
+  shell: Shell;
   variant?: "sidebar" | "bar";
   collapsed?: boolean;
 }) {
@@ -35,7 +34,7 @@ export default function UserMenu(props: {
 
   const avatar = () => (
     <Avatar size="sm" class="size-6">
-      <span aria-hidden="true">{initials(displayName(props.identity))}</span>
+      <span aria-hidden="true">{initials(displayName(props.shell.session))}</span>
     </Avatar>
   );
 
@@ -55,7 +54,7 @@ export default function UserMenu(props: {
               : "group flex h-10 w-full items-center rounded-md px-2 text-left transition-colors hover:bg-hover"
             : "flex size-7 items-center justify-center overflow-hidden",
         )}
-        title={displayName(props.identity)}
+        title={displayName(props.shell.session)}
       >
         <span class="sr-only">Account menu</span>
         <Show when={!props.collapsed || !sidebar()} fallback={avatar()}>
@@ -63,7 +62,7 @@ export default function UserMenu(props: {
             class="w-full"
             aria-hidden="true"
             media={avatar()}
-            label={displayName(props.identity)}
+            label={displayName(props.shell.session)}
             trailing={<ChevronsUpDown class="size-3.5 shrink-0" />}
           />
         </Show>
@@ -73,8 +72,8 @@ export default function UserMenu(props: {
           <div class="px-2 py-2">
             <IdentityRow
               media={avatar()}
-              label={displayName(props.identity)}
-              subtitle={signInLabel(props.identity)}
+              label={displayName(props.shell.session)}
+              subtitle={signInLabel(props.shell.session, props.shell.mattrax)}
             />
           </div>
         </DropdownMenuGroup>
@@ -87,16 +86,18 @@ export default function UserMenu(props: {
           <BookOpen class="size-3.5" />
           Docs
         </DropdownMenuItem>
-        <Show when={props.services !== "off"}>
-          <DropdownMenuItem
-            as="a"
-            role="menuitem"
-            href="https://mattrax.app/services"
-            target="_blank"
-            rel="noopener"
-          >
-            Mattrax Cloud Services
-          </DropdownMenuItem>
+        <Show when={props.shell.servicesUrl}>
+          {(services) => (
+            <DropdownMenuItem
+              as="a"
+              role="menuitem"
+              href={`${services()}/services`}
+              target="_blank"
+              rel="noopener"
+            >
+              Mattrax Cloud Services
+            </DropdownMenuItem>
+          )}
         </Show>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>

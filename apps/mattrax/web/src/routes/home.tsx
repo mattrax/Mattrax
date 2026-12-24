@@ -12,7 +12,7 @@ function targetFor() {
   return homeTarget({
     tenants: current.tenants,
     lastTenant: readLastTenant(),
-    canCreateTenants: current.session.can_create_tenants,
+    canCreateTenants: current.tenantCreation.services,
   });
 }
 

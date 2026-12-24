@@ -96,6 +96,9 @@ Two problems with how a person reaches a Mattrax server:
 | `MATTRAX_TENANT_CREATORS=services` with Services off | Startup error | Misconfiguration is caught before anyone tries to create. |
 | Cloud Services unreachable while verifying a services grant | `503 services-unavailable` | Matches the synchronous Cloud Services error rule. |
 | Link approver check | A requester signed in through `mattrax` must approve as the same subject | Replaces the `via_server` Mattrax SSO check; `Purpose` is gone. |
+| Where the web UI finds the Cloud Services URL | The issuer in the `mattrax` provider's `identity` from `GET /auth/providers` | Already exposed (`oidc:{services_url}#{public_url}`), so health needs no new field. |
+| Web UI after a browser creation | `/new?tenant=<id>`, the existing "Tenant created" page with the genesis `mattrax.yaml` and an "Open tenant" button | Keeps the step that moves the tenant into Git. |
+| Web UI grant return check | The tenant ID is kept in `sessionStorage` before leaving; a returned grant for another ID isn't submitted | A crafted `/new#grant=…` link can't create a tenant the person didn't start. |
 
 ## Follow-ups
 
