@@ -99,6 +99,19 @@ Two problems with how a person reaches a Mattrax server:
 | Where the web UI finds the Cloud Services URL | The issuer in the `mattrax` provider's `identity` from `GET /auth/providers` | Already exposed (`oidc:{services_url}#{public_url}`), so health needs no new field. |
 | Web UI after a browser creation | `/new?tenant=<id>`, the existing "Tenant created" page with the genesis `mattrax.yaml` and an "Open tenant" button | Keeps the step that moves the tenant into Git. |
 | Web UI grant return check | The tenant ID is kept in `sessionStorage` before leaving; a returned grant for another ID isn't submitted | A crafted `/new#grant=…` link can't create a tenant the person didn't start. |
+| `mttx auth login` with no options | Signs in to the Mattrax account, even inside a repository | Matches the spec's "no server → account". Signing in to a server takes `--server` (and `--tenant`, or the configuration's server with only `--tenant`). |
+| Which stored session a tenant command uses | The first of the tenant's providers, in the server's order, with a stored session; the account is exchanged only when none matches | Deterministic, and a provider-specific session wins over the account. |
+| Keys of exchanged sessions | The first exchange makes a key (hardware when available); later exchanges for the same server reuse it | Avoids making a hardware key every 5 minutes. |
+| Expired session that isn't from the account | Removed, then interactive commands run the device flow for the tenant and retry once; `mttx validate` skips server checks | Keeps the old "sign in again" behaviour without a stale session being chosen again. |
+| A session that can't list in `mttx tenants list` | Skipped with a warning; the others still list | One expired provider shouldn't hide every other tenant. |
+| Old credentials file | Reset on the first run with a note on stderr; hardware keys it named are deleted | "No migration", without leaving TPM keys behind. |
+| Creator key storage | `creator-keys.json` beside `credentials.json`, mode 0600, hardware-backed unless `--software` | Same rules as DPoP keys. |
+| Key grant lifetime from `mttx` | 300 s | Well inside the server's 600 s cap. |
+| Genesis with a creator key | `mattrax` (when Services is on) or one OIDC provider with ID `sso` and no client secret; one `administrator` entry narrowed by email | Genesis can't hold secrets; email is the only thing the operator knows before the first sign-in. |
+| `mttx init` resume | The pending file records the creator (key ID or `services`) and the genesis answers; a resume must use the same creator. Pending files from older `mttx` must be abandoned | Creation is idempotent only for the same creator. |
+| Proof after creating | `mttx init` signs in (stored, exchanged, or the device flow for the tenant) and needs at least one permission before writing the configuration | A genesis that locks everyone out is noticed before the repository is written. |
+| Cloud Services URL in `mttx` | `MATTRAX_SERVICES_URL`, default `https://mattrax.app`, `off` turns the account off | Same variable as the server. |
+| Account email and sign-out | From Better Auth `GET /services/auth/get-session`; `mttx auth logout` calls `POST /services/auth/sign-out` and removes the account even if that fails | Uses Better Auth's own endpoints; nothing new on Cloud Services. |
 
 ## Follow-ups
 

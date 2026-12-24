@@ -51,21 +51,28 @@ On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATO
 
 `mttx init` writes two files:
 
-- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry that grants you access by your sign-in subject.
+- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a creator key, the provider and email you gave.
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
-If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) turned on, your browser also opens a page on mattrax.app to link the tenant to an organisation. You need that link to manage Apple devices. You can skip it now and run `mttx services link` later. If `mttx init` is interrupted, run it again in the same directory to resume. It doesn't create a second tenant.
+If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) turned on, run `mttx services link` to link the tenant to an organisation. You need that link to manage Apple devices. If `mttx init` is interrupted, run it again in the same directory to resume. It doesn't create a second tenant.
 
 ### Signing in later
 
-The CLI remembers your sign-in for each server. On another computer, or after it's been signed out, run this from the repository:
+The CLI keeps your Mattrax account and your sign-ins to each server. On another computer, or after signing out, sign in to your Mattrax account:
 
 ```bash
 mttx auth login
 ```
 
-It opens your browser and shows a code to confirm the sign-in. On a machine without a browser, it prints the URL to open elsewhere. `mttx auth status` shows who you're signed in as and, inside a repository, which permissions you have in the tenant.
+It opens your browser and shows a code to confirm the sign-in. On a machine without a browser, it prints the URL to open elsewhere. Your Mattrax account then works for every tenant that lets Mattrax accounts in, on any server, without signing in again.
 
+If your tenant signs in through its own identity provider, sign in to it instead:
+
+```bash
+mttx auth login --server https://mdm.example.com --tenant tnt_...
+```
+
+That sign-in works for every tenant on the server that uses the same provider, and it doesn't replace your sign-ins through other providers. `mttx auth status` shows your account, each server's sign-ins and, inside a repository, which permissions you have in the tenant. `mttx auth logout` signs out of your Mattrax account, and `mttx auth logout --server <url>` out of a server.
 ## Make your first deployment
 
 Nothing reaches devices until a deployment is approved. Make the first one now so your tenant has an active configuration:
@@ -261,7 +268,7 @@ tenant:
       provider: entra
 ```
 
-`provider` is one of your providers' `id`s, or `server`, which means the server's own sign-in. Narrow every `server` entry. For example, use a `subject`, a `claims` match on your Mattrax organisation, or an email. Mattrax refuses a broad `server` entry because it would match every account on the server.
+`provider` is one of your providers' `id`s, or `mattrax`, which means Mattrax accounts (available when the server has Cloud Services on). Narrow every `mattrax` entry. For example, use a `subject`, a `claims` match on your Mattrax organisation, or an email. Mattrax refuses a broad `mattrax` entry because it would match every Mattrax account.
 
 These permissions can be granted:
 
