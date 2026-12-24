@@ -1,6 +1,6 @@
 use crate::client::DeviceGrant;
 use crate::error::{ApiFailure, CallError};
-use crate::init::{GenesisProvider, PendingCreator, PendingInit};
+use crate::init::{AdministratorBy, GenesisProvider, PendingCreator, PendingInit};
 use crate::machines::{
     AccountPoll, AccountSignIn, AccountSignInEffect, AccountSignInEvent, AccountSignInState,
     GenesisAnswer, GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
@@ -435,7 +435,16 @@ fn created() -> InitEvent {
 fn genesis(provider: GenesisProvider, administrator: &str) -> InitEvent {
     InitEvent::GenesisEntered(GenesisAnswer {
         provider,
+        by: AdministratorBy::Email,
         administrator: administrator.to_owned(),
+    })
+}
+
+fn genesis_by_subject(provider: GenesisProvider, subject: &str) -> InitEvent {
+    InitEvent::GenesisEntered(GenesisAnswer {
+        provider,
+        by: AdministratorBy::Subject,
+        administrator: subject.to_owned(),
     })
 }
 
@@ -554,6 +563,19 @@ fn init_with_a_trusted_local_key_creates_the_genesis_it_is_given() {
     let (state, effects) = step::<Init>(
         state.as_ref(),
         genesis(oidc(), "not an email"),
+        &cx,
+        &mut coverage,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::PromptGenesis {
+            problem: Some(_),
+            ..
+        }]
+    ));
+    let (state, effects) = step::<Init>(
+        state.as_ref(),
+        genesis_by_subject(oidc(), "  "),
         &cx,
         &mut coverage,
     );

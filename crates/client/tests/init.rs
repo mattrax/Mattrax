@@ -12,8 +12,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mttx_client::Context;
-use mttx_client::init::{self, Genesis, GenesisProvider, PendingCreator, PendingInit};
-use mttx_domain::{Clock, Email, TenantId};
+use mttx_client::init::{
+    self, Genesis, GenesisAdministrator, GenesisProvider, PendingCreator, PendingInit,
+};
+use mttx_domain::{Clock, TenantId};
 use support::{FixedEntropy, MemoryFiles, clock_at};
 
 const EXPORT: &str = "tenant:\n  name: Acme\npolicies:\n  - kind: apple\n";
@@ -77,7 +79,9 @@ fn a_pending_tenant_survives_a_round_trip_through_the_file() {
                 issuer: "https://idp.example".to_owned(),
                 client_id: "mdm".to_owned(),
             },
-            administrator: Email::parse("ada@example.com").unwrap(),
+            administrator: GenesisAdministrator::Subject {
+                subject: "00u1ada".to_owned(),
+            },
         }),
     };
 

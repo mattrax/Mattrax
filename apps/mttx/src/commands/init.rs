@@ -16,7 +16,7 @@ use std::str::FromStr as _;
 use lexopt::prelude::*;
 use mttx_api::CreateTenantResponse;
 use mttx_client::creator::{CreatorKeys, sign_grant};
-use mttx_client::init::{self, GenesisProvider};
+use mttx_client::init::{self, AdministratorBy, GenesisProvider};
 use mttx_client::machines::{
     GenesisAnswer, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
 };
@@ -307,14 +307,43 @@ fn prompt_genesis(mattrax: bool) -> Result<GenesisAnswer, Error> {
     let provider = if use_mattrax {
         GenesisProvider::Mattrax
     } else {
+        println!(
+            "The provider must be a public client with no client secret, because the first configuration can't hold secrets. Add a secret in a later deployment if your provider needs one."
+        );
         GenesisProvider::Oidc {
             issuer: prompt::ask("Issuer URL: ")?,
             client_id: prompt::ask("Client ID: ")?,
         }
     };
-    let administrator = prompt::ask("First administrator's email: ")?;
+    let by = if use_mattrax {
+        let answer = prompt::ask(
+            "Narrow the first administrator by email or subject? [email/subject] (email): ",
+        )?;
+        if answer.eq_ignore_ascii_case("subject") {
+            AdministratorBy::Subject
+        } else {
+            AdministratorBy::Email
+        }
+    } else {
+        println!(
+            "The subject (sub) is recommended. Email only matches when your provider sends email_verified: true."
+        );
+        let answer = prompt::ask(
+            "Narrow the first administrator by subject or email? [subject/email] (subject): ",
+        )?;
+        if answer.eq_ignore_ascii_case("email") {
+            AdministratorBy::Email
+        } else {
+            AdministratorBy::Subject
+        }
+    };
+    let administrator = match by {
+        AdministratorBy::Email => prompt::ask("First administrator's email: ")?,
+        AdministratorBy::Subject => prompt::ask("First administrator's subject: ")?,
+    };
     Ok(GenesisAnswer {
         provider,
+        by,
         administrator,
     })
 }

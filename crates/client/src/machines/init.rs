@@ -10,7 +10,10 @@ use mttx_machine::{Cx, Kind, Machine, Next};
 
 use crate::client::CLOUD_URL;
 use crate::error::CallError;
-use crate::init::{Genesis, GenesisProvider, PendingCreator, PendingInit, genesis_config};
+use crate::init::{
+    AdministratorBy, Genesis, GenesisAdministrator, GenesisProvider, PendingCreator, PendingInit,
+    genesis_config,
+};
 
 #[derive(Clone, Debug)]
 pub struct InitContext {
@@ -74,6 +77,7 @@ pub struct Facts {
 #[derive(Clone, Debug)]
 pub struct GenesisAnswer {
     pub provider: GenesisProvider,
+    pub by: AdministratorBy,
     pub administrator: String,
 }
 
@@ -422,8 +426,21 @@ fn after_health(
 }
 
 fn parse_genesis(answer: GenesisAnswer, mattrax: bool) -> Result<Genesis, String> {
-    let administrator = Email::parse(answer.administrator.trim())
-        .map_err(|_| format!("'{}' is not an email address", answer.administrator.trim()))?;
+    let value = answer.administrator.trim();
+    let administrator = match answer.by {
+        AdministratorBy::Email => GenesisAdministrator::Email {
+            email: Email::parse(value).map_err(|_| format!("'{value}' is not an email address"))?,
+        },
+        AdministratorBy::Subject if value.is_empty() => {
+            return Err("the subject is empty".to_owned());
+        }
+        AdministratorBy::Subject if value.chars().any(char::is_control) => {
+            return Err("the subject can't contain control characters".to_owned());
+        }
+        AdministratorBy::Subject => GenesisAdministrator::Subject {
+            subject: value.to_owned(),
+        },
+    };
     let provider = match answer.provider {
         GenesisProvider::Mattrax if !mattrax => {
             return Err(

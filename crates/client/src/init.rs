@@ -42,11 +42,29 @@ pub enum PendingCreator {
 }
 
 /// What a key grant's genesis configuration grants: the first administrator,
-/// by email, through one sign-in provider.
+/// by email or subject, through one sign-in provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Genesis {
     pub provider: GenesisProvider,
-    pub administrator: Email,
+    pub administrator: GenesisAdministrator,
+}
+
+/// How the genesis `administrator` entry narrows to the first administrator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case")]
+pub enum GenesisAdministrator {
+    /// A verified email address. An OpenID Connect provider must send
+    /// `email_verified: true` for it to match.
+    Email { email: Email },
+    /// The provider's subject (`sub`).
+    Subject { subject: String },
+}
+
+/// Which the person chose to narrow the first administrator by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdministratorBy {
+    Email,
+    Subject,
 }
 
 /// The sign-in provider of a genesis configuration.
@@ -63,7 +81,8 @@ pub enum GenesisProvider {
 pub const GENESIS_OIDC_PROVIDER: &str = "sso";
 
 /// The genesis configuration for a key grant: the provider, and an
-/// `administrator` access entry through it narrowed to the administrator's email.
+/// `administrator` access entry through it narrowed to the administrator's
+/// email or subject.
 pub fn genesis_config(
     tenant: &TenantId,
     name: &str,
@@ -79,16 +98,24 @@ pub fn genesis_config(
             GENESIS_OIDC_PROVIDER,
         ),
     };
+    let entry = match &genesis.administrator {
+        GenesisAdministrator::Email { email } => json!({
+            "role": "administrator",
+            "provider": provider,
+            "email": email.as_str(),
+        }),
+        GenesisAdministrator::Subject { subject } => json!({
+            "role": "administrator",
+            "provider": provider,
+            "subject": subject,
+        }),
+    };
     Ok(serde_json::from_value(json!({
         "tenant": {
             "id": tenant.as_str(),
             "name": name,
             "providers": providers,
-            "access": [{
-                "role": "administrator",
-                "provider": provider,
-                "email": genesis.administrator.as_str(),
-            }],
+            "access": [entry],
         },
     }))?)
 }
@@ -192,6 +219,7 @@ mod tests {
         local: String,
         oidc: bool,
         client: String,
+        subject: Option<String>,
     ) {
         let local: String = local
             .chars()
@@ -220,9 +248,20 @@ mod tests {
             GenesisProvider::Mattrax
         };
         let tenant = TenantId::parse(TENANT).unwrap_or_else(|_| unreachable!("valid ID"));
+        let subject = subject
+            .map(|subject| subject.trim().to_owned())
+            .filter(|subject| !subject.is_empty() && !subject.chars().any(char::is_control));
+        let narrowing = match &subject {
+            Some(subject) => GenesisAdministrator::Subject {
+                subject: subject.clone(),
+            },
+            None => GenesisAdministrator::Email {
+                email: administrator.clone(),
+            },
+        };
         let genesis = Genesis {
             provider,
-            administrator: administrator.clone(),
+            administrator: narrowing,
         };
         let config = genesis_config(&tenant, "Acme", &genesis)
             .unwrap_or_else(|error| unreachable!("{error}"));
@@ -240,6 +279,15 @@ mod tests {
             unreachable!("one access entry")
         };
         assert_eq!(entry.role.as_deref(), Some("administrator"));
-        assert_eq!(entry.email.as_deref(), Some(administrator.as_str()));
+        match &subject {
+            Some(subject) => {
+                assert_eq!(entry.subject.as_deref(), Some(subject.as_str()));
+                assert_eq!(entry.email, None);
+            }
+            None => {
+                assert_eq!(entry.email.as_deref(), Some(administrator.as_str()));
+                assert_eq!(entry.subject, None);
+            }
+        }
     }
 }
