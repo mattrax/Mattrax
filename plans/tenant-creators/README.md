@@ -84,6 +84,18 @@ Two problems with how a person reaches a Mattrax server:
 | Mattrax Cloud billing link on create | Dropped | Creation no longer links. Linking is a separate step until services-simplify replaces links. |
 | Migration of the credentials file | None | Sign in again. |
 | Session lifetime from exchange | Until the 5-minute recheck | Same rule as every OIDC session, with no refresh token to store. |
+| OIDC sessions with no IdP refresh token | End once older than the 5-minute recheck, for every provider | One general rule in `check_origin` instead of an exchange-only branch. Device-flow and browser sessions that hold a refresh token are unchanged. |
+| Existing `provider: server` configurations and session rows | No migration | Pre-release. `server` is now an ordinary provider ID; old deployments fail validation until renamed. |
+| Origin of a `mattrax` sign-in started from a tenant | `mattrax` | One session serves every tenant that names `mattrax`; the tenant is checked with its access rules at finish. An expired session names `mattrax`, not `<tenant>/mattrax`. |
+| Who counts for "at least one administrator" | A narrowed `administrator` entry on `mattrax` or on any sign-in (non-token) tenant provider | Replaces "on the server provider" (`server-admin-required` → `sign-in-admin-required`). |
+| Claims on `mattrax` entries | Only `https://mattrax.app/orgs` (`mattrax-claim-not-allowed`) | Kept the existing server-entry rule. Every `mattrax` entry must narrow (`mattrax-entry-not-narrowed`). |
+| `provider: mattrax` with Cloud Services off | Validation error `mattrax-unavailable` | The provider doesn't exist without Services. A tenant provider whose identity equals Mattrax SSO's is `provider-is-mattrax`. |
+| Genesis configuration limits | No secrets (`genesis-secret`), no files (`genesis-file`), no Apple enrollment or policies (`missing-apns`) | None can exist before the tenant does. Invalid genesis is `422 invalid-config` with issues. |
+| Genesis `tenant.id` | Filled in when absent, must equal `tenant_id` when present | Keeps `mttx`'s generated config simple. |
+| Services grant claims | `sub`, `email` and `email_verified: true` required | The default genesis and the recorded creator need a verified account. |
+| `MATTRAX_TENANT_CREATORS=services` with Services off | Startup error | Misconfiguration is caught before anyone tries to create. |
+| Cloud Services unreachable while verifying a services grant | `503 services-unavailable` | Matches the synchronous Cloud Services error rule. |
+| Link approver check | A requester signed in through `mattrax` must approve as the same subject | Replaces the `via_server` Mattrax SSO check; `Purpose` is gone. |
 
 ## Follow-ups
 
