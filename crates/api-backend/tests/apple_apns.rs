@@ -4,26 +4,22 @@
     clippy::disallowed_macros,
     reason = "test code reads the wall clock and OS randomness"
 )]
-//! Apple APNs certificate admin API: status, importing certificates and the
-//! unavailable Services signing path.
+//! Apple APNs certificate admin API: status, importing certificates and signing
+//! while the server isn't connected to Cloud Services.
 
 #![allow(clippy::unwrap_used)]
 
 use mttx_api::AppleApnsStatus;
 use mttx_domain::{Email, Permission};
 use mttx_testkit::{
-    APPLE_TOPIC, ApnsIdentity, AppleTenant, FakeHttp, StatusCode, TestResponse, TestResponseExt,
+    APPLE_TOPIC, ApnsIdentity, AppleTenant, StatusCode, TestResponse, TestResponseExt,
     TestServer, unique_email,
 };
 
-async fn with_services() -> (TestServer, FakeHttp, AppleTenant) {
-    let services = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(services.url())
-        .build()
-        .await;
+async fn with_services() -> (TestServer, AppleTenant) {
+    let server = TestServer::new().await;
     let apple = server.apple_tenant().await;
-    (server, services, apple)
+    (server, apple)
 }
 
 async fn status(server: &TestServer, apple: &AppleTenant) -> AppleApnsStatus {
@@ -48,11 +44,7 @@ fn expect(response: TestResponse, granted: bool, status: StatusCode, code: &str)
 
 #[tokio::test]
 async fn apns_endpoints_need_the_apns_permissions() {
-    let services = FakeHttp::start().await;
-    let server = TestServer::builder()
-        .services_url(services.url())
-        .build()
-        .await;
+    let server = TestServer::new().await;
     let holders: Vec<(Email, Permission)> = Permission::ALL
         .iter()
         .map(|permission| (unique_email("holder"), *permission))
@@ -97,8 +89,8 @@ async fn apns_endpoints_need_the_apns_permissions() {
         expect(
             start,
             *permission == Permission::ApnsWrite,
-            StatusCode::CONFLICT,
-            "services-not-linked",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "services-unavailable",
         );
         let imported = server
             .post_as(&import, &credential)
@@ -112,12 +104,11 @@ async fn apns_endpoints_need_the_apns_permissions() {
             "no-apns-request",
         );
     }
-    assert!(services.requests().is_empty());
 }
 
 #[tokio::test]
 async fn another_tenants_apns_status_is_forbidden() {
-    let (server, _services, apple) = with_services().await;
+    let (server, apple) = with_services().await;
     let other = server.tenant().await;
 
     server
@@ -132,19 +123,18 @@ async fn another_tenants_apns_status_is_forbidden() {
 
 #[tokio::test]
 async fn status_reports_the_active_certificate() {
-    let (server, services, apple) = with_services().await;
+    let (server, apple) = with_services().await;
 
     let status = status(&server, &apple).await;
 
     let active = status.active.expect("active certificate");
     assert_eq!(active.topic, APPLE_TOPIC);
     assert!(status.pending.is_none());
-    assert!(services.requests().is_empty(), "nothing pending to poll");
 }
 
 #[tokio::test]
 async fn import_needs_a_pending_request() {
-    let (server, _services, apple) = with_services().await;
+    let (server, apple) = with_services().await;
 
     server
         .post_as(
@@ -160,8 +150,8 @@ async fn import_needs_a_pending_request() {
 }
 
 #[tokio::test]
-async fn services_signing_is_unavailable_until_tenants_can_link() {
-    let (server, services, apple) = with_services().await;
+async fn signing_is_unavailable_while_the_server_is_not_connected() {
+    let (server, apple) = with_services().await;
 
     server
         .post_as(
@@ -171,13 +161,13 @@ async fn services_signing_is_unavailable_until_tenants_can_link() {
         .json(serde_json::json!({"apple_id": "it@example.test"}))
         .send()
         .await
-        .assert_error(StatusCode::CONFLICT, "services-not-linked");
-    assert!(services.requests().is_empty());
+        .assert_error(StatusCode::SERVICE_UNAVAILABLE, "services-unavailable");
+    assert!(status(&server, &apple).await.pending.is_none());
 }
 
 #[tokio::test]
 async fn import_rejects_certificates_that_are_not_for_the_key() {
-    let (server, _services, apple) = with_services().await;
+    let (server, apple) = with_services().await;
     let import = format!("/api/v1/tenants/{}/apple/apns/import", apple.id());
     let key = ApnsIdentity::generate(APPLE_TOPIC).private_key_pem;
 

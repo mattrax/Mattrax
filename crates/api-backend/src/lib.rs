@@ -23,7 +23,6 @@ pub mod approval_machine;
 pub mod approvals;
 pub mod auth;
 pub mod blob_token;
-pub mod cloud;
 pub mod config_cache;
 pub mod creation;
 pub mod crypto;
@@ -36,7 +35,6 @@ pub mod handlers_auth;
 pub mod handlers_deployments;
 pub mod handlers_files;
 pub mod handlers_secrets;
-pub mod handlers_services;
 pub mod handlers_tenants;
 mod http_util;
 mod lease;
@@ -51,6 +49,7 @@ pub mod sso;
 pub mod state;
 pub mod sweep;
 pub mod system;
+pub mod warnings;
 pub mod worker;
 
 pub use crypto::SecretCrypto;
@@ -74,7 +73,6 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .group(android_admin::devices(Arc::clone(&state)))
         .group(enrollment::admin_enrollment(Arc::clone(&state)))
         .group(apple_admin::apple(Arc::clone(&state)))
-        .group(handlers_services::services(Arc::clone(&state)))
         .group(system::system(state))
         .into_router()
 }

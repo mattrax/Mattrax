@@ -542,7 +542,7 @@ async fn only_a_mattrax_id_token_for_this_server_exchanges() {
 #[tokio::test]
 async fn token_exchange_is_refused_with_cloud_services_off() {
     let fake = OidcIssuer::start().await;
-    let server = TestServer::builder().services_url("off").build().await;
+    let server = TestServer::builder().services_off().build().await;
     let id_token = fake.id_token(PUBLIC_URL, "user-1", "user@example.test");
     let response = exchange(&server, &id_token, &DpopKey::generate()).await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);

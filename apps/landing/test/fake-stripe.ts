@@ -125,17 +125,6 @@ const clone = <T>(value: T): T => structuredClone(value);
 export class FakeStripe {
   readonly prices: FakePrice[] = [
     {
-      id: "price_self_hosted_v1",
-      object: "price",
-      active: true,
-      currency: "usd",
-      billing_scheme: "per_unit",
-      lookup_key: PRICE_LOOKUP_KEYS.selfHosted,
-      product: "prod_self_hosted",
-      unit_amount: 1000,
-      recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
-    },
-    {
       id: "price_cloud_device_v1",
       object: "price",
       active: true,
@@ -147,10 +136,11 @@ export class FakeStripe {
       recurring: { interval: "month", interval_count: 1, usage_type: "metered" },
     },
   ];
-  readonly customers = new Map<string, { id: string; object: "customer"; name: string; metadata: Record<string, string> }>();
+  readonly customers = new Map<string, { id: string; object: "customer"; name: string; email: string; metadata: Record<string, string> }>();
   readonly subscriptions = new Map<string, FakeSubscription>();
   readonly checkouts = new Map<string, FakeCheckout>();
   readonly meterEvents: MeterEvent[] = [];
+  readonly portals: string[] = [];
   readonly events: FakeEvent[] = [];
   readonly unknownRequests: string[] = [];
   outage = false;
@@ -179,24 +169,6 @@ export class FakeStripe {
       data: { object: clone(object) },
     });
     this.events.push({ id, type, subscription, sequence: this.sequence, payload });
-  }
-
-  /**
-   * What `scripts/stripe-sync.mjs price` does when the self-hosted price
-   * changes: a new price takes the lookup key and the old one is archived.
-   * Subscriptions keep the items they have on the old price.
-   */
-  repriceSelfHosted() {
-    const index = this.prices.findIndex((price) => price.active && price.lookup_key === PRICE_LOOKUP_KEYS.selfHosted);
-    const old = this.prices[index];
-    if (!old) return;
-    const version = this.prices.filter((price) => price.product === old.product).length + 1;
-    const archived = { ...old, active: false, lookup_key: "" };
-    this.prices.splice(index, 1, archived);
-    for (const subscription of this.subscriptions.values()) {
-      for (const item of subscription.items.data) if (item.price.id === old.id) item.price = archived;
-    }
-    this.prices.push({ ...old, id: `price_self_hosted_v${version}`, unit_amount: old.unit_amount + 100 });
   }
 
   priceById(id: string) {
@@ -282,12 +254,6 @@ export class FakeStripe {
     }
   }
 
-  selfHostedQuantity(subscription: FakeSubscription) {
-    return subscription.items.data
-      .filter((item) => item.price.product === "prod_self_hosted")
-      .reduce((total, item) => total + (item.quantity ?? 0), 0);
-  }
-
   private checkoutObject(session: FakeCheckout) {
     const { lineItems: _lineItems, trialDays: _trialDays, subscriptionMetadata: _metadata, ...object } = session;
     return object;
@@ -324,13 +290,14 @@ export class FakeStripe {
       return price ? Response.json(price) : this.error(404, "No such price");
     }
     if (route === "GET /v1/customers/search") {
-      const organization = /metadata\["organizationId"\]:"([^"]+)"/.exec(textOf(params.query) ?? "")?.[1];
-      const found = [...this.customers.values()].filter((customer) => organization && customer.metadata.organizationId === organization);
+      const query = textOf(params.query) ?? "";
+      const email = /email:"([^"]+)"/.exec(query)?.[1];
+      const found = [...this.customers.values()].filter((customer) => email !== undefined && customer.email === email && customer.metadata.customerType !== "organization");
       return Response.json({ object: "search_result", data: found.slice(0, 1), has_more: false, url: path });
     }
     if (route === "GET /v1/customers") return Response.json(this.list([...this.customers.values()], path));
     if (route === "POST /v1/customers") {
-      const customer = { id: this.nextId("cus"), object: "customer" as const, name: textOf(params.name) ?? "", metadata: stringsOf(params.metadata) };
+      const customer = { id: this.nextId("cus"), object: "customer" as const, name: textOf(params.name) ?? "", email: textOf(params.email) ?? "", metadata: stringsOf(params.metadata) };
       this.customers.set(customer.id, customer);
       return Response.json(customer);
     }
@@ -390,34 +357,11 @@ export class FakeStripe {
       const session = this.checkouts.get(match[1] ?? "");
       return session ? Response.json(this.checkoutObject(session)) : this.error(404, "No such checkout session");
     }
-    if (route === "POST /v1/subscription_items") {
-      const subscription = this.subscriptions.get(textOf(params.subscription) ?? "");
-      const price = this.priceById(textOf(params.price) ?? "");
-      if (!subscription || !price) return this.error(404, "No such subscription or price");
-      if (!price.active) return this.error(400, "The price is archived");
-      if (subscription.items.data.some((item) => item.price.id === price.id)) return this.error(400, "The price is already on the subscription");
-      const item: FakeItem = {
-        id: this.nextId("si"),
-        object: "subscription_item",
-        subscription: subscription.id,
-        price,
-        quantity: Number(textOf(params.quantity) ?? 1),
-        current_period_start: subscription.created,
-        current_period_end: subscription.created + 30 * 86_400,
-      };
-      subscription.items.data.push(item);
-      this.emit("customer.subscription.updated", subscription.id, subscription);
-      return Response.json(item);
-    }
-    if ((match = route.match(/^(POST|DELETE) \/v1\/subscription_items\/([^/]+)$/))) {
-      const id = match[2] ?? "";
-      const subscription = [...this.subscriptions.values()].find((candidate) => candidate.items.data.some((item) => item.id === id));
-      const item = subscription?.items.data.find((candidate) => candidate.id === id);
-      if (!subscription || !item) return this.error(404, "No such subscription item");
-      if (match[1] === "DELETE") subscription.items.data = subscription.items.data.filter((candidate) => candidate.id !== id);
-      else item.quantity = Number(textOf(params.quantity) ?? item.quantity);
-      this.emit("customer.subscription.updated", subscription.id, subscription);
-      return Response.json(match[1] === "DELETE" ? { id, object: "subscription_item", deleted: true } : item);
+    if (route === "POST /v1/billing_portal/sessions") {
+      const customer = textOf(params.customer) ?? "";
+      if (!this.customers.has(customer)) return this.error(404, "No such customer");
+      this.portals.push(customer);
+      return Response.json({ id: this.nextId("bps"), object: "billing_portal.session", customer, url: `https://billing.stripe.test/p/${customer}` });
     }
     if (route === "POST /v1/billing/meter_events") {
       const payload = objectOf(params.payload);

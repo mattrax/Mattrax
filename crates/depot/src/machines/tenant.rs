@@ -9,31 +9,11 @@ pub enum TenantState {
     Deleted { at: Timestamp },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
-pub enum TenantPurgeOutcome {
-    NoLink,
-    LinkRevoked,
-    Unlinked,
-    Failed,
-}
-
-impl TenantPurgeOutcome {
-    pub fn from_unlink(existed: bool, revoked: bool) -> Self {
-        if !existed {
-            Self::NoLink
-        } else if revoked {
-            Self::LinkRevoked
-        } else {
-            Self::Unlinked
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
 pub enum Event {
     Delete,
     Restore,
-    Purge { outcome: TenantPurgeOutcome },
+    Purge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +24,6 @@ pub enum Error {
     NotFound,
     NotDeleted,
     Expired,
-    PurgeFailed,
 }
 
 pub struct Tenant;
@@ -77,15 +56,12 @@ impl Machine for Tenant {
                 }
                 TenantState::Active
             }
-            (Some(TenantState::Deleted { .. }), Event::Purge { outcome }) => {
-                if outcome == TenantPurgeOutcome::Failed {
-                    return Err(Error::PurgeFailed);
-                }
+            (Some(TenantState::Deleted { .. }), Event::Purge) => {
                 return Ok(Next::new(None, Vec::new()));
             }
-            (None, Event::Restore | Event::Purge { .. }) => return Err(Error::NotFound),
+            (None, Event::Restore | Event::Purge) => return Err(Error::NotFound),
             (Some(TenantState::Active), Event::Restore) => return Err(Error::NotDeleted),
-            (Some(TenantState::Active), Event::Purge { .. }) => return Err(Error::NotDeleted),
+            (Some(TenantState::Active), Event::Purge) => return Err(Error::NotDeleted),
             (Some(TenantState::Deleted { .. }), Event::Delete) => return Err(Error::NotFound),
         };
         Ok(Next::new(Some(next), Vec::new()))

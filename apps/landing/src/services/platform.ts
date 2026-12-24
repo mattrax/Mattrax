@@ -5,12 +5,6 @@ import type { TrustStore } from './apple';
 import { AWS_REGION, MATTRAX_SENDER } from "./constants";
 import { sha256HexBytes } from "./signing";
 
-export interface PlatformKey {
-  readonly keyId: string;
-  /** Standard base64 of the raw ML-DSA-65 public key. */
-  readonly publicKey: string;
-}
-
 export interface ServicesConfigShape {
   /** Public origin of Cloud Services, such as `https://mattrax.app`. */
   readonly publicUrl: string;
@@ -20,8 +14,8 @@ export interface ServicesConfigShape {
   readonly operatorEmail: string;
   /** The KMS key ARN, or the in-memory sentinel during development. */
   readonly vendorKeyArn: string;
-  /** Platform origins (Mattrax Cloud) and the key that attests links from each. */
-  readonly platformKeys: Readonly<Record<string, PlatformKey>>;
+  /** Key IDs (`sha256:<hex>`) of the servers Mattrax hosts. Their tenants are billed. */
+  readonly hostedServerKeys: readonly string[];
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(

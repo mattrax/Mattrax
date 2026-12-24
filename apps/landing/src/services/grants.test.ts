@@ -4,11 +4,16 @@ import Stripe from "stripe";
 import { createServicesApp } from "./app";
 import { BurstLimit } from "./platform";
 import { migratedDatabase, testServices } from "./test-d1";
-import { ORGS_CLAIM, TENANT_GRANT_TYP } from "./tokens";
+import { TENANT_GRANT_TYP } from "./tokens";
 
 const BASE = "https://mattrax.app";
 const SERVER = "https://pki.example.com";
 const TENANT = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const PUBLISHED = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const SELF_HOSTED_KEY = `sha256:${"1".repeat(64)}`;
+const SQUATTER_KEY = `sha256:${"2".repeat(64)}`;
+const HOSTED_KEY = `sha256:${"3".repeat(64)}`;
+const CLOUD = "https://manage.mattrax.app";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -26,7 +31,7 @@ const build = (options: { readonly grantsPerAccount?: number } = {}) => {
       }),
   });
   const app = createServicesApp({
-    infrastructure: Layer.merge(testServices(db), burst),
+    infrastructure: Layer.merge(testServices(db, { hostedServerKeys: [HOSTED_KEY] }), burst),
     authDatabase: db,
     stripe: new Stripe("sk_test_unused"),
     publicUrl: BASE,
@@ -41,7 +46,20 @@ const build = (options: { readonly grantsPerAccount?: number } = {}) => {
     const session = await context.internalAdapter.createSession(user.id);
     return { userId: user.id, token: session.token };
   };
-  return { db, app, signIn };
+  const server = (keyId: string, origin: string, owner: string | null = null) =>
+    db
+      .prepare("INSERT INTO servers (key_id, public_key, origin, connected, last_seen_at, owner_user_id) VALUES (?1, 'public', ?2, 1, 0, ?3)")
+      .run(keyId, origin, owner);
+  const publish = (keyId: string, userId: string, permissions: readonly string[], deleted = false) => {
+    db.prepare("INSERT INTO tenants (server_key, tenant_id, name, deleted, updated_at) VALUES (?1, ?2, 'Acme', ?3, 0)").run(keyId, PUBLISHED, deleted ? 1 : 0);
+    db.prepare("INSERT INTO tenant_access (server_key, tenant_id, kind, value, permissions) VALUES (?1, ?2, 'subject', ?3, ?4)").run(
+      keyId,
+      PUBLISHED,
+      userId,
+      JSON.stringify(permissions),
+    );
+  };
+  return { db, app, signIn, server, publish };
 };
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -93,13 +111,8 @@ describe("account token routes", () => {
   });
 
   it("issues an ID token for a server with the Mattrax SSO keys, issuer and claims", async () => {
-    const { app, db, signIn } = build();
+    const { app, signIn } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES ('org_contoso', 'Contoso', 'contoso', 0)").run();
-    db.prepare("INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES ('mem_1', 'org_contoso', ?1, 'owner', 0)").run(userId);
-    db.prepare(
-      "INSERT INTO tenant_links (id, organization_id, server_origin, tenant_id, tenant_name, public_key, hosted, status, approved_by, approved_at, created_at) VALUES ('tl_1', 'org_contoso', ?1, ?2, 'Contoso', X'00', 0, 'active', ?3, 0, 0)",
-    ).run(SERVER, TENANT, userId);
 
     const response = await json(await app.handle(post("/services/api/id-token", { audience: `${SERVER}/` }, bearer(token))));
     expect(response.status).toBe(200);
@@ -115,8 +128,8 @@ describe("account token routes", () => {
       email: "ada@example.com",
       email_verified: true,
       name: "Ada Lovelace",
-      [ORGS_CLAIM]: ["org_contoso/owner"],
     });
+    expect(claims["https://mattrax.app/orgs"]).toBeUndefined();
     expect(claims.nonce).toBeUndefined();
     expect((claims.exp as number) - (claims.iat as number)).toBe(300);
     expect(response.body.expires_at).toBe(claims.exp);
@@ -131,9 +144,10 @@ describe("account token routes", () => {
     }
   });
 
-  it("issues a tenant grant bound to the server and tenant, and audits it", async () => {
-    const { app, db, signIn } = build();
+  it("issues a tenant grant bound to the server and tenant to the account that claimed the server", async () => {
+    const { app, signIn, server } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    server(SELF_HOSTED_KEY, SERVER, userId);
     const response = await json(await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT.toLowerCase() }, bearer(token))));
     expect(response.status).toBe(200);
     const { valid, header, claims } = await verify(app.handle, response.body.grant as string);
@@ -142,8 +156,46 @@ describe("account token routes", () => {
     expect(claims).toMatchObject({ iss: BASE, aud: SERVER, tenant_id: TENANT, sub: userId, email: "ada@example.com", email_verified: true });
     expect((claims.exp as number) - (claims.iat as number)).toBe(600);
     expect(response.body.expires_at).toBe(claims.exp);
-    const audit = db.prepare("SELECT actor, event, user_id, metadata FROM audit_events WHERE event = 'tenant_grant_issued'").all();
-    expect(audit).toEqual([{ actor: `user:${userId}`, event: "tenant_grant_issued", user_id: userId, metadata: JSON.stringify({ server: SERVER, tenant_id: TENANT }) }]);
+  });
+
+  it("grants a self-hosted server's tenants only to its claimer or an account with tenants:write on a live tenant there", async () => {
+    const { app, signIn, server, publish } = build();
+    const owner = await signIn({ email: "owner@example.com", emailVerified: true });
+    const writer = await signIn({ email: "writer@example.com", emailVerified: true });
+    const stranger = await signIn({ email: "stranger@example.com", emailVerified: true });
+    const grant = (token: string, at = SERVER) => app.handle(post("/services/api/tenant-grants", { server: at, tenant_id: TENANT }, bearer(token)));
+
+    const unknown = await json(await grant(owner.token));
+    expect(unknown.status).toBe(403);
+    expect(unknown.body).toMatchObject({ code: "not_allowed" });
+
+    server(SELF_HOSTED_KEY, SERVER, owner.userId);
+    publish(SELF_HOSTED_KEY, writer.userId, ["tenants:write"]);
+    expect((await grant(owner.token)).status).toBe(200);
+    expect((await grant(writer.token)).status).toBe(200);
+    const refused = await json(await grant(stranger.token));
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ code: "not_allowed" });
+    expect(String(refused.body.message)).toContain("Claim the server");
+
+    server(SQUATTER_KEY, SERVER, stranger.userId);
+    expect((await grant(stranger.token)).status).toBe(403);
+    expect((await grant(owner.token)).status).toBe(403);
+  });
+
+  it("does not count tenants:write on a deleted tenant", async () => {
+    const { app, signIn, server, publish } = build();
+    const writer = await signIn({ email: "writer@example.com", emailVerified: true });
+    server(SELF_HOSTED_KEY, SERVER);
+    publish(SELF_HOSTED_KEY, writer.userId, ["tenants:write"], true);
+    expect((await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(writer.token)))).status).toBe(403);
+  });
+
+  it("grants a hosted server's tenants to any verified account", async () => {
+    const { app, signIn, server } = build();
+    server(HOSTED_KEY, CLOUD);
+    const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    expect((await app.handle(post("/services/api/tenant-grants", { server: CLOUD, tenant_id: TENANT }, bearer(token)))).status).toBe(200);
   });
 
   it("refuses a tenant grant without a verified email, a valid server or a valid tenant", async () => {
@@ -166,7 +218,8 @@ describe("account token routes", () => {
   });
 
   it("rate limits tenant grants per account", async () => {
-    const { app, signIn } = build({ grantsPerAccount: 2 });
+    const { app, signIn, server } = build({ grantsPerAccount: 2 });
+    server(HOSTED_KEY, SERVER);
     const first = await signIn({ email: "ada@example.com", emailVerified: true });
     const second = await signIn({ email: "grace@example.com", emailVerified: true });
     const request = (token: string) => app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(token)));

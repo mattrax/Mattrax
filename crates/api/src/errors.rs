@@ -295,15 +295,6 @@ pub enum PostOAuthTokenError {
     Unrecognised,
 }
 
-endpoint_error!(StartTenantServicesLinkError {
-    "services-off" => ServicesOff,
-    "services-link-active" => ServicesLinkActive,
-});
-endpoint_error!(UnlinkTenantServicesError {
-    "cloud-tenant-always-linked" => CloudTenantAlwaysLinked,
-    "services-not-linked" => ServicesNotLinked,
-    "services-unavailable" => ServicesUnavailable,
-});
 endpoint_error!(StartAppleApnsRequestError {
     "invalid-apple-id" => InvalidAppleId,
     "services-off" => ServicesOff,
@@ -362,8 +353,6 @@ pub const ERROR_SCHEMAS: &[ruse::Schema] = &[
     ruse::Schema::of::<GetEnrollmentError>(),
     ruse::Schema::of::<PostOAuthDeviceAuthorizationError>(),
     ruse::Schema::of::<PostOAuthTokenError>(),
-    ruse::Schema::of::<StartTenantServicesLinkError>(),
-    ruse::Schema::of::<UnlinkTenantServicesError>(),
     ruse::Schema::of::<StartAppleApnsRequestError>(),
     ruse::Schema::of::<ImportAppleApnsError>(),
     ruse::Schema::of::<GetAppleApnsError>(),
@@ -496,17 +485,9 @@ fn error_spec(operation: &str) -> Option<(&'static str, &'static [&'static str],
             &["400", "404", "500"][..],
         ),
         "oauthToken" => ("PostOAuthTokenError", &["400", "500"][..]),
-        "startTenantServicesLink" => (
-            "StartTenantServicesLinkError",
-            &["401", "403", "404", "409", "422", "503", "500"][..],
-        ),
-        "unlinkTenantServices" => (
-            "UnlinkTenantServicesError",
-            &["401", "403", "404", "409", "503", "500"][..],
-        ),
         "startAppleApnsRequest" => (
             "StartAppleApnsRequestError",
-            &["400", "401", "403", "409", "422", "503", "500"][..],
+            &["400", "401", "403", "422", "503", "500"][..],
         ),
         "importAppleApns" => (
             "ImportAppleApnsError",

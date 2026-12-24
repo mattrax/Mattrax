@@ -2047,6 +2047,7 @@ dependencies = [
  "mttx-machine",
  "serde",
  "serde_json",
+ "tear-pbt",
  "time",
 ]
 
@@ -2096,9 +2097,13 @@ name = "mttx-egress"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "http",
  "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "tokio",
+ "tokio-tungstenite",
  "url",
 ]
 
@@ -2139,20 +2144,15 @@ name = "mttx-services-sdk"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "bytes",
  "hex",
- "http",
  "ml-dsa",
  "mttx-domain",
- "mttx-egress",
- "progenitor-client",
- "reqwest",
- "rustls",
+ "mttx-machine",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "tokio",
- "url",
+ "tear-pbt",
+ "time",
 ]
 
 [[package]]
@@ -2263,6 +2263,8 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
+ "futures-util",
  "http",
  "http-body-util",
  "mttx-api",
@@ -2272,6 +2274,7 @@ dependencies = [
  "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
+ "mttx-services-sdk",
  "mttx-storage",
  "mttx-storage-fs",
  "p256",
@@ -2842,21 +2845,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "progenitor-client"
-version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a36bb717557a81cb3407e419f64c3d1def7a108f3a55e4f5a8ecce80f8fcff3b"
-dependencies = [
- "bytes",
- "futures-core",
- "percent-encoding",
- "reqwest",
- "serde",
- "serde_json",
- "serde_urlencoded",
 ]
 
 [[package]]
@@ -4161,7 +4149,10 @@ checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
 ]
 
@@ -4314,6 +4305,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
 ]

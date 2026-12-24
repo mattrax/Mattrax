@@ -1,12 +1,13 @@
 import { assert, asyncProperty, boolean, constantFrom, integer } from "fast-check";
 import { describe, it } from "vite-plus/test";
-import { APNS_EXPIRY, ServicesWorld } from "./services-world";
+import { ACCESS_MASKS, ServicesWorld, USERS } from "./services-world";
 import type { Action } from "./services-world";
 
-const DAY = 86_400;
 const RUNS = Number(process.env.SERVICES_PROPERTY_RUNS ?? 40);
+const HOSTED = 3;
+const users = constantFrom(...USERS);
+const mask = integer({ min: 0, max: ACCESS_MASKS - 1 });
 
-/** Plays one scenario against a fresh world, checking every model property after each step. */
 const run = async (actions: readonly Action[]) => {
   const world = await ServicesWorld.open(11);
   try {
@@ -20,71 +21,74 @@ const run = async (actions: readonly Action[]) => {
   }
 };
 
-const selfHostedLink: readonly Action[] = [
-  { kind: "approve", user: "alice", org: "acme", server: 0 },
-  { kind: "checkout", checkout: 0, pay: true },
-  { kind: "finish", approval: 0, user: "alice" },
-  { kind: "complete", approval: 0, signer: 0, code: "latest", attest: true },
-];
-
-const hostedLink: readonly Action[] = [
-  { kind: "approve", user: "alice", org: "acme", server: 2 },
-  { kind: "complete", approval: 0, signer: 2, code: "latest", attest: true },
-];
-
 describe("Cloud Services properties", () => {
-  it("revokes a self-hosted link at the daily cron exactly when it has never sent a heartbeat for more than 72 hours", async () => {
+  it("shows an account a tenant exactly when its server's last published access matches the account", async () => {
     await assert(
-      asyncProperty(integer({ min: 0, max: 6 * DAY }), boolean(), async (age, heartbeat) => {
+      asyncProperty(constantFrom(0, 2, HOSTED), mask, mask, boolean(), users, async (server, published, later, deleted, user) => {
         await run([
-          ...selfHostedLink,
-          ...(heartbeat ? [{ kind: "heartbeat", link: 0, devices: 0, apns: "none" } as const] : []),
-          { kind: "advance", seconds: age },
-          { kind: "cron" },
+          { kind: "setTenant", server, slot: 0, state: deleted ? "deleted" : "live" },
+          { kind: "setAccess", server, slot: 0, mask: published },
+          { kind: "connect", server },
+          { kind: "setAccess", server, slot: 0, mask: later },
+          { kind: "list", user },
+          { kind: "detail", user, server, slot: 0 },
+          { kind: "disconnect", server },
+          { kind: "list", user },
         ]);
       }),
-      { numRuns: RUNS, seed: 72, examples: [[72 * 3600, false], [72 * 3600 + 1, false], [72 * 3600 - 1, false]] },
+      { numRuns: RUNS, seed: 67 },
     );
   }, 120_000);
 
-  it("bills each hosted tenant's devices over the free allowance while it was heard from in the last 35 days", async () => {
+  it("acts on billing only after the connected server allows it, or on published billing:manage while it is away", async () => {
     await assert(
-      asyncProperty(integer({ min: 0, max: 25 }), integer({ min: 0, max: 40 * DAY }), boolean(), async (devices, age, paying) => {
+      asyncProperty(mask, mask, boolean(), boolean(), users, constantFrom("subscribe" as const, "portal" as const, "cancel" as const), async (published, current, connected, timeout, user, kind) => {
         await run([
-          ...hostedLink,
-          ...(paying
-            ? ([
-                { kind: "addBilling", user: "alice" },
-                { kind: "checkout", checkout: 0, pay: true },
-                { kind: "cron" },
-              ] as const)
-            : []),
-          { kind: "heartbeat", link: 0, devices, apns: "none" },
-          { kind: "advance", seconds: age },
-          { kind: "listLinks", user: "alice", org: "acme" },
-          { kind: "cron" },
-          { kind: "cron" },
+          { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
+          { kind: "setAccess", server: HOSTED, slot: 0, mask: published },
+          { kind: "connect", server: HOSTED },
+          { kind: "setAccess", server: HOSTED, slot: 0, mask: current },
+          ...(timeout ? [{ kind: "authorizeMode", server: HOSTED, mode: "timeout" } as const] : []),
+          ...(connected ? [] : [{ kind: "disconnect", server: HOSTED } as const]),
+          { kind, user, server: HOSTED, slot: 0 },
         ]);
       }),
-      { numRuns: RUNS, seed: 35, examples: [[5, 0, true], [6, 35 * DAY, true], [6, 35 * DAY + 1, true], [6, 0, false]] },
+      { numRuns: RUNS, seed: 103 },
     );
   }, 120_000);
 
-  it("sends each APNs expiry notice at most once per threshold, whatever the server reports", async () => {
+  it("grants a self-hosted origin only to its claimer or an account with tenants:write on every key reporting it", async () => {
     await assert(
-      asyncProperty(constantFrom(...APNS_EXPIRY), constantFrom(...APNS_EXPIRY), integer({ min: 0, max: 40 * DAY }), async (first, second, gap) => {
+      asyncProperty(users, users, mask, boolean(), boolean(), async (claimer, user, published, squat, squatterClaimed) => {
         await run([
-          ...hostedLink,
-          { kind: "heartbeat", link: 0, devices: 0, apns: first },
-          { kind: "cron" },
-          { kind: "heartbeat", link: 0, devices: 0, apns: second },
-          { kind: "advance", seconds: gap },
-          { kind: "cron" },
-          { kind: "heartbeat", link: 0, devices: 0, apns: first },
-          { kind: "cron" },
+          { kind: "setTenant", server: 0, slot: 0, state: "live" },
+          { kind: "setAccess", server: 0, slot: 0, mask: published },
+          { kind: "connect", server: 0 },
+          { kind: "claim", user: claimer, server: 0 },
+          ...(squat ? [{ kind: "connect", server: 1 } as const, ...(squatterClaimed ? [{ kind: "claim", user, server: 1 } as const] : [])] : []),
+          { kind: "grant", user, origin: 0 },
         ]);
       }),
-      { numRuns: RUNS, seed: 30 },
+      { numRuns: RUNS, seed: 131 },
+    );
+  }, 120_000);
+
+  it("keeps a connected hosted server's limit on the tenant's subscription, whatever order Stripe's events arrive in", async () => {
+    await assert(
+      asyncProperty(boolean(), boolean(), constantFrom("active" as const, "past_due" as const, "unpaid" as const, "canceled" as const), async (first, cron, status) => {
+        const events = first ? ["evt_000005", "evt_000006"] : ["evt_000006", "evt_000005"];
+        await run([
+          { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
+          { kind: "setAccess", server: HOSTED, slot: 0, mask: 1 },
+          { kind: "connect", server: HOSTED },
+          { kind: "subscribe", user: "alice", server: HOSTED, slot: 0 },
+          { kind: "checkout", checkout: 0, pay: true },
+          ...events.map((event) => ({ kind: "webhook", event, mode: "deliver" }) as const),
+          { kind: "subscriptionStatus", subscription: "sub_000003", status },
+          ...(cron ? [{ kind: "cron" } as const] : [{ kind: "webhook", event: "evt_000007", mode: "deliver" } as const]),
+        ]);
+      }),
+      { numRuns: RUNS, seed: 5 },
     );
   }, 120_000);
 });

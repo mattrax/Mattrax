@@ -884,6 +884,25 @@ where
     Ok(())
 }
 
+async fn locked_enrollment_limit<E>(
+    executor: E,
+    tenant: &TenantId,
+    operation: &'static str,
+) -> Result<Option<u32>, Error>
+where
+    E: mttx_sql::Executor,
+{
+    let sql = format!("SELECT enrollment_limit FROM tenants WHERE id = ?{}", row_lock_clause());
+    let row: Option<(Option<i64>,)> = mttx_sql::query_as(sql.as_str())
+        .bind(tenant.as_str())
+        .fetch_optional(executor)
+        .await
+        .db(operation)?;
+    row.and_then(|(limit,)| limit)
+        .map(|limit| decode_u32(limit, operation))
+        .transpose()
+}
+
 async fn count_tenant_devices<E>(
     executor: E,
     tenant: &TenantId,
@@ -1023,31 +1042,6 @@ where
     .bind(wake_reason_str(reason))
     .bind(encode_ts(now))
     .execute(executor)
-    .await
-    .db(operation)?;
-    Ok(())
-}
-
-async fn insert_service_link(
-    tx: &mut $tx,
-    link: &mttx_depot::services::TenantServiceLink,
-    operation: &'static str,
-) -> Result<(), Error> {
-    mttx_sql::query(
-        "INSERT INTO tenant_service_links
-            (tenant_id, link_id, status, encrypted_private_key, billing_status,
-             billing_url, last_heartbeat_at, last_error)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(link.tenant_id.as_str())
-    .bind(link.link_id.as_str())
-    .bind(link.status.as_str())
-    .bind(link.encrypted_private_key.as_slice())
-    .bind(link.billing_status.as_deref())
-    .bind(link.billing_url.as_deref())
-    .bind(link.last_heartbeat_at.map(encode_ts))
-    .bind(link.last_error.as_deref())
-    .execute(&mut **tx)
     .await
     .db(operation)?;
     Ok(())
@@ -1386,25 +1380,6 @@ fn apple_apns_request_from_row(
     })
 }
 
-fn tenant_service_link_from_row(
-    row: &mttx_sql::Row,
-    operation: &'static str,
-) -> Result<mttx_depot::services::TenantServiceLink, Error> {
-    let status_text = row_text(row, 2, operation)?;
-    let status = mttx_depot::services::TenantServiceLinkStatus::parse(status_text)
-        .ok_or_else(|| data_error(operation, format!("invalid service link status '{status_text}'")))?;
-    Ok(mttx_depot::services::TenantServiceLink {
-        tenant_id: TenantId::parse(row_text(row, 0, operation)?).db(operation)?,
-        link_id: row_text(row, 1, operation)?.to_owned(),
-        status,
-        encrypted_private_key: row.get(3).db(operation)?,
-        billing_status: row_opt_text(row, 4, operation)?.map(str::to_owned),
-        billing_url: row_opt_text(row, 5, operation)?.map(str::to_owned),
-        last_heartbeat_at: opt_ts(row_opt_text(row, 6, operation)?, operation)?,
-        last_error: row_opt_text(row, 7, operation)?.map(str::to_owned),
-    })
-}
-
 async fn load_apple_device<E>(
     executor: E,
     tenant: &TenantId,
@@ -1635,6 +1610,25 @@ impl Depot for $depot {
         backend_pki_state_put(&self.pool, key, value, now).await
     }
 
+    async fn pki_state_insert_if_absent(
+        &self,
+        key: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<String, Error> {
+        const OP: &str = "insert PKI state";
+        backend_pki_state_insert_if_absent(&self.pool, key, value, now).await?;
+        let stored: Option<(String,)> =
+            mttx_sql::query_as("SELECT value FROM pki_state WHERE `key` = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        stored
+            .map(|(value,)| value)
+            .ok_or_else(|| data_error(OP, "the inserted value is missing".to_owned()))
+    }
+
     async fn apple_user_channel_upsert(
         &self,
         channel: NewAppleUserChannel,
@@ -1648,7 +1642,6 @@ impl Depot for $depot {
         genesis: NewDeployment,
         created_by: &Actor,
         grants: &[[u8; 32]],
-        link: Option<&mttx_depot::services::TenantServiceLink>,
     ) -> Result<TenantCreate, Error> {
         const OP: &str = "create tenant";
         let NewTenant {
@@ -1715,13 +1708,6 @@ impl Depot for $depot {
         .db(OP)?;
         append_activation(&mut tx, &id, 1, &created_by_json, &now_text, OP).await?;
         replace_grant_rows(&mut tx, &id, grants, OP).await?;
-        if let Some(link) = link {
-            if link.tenant_id != id {
-                tx.rollback().await.db(OP)?;
-                return Err(data_error(OP, "the link belongs to another tenant".to_owned()));
-            }
-            insert_service_link(&mut tx, link, OP).await?;
-        }
         tx.commit().await.db(OP)?;
 
         Ok(TenantCreate::Created(Tenant {
@@ -1739,6 +1725,62 @@ impl Depot for $depot {
 
 
 
+
+        async fn tenant_list_all(&self) -> Result<Vec<Tenant>, Error> {
+        const OP: &str = "list tenants";
+        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants ORDER BY created_at, id");
+        let rows: Vec<TenantRow> = mttx_sql::query_as(sql.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .db(OP)?;
+        rows.into_iter()
+            .map(|row| tenant_from_row(row, OP))
+            .collect()
+    }
+
+        async fn tenant_enrollment_limit(&self, id: &TenantId) -> Result<Option<u32>, Error> {
+        const OP: &str = "get tenant enrollment limit";
+        let row: Option<(Option<i64>,)> =
+            mttx_sql::query_as("SELECT enrollment_limit FROM tenants WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .db(OP)?;
+        row.and_then(|(limit,)| limit)
+            .map(|limit| decode_u32(limit, OP))
+            .transpose()
+    }
+
+        async fn tenant_enrollment_limits_set(
+        &self,
+        limits: &[(TenantId, Option<u32>)],
+        replace: bool,
+    ) -> Result<(), Error> {
+        const OP: &str = "set tenant enrollment limits";
+        let mut tx = begin_tx(&self.pool, OP).await?;
+        if replace {
+            mttx_sql::query("UPDATE tenants SET enrollment_limit = NULL")
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        }
+        for (tenant, limit) in limits {
+            mttx_sql::query("UPDATE tenants SET enrollment_limit = ? WHERE id = ?")
+                .bind(limit.map(i64::from))
+                .bind(tenant.as_str())
+                .execute(&mut *tx)
+                .await
+                .db(OP)?;
+        }
+        tx.commit().await.db(OP)?;
+        Ok(())
+    }
+
+        async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {
+        const OP: &str = "count enrolled tenant devices";
+        let count = count_tenant_devices(&self.pool, id, OP).await?;
+        decode_u32(count, OP)
+    }
 
         async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         const OP: &str = "list active tenants";
@@ -1926,14 +1968,6 @@ impl Depot for $depot {
         }
 
         async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error> {
-            self.tenant_purge_finish_with_outcome(id, mttx_depot::TenantPurgeOutcome::NoLink).await
-        }
-
-        async fn tenant_purge_finish_with_outcome(
-            &self,
-            id: &TenantId,
-            outcome: mttx_depot::TenantPurgeOutcome,
-        ) -> Result<bool, Error> {
             const OP: &str = "finish tenant purge";
             let mut tx = begin_tx(&self.pool, OP).await?;
             let sql = format!("SELECT deleted_at FROM tenants WHERE id = ?{}", row_lock_clause());
@@ -1956,7 +1990,7 @@ impl Depot for $depot {
             let cx = mttx_depot::machines::machine_cx(self.clock.now());
             match mttx_depot::machines::machine_run::<mttx_depot::machines::tenant::Tenant>(
                 Some(&state),
-                mttx_depot::machines::tenant::Event::Purge { outcome },
+                mttx_depot::machines::tenant::Event::Purge,
                 &cx,
             ) {
                 Ok(_) => {}
@@ -1966,7 +2000,6 @@ impl Depot for $depot {
                 }
             }
             const PURGE_STATEMENTS: &[&str] = &[
-                "DELETE FROM tenant_service_links WHERE tenant_id = ?",
                 "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
                 "DELETE FROM apple_commands WHERE tenant_id = ?",
                 "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
@@ -2952,12 +2985,7 @@ impl Depot for $depot {
         let mut tx = begin_tx(&self.pool, OP).await?;
         // The tenant row lock serialises enrollments, so the device count and
         // the insert below see every device created before them.
-        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{}", row_lock_clause());
-        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
-            .bind(enrollment.tenant_id.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
+        let enrollment_limit = locked_enrollment_limit(&mut *tx, &enrollment.tenant_id, OP).await?;
         if let Some(existing) = load_device_by_key(
             &mut *tx,
             &enrollment.tenant_id,
@@ -2969,11 +2997,18 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(classify_existing_device(existing, &enrollment.approval_id));
         }
-        if let Some(max) = enrollment.max_devices {
-            let active = count_tenant_devices(&mut *tx, &enrollment.tenant_id, OP).await?;
-            if active >= i64::from(max) {
-                tx.rollback().await.db(OP)?;
-                return Ok(DeviceEnrollOutcome::LimitReached);
+        if enrollment.max_devices.is_some() || enrollment_limit.is_some() {
+            let counted = count_tenant_devices(&mut *tx, &enrollment.tenant_id, OP).await?;
+            match mttx_depot::admit(false, decode_u32(counted, OP)?, enrollment.max_devices, enrollment_limit) {
+                mttx_depot::Admission::Admitted => {}
+                mttx_depot::Admission::DeviceLimit => {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceEnrollOutcome::LimitReached);
+                }
+                mttx_depot::Admission::EnrollmentLimit => {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(DeviceEnrollOutcome::EnrollmentLimitReached);
+                }
             }
         }
         let mut device = DeviceRecord {
@@ -3283,29 +3318,6 @@ impl Depot for $depot {
             stored_status_token,
         }))
     }
-
-        async fn tenant_active_device_count(
-            &self,
-            tenant: &TenantId,
-            start: Timestamp,
-            end: Timestamp,
-        ) -> Result<u32, Error> {
-            const OP: &str = "count active tenant devices";
-            let start_text = encode_ts(start);
-            let end_text = encode_ts(end);
-            let count: i64 = mttx_sql::query_scalar(
-                "SELECT COUNT(*) FROM devices
-                 WHERE tenant_id = ? AND last_check_in_at IS NOT NULL
-                   AND last_check_in_at >= ? AND last_check_in_at < ?",
-            )
-            .bind(tenant.as_str())
-            .bind(&start_text)
-            .bind(&end_text)
-            .fetch_one(&self.pool)
-            .await
-            .db(OP)?;
-            decode_u32(count, OP)
-        }
 
         async fn device_action_create(
         &self,
@@ -4322,12 +4334,7 @@ impl Depot for $depot {
         const OP: &str = "authenticate Apple device";
         let lock = row_lock_clause();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
-        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
-            .bind(input.tenant_id.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .db(OP)?;
+        let enrollment_limit = locked_enrollment_limit(&mut *tx, &input.tenant_id, OP).await?;
         let certificate =
             load_apple_certificate(&mut *tx, &input.tenant_id, &input.certificate_id, OP)
                 .await?
@@ -4347,15 +4354,19 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(AppleAuthenticateOutcome::SerialNumberMismatch);
         }
-        if existing
-            .as_ref()
-            .is_none_or(|device| !device.state.is_active())
-            && let Some(max) = input.tenant_max_devices
-        {
-            let active = count_tenant_devices(&mut *tx, &input.tenant_id, OP).await?;
-            if active >= i64::from(max) {
-                tx.rollback().await.db(OP)?;
-                return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
+        let already_active = existing.as_ref().is_some_and(|device| device.state.is_active());
+        if input.tenant_max_devices.is_some() || enrollment_limit.is_some() {
+            let counted = count_tenant_devices(&mut *tx, &input.tenant_id, OP).await?;
+            match mttx_depot::admit(already_active, decode_u32(counted, OP)?, input.tenant_max_devices, enrollment_limit) {
+                mttx_depot::Admission::Admitted => {}
+                mttx_depot::Admission::DeviceLimit => {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
+                }
+                mttx_depot::Admission::EnrollmentLimit => {
+                    tx.rollback().await.db(OP)?;
+                    return Ok(AppleAuthenticateOutcome::EnrollmentLimitReached);
+                }
             }
         }
         let device_id = if let Some(mut record) = existing {
@@ -5412,82 +5423,6 @@ impl Depot for $depot {
         Ok(result.rows_affected() > 0)
     }
 
-        async fn tenant_service_link_get(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Option<mttx_depot::services::TenantServiceLink>, Error> {
-        const OP: &str = "get tenant service link";
-        let sql = format!(
-            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links WHERE tenant_id = ?"
-        );
-        let row = mttx_sql::query(&sql)
-            .bind(tenant.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .db(OP)?;
-        row.as_ref()
-            .map(|row| tenant_service_link_from_row(row, OP))
-            .transpose()
-    }
-
-        async fn tenant_service_link_list_active(
-        &self,
-    ) -> Result<Vec<mttx_depot::services::TenantServiceLink>, Error> {
-        const OP: &str = "list active tenant service links";
-        let sql = format!(
-            "SELECT {TENANT_SERVICE_LINK_COLUMNS} FROM tenant_service_links
-             WHERE status = 'active' ORDER BY tenant_id"
-        );
-        let rows = mttx_sql::query(&sql).fetch_all(&self.pool).await.db(OP)?;
-        rows.iter()
-            .map(|row| tenant_service_link_from_row(row, OP))
-            .collect()
-    }
-
-        async fn tenant_service_link_save(&self, link: &mttx_depot::services::TenantServiceLink) -> Result<(), Error> {
-        const OP: &str = "save tenant service link";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let existing: Option<(String,)> = mttx_sql::query_as(
-            "SELECT tenant_id FROM tenant_service_links WHERE tenant_id = ?",
-        )
-        .bind(link.tenant_id.as_str())
-        .fetch_optional(&mut *tx)
-        .await
-        .db(OP)?;
-        if existing.is_some() {
-            mttx_sql::query(
-                "UPDATE tenant_service_links SET
-                    link_id = ?, status = ?, encrypted_private_key = ?, billing_status = ?,
-                    billing_url = ?, last_heartbeat_at = ?, last_error = ?
-                 WHERE tenant_id = ?",
-            )
-            .bind(link.link_id.as_str())
-            .bind(link.status.as_str())
-            .bind(link.encrypted_private_key.as_slice())
-            .bind(link.billing_status.as_deref())
-            .bind(link.billing_url.as_deref())
-            .bind(link.last_heartbeat_at.map(encode_ts))
-            .bind(link.last_error.as_deref())
-            .bind(link.tenant_id.as_str())
-            .execute(&mut *tx)
-            .await
-            .db(OP)?;
-        } else {
-            insert_service_link(&mut tx, link, OP).await?;
-        }
-        tx.commit().await.db(OP)?;
-        Ok(())
-    }
-
-        async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
-        const OP: &str = "delete tenant service link";
-        let result = mttx_sql::query("DELETE FROM tenant_service_links WHERE tenant_id = ?")
-            .bind(tenant.as_str())
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
 }
 
     };

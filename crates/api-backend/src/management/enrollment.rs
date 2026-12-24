@@ -307,5 +307,9 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
             "device-limit-reached",
             "the tenant has reached its device limit",
         )),
+        DeviceEnrollOutcome::EnrollmentLimitReached => Err(conflict(
+            "enrollment-limit",
+            "the tenant has reached its enrollment limit on Mattrax Cloud; a subscription lifts it",
+        )),
     }
 }

@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthEndpoint, createAuthMiddleware } from "better-auth/api";
-import { bearer, deviceAuthorization, emailOTP, jwt, organization, signJWT } from "better-auth/plugins";
+import { bearer, deviceAuthorization, emailOTP, jwt, signJWT } from "better-auth/plugins";
 import type { JwtOptions } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
@@ -10,13 +10,13 @@ import { stripe } from "@better-auth/stripe";
 import type Stripe from "stripe";
 import { Schema } from "effect";
 import type { Effect } from "effect";
-import { authorizeReference, onSubscriptionComplete, stripePlans } from "./billing";
-import { mattraxServerDiscovery, orgsClaim } from "./sso";
+import { authorizeBilling, pushLimitFor, stripePlans, UNREACHABLE_MESSAGE } from "./billing";
+import { mattraxServerDiscovery } from "./sso";
 import { stripePriceIds } from "./stripe";
-import { assertOrganizationDeletable, notifyInvitation, sendSignInCode } from "./identity";
+import { sendSignInCode } from "./identity";
 import type { AppServices } from "./runtime";
 import { DEVICE_PAGE_PATH } from "./paths";
-import { MTTX_CLIENT_ID } from "./tokens";
+import { idToken, MTTX_CLIENT_ID } from "./tokens";
 
 const SignedTokenBody = Schema.Struct({
   claims: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)])),
@@ -88,24 +88,6 @@ export function createAuth(deps: AuthDeps) {
         }
       }),
     },
-    databaseHooks: {
-      user: {
-        create: {
-          after: async (user, ctx) => {
-            if (!ctx) return;
-            const adapter = ctx.context.adapter;
-            const organization = await adapter.create<{ id: string }>({
-              model: "organization",
-              data: { name: user.name || "Personal", slug: `personal-${user.id}`, createdAt: new Date() },
-            });
-            await adapter.create({
-              model: "member",
-              data: { organizationId: organization.id, userId: user.id, role: "owner", createdAt: new Date() },
-            });
-          },
-        },
-      },
-    },
     plugins: [
       emailOTP({
         otpLength: 8,
@@ -117,18 +99,6 @@ export function createAuth(deps: AuthDeps) {
         },
       }),
       passkey({ rpID: origin.hostname, rpName: "Mattrax", origin: deps.publicUrl }),
-      organization({
-        requireEmailVerificationOnInvitation: true,
-        sendInvitationEmail: async (data) => {
-          await deps.run(notifyInvitation(data));
-        },
-        organizationHooks: {
-          beforeDeleteOrganization: async ({ organization }) => {
-            const blocked = await deps.run(assertOrganizationDeletable(organization.id));
-            if (blocked) throw new APIError("BAD_REQUEST", { message: blocked });
-          },
-        },
-      }),
       jwt(jwtOptions),
       mattraxTokens(jwtOptions),
       bearer(),
@@ -147,20 +117,16 @@ export function createAuth(deps: AuthDeps) {
           {
             clientDiscovery: mattraxServerDiscovery,
             claims: {
-              idToken: (input) =>
-                deps.run(orgsClaim(input.user, input.client.clientId)).then((orgs) => ({
-                  email: input.user?.email,
-                  email_verified: input.user?.emailVerified ?? false,
-                  name: input.user?.name,
-                  "https://mattrax.app/orgs": orgs,
-                })),
-              userInfo: (input) =>
-                deps.run(orgsClaim(input.user, input.client?.clientId ?? "")).then((orgs) => ({
-                  email: input.user.email,
-                  email_verified: input.user.emailVerified,
-                  name: input.user.name,
-                  "https://mattrax.app/orgs": orgs,
-                })),
+              idToken: (input) => ({
+                email: input.user?.email,
+                email_verified: input.user?.emailVerified ?? false,
+                name: input.user?.name,
+              }),
+              userInfo: (input) => ({
+                email: input.user.email,
+                email_verified: input.user.emailVerified,
+                name: input.user.name,
+              }),
             },
           },
         ],
@@ -169,17 +135,33 @@ export function createAuth(deps: AuthDeps) {
         stripeClient: deps.stripe,
         stripeWebhookSecret: deps.stripeWebhookSecret,
         createCustomerOnSignUp: false,
-        organization: { enabled: true },
         subscription: {
           enabled: true,
           plans: async () => stripePlans(await stripePriceIds(deps.stripe)),
-          authorizeReference: async ({ user, referenceId, action }) =>
-            action === "list-subscription" || (await deps.run(authorizeReference(user.id, referenceId, action))),
+          authorizeReference: async ({ user, referenceId, action }, ctx) => {
+            const account = { id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified };
+            const decision = await deps.run(
+              authorizeBilling({
+                account,
+                referenceId,
+                action,
+                idToken: (audience, now) => signJWT(ctx, { options: jwtOptions, payload: idToken({ issuer: origin.origin, audience, account, now }).claims }),
+              }),
+            );
+            if (decision === "unreachable") throw new APIError("SERVICE_UNAVAILABLE", { message: UNREACHABLE_MESSAGE });
+            return decision === "allowed";
+          },
           onSubscriptionComplete: async ({ subscription }) => {
-            await deps.run(onSubscriptionComplete(subscription.referenceId));
+            await deps.run(pushLimitFor(subscription.referenceId));
+          },
+          onSubscriptionCreated: async ({ subscription }) => {
+            await deps.run(pushLimitFor(subscription.referenceId));
           },
           onSubscriptionUpdate: async ({ subscription }) => {
-            await deps.run(onSubscriptionComplete(subscription.referenceId));
+            await deps.run(pushLimitFor(subscription.referenceId));
+          },
+          onSubscriptionDeleted: async ({ subscription }) => {
+            await deps.run(pushLimitFor(subscription.referenceId));
           },
         },
       }),

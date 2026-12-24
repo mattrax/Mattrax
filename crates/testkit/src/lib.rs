@@ -38,6 +38,7 @@ mod response;
 mod saml;
 mod server;
 mod util;
+mod cloud;
 
 pub use admin::{config_json, file_ref, secret_ref};
 pub use android::{
@@ -50,6 +51,7 @@ pub use apple::{
     ScepClient, ScepReply, fake_apple_device_ca, mdm_signature, plist_xml, pstr,
 };
 pub use auth::{Browser, Credential};
+pub use cloud::{CloudSocket, FakeCloud};
 pub use creator::{GRANT_TYPE, TestCreatorKey, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};

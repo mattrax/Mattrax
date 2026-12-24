@@ -72,10 +72,9 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 | Table | Columns |
 |---|---|
 | `servers` | `key_id` PK, `public_key`, `origin`, `version`, `connected`, `last_seen_at`, `owner_user_id` (claimer, nullable), `claim_code`, `claim_expires_at` |
-| `tenants` | PK `(server_key, tenant_id)`, `name`, `deleted`, `updated_at` |
+| `tenants` | PK `(server_key, tenant_id)`, `name`, `deleted`, `updated_at`, `stripe_customer_id`, `stripe_subscription_id`, `subscription_status` |
 | `tenant_access` | `server_key`, `tenant_id`, `kind` (`subject` \| `email` \| `email_domain`), `value`, `permissions` (JSON); index on `(kind, value)` |
-| `subscription` | Better Auth Stripe plugin; `referenceId` = `<server key>/<tenant id>` |
-| Deleted | `audit_events`, `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
+| Deleted | `subscription` (Better Auth Stripe plugin), `user.stripeCustomerId`, `audit_events`, `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
 
 ### Routes
 
@@ -86,7 +85,8 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 | `GET /services/api/tenants/:server/:tenant` | One tenant for an account with any permission on it |
 | `POST /services/api/claim {code}` | Claims a server for the signed-in account |
 | `POST /services/api/id-token`, `POST /services/api/tenant-grants` | Unchanged shapes. Grants follow the creation rule above (`403 not_allowed` otherwise). ID tokens drop the organisation claim. |
-| Better Auth Stripe endpoints | Billing, with `authorizeReference` = the tenant is hosted and the server answers `authorize` with `allowed` for `billing:manage`; if the server isn't connected, the caller has `billing:manage` in `tenant_access` |
+| `POST /services/api/tenants/:server/:tenant/billing` | Checkout or portal session for the tenant's Stripe customer. Allowed when the tenant is hosted and the server answers `authorize` with `allowed` for `billing:manage`; if the server isn't connected, when the caller has `billing:manage` in `tenant_access` |
+| `POST /services/api/stripe/webhook` | Subscription events update the tenant's columns and push `set_limit` |
 | Deleted | `/tenant-links/*`, `/link-approvals/*`, `/me/organizations`, `/orgs/*`, `/links/*`, all signed server HTTP routes |
 
 ### Pages
@@ -102,7 +102,9 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 
 ## Billing
 
-- **One subscription per hosted tenant.** `referenceId = <server key>/<tenant id>`; the subscriber is the Stripe customer. Self-hosted tenants aren't billed yet; the model is the same so they can be later.
+- **The tenant is the billing identity.** Each tenant has its own Stripe customer (`tenants.stripe_customer_id`, created on first checkout, metadata `server_key` and `tenant_id`), and its subscription belongs to that customer. No account is ever a Stripe customer: whoever has `billing:manage` acts on the tenant's customer, and people come and go without moving billing. The billing email and address are collected by Stripe Checkout and kept on the tenant's customer.
+- **One subscription per hosted tenant**, stored as `tenants.stripe_subscription_id` and `tenants.subscription_status` from Stripe webhooks. Self-hosted tenants aren't billed yet; the model is the same so they can be later.
+- **No Better Auth Stripe plugin.** Its customers are users or organisations, neither of which is the billing identity any more. Cloud Services calls Stripe directly: `POST /services/api/tenants/:server/:tenant/billing` returns a Checkout session (no subscription) or a billing portal session (subscription), both for the tenant's customer, after the `billing:manage` check; a Stripe webhook at `/services/api/stripe/webhook` updates the tenant's subscription columns and pushes `set_limit`.
 - **`billing:manage`**: new tenant permission (`crates/domain`). The server never checks it; it only publishes it.
 - **Enrollment limit:** a hosted tenant without a live subscription (`active`, `trialing`, `past_due`) is limited to 5 active devices. Cloud sends `set_limit` when a subscription changes and returns all limits in the `hello` reply. The server stores `tenants.enrollment_limit` and refuses new enrollments with `enrollment-limit` once active devices reach it. Re-enrolling an active device is allowed. This rule is a `tear-pbt` property.
 - **Usage:** the daily cron sends `usage` to each connected hosted server and reports metered usage for subscribed tenants above 5.

@@ -6,7 +6,10 @@ import type Stripe from "stripe";
 import { createAuth } from "./auth";
 import { AuthInstance } from "./auth-instance";
 import { dailyCron } from "./cron";
-import { LinkStore } from "./link-store";
+import type { Connections } from "./connections";
+import type { Handled } from "./connection";
+import { handleServerRequest, serverConnected, serverDisconnected } from "./server-messages";
+import { TenantStore } from "./tenant-store";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
@@ -14,7 +17,7 @@ import type { StripeClient } from "./stripe";
 import { VendorStore } from "./store";
 import type { Database } from "./store";
 
-export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit;
+export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections;
 
 export interface ServicesAppOptions {
   readonly infrastructure: Layer.Layer<Infrastructure>;
@@ -31,7 +34,7 @@ export interface ServicesAppOptions {
 }
 
 export function createServicesApp(options: ServicesAppOptions) {
-  const services = Layer.mergeAll(LinkStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
+  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
   const clock = options.clock;
   const withClock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     const timed = clock ? Effect.provideService(effect, Clock.Clock, clock) : effect;
@@ -68,7 +71,14 @@ export function createServicesApp(options: ServicesAppOptions) {
     return finishApiResponse(await handler(request, requestContext as never));
   };
 
-  return { auth, run, handle, dailyCron: () => run(dailyCron()) };
+  const server = {
+    connected: (keyId: string, publicKey: string) => run(serverConnected(keyId, publicKey)),
+    disconnected: (keyId: string) => run(serverDisconnected(keyId)),
+    handle: (keyId: string, type: string, body: unknown, reserveApns: () => Promise<boolean>): Promise<Handled> =>
+      run(handleServerRequest(keyId, type, body, Effect.promise(reserveApns))),
+  };
+
+  return { auth, run, handle, server, dailyCron: () => run(dailyCron()) };
 }
 
 export type ServicesApp = ReturnType<typeof createServicesApp>;

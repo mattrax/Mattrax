@@ -1,5 +1,5 @@
 import { Clock, Effect } from "effect";
-import { BadRequest, Conflict, Forbidden, NotFound, PaymentRequired, ServiceUnavailable, TooManyRequests } from "./api";
+import { BadRequest, Conflict, Forbidden, NotFound, ServiceUnavailable, TooManyRequests } from "./api";
 import { Entropy } from "./platform";
 import { sha256HexBytes } from "./signing";
 
@@ -96,12 +96,6 @@ export const invalidRequest = (message: string) => new BadRequest({ code: "inval
 export const forbidden = (message: string) => new Forbidden({ code: "forbidden", message });
 export const notFound = (message = "Not found.") => new NotFound({ code: "not_found", message });
 export const conflict = (code: string, message: string) => new Conflict({ code, message });
-export const paymentRequired = (billingUrl: string | null) =>
-  new PaymentRequired({
-    code: "billing_required",
-    message: "Billing for this organisation is not active.",
-    billing_url: billingUrl,
-  });
 export const tooManyRequests = (message: string) => new TooManyRequests({ code: "too_many_requests", message });
 export const servicesUnavailable = (message = "Mattrax Cloud Services is having an issue, try again.") =>
   new ServiceUnavailable({ code: "services_unavailable", message });

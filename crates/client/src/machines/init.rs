@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use mttx_api::{
     CommonError, CreateTenantError, CreateTenantResponse, GetDeploymentConfigYamlError, Health,
-    HealthStatus, ServicesMode, TenantCreation,
+    HealthStatus, ServicesState, TenantCreation,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{Email, Tenant, TenantId};
@@ -563,7 +563,7 @@ impl Machine for Init {
                 }
                 let facts = Facts {
                     creation: health.tenant_creation,
-                    mattrax: health.services != ServicesMode::Off,
+                    mattrax: health.services.state != ServicesState::Off,
                 };
                 after_health(context, pending.clone(), facts)
             }

@@ -102,15 +102,13 @@ impl ProviderRuntime {
     }
 }
 
-/// Mattrax SSO, the built-in `mattrax` provider: issuer `MATTRAX_SERVICES_URL`,
+/// Mattrax SSO, the built-in `mattrax` provider: issuer Cloud Services' URL,
 /// client ID `MATTRAX_PUBLIC_URL`. `None` when Cloud Services is off.
 pub fn mattrax_runtime(settings: &Settings) -> Option<ProviderRuntime> {
-    if settings.services_url == "off" {
-        return None;
-    }
+    let services_url = settings.services_url.as_deref()?;
     let public_url = settings.public_url.trim_end_matches('/').to_owned();
     let runtime = OidcRuntime {
-        issuer: settings.services_url.clone(),
+        issuer: services_url.to_owned(),
         client_id: public_url.clone(),
         client_secret: None,
         authorization_params: BTreeMap::new(),
@@ -118,7 +116,7 @@ pub fn mattrax_runtime(settings: &Settings) -> Option<ProviderRuntime> {
     Some(ProviderRuntime {
         id: MATTRAX_PROVIDER.to_owned(),
         name: "Mattrax SSO".to_owned(),
-        identity: mattrax_identity(&settings.services_url, &public_url),
+        identity: mattrax_identity(services_url, &public_url),
         max_session_age: DEFAULT_MAX_SESSION_AGE,
         policy: Policy::Trusted,
         protocol: Protocol::Oidc(runtime.clone()),

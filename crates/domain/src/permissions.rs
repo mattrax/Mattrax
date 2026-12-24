@@ -53,7 +53,8 @@ define_permissions! {
     DevicesSelfEnroll => "devices:self-enroll", "Enroll a device as its user";
     ApnsRead => "apns:read", "Read the APNs certificate state";
     ApnsWrite => "apns:write", "Create and import APNs requests";
-    TenantsWrite => "tenants:write", "Delete and restore the tenant, and link and unlink Cloud Services";
+    TenantsWrite => "tenants:write", "Delete and restore the tenant";
+    BillingManage => "billing:manage", "Manage and cancel the tenant's subscription on Mattrax Cloud Services. The server publishes it and answers Cloud Services' checks; no server route needs it";
 }
 
 /// A set of permissions.

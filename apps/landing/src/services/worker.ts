@@ -1,11 +1,8 @@
-/**
- * Builds the Cloud Services handler and the daily cron from the Worker's
- * bindings. Imported lazily, so prerendered pages never load it.
- */
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { Layer } from "effect";
 import Stripe from "stripe";
 import { createServicesApp } from "./app";
+import { Connections } from "./connections";
 import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "./constants";
 import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { StripeClient } from "./stripe";
@@ -23,7 +20,7 @@ const config = {
   appleTeamId: APPLE_TEAM_ID,
   operatorEmail: OPERATOR_EMAIL,
   vendorKeyArn: env.VENDOR_KEY_ARN,
-  platformKeys: JSON.parse(env.PLATFORM_KEYS) as ServicesConfig["Service"]["platformKeys"],
+  hostedServerKeys: JSON.parse(env.HOSTED_SERVER_KEYS) as ServicesConfig["Service"]["hostedServerKeys"],
 };
 
 const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });
@@ -41,6 +38,7 @@ const app = createServicesApp({
     keyAudit,
     VendorTrust.layerApple,
     BurstLimit.layerCloudflare(env.BURST_LIMIT),
+    Connections.layer((keyId) => exports.ServerConnection.getByName(keyId)),
   ),
   authDatabase: env.DB,
   stripe,
@@ -54,6 +52,8 @@ const app = createServicesApp({
   },
   waitUntil: (promise) => currentContext?.waitUntil(promise),
 });
+
+export const servicesApp = () => app;
 
 export function handleServicesApi(request: Request, ctx?: ExecutionContext): Promise<Response> {
   currentContext = ctx;

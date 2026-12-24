@@ -45,6 +45,7 @@ define_permissions! {
     ApnsRead => ApnsRead;
     ApnsWrite => ApnsWrite;
     TenantsWrite => TenantsWrite;
+    BillingManage => BillingManage;
 }
 
 /// The browser's session cookie.

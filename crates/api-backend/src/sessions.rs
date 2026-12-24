@@ -414,13 +414,37 @@ pub async fn bearer(
     })
 }
 
-/// Exchanges a Mattrax SSO ID token for this server for a DPoP-bound session
-/// through `mattrax` (RFC 8693). The session has no refresh token, so it ends
-/// at its first claims recheck.
-pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<String, PollError> {
-    let mattrax = state.mattrax.as_ref().ok_or(PollError::InvalidGrant)?;
+/// A Mattrax account, from a Mattrax SSO ID token whose issuer is Cloud Services and
+/// whose audience is this server. Only `verify_mattrax_id_token` builds one.
+#[derive(Clone, Debug)]
+pub struct VerifiedMattraxToken {
+    identity: Identity,
+}
+
+impl VerifiedMattraxToken {
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+}
+
+/// Why a Mattrax SSO ID token didn't verify.
+#[derive(Debug)]
+pub enum IdTokenError {
+    /// The token is malformed, expired, signed by another key, for another audience or
+    /// issuer, a creation grant, or Cloud Services is off.
+    Invalid,
+    /// Cloud Services' keys couldn't be fetched.
+    Unreachable(String),
+}
+
+/// Verifies a Mattrax SSO ID token for this server, exactly as the token exchange does.
+pub async fn verify_mattrax_id_token(
+    state: &ApiState,
+    id_token: &str,
+) -> Result<VerifiedMattraxToken, IdTokenError> {
+    let mattrax = state.mattrax.as_ref().ok_or(IdTokenError::Invalid)?;
     let Some(oidc) = &mattrax.oidc else {
-        return Err(PollError::InvalidGrant);
+        return Err(IdTokenError::Invalid);
     };
     let claims = oidc::verify_bearer(
         &state.issuers,
@@ -433,20 +457,34 @@ pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<Str
     )
     .await
     .map_err(|error| match error {
-        BearerError::Unreachable(message) => PollError::Server(format!(
+        BearerError::Unreachable(message) => IdTokenError::Unreachable(format!(
             "Mattrax Cloud Services is having an issue, try again: {message}"
         )),
-        _ => PollError::InvalidGrant,
+        _ => IdTokenError::Invalid,
     })?;
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)
         .filter(|subject| !subject.is_empty())
-        .ok_or(PollError::InvalidGrant)?;
-    let identity = identity_from_claims(&mattrax.identity, subject, &claims);
+        .ok_or(IdTokenError::Invalid)?;
+    Ok(VerifiedMattraxToken {
+        identity: identity_from_claims(&mattrax.identity, subject, &claims),
+    })
+}
+
+/// Exchanges a Mattrax SSO ID token for this server for a DPoP-bound session
+/// through `mattrax` (RFC 8693). The session has no refresh token, so it ends
+/// at its first claims recheck.
+pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<String, PollError> {
+    let verified = verify_mattrax_id_token(state, id_token)
+        .await
+        .map_err(|error| match error {
+            IdTokenError::Unreachable(message) => PollError::Server(message),
+            IdTokenError::Invalid => PollError::InvalidGrant,
+        })?;
     create(
         state,
-        &identity,
+        verified.identity(),
         MATTRAX_PROVIDER,
         Some(jkt.to_owned()),
         None,

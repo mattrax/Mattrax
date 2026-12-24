@@ -4,15 +4,14 @@ use crate::init::{AdministratorBy, GenesisProvider, PendingCreator, PendingInit}
 use crate::machines::{
     AccountPoll, AccountSignIn, AccountSignInEffect, AccountSignInEvent, AccountSignInState,
     GenesisAnswer, GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
-    Link, LinkEffect, LinkEvent, LinkReport, LinkState, SignIn, SignInEffect, SignInError,
-    SignInEvent, SignInState,
+    SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
 use crate::services::AccountDeviceCode;
 use mttx_api::{
     CreateTenantError, DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, Health,
     HealthStatus, Issue, PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem,
-    ServicesMode, SessionInfo, StartTenantLinkResponse, TenantCreation, TenantLinkInfo,
-    TenantLinkStatus, TenantView, Version,
+    ServicesHealth, ServicesState, SessionInfo, TenantCreation, TenantServices, TenantView,
+    Version,
 };
 use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, drive, run};
@@ -75,7 +74,7 @@ fn session(provider: &str, subject: &str) -> SessionInfo {
     }
 }
 
-fn tenant_view(active: bool) -> TenantView {
+fn tenant_view() -> TenantView {
     let tenant = Tenant {
         id: tenant_id(),
         name: "Acme".to_owned(),
@@ -95,18 +94,11 @@ fn tenant_view(active: bool) -> TenantView {
         permissions: vec!["tenants:write".to_owned()],
         warnings: Vec::new(),
         enrollment_url: None,
-        link: Some(TenantLinkInfo {
-            id: "tl_1".to_owned(),
-            status: if active {
-                TenantLinkStatus::Active
-            } else {
-                TenantLinkStatus::Revoked
-            },
-            billing_status: None,
-            billing_url: None,
-            last_heartbeat_at: None,
-            last_error: None,
-        }),
+        services: TenantServices {
+            state: ServicesState::Connected,
+            key_id: Some("sha256:00".to_owned()),
+            enrollment_limit: None,
+        },
     }
 }
 
@@ -271,96 +263,6 @@ fn sign_in_denial_expiry_and_timeout_end_gone() {
 }
 
 #[test]
-fn link_treats_an_active_link_as_success() {
-    let mut coverage = Coverage::new::<Link>();
-    let cx = cx_at(0);
-    let (state, effects) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    assert!(matches!(effects.as_slice(), [LinkEffect::CheckTenant]));
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(true))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [LinkEffect::Report(LinkReport::AlreadyLinked)]
-    ));
-    assert!(matches!(state, Some(LinkState::Linked)));
-}
-
-#[test]
-fn link_polls_until_active_and_times_out() {
-    let mut coverage = Coverage::new::<Link>();
-    let cx = cx_at(0);
-    let (state, _) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Started(Ok(StartTenantLinkResponse {
-            approve_url: "https://mdm.example/link".to_owned(),
-            expires_at: timestamp(60),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, LinkEffect::PollTenant))
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(2), &mut coverage);
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(true))),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [LinkEffect::Report(LinkReport::Linked)]
-    ));
-    assert!(matches!(state, Some(LinkState::Linked)));
-
-    let mut coverage = Coverage::new::<Link>();
-    let (state, _) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Started(Ok(StartTenantLinkResponse {
-            approve_url: "https://mdm.example/link".to_owned(),
-            expires_at: timestamp(60),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(60), &mut coverage);
-    assert!(matches!(state, Some(LinkState::TimedOut)));
-}
-
-#[test]
 fn sign_in_fails_when_no_key_can_be_made() {
     let cx = cx_at(0);
     let mut coverage = Coverage::new::<SignIn>();
@@ -406,10 +308,14 @@ fn health(keys: &[&str], services: bool) -> Health {
         },
         storage: HealthStatus::Ok,
         depot: HealthStatus::Ok,
-        services: if services {
-            ServicesMode::SelfHosted
-        } else {
-            ServicesMode::Off
+        services: ServicesHealth {
+            state: if services {
+                ServicesState::Connected
+            } else {
+                ServicesState::Off
+            },
+            key_id: services.then(|| "sha256:00".to_owned()),
+            claimed: false,
         },
         tenant_creation: TenantCreation {
             services,
@@ -428,7 +334,7 @@ fn ids(ids: &[&str]) -> InitEvent {
 
 fn created() -> InitEvent {
     InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse {
-        tenant: tenant_view(false).tenant,
+        tenant: tenant_view().tenant,
     }))
 }
 

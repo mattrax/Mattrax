@@ -4,7 +4,6 @@ import type { ApiError } from "./api";
 const STATUS: Record<ApiError["_tag"], number> = {
   BadRequest: 400,
   Unauthorized: 401,
-  PaymentRequired: 402,
   Forbidden: 403,
   NotFound: 404,
   Conflict: 409,
@@ -15,6 +14,6 @@ const STATUS: Record<ApiError["_tag"], number> = {
 
 export const errorResponse = (error: ApiError) =>
   HttpServerResponse.jsonUnsafe(
-    { _tag: error._tag, code: error.code, message: error.message, ...("billing_url" in error ? { billing_url: error.billing_url } : null) },
+    { _tag: error._tag, code: error.code, message: error.message },
     { status: STATUS[error._tag] },
   );

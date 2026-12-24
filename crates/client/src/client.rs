@@ -995,43 +995,6 @@ impl Client {
             .map_err(CallError::into_error)
     }
 
-    /// Starts linking the tenant to Mattrax Cloud Services.
-    pub async fn start_tenant_services_link_typed(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<StartTenantLinkResponse, CallError<StartTenantServicesLinkError>> {
-        api!(
-            self,
-            START_TENANT_SERVICES_LINK,
-            StartTenantServicesLinkError,
-            tenant_path(tenant),
-            (),
-            StartTenantLinkRequest::default()
-        )
-        .and_then(take)
-    }
-
-    /// Starts linking the tenant to Mattrax Cloud Services.
-    pub async fn start_tenant_services_link(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<StartTenantLinkResponse, Error> {
-        self.start_tenant_services_link_typed(tenant)
-            .await
-            .map_err(CallError::into_error)
-    }
-
-    pub async fn unlink_tenant_services(&self, tenant: &TenantId) -> Result<Tenant, Error> {
-        api!(
-            self,
-            UNLINK_TENANT_SERVICES,
-            UnlinkTenantServicesError,
-            tenant_path(tenant)
-        )
-        .and_then(take)
-        .map_err(CallError::into_error)
-    }
-
     pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
         api!(
             self,

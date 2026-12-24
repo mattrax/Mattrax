@@ -3,18 +3,12 @@ import type { Clock } from "effect";
 import Stripe from "stripe";
 import { createServicesApp } from "../src/services/app";
 import type { ServicesApp } from "../src/services/app";
-import { attestationMessage } from "../src/services/attestation";
 import { DAY, HOUR } from "../src/services/common";
+import { Connections } from "../src/services/connections";
+import type { RequestOutcome } from "../src/services/connections";
+import type { Handled } from "../src/services/connection";
 import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "../src/services/platform";
-import {
-  HEADER_KEY_ID,
-  HEADER_REQUEST_ID,
-  HEADER_TIMESTAMP,
-  authorizationHeader,
-  bytesToBase64Url,
-  canonicalRequest,
-  sha256HexBytes,
-} from "../src/services/signing";
+import type { CloudRequest } from "../src/services/protocol";
 import { StripeClient } from "../src/services/stripe";
 import { Database } from "../src/services/store";
 import { migratedDatabase, sqliteD1 } from "../src/services/test-d1";
@@ -24,54 +18,72 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 type JsonObject = { [key: string]: JsonValue };
 
 export const PUBLIC_URL = "https://mattrax.app";
-export const PLATFORM_ORIGIN = "https://manage.mattrax.test";
 const START = Date.UTC(2027, 0, 20, 9, 0, 0) / 1000;
 const WEBHOOK_SECRET = "whsec_services_model";
-const APPROVAL_TTL = 30 * 60;
-const BILLABLE_WINDOW = 35 * DAY;
-const ORPHAN_GRACE = 72 * HOUR;
+const FREE_DEVICES = 5;
+const CLAIM_TTL = DAY;
+const UNKNOWN_CODE = "ZZZZ-ZZZZ";
 
 export const USERS = ["alice", "bob", "carol"] as const;
 export type UserName = (typeof USERS)[number];
-export type OrgName = "acme" | "personal";
-export type Role = "owner" | "admin" | "member";
+const EMAILS: Record<UserName, string> = { alice: "alice@acme.test", bob: "Bob@acme.test", carol: "carol@contoso.test" };
+
+const CONTOSO = "https://mdm.contoso.test";
+const FABRIKAM = "https://mdm.fabrikam.test";
+const CLOUD = "https://manage.mattrax.test";
+export const ORIGINS = [CONTOSO, FABRIKAM, CLOUD] as const;
 
 export const SERVERS = [
-  { origin: "https://pki.contoso.test", tenantId: "contoso", tenantName: "Contoso", hosted: false },
-  { origin: "https://mdm.fabrikam.test", tenantId: "fabrikam", tenantName: "Fabrikam", hosted: false },
-  { origin: PLATFORM_ORIGIN, tenantId: "northwind", tenantName: "Northwind", hosted: true },
-  { origin: PLATFORM_ORIGIN, tenantId: "tailspin", tenantName: "Tailspin", hosted: true },
+  { name: "Contoso", origin: CONTOSO, hosted: false, keyId: `sha256:${"1".repeat(64)}` },
+  { name: "Squatter", origin: CONTOSO, hosted: false, keyId: `sha256:${"2".repeat(64)}` },
+  { name: "Fabrikam", origin: FABRIKAM, hosted: false, keyId: `sha256:${"3".repeat(64)}` },
+  { name: "Cloud", origin: CLOUD, hosted: true, keyId: `sha256:${"4".repeat(64)}` },
 ] as const;
-const KEYS_PER_SERVER = 2;
+const HOSTED_KEYS = SERVERS.filter((server) => server.hosted).map((server) => server.keyId);
+export const TENANT_SLOTS = ["A0", "B1"] as const;
+const tenantId = (server: number, slot: number) => `tnt_01JH6Z3Q8YV7M2K4D9R5T0W${"CDEF"[server]}${TENANT_SLOTS[slot]}`;
+const NEW_TENANT = "tnt_01JH6Z3Q8YV7M2K4D9R5T0WZZ0";
 
-export const DEVICE_COUNTS = [0, 4, 5, 6, 9, 15] as const;
-export const APNS_EXPIRY = ["none", "expired", "soon", "month", "later"] as const;
-export const ADVANCE = [HOUR, DAY, 3 * DAY + HOUR, 31 * DAY] as const;
+type Kind = "subject" | "email" | "email_domain";
+interface Entry {
+  readonly kind: Kind;
+  readonly value: (users: Record<UserName, string>) => string;
+  readonly permissions: readonly string[];
+}
+
+const ACCESS: readonly Entry[] = [
+  { kind: "subject", value: (users) => users.alice, permissions: ["billing:manage", "tenants:write"] },
+  { kind: "email", value: () => "bob@ACME.test", permissions: ["billing:manage"] },
+  { kind: "email_domain", value: () => "acme.test", permissions: ["devices:self-enroll"] },
+  { kind: "email_domain", value: () => "Contoso.test", permissions: ["tenants:write"] },
+  { kind: "subject", value: (users) => users.carol, permissions: ["billing:manage"] },
+];
+export const ACCESS_MASKS = 1 << ACCESS.length;
+
+export const DEVICE_COUNTS = [0, 4, 5, 6, 9] as const;
+export const ADVANCE = [HOUR, DAY + HOUR, 31 * DAY] as const;
 export const SUBSCRIPTION_STATUSES = ["active", "past_due", "unpaid", "canceled"] as const;
+export type TenantState = "absent" | "live" | "deleted";
 
 export type Action =
-  | { readonly kind: "approve"; readonly user: UserName; readonly org: OrgName; readonly server: number }
+  | { readonly kind: "connect"; readonly server: number }
+  | { readonly kind: "disconnect"; readonly server: number }
+  | { readonly kind: "setTenant"; readonly server: number; readonly slot: number; readonly state: TenantState }
+  | { readonly kind: "setAccess"; readonly server: number; readonly slot: number; readonly mask: number }
+  | { readonly kind: "publish"; readonly server: number }
+  | { readonly kind: "setDevices"; readonly server: number; readonly slot: number; readonly devices: number }
+  | { readonly kind: "authorizeMode"; readonly server: number; readonly mode: "answer" | "timeout" }
+  | { readonly kind: "claim"; readonly user: UserName; readonly server: number }
+  | { readonly kind: "grant"; readonly user: UserName; readonly origin: number }
+  | { readonly kind: "list"; readonly user: UserName }
+  | { readonly kind: "detail"; readonly user: UserName; readonly server: number; readonly slot: number }
+  | { readonly kind: "subscribe"; readonly user: UserName; readonly server: number; readonly slot: number }
+  | { readonly kind: "portal"; readonly user: UserName; readonly server: number; readonly slot: number }
+  | { readonly kind: "cancel"; readonly user: UserName; readonly server: number; readonly slot: number }
   | { readonly kind: "checkout"; readonly checkout: number; readonly pay: boolean }
-  | { readonly kind: "returnFromCheckout"; readonly checkout: number }
-  | { readonly kind: "finish"; readonly approval: number; readonly user: UserName }
-  | { readonly kind: "complete"; readonly approval: number; readonly signer: number; readonly code: "latest" | "stale"; readonly attest: boolean }
-  | { readonly kind: "completeRace"; readonly approval: number }
-  | { readonly kind: "heartbeat"; readonly link: number; readonly devices: number; readonly apns: (typeof APNS_EXPIRY)[number] }
-  | { readonly kind: "apnsSign"; readonly link: number }
-  | { readonly kind: "unlink"; readonly link: number }
-  | { readonly kind: "revoke"; readonly link: number; readonly user: UserName }
-  | { readonly kind: "listLinks"; readonly user: UserName; readonly org: OrgName }
-  | { readonly kind: "addBilling"; readonly user: UserName }
-  | { readonly kind: "invite"; readonly user: UserName; readonly role: "admin" | "member" }
-  | { readonly kind: "accept"; readonly user: UserName }
-  | { readonly kind: "changeRole"; readonly user: UserName; readonly role: "admin" | "member" }
-  | { readonly kind: "removeMember"; readonly user: UserName }
-  | { readonly kind: "deleteOrg" }
-  | { readonly kind: "rekey"; readonly server: number }
   | { readonly kind: "webhook"; readonly event: string; readonly mode: "deliver" | "duplicate" | "drop" }
   | { readonly kind: "subscriptionStatus"; readonly subscription: string; readonly status: (typeof SUBSCRIPTION_STATUSES)[number] }
   | { readonly kind: "stripeOutage"; readonly on: boolean }
-  | { readonly kind: "repriceAndDeploy" }
   | { readonly kind: "advance"; readonly seconds: number }
   | { readonly kind: "cron" };
 
@@ -97,38 +109,6 @@ const check = (condition: boolean, property: string, message: () => string) => {
   if (!condition) fail(property, message());
 };
 
-interface ServerKey {
-  readonly pair: CryptoKeyPair;
-  readonly publicKey: Uint8Array<ArrayBuffer>;
-  readonly base64: string;
-  readonly sha256: string;
-}
-
-interface Keys {
-  readonly servers: ServerKey[][];
-  readonly platform: { readonly pair: CryptoKeyPair; readonly keyId: string; readonly publicKey: string };
-  readonly vendor: CryptoKeyPair;
-}
-
-const mlDsaKey = async (): Promise<ServerKey> => {
-  const pair = (await crypto.subtle.generateKey({ name: "ML-DSA-65" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw-public" as "raw", pair.publicKey));
-  return { pair, publicKey, base64: Buffer.from(publicKey).toString("base64"), sha256: await sha256HexBytes(publicKey) };
-};
-
-let keys: Promise<Keys> | undefined;
-const loadKeys = () =>
-  (keys ??= (async () => {
-    const servers = await Promise.all(SERVERS.map(() => Promise.all(Array.from({ length: KEYS_PER_SERVER }, mlDsaKey))));
-    const platform = await mlDsaKey();
-    const vendor = await crypto.subtle.generateKey(
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
-      true,
-      ["sign", "verify"],
-    );
-    return { servers, platform: { pair: platform.pair, keyId: "platform:model", publicKey: platform.base64 }, vendor };
-  })());
-
 const seededRandom = (seed: number) => {
   let state = seed >>> 0 || 0x9e_37_79_b9;
   return () => {
@@ -140,132 +120,146 @@ const seededRandom = (seed: number) => {
   };
 };
 
+let vendorKey: Promise<CryptoKeyPair> | undefined;
+const loadVendorKey = () =>
+  (vendorKey ??= crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
+    true,
+    ["sign", "verify"],
+  ) as Promise<CryptoKeyPair>);
+
 interface SentMail {
   readonly to: string;
-  readonly subject: string;
   readonly text: string;
-  readonly at: number;
-}
-
-interface ApprovalModel {
-  readonly id: string | null;
-  readonly user: UserName;
-  readonly organizationId: string;
-  readonly server: number;
-  readonly key: ServerKey;
-  readonly hosted: boolean;
-  readonly expiresAt: number;
-  readonly codes: string[];
-  linkId: string | null;
-}
-
-interface LinkModel {
-  readonly id: string;
-  readonly server: number;
-  readonly key: ServerKey;
-  readonly organizationId: string;
-  readonly hosted: boolean;
-}
-
-interface CheckoutModel {
-  readonly session: string;
-  readonly user: UserName;
-  readonly approvalId: string | null;
-  state: "open" | "paid" | "abandoned";
-  returned: boolean;
-}
-
-interface HeartbeatModel {
-  readonly at: number;
-  readonly devices: number;
-}
-
-interface LinkRow {
-  id: string;
-  organization_id: string;
-  hosted: number;
-  status: string;
-  approved_at: number;
-  last_heartbeat_at: number | null;
-  active_devices: number;
-  apns_expires_at: number | null;
-  apns_notice_sent: string;
-}
-
-interface SubscriptionRow {
-  id: string;
-  referenceId: string;
-  stripeCustomerId: string | null;
-  stripeSubscriptionId: string | null;
-  status: string;
 }
 
 interface Reply {
   readonly status: number;
-  readonly body: JsonObject | null;
-  readonly headers: Headers;
+  readonly body: JsonObject | JsonValue[] | null;
 }
 
-const isJsonObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
+interface TenantModel {
+  readonly id: string;
+  readonly name: string;
+  deleted: boolean;
+  mask: number;
+}
 
-const parseObject = (text: string): JsonObject | null => {
+interface PublishedTenant {
+  readonly id: string;
+  readonly name: string;
+  readonly deleted: boolean;
+  readonly mask: number;
+}
+
+interface ServerModel {
+  readonly index: number;
+  readonly keyId: string;
+  readonly origin: string;
+  readonly hosted: boolean;
+  connected: boolean;
+  introduced: boolean;
+  readonly tenants: (TenantModel | null)[];
+  readonly states: TenantState[];
+  published: PublishedTenant[] | null;
+  readonly limits: Map<string, number | null>;
+  readonly devices: Map<string, number>;
+  authorize: "answer" | "timeout";
+  claim: { code: string; expiresAt: number } | null;
+  owner: UserName | null;
+}
+
+interface CheckoutModel {
+  readonly session: string;
+  readonly reference: string;
+  state: "open" | "paid" | "abandoned";
+}
+
+interface SubscriptionRow {
+  readonly id: string;
+  readonly referenceId: string;
+  readonly stripeCustomerId: string | null;
+  readonly stripeSubscriptionId: string | null;
+  readonly status: string;
+}
+
+const parseJson = (text: string): JsonObject | JsonValue[] | null => {
   try {
     const value: unknown = JSON.parse(text);
-    return isJsonObject(value) ? value : null;
+    return typeof value === "object" && value !== null ? (value as JsonObject | JsonValue[]) : null;
   } catch {
     return null;
   }
 };
 
+const objectOf = (value: Reply["body"]): JsonObject => (value !== null && !Array.isArray(value) ? value : {});
 const date = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
-const month = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 7);
-const emailOf = (user: UserName) => `${user}@example.com`;
+const referenceFor = (server: ServerModel, tenant: string) => `${server.keyId}/${tenant}`;
+const sorted = (values: Iterable<string>) => [...values].sort();
+
+const decodeJwt = (token: string): JsonObject => {
+  const payload = token.split(".")[1] ?? "";
+  return objectOf(parseJson(Buffer.from(payload, "base64url").toString("utf8")));
+};
 
 /**
  * One Cloud Services deployment for one trial: the real Worker app from
  * `createServicesApp` over an in-memory D1, with the trial's clock and
- * randomness, and Stripe and SES stood in at their HTTP boundaries.
+ * randomness. Stripe and SES are stood in at their HTTP boundaries, and each
+ * Mattrax server is a model behind the `Connections` seam that answers Cloud's
+ * requests from its own state and sends its own requests as the Durable Object
+ * would.
  */
 export class ServicesWorld {
   now = START;
   readonly labels = new Set<string>();
   readonly mail: SentMail[] = [];
-  readonly approvals: ApprovalModel[] = [];
-  readonly links: LinkModel[] = [];
   readonly checkouts: CheckoutModel[] = [];
-  readonly heartbeats = new Map<string, HeartbeatModel>();
-  readonly invitations = new Map<UserName, string>();
-  readonly serverKey = SERVERS.map(() => 0);
-  readonly organizations = { acme: "", personal: {} as Record<UserName, string> };
-  private readonly revoked = new Set<string>();
+  readonly servers: ServerModel[] = SERVERS.map((server, index) => ({
+    index,
+    keyId: server.keyId,
+    origin: server.origin,
+    hosted: server.hosted,
+    connected: false,
+    introduced: false,
+    tenants: TENANT_SLOTS.map(() => null),
+    states: TENANT_SLOTS.map(() => "absent"),
+    published: null,
+    limits: new Map(),
+    devices: new Map(),
+    authorize: "answer",
+    claim: null,
+    owner: null,
+  }));
+  readonly users = {} as Record<UserName, string>;
+  private readonly violations: string[] = [];
+  private readonly answered: { readonly user: string; readonly reference: string; readonly allowed: boolean }[] = [];
   private readonly cookies = new Map<UserName, Map<string, string>>();
   private readonly pending: Promise<unknown>[] = [];
-  private requests = 0;
-  private build: (() => ServicesApp) | null = null;
-  repriced = false;
+  private app: ServicesApp | null = null;
 
   private constructor(
     readonly db: ReturnType<typeof migratedDatabase>,
     readonly stripe: FakeStripe,
-    private readonly keys: Keys,
     private readonly webhookSigner: Stripe,
-    private app: ServicesApp | null,
   ) {}
 
   static async open(seed: number): Promise<ServicesWorld> {
-    const keys = await loadKeys();
+    const key = await loadVendorKey();
     const db = migratedDatabase();
     const random = seededRandom(seed);
     const schedule = seededRandom(seed ^ 0x5b_d1_e9_95);
     const roundTrip = async () => {
-      for (let turns = Math.floor(schedule() * 4); turns > 0; turns -= 1) await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      for (let turns = Math.floor(schedule() * 4); turns > 0; turns -= 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
     };
     let world: ServicesWorld | null = null;
     const now = () => world?.now ?? START;
     const fake = new FakeStripe(now);
-    world = new ServicesWorld(db, fake, keys, new Stripe("sk_test_signer"), null);
+    world = new ServicesWorld(db, fake, new Stripe("sk_test_signer"));
     const self = world;
     const clock: Clock.Clock = {
       currentTimeMillisUnsafe: () => now() * 1000,
@@ -281,20 +275,14 @@ export class ServicesWorld {
       fetch: async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as {
           Destination: { ToAddresses: string[] };
-          Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } };
+          Content: { Simple: { Body: { Text: { Data: string } } } };
         };
-        self.mail.push({
-          to: body.Destination.ToAddresses[0] ?? "",
-          subject: body.Content.Simple.Subject.Data,
-          text: body.Content.Simple.Body.Text.Data,
-          at: now(),
-        });
+        self.mail.push({ to: body.Destination.ToAddresses[0] ?? "", text: body.Content.Simple.Body.Text.Data });
         return Response.json({ MessageId: `ses-${self.mail.length}` });
       },
     };
-    const build = () => {
-      const stripe = new Stripe("sk_test_services_model", { httpClient: Stripe.createFetchHttpClient(fake.fetch) });
-      return createServicesApp({
+    const stripe = new Stripe("sk_test_services_model", { httpClient: Stripe.createFetchHttpClient(fake.fetch) });
+    world.app = createServicesApp({
       infrastructure: Layer.mergeAll(
         Layer.succeed(Database, sqliteD1(db, { roundTrip })),
         Layer.succeed(ServicesConfig, {
@@ -302,12 +290,13 @@ export class ServicesWorld {
           appleTeamId: "TEAM123456",
           operatorEmail: "ops@mattrax.app",
           vendorKeyArn: "in-memory",
-          platformKeys: { [PLATFORM_ORIGIN]: { keyId: keys.platform.keyId, publicKey: keys.platform.publicKey } },
+          hostedServerKeys: HOSTED_KEYS,
         }),
         Layer.succeed(Entropy, { bytes: (length: number) => Uint8Array.from({ length }, () => Math.floor(random() * 256)) }),
         Layer.succeed(StripeClient, stripe),
+        Connections.layer((keyId) => ({ request: async (request) => self.receive(keyId, request) })),
         Mailer.layerSes(ses),
-        Vendor.layerMemory(keys.vendor),
+        Vendor.layerMemory(key),
         KeyAudit.layerNone,
         VendorTrust.layerApple,
         Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
@@ -324,19 +313,7 @@ export class ServicesWorld {
       clock,
       quiet: true,
     });
-    };
-    world.build = build;
-    world.app = build();
     for (const user of USERS) await world.signIn(user);
-    for (const user of USERS) {
-      const row = db.prepare("SELECT organizationId FROM member WHERE userId = ?1 AND role = 'owner'").get(world.userId(user)) as
-        | { organizationId: string }
-        | undefined;
-      world.organizations.personal[user] = row?.organizationId ?? fail("setup", `${user} has no personal organisation`);
-    }
-    const acme = await world.call("/services/auth/organization/create", { method: "POST", user: "alice", body: { name: "Acme", slug: "acme" } });
-    check(acme.status === 200 && typeof acme.body?.id === "string", "setup", () => `creating Acme returned ${JSON.stringify(acme)}`);
-    world.organizations.acme = String(acme.body?.id);
     return world;
   }
 
@@ -352,34 +329,52 @@ export class ServicesWorld {
     while (this.pending.length > 0) await Promise.allSettled(this.pending.splice(0));
   }
 
-  userId(user: UserName): string {
-    const row = this.db.prepare("SELECT id FROM user WHERE email = ?1").get(emailOf(user)) as { id: string } | undefined;
-    return row?.id ?? fail("setup", `${user} has no account`);
+  private account(user: UserName) {
+    return { id: this.users[user], email: EMAILS[user].toLowerCase() };
   }
 
-  orgId(user: UserName, org: OrgName) {
-    return org === "acme" ? this.organizations.acme : this.organizations.personal[user];
+  /** The permissions access entries give an account: the spec's matching rule, written out independently of the app's matcher. */
+  private permissions(mask: number, user: UserName): string[] {
+    const account = this.account(user);
+    const domain = account.email.split("@")[1] ?? "";
+    const granted = new Set<string>();
+    ACCESS.forEach((entry, index) => {
+      if ((mask & (1 << index)) === 0) return;
+      const value = entry.value(this.users);
+      const matches =
+        (entry.kind === "subject" && value === account.id) ||
+        (entry.kind === "email" && value.toLowerCase() === account.email) ||
+        (entry.kind === "email_domain" && value.toLowerCase() === domain);
+      if (matches) entry.permissions.forEach((permission) => granted.add(permission));
+    });
+    return sorted(granted);
   }
 
-  roleOf(user: UserName, organizationId: string): Role | null {
-    const row = this.db.prepare("SELECT role FROM member WHERE organizationId = ?1 AND userId = ?2").get(organizationId, this.userId(user)) as
-      | { role: Role }
-      | undefined;
-    return row?.role ?? null;
+  private entries(mask: number) {
+    return ACCESS.flatMap((entry, index) => ((mask & (1 << index)) === 0 ? [] : [{ kind: entry.kind, value: entry.value(this.users), permissions: entry.permissions }]));
   }
 
-  private async call(
-    path: string,
-    options: { method?: string; user?: UserName; body?: unknown; origin?: boolean } = {},
-  ): Promise<Reply> {
+  private accessBody(mask: number): JsonObject[] {
+    return this.entries(mask).map((entry) => ({ [entry.kind]: entry.value, permissions: [...entry.permissions] }));
+  }
+
+  private server(index: number) {
+    return this.servers[index] ?? fail("setup", `no server ${index}`);
+  }
+
+  private cookieHeader(user: UserName) {
+    return [...(this.cookies.get(user) ?? new Map<string, string>())].map(([name, value]) => `${name}=${value}`).join("; ");
+  }
+
+  private async call(path: string, options: { method?: string; user?: UserName; body?: unknown } = {}): Promise<Reply> {
     const method = options.method ?? "GET";
     const headers = new Headers({ "cf-connecting-ip": "203.0.113.7" });
     if (options.user) {
-      const jar = this.cookies.get(options.user);
-      if (jar && jar.size > 0) headers.set("cookie", [...jar].map(([name, value]) => `${name}=${value}`).join("; "));
+      const cookie = this.cookieHeader(options.user);
+      if (cookie) headers.set("cookie", cookie);
     }
     if (options.body !== undefined) headers.set("content-type", "application/json");
-    if (method !== "GET" && options.origin !== false) headers.set("origin", PUBLIC_URL);
+    if (method !== "GET") headers.set("origin", PUBLIC_URL);
     const response = await this.services.handle(
       new Request(`${PUBLIC_URL}${path}`, {
         method,
@@ -400,255 +395,172 @@ export class ServicesWorld {
     return this.reply(response);
   }
 
-  private async reply(response: Response, unavailableAllowed = false): Promise<Reply> {
+  private async reply(response: Response, unreachableAllowed = false): Promise<Reply> {
     await this.settle();
     const text = await response.text();
-    const body = parseObject(text);
-    const documented = unavailableAllowed && response.status === 503 && body?.code === "services_unavailable";
-    check(response.status < 500 || this.stripe.outage || documented, "no-5xx-without-cause", () => `${response.status} ${text.slice(0, 300)}`);
-    return { status: response.status, body, headers: response.headers };
-  }
-
-  private async signedRequest(method: "POST" | "DELETE", path: string, body: unknown, keyId: string, key: ServerKey, unavailableAllowed = false) {
-    this.requests += 1;
-    const text = body === undefined ? "" : JSON.stringify(body);
-    const timestamp = String(this.now);
-    const requestId = `req_model_${this.requests}`;
-    const bodySha256 = await sha256HexBytes(new TextEncoder().encode(text));
-    const canonical = canonicalRequest({ method, target: path, timestamp, requestId, bodySha256, keyId });
-    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ML-DSA-65" }, key.pair.privateKey, new TextEncoder().encode(canonical)));
-    const headers = new Headers({
-      [HEADER_KEY_ID]: keyId,
-      [HEADER_REQUEST_ID]: requestId,
-      [HEADER_TIMESTAMP]: timestamp,
-      authorization: authorizationHeader(signature),
-    });
-    if (body !== undefined) headers.set("content-type", "application/json");
-    const response = await this.services.handle(
-      new Request(`${PUBLIC_URL}${path}`, { method, headers, ...(body === undefined ? null : { body: text }) }),
-    );
-    return this.reply(response, unavailableAllowed);
+    const body = parseJson(text);
+    const unreachable = unreachableAllowed && response.status === 503 && text.includes("couldn't reach your server");
+    check(response.status < 500 || this.stripe.outage || unreachable, "no-5xx-without-cause", () => `${response.status} ${text.slice(0, 300)}`);
+    return { status: response.status, body };
   }
 
   async signIn(user: UserName) {
-    const email = emailOf(user);
+    const email = EMAILS[user];
     const sent = await this.call("/services/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in" } });
     check(sent.status === 200, "sign-in", () => `sending ${user}'s code returned ${JSON.stringify(sent)}`);
-    const message = this.mail.findLast((mail) => mail.to === email);
+    const message = this.mail.findLast((mail) => mail.to.toLowerCase() === email.toLowerCase());
     const otp = message ? /\b(\d{8})\b/.exec(message.text)?.[1] : undefined;
     check(otp !== undefined, "sign-in", () => `no sign-in code reached ${email}`);
     const signedIn = await this.call("/services/auth/sign-in/email-otp", { method: "POST", user, body: { email, otp } });
     check(signedIn.status === 200, "sign-in", () => `signing ${user} in returned ${JSON.stringify(signedIn)}`);
+    const row = this.db.prepare("SELECT id, emailVerified FROM user WHERE email = ?1").get(email.toLowerCase()) as { id: string; emailVerified: number } | undefined;
+    check(row?.emailVerified === 1, "sign-in", () => `${user}'s email is not verified after an email code`);
+    this.users[user] = row?.id ?? "";
   }
 
-  private linkRows(): LinkRow[] {
-    return this.db
-      .prepare(
-        "SELECT id, organization_id, hosted, status, approved_at, last_heartbeat_at, active_devices, apns_expires_at, apns_notice_sent FROM tenant_links ORDER BY id",
-      )
-      .all()
-      .map((row) => ({
-        id: String(row.id),
-        organization_id: String(row.organization_id),
-        hosted: Number(row.hosted),
-        status: String(row.status),
-        approved_at: Number(row.approved_at),
-        last_heartbeat_at: row.last_heartbeat_at === null ? null : Number(row.last_heartbeat_at),
-        active_devices: Number(row.active_devices),
-        apns_expires_at: row.apns_expires_at === null ? null : Number(row.apns_expires_at),
-        apns_notice_sent: String(row.apns_notice_sent),
-      }));
-  }
-
-  private linkRow(id: string): LinkRow {
-    return this.linkRows().find((row) => row.id === id) ?? fail("link-exists", `${id} is missing from tenant_links`);
-  }
-
-  private subscriptionRows(organizationId?: string): SubscriptionRow[] {
-    const rows = this.db
-      .prepare("SELECT id, referenceId, stripeCustomerId, stripeSubscriptionId, status FROM subscription ORDER BY id")
-      .all()
-      .map(
-        (row): SubscriptionRow => ({
-          id: String(row.id),
-          referenceId: String(row.referenceId),
-          stripeCustomerId: row.stripeCustomerId === null ? null : String(row.stripeCustomerId),
-          stripeSubscriptionId: row.stripeSubscriptionId === null ? null : String(row.stripeSubscriptionId),
-          status: String(row.status),
-        }),
-      );
-    return organizationId === undefined ? rows : rows.filter((row) => row.referenceId === organizationId);
-  }
-
-  /** Whether the organisation pays, as Stripe itself has it, for the customers D1 knows. */
-  paying(organizationId: string) {
-    return this.liveInD1(organizationId) || this.liveStripeSubscriptions(organizationId).length > 0;
-  }
-
-  liveInD1(organizationId: string) {
-    return this.subscriptionRows(organizationId).some((row) => isLiveStatus(row.status));
-  }
-
-  /** The spec's billable devices: Σ max(0, devices − 5) over active hosted links heard from within 35 days. */
-  billable(organizationId: string) {
-    let total = 0;
-    for (const row of this.linkRows()) {
-      if (row.organization_id !== organizationId || row.hosted !== 1 || row.status !== "active") continue;
-      const heartbeat = this.heartbeats.get(row.id);
-      if (!heartbeat || heartbeat.at < this.now - BILLABLE_WINDOW) continue;
-      total += Math.max(0, heartbeat.devices - 5);
+  /** What a server does with a request Cloud sends over its connection. */
+  private receive(keyId: string, request: CloudRequest): RequestOutcome {
+    const server = this.servers.find((candidate) => candidate.keyId === keyId);
+    if (!server?.connected) return { error: { code: "not_connected", message: "The server is not connected." } };
+    switch (request.type) {
+      case "set_limit": {
+        if (!server.hosted) this.violations.push(`self-hosted ${keyId} received set_limit ${JSON.stringify(request.body)}`);
+        server.limits.set(request.body.tenant_id, request.body.limit);
+        return { ok: {} };
+      }
+      case "usage": {
+        const tenants = server.tenants.flatMap((tenant) =>
+          tenant && !tenant.deleted ? [{ tenant_id: tenant.id, active_devices: server.devices.get(tenant.id) ?? 0 }] : [],
+        );
+        return { ok: { tenants } };
+      }
+      case "authorize": {
+        if (server.authorize === "timeout") return { error: { code: "timeout", message: "The server did not answer in time." } };
+        const claims = decodeJwt(request.body.id_token);
+        const user = USERS.find((name) => this.users[name] === claims.sub);
+        if (claims.aud !== server.origin || claims.iss !== PUBLIC_URL || !user) {
+          this.violations.push(`authorize carried an ID token for ${String(claims.aud)} / ${String(claims.sub)}`);
+          return { ok: { allowed: false } };
+        }
+        if (request.body.permission !== "billing:manage") this.violations.push(`authorize asked for ${request.body.permission}`);
+        const tenant = server.tenants.find((candidate) => candidate?.id === request.body.tenant_id);
+        const allowed = !!tenant && !tenant.deleted && this.permissions(tenant.mask, user).includes("billing:manage");
+        this.answered.push({ user: this.users[user], reference: referenceFor(server, request.body.tenant_id), allowed });
+        return { ok: { allowed } };
+      }
     }
-    return total;
   }
 
-  private hasFreshHostedLink(organizationId: string) {
-    return this.linkRows().some((row) => {
-      const heartbeat = this.heartbeats.get(row.id);
-      return row.organization_id === organizationId && row.hosted === 1 && row.status === "active" && heartbeat !== undefined && heartbeat.at >= this.now - BILLABLE_WINDOW;
-    });
-  }
-
-  private expectedBilling(link: LinkModel) {
-    const live = this.liveInD1(link.organizationId);
-    if (link.hosted) {
-      if (this.billable(link.organizationId) === 0) return "free";
-      return live ? "active" : "none";
+  private deliver(server: ServerModel, handled: Handled) {
+    for (const followUp of handled.followUps) {
+      const outcome = this.receive(server.keyId, followUp);
+      check("ok" in outcome, "follow-ups-reach-the-server", () => JSON.stringify(outcome));
     }
-    return live ? "active" : "lapsed";
   }
 
-  private keyLinked(key: ServerKey) {
-    return this.links.some((link) => link.key === key);
+  private async send(server: ServerModel, type: string, body: unknown) {
+    const handled = await this.services.server.handle(server.keyId, type, body, async () => true);
+    await this.settle();
+    check("ok" in handled.reply, `${type}-accepted`, () => JSON.stringify(handled.reply));
+    return handled;
   }
 
-  /** The actions possible now, valid and invalid, in a fixed order for the seed's choice tape. */
+  /** Choices for the seed's choice tape, valid and invalid, in a fixed order. */
   choices(): WeightedAction[] {
     const out: WeightedAction[] = [];
     const add = (action: Action, weight = 1) => out.push({ action, weight });
-    for (const [user, org] of [["alice", "acme"], ["bob", "acme"], ["carol", "acme"], ["bob", "personal"]] as const) {
-      const allowed = this.roleOf(user, this.orgId(user, org)) === "owner" || this.roleOf(user, this.orgId(user, org)) === "admin";
-      SERVERS.forEach((_, server) => {
-        if (allowed) add({ kind: "approve", user, org, server }, 2);
-        else if (server === 0) add({ kind: "approve", user, org, server });
+    this.servers.forEach((server, index) => {
+      if (server.connected) {
+        add({ kind: "disconnect", server: index }, index === 1 ? 2 : 1);
+        add({ kind: "publish", server: index }, 3);
+        add({ kind: "authorizeMode", server: index, mode: server.authorize === "answer" ? "timeout" : "answer" });
+      } else {
+        add({ kind: "connect", server: index }, index === 1 ? 1 : server.hosted ? 10 : 4);
+      }
+      TENANT_SLOTS.forEach((_, slot) => {
+        const state = server.states[slot];
+        for (const next of ["absent", "live", "deleted"] as const) if (next !== state) add({ kind: "setTenant", server: index, slot, state: next }, next === "live" ? (server.hosted ? 6 : 3) : 1);
+        if (state !== "absent") {
+          const mask = server.tenants[slot]?.mask ?? 0;
+          ACCESS.forEach((entry, bit) => add({ kind: "setAccess", server: index, slot, mask: mask ^ (1 << bit) }, server.hosted && entry.permissions.includes("billing:manage") ? 3 : 1));
+          if (server.hosted) {
+            DEVICE_COUNTS.forEach((devices) => add({ kind: "setDevices", server: index, slot, devices }));
+            for (const user of USERS) {
+              add({ kind: "subscribe", user, server: index, slot }, 4);
+              add({ kind: "portal", user, server: index, slot }, 2);
+              add({ kind: "cancel", user, server: index, slot });
+            }
+          }
+        }
+        if (slot === 0) for (const user of USERS) add({ kind: "detail", user, server: index, slot });
       });
+      if (!server.hosted) for (const user of USERS) add({ kind: "claim", user, server: index }, server.claim ? 2 : 1);
+    });
+    for (const user of USERS) {
+      add({ kind: "list", user }, 2);
+      ORIGINS.forEach((_, origin) => add({ kind: "grant", user, origin }));
     }
     this.checkouts.forEach((checkout, index) => {
-      if (checkout.state === "open") {
-        add({ kind: "checkout", checkout: index, pay: true }, 4);
-        add({ kind: "checkout", checkout: index, pay: false });
-      }
-      if (checkout.state === "paid" && !checkout.returned) add({ kind: "returnFromCheckout", checkout: index }, 2);
-    });
-    this.approvals.forEach((approval, index) => {
-      if (approval.id) {
-        add({ kind: "finish", approval: index, user: approval.user }, 6);
-        add({ kind: "finish", approval: index, user: approval.user === "carol" ? "bob" : "carol" });
-      }
-      if (approval.codes.length === 0) return;
-      add({ kind: "complete", approval: index, signer: approval.server, code: "latest", attest: true }, 6);
-      add({ kind: "complete", approval: index, signer: (approval.server + 1) % SERVERS.length, code: "latest", attest: true });
-      if (approval.hosted) add({ kind: "complete", approval: index, signer: approval.server, code: "latest", attest: false });
-      if (approval.codes.length > 1) add({ kind: "complete", approval: index, signer: approval.server, code: "stale", attest: true });
-      add({ kind: "completeRace", approval: index }, 2);
-    });
-    this.links.forEach((link, index) => {
-      DEVICE_COUNTS.forEach((devices, slot) => {
-        if (link.hosted || slot % 2 === 0) add({ kind: "heartbeat", link: index, devices, apns: APNS_EXPIRY[(slot + index) % APNS_EXPIRY.length] ?? "none" });
-      });
-      add({ kind: "apnsSign", link: index });
-      add({ kind: "unlink", link: index });
-      for (const user of USERS) add({ kind: "revoke", link: index, user });
-    });
-    for (const user of USERS) add({ kind: "listLinks", user, org: "acme" });
-    if (!this.liveInD1(this.organizations.acme)) {
-      add({ kind: "addBilling", user: "alice" }, 2);
-      add({ kind: "addBilling", user: "bob" });
-    }
-    for (const user of ["bob", "carol"] as const) {
-      const role = this.roleOf(user, this.organizations.acme);
-      if (role === null && !this.invitations.has(user)) {
-        add({ kind: "invite", user, role: "admin" }, 2);
-        add({ kind: "invite", user, role: "member" }, 2);
-      }
-      if (this.invitations.has(user)) add({ kind: "accept", user }, 3);
-      if (role !== null) {
-        add({ kind: "changeRole", user, role: role === "admin" ? "member" : "admin" });
-        add({ kind: "removeMember", user });
-      }
-    }
-    const acmeActive = this.linkRows().some((row) => row.organization_id === this.organizations.acme && row.status === "active");
-    if (acmeActive || this.liveStripeSubscriptions(this.organizations.acme).length > 0) add({ kind: "deleteOrg" });
-    SERVERS.forEach((_, server) => {
-      const key = this.keys.servers[server]?.[this.serverKey[server] ?? 0];
-      if (key && this.keyLinked(key)) add({ kind: "rekey", server });
+      if (checkout.state !== "open") return;
+      add({ kind: "checkout", checkout: index, pay: true }, 12);
+      add({ kind: "checkout", checkout: index, pay: false });
     });
     for (const event of this.stripe.events) {
-      add({ kind: "webhook", event: event.id, mode: "deliver" }, 3);
-      add({ kind: "webhook", event: event.id, mode: "duplicate" });
+      add({ kind: "webhook", event: event.id, mode: "deliver" }, 10);
+      add({ kind: "webhook", event: event.id, mode: "duplicate" }, 2);
       add({ kind: "webhook", event: event.id, mode: "drop" });
     }
     for (const subscription of this.stripe.subscriptions.values()) {
       if (subscription.status === "canceled") continue;
-      for (const status of SUBSCRIPTION_STATUSES) {
-        if (status !== subscription.status) add({ kind: "subscriptionStatus", subscription: subscription.id, status }, status === "active" ? 1 : 2);
-      }
+      for (const status of SUBSCRIPTION_STATUSES) if (status !== subscription.status) add({ kind: "subscriptionStatus", subscription: subscription.id, status }, 2);
     }
-    if (!this.repriced) add({ kind: "repriceAndDeploy" });
     add({ kind: "stripeOutage", on: !this.stripe.outage }, this.stripe.outage ? 4 : 1);
-    for (const seconds of ADVANCE) add({ kind: "advance", seconds }, 2);
-    add({ kind: "cron" }, 8);
+    for (const seconds of ADVANCE) add({ kind: "advance", seconds });
+    add({ kind: "cron" }, 4);
     return out;
   }
 
   async apply(action: Action): Promise<void> {
     switch (action.kind) {
-      case "approve":
-        return this.approve(action.user, action.org, action.server);
+      case "connect":
+        return this.connect(this.server(action.server));
+      case "disconnect":
+        return this.disconnect(this.server(action.server));
+      case "setTenant":
+        return this.setTenant(this.server(action.server), action.slot, action.state);
+      case "setAccess": {
+        const tenant = this.server(action.server).tenants[action.slot];
+        if (tenant) tenant.mask = action.mask & (ACCESS_MASKS - 1);
+        return;
+      }
+      case "publish":
+        return this.publish(this.server(action.server));
+      case "setDevices": {
+        const server = this.server(action.server);
+        server.devices.set(tenantId(server.index, action.slot), action.devices);
+        return;
+      }
+      case "authorizeMode":
+        this.server(action.server).authorize = action.mode;
+        return;
+      case "claim":
+        return this.claim(action.user, this.server(action.server));
+      case "grant":
+        return this.grant(action.user, ORIGINS[action.origin] ?? fail("grant", `no origin ${action.origin}`));
+      case "list":
+        return this.list(action.user);
+      case "detail":
+        return this.detail(action.user, this.server(action.server), tenantId(action.server, action.slot));
+      case "subscribe":
+      case "portal":
+      case "cancel":
+        return this.billing(action.kind, action.user, this.server(action.server), tenantId(action.server, action.slot));
       case "checkout":
         return this.checkout(action.checkout, action.pay);
-      case "returnFromCheckout":
-        return this.returnFromCheckout(action.checkout);
-      case "finish":
-        return this.finish(action.approval, action.user);
-      case "complete":
-        return this.complete(action.approval, action.signer, action.code, action.attest);
-      case "completeRace":
-        return this.completeRace(action.approval);
-      case "heartbeat":
-        return this.heartbeat(action.link, action.devices, action.apns);
-      case "apnsSign":
-        return this.apnsSign(action.link);
-      case "unlink":
-        return this.unlink(action.link);
-      case "revoke":
-        return this.revoke(action.link, action.user);
-      case "listLinks":
-        return this.listLinks(action.user, action.org);
-      case "addBilling":
-        return this.addBilling(action.user);
-      case "invite":
-        return this.invite(action.user, action.role);
-      case "accept":
-        return this.accept(action.user);
-      case "changeRole":
-        return this.changeRole(action.user, action.role);
-      case "removeMember":
-        return this.removeMember(action.user);
-      case "deleteOrg":
-        return this.deleteOrg();
-      case "rekey":
-        this.serverKey[action.server] = ((this.serverKey[action.server] ?? 0) + 1) % KEYS_PER_SERVER;
-        return;
       case "webhook":
         return this.webhook(action.event, action.mode);
       case "subscriptionStatus":
         this.stripe.setStatus(action.subscription, action.status);
-        return;
-      case "repriceAndDeploy":
-        this.stripe.repriceSelfHosted();
-        this.repriced = true;
-        this.app = this.build?.() ?? fail("setup", "the app cannot be rebuilt");
-        this.labels.add("repriced");
         return;
       case "stripeOutage":
         this.stripe.outage = action.on;
@@ -663,363 +575,232 @@ export class ServicesWorld {
     }
   }
 
-  private async approve(user: UserName, org: OrgName, server: number) {
-    const target = SERVERS[server] ?? fail("approve", `no server ${server}`);
-    const organizationId = this.orgId(user, org);
-    const key = this.keys.servers[server]?.[this.serverKey[server] ?? 0] ?? fail("approve", "no key");
-    const role = this.roleOf(user, organizationId);
-    const live = this.paying(organizationId);
-    const reply = await this.call("/services/api/v1/link-approvals", {
-      method: "POST",
-      user,
-      body: {
-        organization_id: organizationId,
-        origin: target.origin,
-        tenant_id: target.tenantId,
-        name: target.tenantName,
-        key_sha256: key.sha256,
-        requested_by: "admin@example.com",
-        state: `state-${this.requests}`,
-      },
-    });
-    if (role !== "owner" && role !== "admin") {
-      check(reply.status === 404, "approval-requires-owner-or-admin", () => `${user} (${role}) approved: ${JSON.stringify(reply)}`);
-      this.labels.add("approval-refused");
+  private setTenant(server: ServerModel, slot: number, state: TenantState) {
+    server.states[slot] = state;
+    const current = server.tenants[slot];
+    if (state === "absent") {
+      server.tenants[slot] = null;
       return;
     }
-    if (reply.status >= 500) return;
-    const draft = this.db.prepare("SELECT id, expires_at, created_at FROM link_approvals ORDER BY rowid DESC LIMIT 1").get() as
-      | { id: string; expires_at: number; created_at: number }
-      | undefined;
-    check(draft?.created_at === this.now && draft.expires_at === this.now + APPROVAL_TTL, "drafts-use-the-clock", () => JSON.stringify(draft));
-    if (target.hosted || live) {
-      const redirect = typeof reply.body?.redirect === "string" ? new URL(reply.body.redirect) : null;
-      check(reply.status === 200 && redirect !== null, "approval-issues-code", () => `expected a callback redirect, got ${JSON.stringify(reply)}`);
-      check(redirect?.origin === target.origin && redirect.pathname === "/services/link/callback", "approval-redirects-to-server", () => String(redirect));
-      this.approvals.push({
-        id: null,
-        user,
-        organizationId,
-        server,
-        key,
-        hosted: target.hosted,
-        expiresAt: this.now + APPROVAL_TTL,
-        codes: [redirect?.searchParams.get("code") ?? ""],
-        linkId: null,
-      });
+    if (current) {
+      current.deleted = state === "deleted";
       return;
     }
-    check(reply.status === 200 && typeof reply.body?.checkout_url === "string", "self-hosted-without-subscription-checks-out", () => JSON.stringify(reply));
-    const session = [...this.stripe.checkouts.values()].find((candidate) => candidate.url === reply.body?.checkout_url) ?? fail("checkout-exists", "no session");
-    const callback = new URL(new URL(session.success_url).searchParams.get("callbackURL") ?? "", PUBLIC_URL);
-    const approvalId = callback.searchParams.get("approval");
-    check(approvalId === draft?.id, "checkout-returns-to-draft", () => `${session.success_url} does not name ${draft?.id}`);
+    server.tenants[slot] = { id: tenantId(server.index, slot), name: `${SERVERS[server.index]?.name} ${TENANT_SLOTS[slot]}`, deleted: state === "deleted", mask: 0 };
+  }
+
+  private expectedLimit(server: ServerModel, tenant: string) {
+    return server.hosted && !this.liveInD1(referenceFor(server, tenant)) ? FREE_DEVICES : null;
+  }
+
+  private async connect(server: ServerModel) {
+    await this.services.server.connected(server.keyId, `public-${server.index}`);
+    await this.settle();
+    server.connected = true;
+    if (server.introduced) this.labels.add("reconnected");
+    server.introduced = true;
+    const handled = await this.send(server, "hello", { origin: server.origin, version: "1.0.0" });
+    const reply = "ok" in handled.reply ? (handled.reply.ok as JsonObject) : {};
+    check(reply.hosted === server.hosted, "hello-hosted", () => JSON.stringify(reply));
+    check(reply.claimed === (server.owner !== null), "hello-claimed", () => `${server.owner} ${JSON.stringify(reply)}`);
+    const byTenant = (a: { tenant_id: string }, b: { tenant_id: string }) => a.tenant_id.localeCompare(b.tenant_id);
+    const expectedLimits = server.hosted
+      ? (server.published ?? []).filter((tenant) => !tenant.deleted).map((tenant) => ({ tenant_id: tenant.id, limit: this.expectedLimit(server, tenant.id) }))
+      : [];
+    const limits = (reply.limits as { tenant_id: string; limit: number | null }[] | undefined) ?? [];
     check(
-      session.lineItems.some((line) => this.stripe.priceById(line.price)?.recurring.usage_type === "licensed" && line.quantity === 1),
-      "self-hosted-checkout-shows-price",
-      () => JSON.stringify(session.lineItems),
+      JSON.stringify([...limits].sort(byTenant)) === JSON.stringify(expectedLimits.sort(byTenant)),
+      "hello-limits",
+      () => `expected ${JSON.stringify(expectedLimits)}, got ${JSON.stringify(limits)}`,
     );
-    this.labels.add("checkout-started");
-    this.approvals.push({ id: approvalId, user, organizationId, server, key, hosted: false, expiresAt: this.now + APPROVAL_TTL, codes: [], linkId: null });
-    this.checkouts.push({ session: session.id, user, approvalId, state: "open", returned: false });
+    for (const limit of limits) server.limits.set(limit.tenant_id, limit.limit);
+    const unclaimed = !server.hosted && server.owner === null;
+    check((reply.claim_url !== undefined) === unclaimed, "claim-url-only-while-unclaimed", () => JSON.stringify(reply));
+    if (unclaimed) {
+      const url = new URL(String(reply.claim_url));
+      const code = url.searchParams.get("code") ?? "";
+      check(url.origin === PUBLIC_URL && url.pathname === "/services/claim" && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code), "claim-url-shape", () => url.href);
+      if (server.claim && server.claim.expiresAt > this.now) {
+        check(code === server.claim.code, "claim-code-kept-while-valid", () => `${server.claim?.code} became ${code}`);
+      } else {
+        if (server.claim) this.labels.add("claim-code-reissued");
+        server.claim = { code, expiresAt: this.now + CLAIM_TTL };
+      }
+    }
+    await this.publish(server);
+  }
+
+  private async disconnect(server: ServerModel) {
+    await this.services.server.disconnected(server.keyId);
+    await this.settle();
+    server.connected = false;
+  }
+
+  private async publish(server: ServerModel) {
+    if (!server.connected) return;
+    const tenants = server.tenants.flatMap((tenant) => (tenant ? [{ ...tenant }] : []));
+    const handled = await this.send(server, "tenants", {
+      tenants: tenants.map((tenant) => ({ id: tenant.id, name: tenant.name, deleted: tenant.deleted, access: this.accessBody(tenant.mask) })),
+    });
+    server.published = tenants;
+    this.deliver(server, handled);
+    this.labels.add(server.hosted ? "published-hosted" : "published-self-hosted");
+  }
+
+  private async claim(user: UserName, server: ServerModel) {
+    const code = server.claim?.code ?? UNKNOWN_CODE;
+    const target = this.servers.find((candidate) => candidate.claim?.code === code && candidate.owner === null && candidate.claim.expiresAt > this.now);
+    const reply = await this.call("/services/api/claim", { method: "POST", user, body: { code: code.toLowerCase() } });
+    if (!target) {
+      check(reply.status === 403 && objectOf(reply.body).code === "claim_invalid", "claim-needs-a-live-code", () => JSON.stringify(reply));
+      this.labels.add("claim-refused");
+      return;
+    }
+    check(reply.status === 200 && objectOf(reply.body).server_key === target.keyId, "claim-succeeds", () => JSON.stringify(reply));
+    target.owner = user;
+    target.claim = null;
+    this.labels.add("claimed");
+  }
+
+  private async grant(user: UserName, origin: string) {
+    const known = this.servers.filter((server) => server.introduced && server.origin === origin);
+    const writable = (server: ServerModel) =>
+      (server.published ?? []).some((tenant) => !tenant.deleted && this.permissions(tenant.mask, user).includes("tenants:write"));
+    const allowed = known.some((server) => server.hosted) || (known.length > 0 && known.every((server) => server.owner === user || writable(server)));
+    const reply = await this.call("/services/api/tenant-grants", { method: "POST", user, body: { server: origin, tenant_id: NEW_TENANT } });
+    if (!allowed) {
+      check(reply.status === 403 && objectOf(reply.body).code === "not_allowed", "grant-only-to-claimer-or-writer", () => `${user} on ${origin}: ${JSON.stringify(reply)}`);
+      this.labels.add(known.length > 1 ? "grant-squatted" : "grant-refused");
+      return;
+    }
+    check(reply.status === 200 && typeof objectOf(reply.body).grant === "string", "grant-issued", () => `${user} on ${origin}: ${JSON.stringify(reply)}`);
+    this.labels.add(known.some((server) => server.hosted) ? "grant-hosted" : known.some((server) => server.owner === user) ? "grant-claimer" : "grant-writer");
+  }
+
+  private expectedTenants(user: UserName) {
+    return this.servers
+      .flatMap((server) =>
+        (server.published ?? []).flatMap((tenant) => {
+          const permissions = this.permissions(tenant.mask, user);
+          return permissions.length === 0
+            ? []
+            : [{ server_key: server.keyId, tenant_id: tenant.id, name: tenant.name, deleted: tenant.deleted, origin: server.origin, connected: server.connected, hosted: server.hosted, permissions }];
+        }),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name) || a.server_key.localeCompare(b.server_key) || a.tenant_id.localeCompare(b.tenant_id));
+  }
+
+  private async list(user: UserName) {
+    const reply = await this.call("/services/api/me/tenants", { user });
+    check(reply.status === 200 && Array.isArray(reply.body), "list-tenants", () => JSON.stringify(reply));
+    const listed = (reply.body as JsonObject[]).map((tenant) => ({
+      server_key: tenant.server_key,
+      tenant_id: tenant.tenant_id,
+      name: tenant.name,
+      deleted: tenant.deleted,
+      origin: tenant.origin,
+      connected: tenant.connected,
+      hosted: tenant.hosted,
+      permissions: tenant.permissions,
+    }));
+    const expected = this.expectedTenants(user);
+    check(JSON.stringify(listed) === JSON.stringify(expected), "sees-exactly-matching-tenants", () => `${user}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(listed)}`);
+    if (expected.length > 0) this.labels.add("listed-tenants");
+  }
+
+  private async detail(user: UserName, server: ServerModel, tenant: string) {
+    const reply = await this.call(`/services/api/tenants/${server.keyId}/${tenant}`, { user });
+    const expected = this.expectedTenants(user).find((candidate) => candidate.server_key === server.keyId && candidate.tenant_id === tenant);
+    if (!expected) {
+      check(reply.status === 404, "detail-only-for-matching-tenants", () => `${user}: ${JSON.stringify(reply)}`);
+      return;
+    }
+    const body = objectOf(reply.body);
+    check(reply.status === 200, "detail", () => JSON.stringify(reply));
+    check(JSON.stringify(body.permissions) === JSON.stringify(expected.permissions), "detail-permissions", () => JSON.stringify(body));
+    check(body.enrollment_limit === this.expectedLimit(server, tenant), "detail-limit", () => `expected ${this.expectedLimit(server, tenant)}, got ${JSON.stringify(body)}`);
+  }
+
+  /** The spec's rule for a billing action: the connected server's answer, or the published `billing:manage` only while it is disconnected. */
+  private billingDecision(user: UserName, server: ServerModel, tenant: string): "allowed" | "refused" | "unreachable" {
+    if (!server.hosted || !server.published?.some((candidate) => candidate.id === tenant)) return "refused";
+    if (server.connected) {
+      if (server.authorize === "timeout") return "unreachable";
+      const current = server.tenants.find((candidate) => candidate?.id === tenant);
+      return current && !current.deleted && this.permissions(current.mask, user).includes("billing:manage") ? "allowed" : "refused";
+    }
+    const published = server.published.find((candidate) => candidate.id === tenant);
+    return published && this.permissions(published.mask, user).includes("billing:manage") ? "allowed" : "refused";
+  }
+
+  private paying(reference: string) {
+    return this.liveInD1(reference) || [...this.stripe.subscriptions.values()].some((subscription) => isLiveStatus(subscription.status) && subscription.metadata.referenceId === reference);
+  }
+
+  private async billing(kind: "subscribe" | "portal" | "cancel", user: UserName, server: ServerModel, tenant: string) {
+    const reference = referenceFor(server, tenant);
+    const decision = this.billingDecision(user, server, tenant);
+    const paying = this.paying(reference);
+    const answers = this.answered.length;
+    const portals = this.stripe.portals.length;
+    const checkouts = this.stripe.checkouts.size;
+    const returnUrl = `${PUBLIC_URL}/services/t/${server.keyId}/${tenant}`;
+    const path = { subscribe: "upgrade", portal: "billing-portal", cancel: "cancel" }[kind];
+    const body =
+      kind === "subscribe"
+        ? { plan: "services", referenceId: reference, successUrl: returnUrl, cancelUrl: returnUrl, disableRedirect: true }
+        : { referenceId: reference, returnUrl, disableRedirect: true };
+    const response = await this.services.handle(
+      new Request(`${PUBLIC_URL}/services/auth/subscription/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: PUBLIC_URL, cookie: this.cookieHeader(user) },
+        body: JSON.stringify(body),
+      }),
+    );
+    const reply = await this.reply(response, decision === "unreachable");
+    const asked = this.answered.slice(answers);
+    if (server.hosted && server.connected && server.authorize === "answer" && server.published?.some((candidate) => candidate.id === tenant)) {
+      check(asked.length >= 1 && asked.every((answer) => answer.user === this.users[user] && answer.reference === reference), "billing-asks-the-connected-server", () => `${kind} by ${user} on ${reference}: asked ${JSON.stringify(asked)}`);
+    }
+    if (!server.connected) check(asked.length === 0, "billing-falls-back-only-while-disconnected", () => JSON.stringify(asked));
+    const acted = this.stripe.portals.length > portals || this.stripe.checkouts.size > checkouts;
+    if (decision !== "allowed") {
+      check(!acted && reply.status >= 400, "billing-only-when-allowed", () => `${kind} by ${user} on ${reference} (${decision}): ${reply.status} ${JSON.stringify(reply.body)}`);
+      if (decision === "unreachable") check(reply.status === 503, "billing-refused-when-unreachable", () => JSON.stringify(reply));
+      this.labels.add(decision === "unreachable" ? "billing-unreachable" : server.connected ? "billing-live-denied" : "billing-fallback-refused");
+      return;
+    }
+    this.labels.add(server.connected ? "billing-live-allowed" : "billing-fallback-allowed");
+    if (this.stripe.outage) return;
+    if (kind === "subscribe") {
+      if (paying) {
+        check(!acted && reply.status >= 400, "one-subscription-per-tenant", () => JSON.stringify(reply));
+        this.labels.add("subscribe-refused-paying");
+        return;
+      }
+      const url = objectOf(reply.body).url;
+      check(reply.status === 200 && typeof url === "string", "subscribe-checks-out", () => JSON.stringify(reply));
+      const session = [...this.stripe.checkouts.values()].find((candidate) => candidate.url === url) ?? fail("checkout-exists", "no session");
+      check(session.subscriptionMetadata.referenceId === reference, "checkout-names-the-tenant", () => JSON.stringify(session.subscriptionMetadata));
+      this.checkouts.push({ session: session.id, reference, state: "open" });
+      return;
+    }
+    if (kind === "portal" && this.subscriptionRows(reference).some((row) => row.stripeCustomerId !== null)) {
+      check(reply.status === 200 && this.stripe.portals.length === portals + 1, "portal-opens", () => JSON.stringify(reply));
+      this.labels.add("portal");
+    }
   }
 
   private async checkout(index: number, pay: boolean) {
     const checkout = this.checkouts[index] ?? fail("checkout", `no checkout ${index}`);
     if (pay) {
-      const subscription = this.stripe.completeCheckout(checkout.session);
-      check(subscription !== null, "checkout-completes", () => checkout.session);
+      check(this.stripe.completeCheckout(checkout.session) !== null, "checkout-completes", () => checkout.session);
       checkout.state = "paid";
       this.labels.add("checkout-paid");
     } else {
       this.stripe.abandonCheckout(checkout.session);
       checkout.state = "abandoned";
     }
-  }
-
-  private async returnFromCheckout(index: number) {
-    const checkout = this.checkouts[index] ?? fail("checkout", `no checkout ${index}`);
-    const session = this.stripe.checkouts.get(checkout.session) ?? fail("checkout", "missing session");
-    const url = new URL(session.success_url);
-    const reply = await this.call(`${url.pathname}${url.search}`, { user: checkout.user });
-    checkout.returned = true;
-    check(reply.status === 302, "checkout-return-redirects", () => JSON.stringify(reply));
-  }
-
-  private async finish(index: number, user: UserName) {
-    const approval = this.approvals[index] ?? fail("finish", `no approval ${index}`);
-    const reply = await this.call(`/services/api/v1/link-approvals/${approval.id}/finish`, { method: "POST", user });
-    if (user !== approval.user) {
-      check(reply.status === 404, "finish-only-by-approver", () => JSON.stringify(reply));
-      return;
-    }
-    if (approval.linkId) {
-      check(reply.status === 409 && reply.body?.code === "approval_completed", "finish-after-completion", () => JSON.stringify(reply));
-      return;
-    }
-    if (approval.expiresAt <= this.now) {
-      const deleted = reply.status === 404;
-      check(deleted || (reply.status === 409 && reply.body?.code === "approval_expired"), "finish-expired", () => JSON.stringify(reply));
-      return;
-    }
-    if (reply.status === 503 && this.stripe.outage) return;
-    if (!approval.hosted && !this.paying(approval.organizationId)) {
-      check(reply.status === 402, "finish-needs-subscription", () => JSON.stringify(reply));
-      this.labels.add("finish-unpaid");
-      return;
-    }
-    const redirect = typeof reply.body?.redirect === "string" ? new URL(reply.body.redirect) : null;
-    check(reply.status === 200 && redirect !== null, "finish-issues-code", () => JSON.stringify(reply));
-    approval.codes.push(redirect?.searchParams.get("code") ?? "");
-    if (approval.codes.length > 1) this.labels.add("code-reissued");
-  }
-
-  private completion(approval: ApprovalModel, signer: number, code: string, attest: boolean) {
-    const server = SERVERS[signer] ?? fail("complete", `no server ${signer}`);
-    const key = signer === approval.server ? approval.key : (this.keys.servers[signer]?.[this.serverKey[signer] ?? 0] ?? fail("complete", "no key"));
-    const body: JsonObject = { code, public_key: key.base64, origin: server.origin, tenant_id: server.tenantId };
-    return { key, body, server, attest };
-  }
-
-  private async sendCompletion(input: ReturnType<ServicesWorld["completion"]>) {
-    const body = { ...input.body };
-    if (input.server.hosted && input.attest) {
-      const signature = new Uint8Array(
-        await crypto.subtle.sign(
-          { name: "ML-DSA-65" },
-          this.keys.platform.pair.privateKey,
-          new TextEncoder().encode(
-            attestationMessage({ code: String(body.code), origin: String(body.origin), tenantId: String(body.tenant_id), publicKey: String(body.public_key) }),
-          ),
-        ),
-      );
-      body.attestation = { key_id: this.keys.platform.keyId, signature: bytesToBase64Url(signature) };
-    }
-    return this.signedRequest("POST", "/services/api/v1/tenant-links/complete", body, `sha256:${input.key.sha256}`, input.key);
-  }
-
-  /** What `complete` must answer, from the drafts the model saw and the spec in part 07. */
-  private expectedCompletion(approval: ApprovalModel, signer: number, code: string, attest: boolean) {
-    const found = this.approvals.find((candidate) => candidate.codes.at(-1) === code && code !== "");
-    if (!found) return { status: 403 } as const;
-    const server = SERVERS[signer];
-    const key = signer === approval.server ? approval.key : this.keys.servers[signer]?.[this.serverKey[signer] ?? 0];
-    const target = SERVERS[found.server];
-    if (key !== found.key || server?.origin !== target?.origin || server?.tenantId !== target?.tenantId) return { status: 403 } as const;
-    if (found.linkId) return { status: 200, linkId: found.linkId, approval: found } as const;
-    if (found.expiresAt <= this.now) return { status: 403 } as const;
-    if (found.hosted && !attest) return { status: 401 } as const;
-    if (this.keyLinked(found.key)) return { status: 409, code: "link_key_in_use" } as const;
-    return { status: 200, linkId: null, approval: found } as const;
-  }
-
-  private recordCompletion(expected: ReturnType<ServicesWorld["expectedCompletion"]>, reply: Reply) {
-    check(reply.status === expected.status, "complete-answers-by-spec", () => `expected ${JSON.stringify(expected.status)}, got ${JSON.stringify(reply)}`);
-    if (expected.status === 409) check(reply.body?.code === expected.code, "complete-answers-by-spec", () => JSON.stringify(reply));
-    if (expected.status === 403) this.labels.add("complete-refused");
-    if (expected.status !== 200) return;
-    const linkId = String(reply.body?.link_id);
-    const found = expected.approval;
-    if (expected.linkId) {
-      check(linkId === expected.linkId, "complete-is-idempotent", () => `retry gave ${linkId}, first gave ${expected.linkId}`);
-      this.labels.add("complete-retried");
-      return;
-    }
-    check(reply.body?.organization_id === found.organizationId, "link-joins-approved-org", () => JSON.stringify(reply));
-    check(reply.body?.hosted === found.hosted, "link-hosting-from-origin", () => JSON.stringify(reply));
-    found.linkId = linkId;
-    this.links.push({ id: linkId, server: found.server, key: found.key, organizationId: found.organizationId, hosted: found.hosted });
-    this.labels.add(found.hosted ? "hosted-linked" : "self-hosted-linked");
-  }
-
-  private async complete(index: number, signer: number, which: "latest" | "stale", attest: boolean) {
-    const approval = this.approvals[index] ?? fail("complete", `no approval ${index}`);
-    const code = (which === "latest" ? approval.codes.at(-1) : approval.codes.at(-2)) ?? "";
-    const expected = this.expectedCompletion(approval, signer, code, attest);
-    const reply = await this.sendCompletion(this.completion(approval, signer, code, attest));
-    this.recordCompletion(expected, reply);
-  }
-
-  private async completeRace(index: number) {
-    const approval = this.approvals[index] ?? fail("complete", `no approval ${index}`);
-    const code = approval.codes.at(-1) ?? "";
-    const expected = this.expectedCompletion(approval, approval.server, code, true);
-    const input = this.completion(approval, approval.server, code, true);
-    const [first, second] = await Promise.all([this.sendCompletion(input), this.sendCompletion(input)]);
-    this.labels.add("concurrent-completion");
-    if (!first || !second) return;
-    this.recordCompletion(expected, first);
-    check(second.status === first.status, "concurrent-completion-agrees", () => `${JSON.stringify(first)} vs ${JSON.stringify(second)}`);
-    if (first.status === 200) check(second.body?.link_id === first.body?.link_id, "concurrent-completion-agrees", () => `${String(first.body?.link_id)} vs ${String(second.body?.link_id)}`);
-  }
-
-  private link(index: number) {
-    return this.links[index] ?? fail("link", `no link ${index}`);
-  }
-
-  private async heartbeat(index: number, devices: number, apns: (typeof APNS_EXPIRY)[number]) {
-    const link = this.link(index);
-    const server = SERVERS[link.server] ?? fail("heartbeat", "no server");
-    const revoked = this.linkRow(link.id).status === "revoked";
-    const apnsExpiresAt = { none: null, expired: START - DAY, soon: START + 5 * DAY, month: START + 20 * DAY, later: START + 45 * DAY }[apns];
-    const reply = await this.signedRequest(
-      "POST",
-      "/services/api/v1/tenant-links/me/heartbeat",
-      { origin: server.origin, version: "1.0.0", active_devices: devices, apns_expires_at: apnsExpiresAt, warnings: [] },
-      link.id,
-      link.key,
-    );
-    if (revoked) {
-      check(reply.status === 403 && reply.body?.code === "link_revoked", "revoked-link-heartbeat-refused", () => JSON.stringify(reply));
-      return;
-    }
-    check(reply.status === 200, "heartbeat-succeeds", () => JSON.stringify(reply));
-    this.heartbeats.set(link.id, { at: this.now, devices });
-    const expected = this.expectedBilling(link);
-    check(reply.body?.billing_status === expected, "heartbeat-billing-status", () => `expected ${expected}, got ${JSON.stringify(reply.body)}`);
-    check(
-      (reply.body?.billing_url !== undefined) === (expected === "none" || expected === "lapsed"),
-      "heartbeat-billing-url",
-      () => JSON.stringify(reply.body),
-    );
-    this.labels.add(`billing-${expected}`);
-  }
-
-  private async apnsSign(index: number) {
-    const link = this.link(index);
-    const revoked = this.linkRow(link.id).status === "revoked";
-    const lapsed = !link.hosted && !this.liveInD1(link.organizationId);
-    const reply = await this.signedRequest("POST", "/services/api/v1/tenant-links/me/apns/sign", { csr: "AAAA" }, link.id, link.key, true);
-    if (revoked) {
-      check(reply.status === 403, "revoked-link-signing-refused", () => JSON.stringify(reply));
-      return;
-    }
-    check((reply.status === 402) === lapsed, "apns-signing-follows-billing", () => `lapsed=${lapsed}, got ${JSON.stringify(reply)}`);
-    if (lapsed) this.labels.add("apns-payment-required");
-  }
-
-  private async unlink(index: number) {
-    const link = this.link(index);
-    const reply = await this.signedRequest("DELETE", "/services/api/v1/tenant-links/me", undefined, link.id, link.key);
-    check(reply.status === 200, "unlink-is-idempotent", () => JSON.stringify(reply));
-    this.revoked.add(link.id);
-  }
-
-  private async revoke(index: number, user: UserName) {
-    const link = this.link(index);
-    const role = this.roleOf(user, link.organizationId);
-    const reply = await this.call(`/services/api/v1/links/${link.id}/revoke`, { method: "POST", user });
-    if (role !== "owner" && role !== "admin") {
-      check(reply.status === 404, "revoke-requires-owner-or-admin", () => `${user} (${role}): ${JSON.stringify(reply)}`);
-      return;
-    }
-    if (link.hosted) {
-      check(reply.status === 403 && reply.body?.code === "hosted_link", "hosted-links-not-revocable", () => JSON.stringify(reply));
-      this.labels.add("hosted-revoke-refused");
-      return;
-    }
-    check(reply.status === 200 && reply.body?.status === "revoked", "dashboard-revoke", () => JSON.stringify(reply));
-    this.revoked.add(link.id);
-  }
-
-  private async listLinks(user: UserName, org: OrgName) {
-    const organizationId = this.orgId(user, org);
-    const role = this.roleOf(user, organizationId);
-    const reply = await this.call(`/services/api/v1/orgs/${organizationId}/links`, { user });
-    if (role === null) {
-      check(reply.status === 404, "links-only-for-members", () => JSON.stringify(reply));
-      return;
-    }
-    check(reply.status === 200, "links-for-members", () => JSON.stringify(reply));
-    const listed = (reply.body?.links as unknown[] | undefined)?.length ?? -1;
-    const stored = this.linkRows().filter((row) => row.organization_id === organizationId).length;
-    check(listed === stored, "links-lists-every-link", () => `listed ${listed}, stored ${stored}`);
-    check(reply.body?.billable_devices === this.billable(organizationId), "billable-devices", () => `expected ${this.billable(organizationId)}, got ${String(reply.body?.billable_devices)}`);
-  }
-
-  private async addBilling(user: UserName) {
-    const organizationId = this.organizations.acme;
-    const role = this.roleOf(user, organizationId);
-    const paying = this.paying(organizationId);
-    const reply = await this.call("/services/auth/subscription/upgrade", {
-      method: "POST",
-      user,
-      body: {
-        plan: "services",
-        referenceId: organizationId,
-        customerType: "organization",
-        successUrl: `${PUBLIC_URL}/services/o/${organizationId}/billing`,
-        cancelUrl: `${PUBLIC_URL}/services/o/${organizationId}/billing`,
-        disableRedirect: true,
-      },
-    });
-    if (role !== "owner" && role !== "admin") {
-      check(reply.status >= 400, "add-billing-requires-owner-or-admin", () => `${user} (${role}): ${JSON.stringify(reply)}`);
-      return;
-    }
-    if (this.stripe.outage || paying) {
-      check(reply.status >= 400, "add-billing-once", () => `paying=${paying}: ${JSON.stringify(reply)}`);
-      if (paying) this.labels.add("add-billing-refused");
-      return;
-    }
-    check(reply.status === 200 && typeof reply.body?.url === "string", "add-billing-checks-out", () => JSON.stringify(reply));
-    const session = [...this.stripe.checkouts.values()].find((candidate) => candidate.url === reply.body?.url) ?? fail("checkout-exists", "no session");
-    this.checkouts.push({ session: session.id, user, approvalId: null, state: "open", returned: false });
-  }
-
-  private async invite(user: UserName, role: "admin" | "member") {
-    const reply = await this.call("/services/auth/organization/invite-member", {
-      method: "POST",
-      user: "alice",
-      body: { email: emailOf(user), role, organizationId: this.organizations.acme },
-    });
-    check(reply.status === 200 && typeof reply.body?.id === "string", "invite", () => JSON.stringify(reply));
-    const mail = this.mail.findLast((message) => message.to === emailOf(user) && message.text.includes(`/services/invitations/${String(reply.body?.id)}`));
-    check(mail !== undefined, "invitation-email", () => `no invitation email reached ${user}`);
-    this.invitations.set(user, String(reply.body?.id));
-  }
-
-  private async accept(user: UserName) {
-    const invitationId = this.invitations.get(user) ?? fail("accept", "no invitation");
-    const reply = await this.call("/services/auth/organization/accept-invitation", { method: "POST", user, body: { invitationId } });
-    this.invitations.delete(user);
-    check(reply.status === 200, "accept-invitation", () => JSON.stringify(reply));
-    check(this.roleOf(user, this.organizations.acme) !== null, "accept-invitation", () => `${user} is not a member after accepting`);
-    this.labels.add("member-joined");
-  }
-
-  private memberId(user: UserName) {
-    const row = this.db.prepare("SELECT id FROM member WHERE organizationId = ?1 AND userId = ?2").get(this.organizations.acme, this.userId(user)) as
-      | { id: string }
-      | undefined;
-    return row?.id ?? fail("member", `${user} is not in Acme`);
-  }
-
-  private async changeRole(user: UserName, role: "admin" | "member") {
-    const reply = await this.call("/services/auth/organization/update-member-role", {
-      method: "POST",
-      user: "alice",
-      body: { memberId: this.memberId(user), role, organizationId: this.organizations.acme },
-    });
-    check(reply.status === 200 && this.roleOf(user, this.organizations.acme) === role, "change-role", () => JSON.stringify(reply));
-  }
-
-  private async removeMember(user: UserName) {
-    const reply = await this.call("/services/auth/organization/remove-member", {
-      method: "POST",
-      user: "alice",
-      body: { memberIdOrEmail: this.memberId(user), organizationId: this.organizations.acme },
-    });
-    check(reply.status === 200 && this.roleOf(user, this.organizations.acme) === null, "remove-member", () => JSON.stringify(reply));
-    this.labels.add("member-removed");
-  }
-
-  private async deleteOrg() {
-    const organizationId = this.organizations.acme;
-    const reply = await this.call("/services/auth/organization/delete", { method: "POST", user: "alice", body: { organizationId } });
-    const exists = this.db.prepare("SELECT 1 AS ok FROM organization WHERE id = ?1").get(organizationId) !== undefined;
-    check(reply.status >= 400 && exists, "delete-org-blocked", () => `deleting Acme with links or a subscription returned ${JSON.stringify(reply)}`);
-    this.labels.add("delete-org-refused");
   }
 
   private async webhook(id: string, mode: "deliver" | "duplicate" | "drop") {
@@ -1032,6 +813,7 @@ export class ServicesWorld {
     }
     if (this.stripe.events.some((other) => other.subscription === event.subscription && other.sequence < event.sequence)) this.labels.add("webhook-out-of-order");
     if (mode === "duplicate") this.labels.add("webhook-duplicated");
+    const before = new Map(this.servers.map((server) => [server.keyId, new Map(server.limits)]));
     const signature = await this.webhookSigner.webhooks.generateTestHeaderStringAsync({ payload: event.payload, secret: WEBHOOK_SECRET });
     const response = await this.services.handle(
       new Request(`${PUBLIC_URL}/services/auth/stripe/webhook`, {
@@ -1042,152 +824,124 @@ export class ServicesWorld {
     );
     const reply = await this.reply(response);
     check(reply.status === 200, "webhook-accepted", () => `${event.type}: ${JSON.stringify(reply)}`);
+    for (const server of this.servers) {
+      for (const [tenant, limit] of server.limits) {
+        const previous = before.get(server.keyId)?.get(tenant);
+        if (previous === FREE_DEVICES && limit === null) this.labels.add("limit-lifted");
+        if (previous === null && limit === FREE_DEVICES) this.labels.add("limit-restored");
+      }
+    }
   }
 
   private async cron() {
     const healthy = !this.stripe.outage;
-    const before = new Map(this.linkRows().map((row) => [row.id, row]));
     const meterStart = this.stripe.meterEvents.length;
-    const noticedBefore = new Set(this.organizationIds().filter((organizationId) => this.deviceLimitNoticed(organizationId)));
     await this.services.dailyCron();
     await this.settle();
     this.labels.add("cron");
-    const after = this.linkRows();
-
-    for (const row of after) {
-      const previous = before.get(row.id);
-      if (previous?.status === "active" && row.status === "revoked") {
-        check(
-          row.hosted === 0 && row.last_heartbeat_at === null && row.approved_at < this.now - ORPHAN_GRACE,
-          "cron-revokes-only-orphans",
-          () => JSON.stringify(row),
-        );
-        this.revoked.add(row.id);
-        this.labels.add("cron-revoked-orphan");
-      }
-      if (row.status === "active" && row.hosted === 0 && row.last_heartbeat_at === null) {
-        check(row.approved_at >= this.now - ORPHAN_GRACE, "cron-revokes-orphans", () => `${row.id} approved at ${row.approved_at} is still active`);
+    if (!healthy) return;
+    for (const row of this.subscriptionRows()) {
+      const stripe =
+        (row.stripeSubscriptionId ? this.stripe.subscriptions.get(row.stripeSubscriptionId) : undefined) ??
+        [...this.stripe.subscriptions.values()].find((candidate) => candidate.metadata.subscriptionId === row.id);
+      if (!stripe) continue;
+      check(row.stripeSubscriptionId === stripe.id && row.status === stripe.status, "cron-resyncs-subscriptions", () => `D1 ${JSON.stringify(row)}, Stripe ${stripe.id} ${stripe.status}`);
+    }
+    const expected = new Map<string, number>();
+    for (const server of this.servers) {
+      if (!server.hosted || !server.connected) continue;
+      for (const tenant of server.tenants) {
+        if (!tenant || tenant.deleted) continue;
+        const current = this.subscriptionRows(referenceFor(server, tenant.id)).findLast((row) => isLiveStatus(row.status));
+        if (!current?.stripeCustomerId) continue;
+        const billable = Math.max(0, (server.devices.get(tenant.id) ?? 0) - FREE_DEVICES);
+        expected.set(current.stripeCustomerId, (expected.get(current.stripeCustomerId) ?? 0) + billable);
       }
     }
-
-    if (healthy) {
-      for (const row of this.subscriptionRows()) {
-        const stripe =
-          (row.stripeSubscriptionId ? this.stripe.subscriptions.get(row.stripeSubscriptionId) : undefined) ??
-          [...this.stripe.subscriptions.values()].find((candidate) => candidate.metadata.subscriptionId === row.id);
-        if (!stripe) continue;
-        check(row.stripeSubscriptionId === stripe.id && row.status === stripe.status, "cron-resyncs-subscriptions", () => `D1 ${JSON.stringify(row)}, Stripe ${stripe.id} ${stripe.status}`);
-      }
-      for (const organizationId of this.organizationIds()) {
-        const subscriptions = this.liveStripeSubscriptions(organizationId);
-        if (subscriptions.length === 0) continue;
-        const quantity = subscriptions.reduce((total, subscription) => total + this.stripe.selfHostedQuantity(subscription), 0);
-        const active = after.filter((row) => row.organization_id === organizationId && row.hosted === 0 && row.status === "active").length;
-        check(quantity === active, "self-hosted-quantity", () => `${organizationId} pays for ${quantity} self-hosted links, has ${active}`);
-        if (active > 0) this.labels.add("self-hosted-billed");
-      }
-      const reported = this.stripe.meterEvents.slice(meterStart);
-      for (const organizationId of this.organizationIds()) {
-        const customer = this.subscriptionRows(organizationId).find((row) => isLiveStatus(row.status) && row.stripeCustomerId)?.stripeCustomerId;
-        const event = reported.find((candidate) => candidate.identifier === `${organizationId}:${date(this.now)}`);
-        if (customer && this.hasFreshHostedLink(organizationId)) {
-          check(event?.value === this.billable(organizationId) && event.customer === customer, "metering", () => `expected ${this.billable(organizationId)} for ${organizationId}, got ${JSON.stringify(event)}`);
-          if (this.billable(organizationId) > 0) this.labels.add("metered");
-        } else {
-          check(event === undefined, "metering-only-subscribed", () => `unexpected meter event ${JSON.stringify(event)}`);
-        }
-      }
-    }
-
-    for (const organizationId of this.organizationIds()) {
-      if (this.billable(organizationId) > 0 && !this.liveInD1(organizationId)) {
-        check(this.deviceLimitNoticed(organizationId), "device-limit-notice", () => `${organizationId} has ${this.billable(organizationId)} billable devices and no notice this month`);
-        this.labels.add(noticedBefore.has(organizationId) ? "device-limit-notice-repeat" : "device-limit-notice");
-      }
-    }
-    for (const row of after) {
-      if (row.status !== "active" || row.apns_expires_at === null) continue;
-      const remaining = row.apns_expires_at - this.now;
-      const needed = remaining <= 7 * DAY ? 2 : remaining <= 30 * DAY ? 1 : 0;
-      if (needed === 0) continue;
-      const perRecipient = new Map<string, number>();
-      for (const mail of this.mail) {
-        if (this.isApnsNotice(mail, row.id, row.apns_expires_at)) perRecipient.set(mail.to, (perRecipient.get(mail.to) ?? 0) + 1);
-      }
-      const most = Math.max(0, ...perRecipient.values());
-      check(most >= needed, "apns-expiry-notice", () => `${row.id} expires ${date(row.apns_expires_at ?? 0)}: ${most} notices, needs ${needed}`);
-      this.labels.add("apns-notice");
+    const reported = new Map(this.stripe.meterEvents.slice(meterStart).map((event) => [event.identifier, event]));
+    check(reported.size === expected.size, "metering-only-subscribed-hosted-tenants", () => `expected ${JSON.stringify([...expected])}, got ${JSON.stringify([...reported])}`);
+    for (const [customer, value] of expected) {
+      const event = reported.get(`${customer}:${date(this.now)}`);
+      check(event?.value === value && event.customer === customer, "metering", () => `expected ${value} for ${customer}, got ${JSON.stringify(event)}`);
+      if (value > 0) this.labels.add("metered");
     }
   }
 
-  private deviceLimitNoticed(organizationId: string) {
-    return this.mail.some(
-      (mail) => mail.text.includes(`/services/o/${organizationId}/billing`) && mail.subject.includes("free Mattrax Cloud device limit") && month(mail.at) === month(this.now),
-    );
+  private subscriptionRows(reference?: string): SubscriptionRow[] {
+    const rows = this.db
+      .prepare("SELECT id, referenceId, stripeCustomerId, stripeSubscriptionId, status FROM subscription ORDER BY id")
+      .all()
+      .map(
+        (row): SubscriptionRow => ({
+          id: String(row.id),
+          referenceId: String(row.referenceId),
+          stripeCustomerId: row.stripeCustomerId === null ? null : String(row.stripeCustomerId),
+          stripeSubscriptionId: row.stripeSubscriptionId === null ? null : String(row.stripeSubscriptionId),
+          status: String(row.status),
+        }),
+      );
+    return reference === undefined ? rows : rows.filter((row) => row.referenceId === reference);
   }
 
-  private isApnsNotice(mail: SentMail, linkId: string, expiresAt: number) {
-    return mail.subject.startsWith("Apple push certificate") && mail.subject.endsWith(`expires ${date(expiresAt)}`) && mail.text.includes(`/servers/${linkId}`);
-  }
-
-  private organizationIds() {
-    return [...new Set([this.organizations.acme, ...Object.values(this.organizations.personal)])];
-  }
-
-  private liveStripeSubscriptions(organizationId: string) {
-    const customers = new Set(this.subscriptionRows(organizationId).map((row) => row.stripeCustomerId).filter((id): id is string => id !== null));
-    return [...customers].flatMap((customer) => this.stripe.liveSubscriptionsOf(customer));
+  private liveInD1(reference: string) {
+    return this.subscriptionRows(reference).some((row) => isLiveStatus(row.status));
   }
 
   /** Properties that hold after every step, whatever happened before. */
   checkInvariants() {
     check(this.stripe.unknownRequests.length === 0, "stripe-requests-known", () => this.stripe.unknownRequests.join(", "));
-    const rows = this.linkRows();
-    for (const id of this.revoked) {
-      check(rows.find((row) => row.id === id)?.status === "revoked", "revoked-is-final", () => `${id} is active again`);
+    check(this.violations.length === 0, "servers-see-only-valid-requests", () => this.violations.join("; "));
+    for (const server of this.servers) {
+      const row = this.db.prepare("SELECT origin, connected, owner_user_id FROM servers WHERE key_id = ?1").get(server.keyId) as
+        | { origin: string | null; connected: number; owner_user_id: string | null }
+        | undefined;
+      if (!server.introduced) {
+        check(row === undefined, "servers-appear-on-connect", () => JSON.stringify(row));
+        continue;
+      }
+      check(row?.connected === (server.connected ? 1 : 0), "connected-follows-the-connection", () => `${server.keyId}: ${JSON.stringify(row)}`);
+      check(row?.origin === server.origin, "origin-from-hello", () => JSON.stringify(row));
+      check(row?.owner_user_id === (server.owner ? this.users[server.owner] : null), "only-the-claimer-owns", () => `${server.owner}: ${JSON.stringify(row)}`);
+      const published = server.published ?? [];
+      const tenants = this.db.prepare("SELECT tenant_id, name, deleted FROM tenants WHERE server_key = ?1 ORDER BY tenant_id").all(server.keyId);
+      const expectedTenants = published.map((tenant) => ({ tenant_id: tenant.id, name: tenant.name, deleted: tenant.deleted ? 1 : 0 })).sort((a, b) => a.tenant_id.localeCompare(b.tenant_id));
+      check(JSON.stringify(tenants) === JSON.stringify(expectedTenants), "tenants-equal-last-snapshot", () => `${JSON.stringify(tenants)} vs ${JSON.stringify(expectedTenants)}`);
+      const access = this.db
+        .prepare("SELECT tenant_id, kind, value, permissions FROM tenant_access WHERE server_key = ?1")
+        .all(server.keyId)
+        .map((entry) => `${String(entry.tenant_id)} ${String(entry.kind)} ${String(entry.value)} ${String(entry.permissions)}`)
+        .sort();
+      const expectedAccess = published
+        .flatMap((tenant) =>
+          this.entries(tenant.mask).map(
+            (entry) => `${tenant.id} ${entry.kind} ${entry.kind === "subject" ? entry.value : entry.value.toLowerCase()} ${JSON.stringify(sorted(entry.permissions))}`,
+          ),
+        )
+        .sort();
+      check(JSON.stringify(access) === JSON.stringify(expectedAccess), "access-equals-last-snapshot", () => `${JSON.stringify(access)} vs ${JSON.stringify(expectedAccess)}`);
+      if (server.hosted && server.connected) {
+        for (const tenant of published) {
+          if (tenant.deleted) continue;
+          const expected = this.expectedLimit(server, tenant.id);
+          check(server.limits.get(tenant.id) === expected, "hosted-limit-follows-subscription", () => `${tenant.id}: server has ${server.limits.get(tenant.id)}, expected ${expected}`);
+        }
+      }
+      if (!server.hosted) check(server.limits.size === 0, "self-hosted-never-limited", () => JSON.stringify([...server.limits]));
     }
-    for (const row of rows) if (row.status === "revoked") this.revoked.add(row.id);
-    const approvals = this.db.prepare("SELECT id, link_id, key_sha256, organization_id FROM link_approvals WHERE link_id IS NOT NULL").all() as {
-      id: string;
-      link_id: string;
-      key_sha256: string;
-      organization_id: string;
-    }[];
-    const seen = new Set<string>();
-    for (const approval of approvals) {
-      check(!seen.has(approval.link_id), "one-link-per-approval", () => `${approval.link_id} came from two approvals`);
-      seen.add(approval.link_id);
-      const link = this.links.find((candidate) => candidate.id === approval.link_id);
-      check(link?.key.sha256 === approval.key_sha256 && link.organizationId === approval.organization_id, "link-matches-approval", () => JSON.stringify(approval));
-    }
-    check(rows.length === this.links.length, "links-come-from-completions", () => `D1 has ${rows.length} links, completions made ${this.links.length}`);
-    const notices = new Map<string, number>();
-    for (const mail of this.mail) {
-      if (!mail.subject.includes("free Mattrax Cloud device limit")) continue;
-      const key = `${mail.to}|${month(mail.at)}|${/\/services\/o\/([^/]+)\/billing/.exec(mail.text)?.[1] ?? ""}`;
-      notices.set(key, (notices.get(key) ?? 0) + 1);
-    }
-    for (const [key, count] of notices) check(count <= 1, "device-limit-notice-monthly", () => `${key} got ${count} notices`);
-    const apns = new Map<string, number>();
-    for (const mail of this.mail) {
-      if (!mail.subject.startsWith("Apple push certificate")) continue;
-      const key = `${mail.to}|${mail.subject}|${/\/servers\/(tl_[A-Za-z0-9_-]+)/.exec(mail.text)?.[1] ?? ""}`;
-      apns.set(key, (apns.get(key) ?? 0) + 1);
-    }
-    for (const [key, count] of apns) check(count <= 2, "apns-notice-at-most-twice", () => `${key} got ${count} notices`);
   }
 
   snapshot() {
     return {
       now: this.now,
-      links: this.linkRows().map((row) => ({ ...row, id: row.id })),
-      subscriptions: this.subscriptionRows().map((row) => ({ status: row.status, linked: row.stripeSubscriptionId !== null })),
-      stripe: [...this.stripe.subscriptions.values()].map((subscription) => ({
-        status: subscription.status,
-        selfHosted: this.stripe.selfHostedQuantity(subscription),
+      servers: this.servers.map((server) => ({
+        connected: server.connected,
+        owner: server.owner,
+        published: server.published?.length ?? null,
+        limits: [...server.limits.values()],
       })),
+      subscriptions: this.subscriptionRows().map((row) => ({ status: row.status, linked: row.stripeSubscriptionId !== null })),
+      stripe: [...this.stripe.subscriptions.values()].map((subscription) => subscription.status),
       queuedWebhooks: this.stripe.events.length,
-      mail: this.mail.length,
     };
   }
 }

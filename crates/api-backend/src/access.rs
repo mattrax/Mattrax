@@ -13,6 +13,7 @@ use mttx_config_schema::{
 use mttx_domain::{
     Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
 };
+use mttx_services_sdk::{Narrowing, PublishedEntry};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -300,6 +301,37 @@ impl CompiledAccess {
             })
     }
 
+    /// What this tenant publishes to Cloud Services: each entry on the `mattrax` identity,
+    /// narrowed by exactly one of subject, email or email domain, with its permission names.
+    pub fn published(&self, mattrax_identity: &str) -> Vec<PublishedEntry> {
+        let mut published: Vec<PublishedEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.provider == mattrax_identity && entry.claims.is_empty())
+            .filter_map(|entry| {
+                let narrowing = match (&entry.subject, &entry.email, &entry.email_domain) {
+                    (Some(subject), None, None) => Narrowing::Subject(subject.clone()),
+                    (None, Some(email), None) => Narrowing::Email(email.clone()),
+                    (None, None, Some(domain)) => Narrowing::EmailDomain(domain.clone()),
+                    _ => return None,
+                };
+                let mut permissions: Vec<String> = entry
+                    .permissions
+                    .iter()
+                    .map(|permission| permission.name().to_owned())
+                    .collect();
+                permissions.sort();
+                Some(PublishedEntry {
+                    narrowing,
+                    permissions,
+                })
+            })
+            .collect();
+        published.sort();
+        published.dedup();
+        published
+    }
+
     /// The access index rows for this tenant (part 03, "Tenant index"). Each
     /// entry contributes one row, from its most selective condition.
     pub fn index_rows(&self) -> Vec<[u8; 32]> {
@@ -438,6 +470,8 @@ pub fn verified_email(value: &str) -> Option<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::collections::BTreeSet;
+
     use super::*;
     use serde_json::json;
 
@@ -509,5 +543,88 @@ mod tests {
         assert!(caller.email_is("alice@acme.test"));
         assert!(caller.email_domain_is("acme.test"));
         assert!(!caller.email_domain_is("acme"));
+    }
+
+    const MATTRAX: &str = "oidc:https://mattrax.example.test#https://mdm.example.test";
+    const NAMES: [&str; 3] = ["ada", "bo", "cy"];
+    const DOMAINS: [&str; 3] = ["example.com", "sub.example.com", "other.test"];
+
+    fn permissions_from(bits: u16) -> PermissionSet {
+        Permission::ALL
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| bits & (1 << (index % 16)) != 0)
+            .map(|(_, permission)| *permission)
+            .collect()
+    }
+
+    fn generated_entry(shape: u8, bits: u16) -> CompiledEntry {
+        let name = NAMES[usize::from(shape >> 2) % NAMES.len()];
+        let domain = DOMAINS[usize::from(shape >> 4) % DOMAINS.len()];
+        let mut entry = CompiledEntry {
+            provider: if shape & 0x80 == 0 {
+                MATTRAX.to_owned()
+            } else {
+                "oidc:https://idp.example.test#mdm".to_owned()
+            },
+            subject: None,
+            email: None,
+            email_domain: None,
+            claims: BTreeMap::new(),
+            permissions: permissions_from(bits),
+            administrator: false,
+        };
+        match shape % 3 {
+            0 => entry.subject = Some(name.to_owned()),
+            1 => entry.email = Some(format!("{name}@{domain}")),
+            _ => entry.email_domain = Some(domain.to_owned()),
+        }
+        entry
+    }
+
+    #[tear_pbt::test]
+    fn published_entries_give_a_mattrax_account_exactly_the_evaluators_permissions(
+        entries: Vec<(u8, u16)>,
+        account: (u8, u8, bool, bool),
+    ) {
+        let access = CompiledAccess {
+            providers: Vec::new(),
+            entries: entries
+                .iter()
+                .map(|(shape, bits)| generated_entry(*shape, *bits))
+                .collect(),
+        };
+        let (name, domain, has_email, shout) = account;
+        let subject = NAMES[usize::from(name) % NAMES.len()];
+        let address = format!(
+            "{subject}@{}",
+            DOMAINS[usize::from(domain) % DOMAINS.len()]
+        );
+        let address = if shout {
+            address.to_ascii_uppercase()
+        } else {
+            address
+        };
+        let who = Who {
+            identity: Identity {
+                provider: MATTRAX.to_owned(),
+                subject: subject.to_owned(),
+                email: has_email.then(|| address.to_ascii_lowercase()),
+                claims: BTreeMap::new(),
+            },
+            session: None,
+        };
+        let account = mttx_services_sdk::Account {
+            id: subject.to_owned(),
+            email: address,
+            email_verified: has_email,
+        };
+        let published = mttx_services_sdk::account_permissions(&access.published(MATTRAX), &account);
+        let evaluated: BTreeSet<String> = access
+            .permissions(&who)
+            .iter()
+            .map(|permission| permission.name().to_owned())
+            .collect();
+        assert_eq!(published, evaluated);
     }
 }

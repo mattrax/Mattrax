@@ -5,306 +5,314 @@
     reason = "test code reads the wall clock and OS randomness"
 )]
 #![allow(clippy::unwrap_used)]
-//! Tenant links to Mattrax Cloud Services, driven through the API against a
-//! fake Services HTTP server: the approval, its callback, unlinking, the
-//! heartbeat and synchronous APNs signing.
+//! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
+//! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, publishing
+//! tenants, `set_limit`, `usage`, `authorize` and APNs signing.
 
-#[path = "common/links.rs"]
-mod links;
-
-use links::{approval_state, complete_callback, complete_response, linked_tenant, start_link};
-use mttx_api::StartAppleApnsResponse;
-use mttx_depot::TenantServiceLinkStatus;
-use mttx_testkit::{FakeHttp, FakeResponse, StatusCode, TestResponseExt as _, TestServer};
+use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
+use mttx_services_sdk::{
+    ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, HelloReply, Narrowing, Outcome,
+    ServerRequest, SetLimit, TenantLimit, Tenants, Usage, UsageReply,
+};
+use mttx_testkit::{
+    CloudSocket, FakeCloud, StatusCode, TestResponseExt as _, TestServer, eventually,
+};
 use serde_json::json;
 
-#[tokio::test]
-async fn start_link_returns_an_approval_for_this_origin() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let tenant = server.tenant().await;
-
-    let started = start_link(&server, &tenant, None).await;
-
-    let approval = url::Url::parse(&started.approve_url).unwrap();
-    assert!(
-        started
-            .approve_url
-            .starts_with(&format!("{}/services/link?", fake.url()))
-    );
-    let origin = approval
-        .query_pairs()
-        .find(|(name, _)| name == "origin")
-        .unwrap()
-        .1
-        .into_owned();
-    assert_eq!(origin, server.state.base_url());
-    assert!(approval.query_pairs().any(|(name, _)| name == "key_sha256"));
-    assert!(
-        server
-            .depot()
-            .tenant_service_link_get(&tenant.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn start_link_is_refused_when_services_are_off() {
-    let server = TestServer::builder().services_url("off").build().await;
-    let tenant = server.tenant().await;
-
-    server
-        .post_as(
-            format!("/api/v1/tenants/{}/services/link", tenant.id),
-            &tenant.token,
-        )
-        .json(json!({}))
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "services-off");
-}
-
-#[tokio::test]
-async fn callback_links_the_tenant_and_returns_to_its_page() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let tenant = server.tenant().await;
-    let started = start_link(&server, &tenant, Some(&format!("/t/{}/devices", tenant.id))).await;
-    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
-
-    let location =
-        complete_callback(&server, &approval_state(&started.approve_url), "code-1").await;
-
-    assert_eq!(location, format!("/t/{}/devices", tenant.id));
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.status, TenantServiceLinkStatus::Active);
-    assert_eq!(link.link_id, "tl_test");
-    let complete = fake
-        .requests()
-        .into_iter()
-        .find(|request| request.path.ends_with("/tenant-links/complete"))
-        .unwrap();
-    assert_eq!(complete.json()["code"], "code-1");
-    assert_eq!(complete.json()["origin"], server.state.base_url());
-    assert!(complete.json().get("attestation").is_none());
-}
-
-#[tokio::test]
-async fn callback_is_idempotent_for_the_same_code_and_key() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let tenant = server.tenant().await;
-    let started = start_link(&server, &tenant, None).await;
-    let state = approval_state(&started.approve_url);
-    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
-    fake.enqueue(complete_response("tl_test", false, tenant.owner.as_str()));
-
-    complete_callback(&server, &state, "code-1").await;
-    complete_callback(&server, &state, "code-1").await;
-
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(link.link_id, "tl_test");
-    assert_eq!(link.status, TenantServiceLinkStatus::Active);
-}
-
-#[tokio::test]
-async fn callback_refuses_an_approval_by_someone_other_than_the_requester() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let tenant = server.tenant().await;
-    let started = start_link(&server, &tenant, Some(&format!("/t/{}", tenant.id))).await;
-    fake.enqueue(complete_response(
-        "tl_test",
-        false,
-        "someone-else@example.test",
-    ));
-
-    let location =
-        complete_callback(&server, &approval_state(&started.approve_url), "code-1").await;
-
-    assert!(
-        location.ends_with("link_error=approver_mismatch"),
-        "{location}"
-    );
-    assert!(
-        server
-            .depot()
-            .tenant_service_link_get(&tenant.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn callback_with_a_forged_state_is_rejected() {
+async fn connected() -> (TestServer, FakeCloud, CloudSocket) {
+    let cloud = FakeCloud::new();
     let server = TestServer::builder()
-        .services_url("http://services.invalid")
+        .fake_oidc()
+        .cloud(&cloud)
         .build()
         .await;
+    let socket = cloud.accept().await;
+    (server, cloud, socket)
+}
 
+async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk::Hello {
+    socket.handshake().await;
+    let request = socket.request().await;
+    let ServerRequest::Hello(hello) = request.request else {
+        panic!("expected hello, got {:?}", request.request);
+    };
+    socket.respond(&request.id, Outcome::ok(&reply).unwrap());
+    hello
+}
+
+fn unclaimed() -> HelloReply {
+    HelloReply {
+        hosted: false,
+        claimed: false,
+        claim_url: Some("https://mattrax.app/services/claim/abc".to_owned()),
+        limits: Vec::new(),
+    }
+}
+
+async fn tenants(socket: &mut CloudSocket) -> Tenants {
+    let request = socket.request().await;
+    let ServerRequest::Tenants(tenants) = request.request else {
+        panic!("expected tenants, got {:?}", request.request);
+    };
+    socket.respond(&request.id, Outcome::ok(&mttx_services_sdk::Empty {}).unwrap());
+    tenants
+}
+
+async fn health(server: &TestServer) -> Health {
     server
-        .get("/services/link/callback?code=code-1&state=forged")
+        .get("/api/v1/health")
         .send()
         .await
-        .assert_status(StatusCode::BAD_REQUEST);
+        .assert_status(StatusCode::OK)
+        .json()
+}
+
+async fn wait_connected(server: &TestServer) -> Health {
+    eventually("the connection to Cloud Services", || async {
+        let health = health(server).await;
+        (health.services.state == ServicesState::Connected).then_some(health)
+    })
+    .await
 }
 
 #[tokio::test]
-async fn unlink_revokes_at_services_and_removes_the_link() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let (tenant, _) = linked_tenant(&server, &fake).await;
-    fake.enqueue(FakeResponse::status(StatusCode::OK));
+async fn the_server_proves_its_key_says_hello_and_publishes_every_tenant() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+
+    assert!(socket.url.ends_with(mttx_services_sdk::CONNECT_PATH));
+    let hello = hello(&mut socket, unclaimed()).await;
+    assert_eq!(hello.origin, server.public_url());
+
+    let published = tenants(&mut socket).await;
+    let entry = published
+        .tenants
+        .iter()
+        .find(|published| published.id == tenant.id)
+        .expect("the tenant is published");
+    assert!(!entry.deleted);
+    assert_eq!(entry.access.len(), 1);
+    assert_eq!(
+        entry.access[0].narrowing,
+        Narrowing::Email(tenant.owner.as_str().to_ascii_lowercase())
+    );
+    assert!(entry.access[0].permissions.contains(&"billing:manage".to_owned()));
+
+    let health = wait_connected(&server).await;
+    assert_eq!(health.services.key_id, socket.key_id);
+    assert!(!health.services.claimed);
+}
+
+#[tokio::test]
+async fn the_key_survives_reconnects() {
+    let (server, cloud, mut socket) = connected().await;
+    let first = socket.handshake().await;
+    drop(socket);
+
+    let mut socket = cloud.accept().await;
+    assert_eq!(socket.handshake().await, first);
+    assert_eq!(
+        health(&server).await.services.key_id.as_deref(),
+        Some(first.as_str())
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_tenant_publishes_it_as_deleted() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+    hello(&mut socket, unclaimed()).await;
+    tenants(&mut socket).await;
 
     server
-        .delete_as(
-            format!("/api/v1/tenants/{}/services", tenant.id),
-            &tenant.token,
-        )
+        .delete_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK);
 
-    assert!(
-        server
-            .depot()
-            .tenant_service_link_get(&tenant.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let revoke = fake.requests().into_iter().last().unwrap();
-    assert!(revoke.path.ends_with("/tenant-links/me"));
-}
-
-#[tokio::test]
-async fn heartbeat_records_billing_and_runs_once_per_lease() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let (tenant, _) = linked_tenant(&server, &fake).await;
-    fake.enqueue(FakeResponse::json(
-        StatusCode::OK,
-        &json!({ "billing_status": "lapsed", "billing_url": "https://mattrax.app/billing" }),
-    ));
-
-    mttx_api_backend::services::run_once(&server.state).await;
-    mttx_api_backend::services::run_once(&server.state).await;
-
-    let beats = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.path.ends_with("/tenant-links/me/heartbeat"))
-        .count();
-    assert_eq!(beats, 1);
-    let link = server
-        .depot()
-        .tenant_service_link_get(&tenant.id)
-        .await
-        .unwrap()
+    let published = tenants(&mut socket).await;
+    let entry = published
+        .tenants
+        .iter()
+        .find(|published| published.id == tenant.id)
         .unwrap();
-    assert_eq!(link.billing_status.as_deref(), Some("lapsed"));
-    assert_eq!(
-        link.billing_url.as_deref(),
-        Some("https://mattrax.app/billing")
-    );
+    assert!(entry.deleted);
 }
 
 #[tokio::test]
-async fn apns_signing_is_synchronous_and_stores_nothing_when_unlinked() {
-    let server = TestServer::builder()
-        .services_url("http://services.invalid")
-        .build()
+async fn hello_replaces_the_enrollment_limits_and_set_limit_changes_one() {
+    let (server, _cloud, mut socket) = connected().await;
+    let limited = server.tenant().await;
+    let other = server.tenant_named("Other").await;
+    server
+        .depot()
+        .tenant_enrollment_limits_set(&[(other.id.clone(), Some(3))], false)
+        .await
+        .unwrap();
+
+    hello(
+        &mut socket,
+        HelloReply {
+            limits: vec![TenantLimit {
+                tenant_id: limited.id.clone(),
+                limit: 5,
+            }],
+            ..unclaimed()
+        },
+    )
+    .await;
+    tenants(&mut socket).await;
+    wait_connected(&server).await;
+
+    let view = |tenant: mttx_testkit::TestTenant| {
+        let server = &server;
+        async move {
+            server
+                .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
+                .send()
+                .await
+                .assert_status(StatusCode::OK)
+                .json::<TenantView>()
+        }
+    };
+    let seen = view(limited.clone()).await;
+    assert_eq!(seen.services.enrollment_limit, Some(5));
+    assert_eq!(seen.services.state, ServicesState::Connected);
+    assert_eq!(view(other.clone()).await.services.enrollment_limit, None);
+
+    let outcome = socket
+        .call(CloudRequest::SetLimit(SetLimit {
+            tenant_id: limited.id.clone(),
+            limit: None,
+        }))
         .await;
+    assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
+    assert_eq!(view(limited).await.services.enrollment_limit, None);
+}
+
+#[tokio::test]
+async fn usage_reports_every_active_tenant() {
+    let (server, _cloud, mut socket) = connected().await;
     let tenant = server.tenant().await;
+    hello(&mut socket, unclaimed()).await;
+    tenants(&mut socket).await;
 
-    server
-        .post_as(
-            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
-            &tenant.token,
-        )
-        .json(json!({ "apple_id": "it@example.test" }))
-        .send()
-        .await
-        .assert_error(StatusCode::CONFLICT, "services-not-linked");
-    assert!(
-        server
-            .depot()
-            .apple_apns_request_list(&tenant.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn apns_signing_stores_the_signed_request_with_its_plist() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let (tenant, _) = linked_tenant(&server, &fake).await;
-    fake.enqueue(FakeResponse::json(
-        StatusCode::OK,
-        &json!({ "plist": "<plist/>" }),
-    ));
-
-    let started: StartAppleApnsResponse = server
-        .post_as(
-            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
-            &tenant.token,
-        )
-        .json(json!({ "apple_id": "it@example.test" }))
-        .send()
-        .await
-        .assert_status(StatusCode::CREATED)
-        .json();
-
-    assert!(!started.csr_fingerprint.is_empty());
-    let records = server
-        .depot()
-        .apple_apns_request_list(&tenant.id)
-        .await
+    let Outcome::Ok(body) = socket.call(CloudRequest::Usage(Usage {})).await else {
+        panic!("usage failed");
+    };
+    let usage: UsageReply = serde_json::from_value(body).unwrap();
+    let entry = usage
+        .tenants
+        .iter()
+        .find(|usage| usage.tenant_id == tenant.id)
         .unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].id, started.id);
-    assert_eq!(records[0].state, "signed");
+    assert_eq!(entry.active_devices, 0);
+}
+
+async fn authorize(socket: &mut CloudSocket, request: Authorize) -> bool {
+    let Outcome::Ok(body) = socket.call(CloudRequest::Authorize(request)).await else {
+        panic!("authorize failed");
+    };
+    serde_json::from_value::<AuthorizeReply>(body).unwrap().allowed
 }
 
 #[tokio::test]
-async fn apns_signing_reports_billing_required_without_storing_a_request() {
-    let fake = FakeHttp::start().await;
-    let server = TestServer::builder().services_url(fake.url()).build().await;
-    let (tenant, _) = linked_tenant(&server, &fake).await;
-    fake.enqueue(
-        FakeResponse::json(StatusCode::PAYMENT_REQUIRED, &json!({ "code": "billing-required", "message": "pay", "billing_url": "https://mattrax.app/billing" })),
-    );
+async fn authorize_answers_from_the_tenants_access_and_never_allows_a_bad_token() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+    hello(&mut socket, unclaimed()).await;
+    tenants(&mut socket).await;
+    let idp = server.mattrax_idp();
+    let owner = tenant.owner.as_str();
+    let request = |id_token: String| Authorize {
+        id_token,
+        tenant_id: tenant.id.clone(),
+        permission: "billing:manage".to_owned(),
+        action: "subscribe".to_owned(),
+    };
 
-    server
-        .post_as(
-            format!("/api/v1/tenants/{}/apple/apns/requests", tenant.id),
-            &tenant.token,
-        )
-        .json(json!({ "apple_id": "it@example.test" }))
-        .send()
-        .await
-        .assert_error(StatusCode::PAYMENT_REQUIRED, "billing-required");
     assert!(
-        server
-            .depot()
-            .apple_apns_request_list(&tenant.id)
-            .await
-            .unwrap()
-            .is_empty()
+        authorize(
+            &mut socket,
+            request(idp.id_token(server.public_url(), "acct-1", owner))
+        )
+        .await
+    );
+    let refused = [
+        idp.id_token(server.public_url(), "acct-2", "someone@else.test"),
+        idp.id_token("https://another.example.test", "acct-1", owner),
+        idp.services_grant(server.public_url(), &tenant.id, "acct-1", owner),
+        idp.sign_es256(
+            "JWT",
+            &json!({"iss": "https://evil.test", "aud": server.public_url(), "sub": "acct-1", "email": owner, "email_verified": true, "iat": 0, "exp": 4_000_000_000_i64}),
+        ),
+        "not a token".to_owned(),
+    ];
+    for id_token in refused {
+        assert!(!authorize(&mut socket, request(id_token)).await);
+    }
+    assert!(
+        !authorize(
+            &mut socket,
+            Authorize {
+                permission: "no-such:permission".to_owned(),
+                ..request(idp.id_token(server.public_url(), "acct-1", owner))
+            }
+        )
+        .await
     );
 }
+
+#[tokio::test]
+async fn apns_requests_are_signed_over_the_connection() {
+    let cloud = FakeCloud::new();
+    let server = TestServer::builder().cloud(&cloud).build().await;
+    let apple = server.apple_tenant().await;
+    let mut socket = cloud.accept().await;
+    hello(&mut socket, unclaimed()).await;
+    tenants(&mut socket).await;
+    wait_connected(&server).await;
+
+    let path = format!("/api/v1/tenants/{}/apple/apns/requests", apple.id());
+    let pending = server
+        .post_as(path.clone(), apple.token())
+        .json(json!({"apple_id": "it@example.test"}))
+        .send();
+    let answer = async {
+        let request = socket.request().await;
+        let ServerRequest::ApnsSign(sign) = &request.request else {
+            panic!("expected apns_sign, got {:?}", request.request);
+        };
+        assert_eq!(&sign.tenant_id, apple.id());
+        socket.respond(
+            &request.id,
+            Outcome::ok(&ApnsSignReply {
+                plist: "<plist/>".to_owned(),
+            })
+            .unwrap(),
+        );
+    };
+    let (response, ()) = tokio::join!(pending, answer);
+    let started: StartAppleApnsResponse = response.assert_status(StatusCode::CREATED).json();
+    assert_eq!(started.plist, "PHBsaXN0Lz4=");
+
+    let pending = server
+        .post_as(path, apple.token())
+        .json(json!({"apple_id": "it@example.test"}))
+        .send();
+    let answer = async {
+        let request = socket.request().await;
+        socket.respond(&request.id, Outcome::error("billing-required", "subscribe"));
+    };
+    let (response, ()) = tokio::join!(pending, answer);
+    response.assert_error(StatusCode::SERVICE_UNAVAILABLE, "services-unavailable");
+}
+
+#[tokio::test]
+async fn health_reports_services_off() {
+    let server = TestServer::builder().services_off().build().await;
+    let health = health(&server).await;
+    assert_eq!(health.services.state, ServicesState::Off);
+    assert_eq!(health.services.key_id, None);
+}
+

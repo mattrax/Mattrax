@@ -34,11 +34,9 @@ const handle = build();
 const json = async (response: Response) => ({ status: response.status, body: await response.json<{ [key: string]: Json }>() });
 
 describe("services routes", () => {
-  it("answers health and serves the OpenAPI document", async () => {
+  it("answers health", async () => {
     const health = await json(await handle(new Request("https://mattrax.app/services/api/v1/health")));
     expect(health).toEqual({ status: 200, body: { ok: true } });
-    const spec = await handle(new Request("https://mattrax.app/services/api/v1/openapi.json"));
-    expect(spec.status).toBe(200);
   });
 
   it("provides the services plain routes need", async () => {
@@ -46,47 +44,25 @@ describe("services routes", () => {
     expect(response).toMatchObject({ status: 404, body: { _tag: "NotFound", code: "not_found" } });
   });
 
-  it("refuses the dashboard API without a session", async () => {
-    const response = await json(await handle(new Request("https://mattrax.app/services/api/v1/me/organizations")));
-    expect(response.status).toBe(401);
-    expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "unauthorized" });
+  it("refuses the tenant API without a session", async () => {
+    for (const path of ["/services/api/me/tenants", `/services/api/tenants/sha256:${"a".repeat(64)}/tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV`]) {
+      const response = await json(await handle(new Request(`https://mattrax.app${path}`)));
+      expect(response.status).toBe(401);
+      expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "unauthorized" });
+    }
   });
 
-  it("refuses dashboard mutations from another origin before reading the session", async () => {
+  it("refuses a claim from another origin before reading the session", async () => {
     const response = await json(
       await handle(
-        new Request("https://mattrax.app/services/api/v1/link-approvals", {
+        new Request("https://mattrax.app/services/api/claim", {
           method: "POST",
           headers: { "content-type": "application/json", origin: "https://evil.example.com" },
-          body: JSON.stringify({
-            organization_id: "org_contoso",
-            origin: "https://pki.example.com",
-            tenant_id: "contoso",
-            name: "Contoso",
-            key_sha256: "0".repeat(64),
-            requested_by: "admin@contoso.example",
-            state: "opaque-state",
-          }),
+          body: JSON.stringify({ code: "ABCD-EFGH" }),
         }),
       ),
     );
     expect(response.status).toBe(401);
     expect(response.body).toMatchObject({ code: "cross_origin" });
-  });
-
-  it("refuses a signed server call that carries no signature", async () => {
-    const publicKey = Buffer.alloc(1952).toString("base64");
-    const body = JSON.stringify({ code: "ABCD-EFGH-JKLM", public_key: publicKey, origin: "https://pki.example.com", tenant_id: "contoso" });
-    const response = await json(
-      await handle(
-        new Request("https://mattrax.app/services/api/v1/tenant-links/complete", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body,
-        }),
-      ),
-    );
-    expect(response.status).toBe(401);
-    expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "signature_invalid" });
   });
 });

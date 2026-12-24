@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import Stripe from "stripe";
 import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import { LinkStore } from "./link-store";
+import { Connections } from "./connections";
+import { TenantStore } from "./tenant-store";
 import { StripeClient } from "./stripe";
 import { Database, VendorStore } from "./store";
 
@@ -94,15 +95,18 @@ export const testConfig = {
   appleTeamId: "TEAM123456",
   operatorEmail: "ops@mattrax.app",
   vendorKeyArn: "in-memory",
-  platformKeys: {},
+  hostedServerKeys: [] as readonly string[],
 };
 
-export const testServices = (db: DatabaseSync) =>
-  Layer.mergeAll(LinkStore.layer, VendorStore.layer).pipe(
+export const notConnected = Connections.layer(() => ({ request: async () => ({ error: { code: "not_connected", message: "The server is not connected." } }) }));
+
+export const testServices = (db: DatabaseSync, options: { readonly hostedServerKeys?: readonly string[]; readonly connections?: Layer.Layer<Connections> } = {}) =>
+  Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         Layer.succeed(Database, sqliteD1(db)),
-        Layer.succeed(ServicesConfig, testConfig),
+        Layer.succeed(ServicesConfig, { ...testConfig, hostedServerKeys: options.hostedServerKeys ?? [] }),
+        options.connections ?? notConnected,
         Layer.succeed(Entropy, {
           bytes: (length: number) => Uint8Array.from({ length }, () => (counter++ * 73 + 11) & 255),
         }),

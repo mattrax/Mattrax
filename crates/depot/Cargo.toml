@@ -18,3 +18,6 @@ android-dm-protocol = { path = "../android-dm-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = "0.3"
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

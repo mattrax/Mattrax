@@ -89,11 +89,10 @@ pub struct ApiState {
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
-    pub services_url: String,
     pub apns_url: String,
     pub mdm: MdmConfig,
-    /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
-    pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// This replica's connection to Mattrax Cloud Services.
+    pub services: crate::services::Services,
 }
 
 /// Device-management timings.
@@ -124,17 +123,9 @@ impl ApiState {
         crypto: SecretCrypto,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
-        let cloud =
-            crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
-        if cloud.is_some() && settings.services_url == "off" {
-            return Err(
-                "MATTRAX_CLOUD_PLATFORM_KEY needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
-                    .to_owned(),
-            );
-        }
         let tenant_creators = TenantCreators::resolve(
             settings.tenant_creators.as_deref(),
-            settings.services_url != "off",
+            settings.services_url.is_some(),
         )?;
         let mattrax = sso::mattrax_runtime(settings);
         let management_key = ManagementKey::new(
@@ -167,10 +158,9 @@ impl ApiState {
             management_key,
             apple_pki,
             configs: ConfigCache::new(),
-            services_url: settings.services_url.clone(),
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
-            cloud,
+            services: crate::services::Services::default(),
         }))
     }
 
@@ -265,7 +255,7 @@ impl ApiState {
     pub fn server_context(&self) -> mttx_config_schema::ServerContext {
         mttx_config_schema::ServerContext::Known {
             public_url: self.public_url.clone(),
-            services_url: self.services_enabled().then(|| self.services_url.clone()),
+            services_url: self.settings.services_url.clone(),
         }
     }
 
@@ -281,20 +271,14 @@ impl ApiState {
         CompiledAccess::empty()
     }
 
-    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES_URL` is not `off`).
+    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES` is not `off`).
     pub fn services_enabled(&self) -> bool {
-        self.services_url != "off"
+        self.settings.services_url.is_some()
     }
 
-    /// How this server uses Mattrax Cloud Services: off, self-hosted, or as Mattrax Cloud.
-    pub fn services_mode(&self) -> mttx_api::ServicesMode {
-        if !self.services_enabled() {
-            mttx_api::ServicesMode::Off
-        } else if self.cloud.is_some() {
-            mttx_api::ServicesMode::Cloud
-        } else {
-            mttx_api::ServicesMode::SelfHosted
-        }
+    /// Mattrax Cloud Services' URL, when it is on.
+    pub fn services_url(&self) -> Option<&str> {
+        self.settings.services_url.as_deref()
     }
 
     /// The configuration a deployment version resolves to, with its secrets.

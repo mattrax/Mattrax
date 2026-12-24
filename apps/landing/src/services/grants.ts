@@ -2,15 +2,16 @@ import { Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { Forbidden, Unauthorized } from "./api";
 import { AuthInstance } from "./auth-instance";
-import { invalidRequest, normaliseOrigin, nowSeconds, randomId, servicesUnavailable, tooManyRequests } from "./common";
-import { LinkStore } from "./link-store";
+import { invalidRequest, normaliseOrigin, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
 import { BurstLimit, ServicesConfig } from "./platform";
-import { orgsClaim } from "./sso";
+import { TenantStore } from "./tenant-store";
+import { grantServers, mayCreateTenant } from "./tenants";
 import { ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
 import type { Account, SignedTokenRequest } from "./tokens";
 
 export const IdTokenRequest = Schema.Struct({ audience: Schema.String });
 export const TenantGrantRequest = Schema.Struct({ server: Schema.String, tenant_id: Schema.String });
+export const ClaimRequest = Schema.Struct({ code: Schema.String });
 
 const requestHeaders = Effect.map(
   HttpServerRequest.HttpServerRequest,
@@ -56,9 +57,8 @@ const issuer = Effect.map(ServicesConfig, (config) => new URL(config.publicUrl).
 export const issueIdToken = Effect.fn("tokens.idToken")(function* (account: Account, input: typeof IdTokenRequest.Type) {
   const audience = normaliseOrigin(input.audience);
   if (!audience) return yield* invalidRequest("The audience must be a Mattrax server origin.");
-  const orgs = yield* orgsClaim(account, audience);
   const now = yield* nowSeconds;
-  const token = yield* sign(idToken({ issuer: yield* issuer, audience, account, orgs, now }));
+  const token = yield* sign(idToken({ issuer: yield* issuer, audience, account, now }));
   return { id_token: token, expires_at: now + ID_TOKEN_TTL_SECONDS };
 });
 
@@ -74,16 +74,18 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
   if (!(yield* limiter.allow(`tenant-grant:${account.id}`))) {
     return yield* tooManyRequests("Too many tenant grants. Try again in a minute.");
   }
+  const store = yield* TenantStore;
+  const servers = yield* grantServers(account, yield* store.serversByOrigin(server));
+  if (!mayCreateTenant(servers, account.id)) {
+    return yield* new Forbidden({
+      code: "not_allowed",
+      message:
+        servers.length === 0
+          ? "This server has not connected to Mattrax Cloud Services yet. Start it with Mattrax Cloud Services on, then try again."
+          : "Only the account that claimed this server, or an account with tenants:write on one of its tenants, can create tenants on it. Claim the server with the link in its logs.",
+    });
+  }
   const now = yield* nowSeconds;
   const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server, tenantId, account, now }));
-  const links = yield* LinkStore;
-  yield* links.audit({
-    id: yield* randomId("ae"),
-    at: now,
-    actor: `user:${account.id}`,
-    event: "tenant_grant_issued",
-    userId: account.id,
-    metadata: { server, tenant_id: tenantId },
-  });
   return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS };
 });

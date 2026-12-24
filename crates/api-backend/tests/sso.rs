@@ -241,7 +241,7 @@ async fn a_tenant_offers_mattrax_only_when_an_access_entry_names_it() {
 
 #[tokio::test]
 async fn provider_mattrax_needs_cloud_services() {
-    let server = TestServer::builder().services_url("off").build().await;
+    let server = TestServer::builder().services_off().build().await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
     let issues = compile_codes(&server, &tenant_config(&tenant, json!([]), &owner))

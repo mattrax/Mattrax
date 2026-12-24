@@ -84,6 +84,8 @@ pub enum DeviceEnrollOutcome {
     Retired(DeviceRecord),
     /// The tenant has reached `max_devices`.
     LimitReached,
+    /// The tenant has reached its enrollment limit from Cloud Services.
+    EnrollmentLimitReached,
 }
 
 /// Filter and pagination for device listings.

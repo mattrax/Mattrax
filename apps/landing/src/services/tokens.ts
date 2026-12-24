@@ -1,7 +1,6 @@
 export const TENANT_GRANT_TYP = "mattrax-tenant-grant+jwt";
 export const TENANT_GRANT_TTL_SECONDS = 600;
 export const ID_TOKEN_TTL_SECONDS = 300;
-export const ORGS_CLAIM = "https://mattrax.app/orgs";
 export const MTTX_CLIENT_ID = "mttx";
 
 const TENANT_PREFIX = "tnt_";
@@ -65,7 +64,6 @@ export function idToken(input: {
   readonly issuer: string;
   readonly audience: string;
   readonly account: Account;
-  readonly orgs: readonly string[];
   readonly now: number;
 }): SignedTokenRequest {
   return {
@@ -76,7 +74,6 @@ export function idToken(input: {
       email: input.account.email,
       email_verified: input.account.emailVerified,
       name: input.account.name,
-      [ORGS_CLAIM]: [...input.orgs],
       iat: input.now,
       exp: input.now + ID_TOKEN_TTL_SECONDS,
     },

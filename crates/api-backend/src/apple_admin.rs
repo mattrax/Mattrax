@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use mttx_api::{
     ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
-    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS, Problem,
+    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS,
     START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
@@ -19,7 +19,6 @@ use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 
 use crate::apple_push::{active_record, key_purpose};
-use crate::auth::problem_with;
 use crate::auth::{TenantPermissionLayer, internal, problem};
 use crate::http_util::OrInternal as _;
 use crate::services::{self, SignError};
@@ -91,41 +90,21 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                 .encrypt_string(&key_purpose(&tenant, &id), &key_pem)
                 .or_internal()?;
 
-            // Synchronous: nothing is stored unless Cloud Services signs the CSR.
-            let (_link, plist) = match services::sign_apns(&state, &tenant, &csr_der).await {
-                Ok(signed) => signed,
-                Err(SignError::NotLinked) => {
-                    return Err(problem(
-                        StatusCode::CONFLICT,
-                        "services-not-linked",
-                        "this tenant is not linked to Mattrax Cloud Services. Link it to sign APNs requests, or sign the request with your own Apple MDM vendor certificate and import it with `mttx apple apns import`",
-                    ));
-                }
-                Err(SignError::Revoked) => {
-                    return Err(problem(
-                        StatusCode::CONFLICT,
-                        "services-link-revoked",
-                        "Mattrax Cloud Services revoked this tenant's link. Link it again to sign APNs requests, or sign the request with your own Apple MDM vendor certificate and import it with `mttx apple apns import`",
-                    ));
-                }
-                Err(SignError::BillingRequired(billing_url)) => {
-                    let problem_body = Problem::new(
-                        StatusCode::PAYMENT_REQUIRED,
-                        "billing-required",
-                        "Mattrax Cloud Services billing for this server needs attention, so it can't sign APNs requests until it does.",
-                    );
-                    let problem_body = match billing_url {
-                        Some(url) => problem_body.with_billing_url(url),
-                        None => problem_body,
-                    };
-                    return Err(problem_with(problem_body, &[]));
-                }
-                Err(SignError::Unavailable(error)) => {
-                    tracing::error!(%tenant, %error, "apns: Cloud Services could not sign the CSR");
+            let plist = match services::sign_apns(&state, &tenant, &csr_der).await {
+                Ok(plist) => plist,
+                Err(SignError::NotConnected) => {
                     return Err(problem(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "services-unavailable",
-                        "Mattrax Cloud Services is having an issue, try again",
+                        "This server isn't connected to Mattrax Cloud Services right now, so it can't sign APNs requests. Try again in a moment.",
+                    ));
+                }
+                Err(SignError::Refused { code, message }) => {
+                    tracing::error!(%tenant, %code, %message, "apns: Cloud Services did not sign the CSR");
+                    return Err(problem(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "services-unavailable",
+                        format!("Mattrax Cloud Services is having an issue, try again: {message}"),
                     ));
                 }
                 Err(SignError::Internal(error)) => return Err(internal(error)),
@@ -367,7 +346,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let mut warnings = Vec::new();
             if let Some(active) = &active
                 && let Some(warning) =
-                    crate::handlers_services::apns_expiry_warning(active.not_after, now)
+                    crate::warnings::apns_expiry_warning(active.not_after, now)
             {
                 warnings.push(format!(
                     "{} (Apple ID {})",

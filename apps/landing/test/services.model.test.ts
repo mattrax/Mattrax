@@ -43,7 +43,7 @@ const play = async (tape: readonly number[], seen: Map<string, number>) => {
 };
 
 describe("Cloud Services model", () => {
-  it("keeps drafts, links, billing, webhooks and the cron consistent under any sequence of actions", async () => {
+  it("keeps published access, claims, grants, billing authorisation, limits, webhooks and the cron consistent under any sequence of actions", async () => {
     const seen = new Map<string, number>();
     await assert(
       asyncProperty(noBias(array(nat(), { minLength: 1, maxLength: STEPS, size: "max" })), async (tape) => {
@@ -52,33 +52,34 @@ describe("Cloud Services model", () => {
       { numRuns: RUNS, seed: SEED },
     );
     const required = [
+      "published-hosted",
+      "published-self-hosted",
+      "reconnected",
+      "listed-tenants",
+      "claimed",
+      "claim-refused",
+      "claim-code-reissued",
+      "grant-hosted",
+      "grant-claimer",
+      "grant-writer",
+      "grant-refused",
+      "grant-squatted",
+      "billing-live-allowed",
+      "billing-live-denied",
+      "billing-fallback-allowed",
+      "billing-fallback-refused",
+      "billing-unreachable",
+      "subscribe-refused-paying",
       "checkout-paid",
-      "self-hosted-linked",
-      "hosted-linked",
-      "complete-retried",
-      "concurrent-completion",
-      "webhook-out-of-order",
-      "billing-lapsed",
-      "billing-active",
-      "billing-free",
-      "billing-none",
-      "cron",
-      "cron-revoked-orphan",
+      "portal",
+      "limit-lifted",
+      "limit-restored",
       "metered",
-      "self-hosted-billed",
-      "device-limit-notice",
-      "device-limit-notice-repeat",
-      "apns-notice",
-      "hosted-revoke-refused",
-      "approval-refused",
-      "complete-refused",
-      "finish-unpaid",
-      "code-reissued",
-      "member-joined",
-      "member-removed",
+      "webhook-out-of-order",
       "webhook-duplicated",
       "webhook-dropped",
       "stripe-outage",
+      "cron",
     ];
     expect(required.filter((label) => !seen.has(label))).toEqual([]);
   }, 600_000);

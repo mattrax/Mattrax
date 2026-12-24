@@ -132,6 +132,8 @@ pub enum AppleAuthenticateOutcome {
     SerialNumberMismatch,
     /// The device is new and the tenant is full.
     DeviceLimitReached,
+    /// The device is new and the tenant has reached its enrollment limit from Cloud Services.
+    EnrollmentLimitReached,
 }
 
 /// Input to an MDM TokenUpdate message.

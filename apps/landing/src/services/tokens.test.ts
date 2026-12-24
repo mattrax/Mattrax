@@ -3,7 +3,6 @@ import { describe, it } from "vite-plus/test";
 import {
   ID_TOKEN_TTL_SECONDS,
   idToken,
-  ORGS_CLAIM,
   parseTenantId,
   TENANT_GRANT_TTL_SECONDS,
   TENANT_GRANT_TYP,
@@ -46,10 +45,10 @@ describe("tenant grants", () => {
 });
 
 describe("ID tokens", () => {
-  it("never carry the grant typ or a tenant, and live five minutes", async () => {
+  it("never carry the grant typ, a tenant or an organisation claim, and live five minutes", async () => {
     await assert(
-      property(server, server, account, now, constantFrom([], ["org_a/owner"], ["org_a/admin", "org_b/member"]), (issuer, aud, who, at, orgs) => {
-        const token = idToken({ issuer, audience: aud, account: who, orgs, now: at });
+      property(server, server, account, now, (issuer, aud, who, at) => {
+        const token = idToken({ issuer, audience: aud, account: who, now: at });
         return (
           token.typ !== TENANT_GRANT_TYP &&
           !("tenant_id" in token.claims) &&
@@ -57,7 +56,7 @@ describe("ID tokens", () => {
           token.claims.aud === aud &&
           token.claims.sub === who.id &&
           token.claims.name === who.name &&
-          JSON.stringify(token.claims[ORGS_CLAIM]) === JSON.stringify(orgs) &&
+          !("https://mattrax.app/orgs" in token.claims) &&
           token.claims.exp === at + ID_TOKEN_TTL_SECONDS &&
           ID_TOKEN_TTL_SECONDS === 300
         );

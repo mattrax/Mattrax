@@ -73,9 +73,6 @@ pub struct Problem {
     /// Attempts left after a wrong sign-in code.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub attempts_left: Option<u8>,
-    /// Where to fix billing, on `402 billing-required` responses.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub billing_url: Option<String>,
     /// On `401 session-expired`, the tenant to send with `POST /auth/sso/start` to sign in again. Absent for `mattrax` outside a tenant.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tenant: Option<TenantId>,
@@ -96,7 +93,6 @@ impl Problem {
             code,
             issues: None,
             attempts_left: None,
-            billing_url: None,
             tenant: None,
             provider: None,
         }
@@ -109,11 +105,6 @@ impl Problem {
 
     pub fn with_attempts_left(mut self, attempts_left: u8) -> Self {
         self.attempts_left = Some(attempts_left);
-        self
-    }
-
-    pub fn with_billing_url(mut self, billing_url: impl Into<String>) -> Self {
-        self.billing_url = Some(billing_url.into());
         self
     }
 
@@ -218,16 +209,36 @@ impl Type for Version {
     }
 }
 
-/// How this server uses Mattrax Cloud Services.
+/// Whether this server's connection to Mattrax Cloud Services is up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "kebab-case")]
-pub enum ServicesMode {
-    /// Not used: tenants are unlinked.
+#[serde(rename_all = "snake_case")]
+pub enum ServicesState {
+    /// Cloud Services is off on this server (`MATTRAX_SERVICES=off`).
     Off,
-    /// Used through a Cloud Services deployment this server does not run as Mattrax Cloud.
-    SelfHosted,
-    /// This server is Mattrax Cloud.
-    Cloud,
+    /// This replica's connection to Cloud Services is open.
+    Connected,
+    /// Cloud Services is on, but this replica's connection isn't open right now.
+    Disconnected,
+}
+
+/// How this server uses Mattrax Cloud Services.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ServicesHealth {
+    pub state: ServicesState,
+    /// The server key's ID (`sha256:<hex>`), which identifies this server to Cloud Services. `null` when Cloud Services is off.
+    pub key_id: Option<String>,
+    /// Whether a Mattrax account has claimed this server on Cloud Services, as of the last connection.
+    pub claimed: bool,
+}
+
+/// A tenant's use of Mattrax Cloud Services.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TenantServices {
+    pub state: ServicesState,
+    /// The server key's ID. Cloud Services identifies the tenant by this and the tenant ID. `null` when Cloud Services is off.
+    pub key_id: Option<String>,
+    /// The most devices the tenant may have enrolled, set by Cloud Services. `null` for no limit.
+    pub enrollment_limit: Option<u32>,
 }
 
 /// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.
@@ -246,7 +257,7 @@ pub struct Health {
     pub storage: HealthStatus,
     /// State of the metadata database.
     pub depot: HealthStatus,
-    pub services: ServicesMode,
+    pub services: ServicesHealth,
     /// Who may create tenants. Creation is off when `services` is false and `keys` is empty.
     pub tenant_creation: TenantCreation,
 }
@@ -271,7 +282,7 @@ pub const GET_HEALTH: Endpoint<
 > = Endpoint::get("getHealth", "/health")
     .annotate(OpenAPI::Summary("Check server health"))
     .annotate(OpenAPI::Description(
-        "Reports the server version, whether file storage and the metadata database are reachable, whether Mattrax Cloud Services is off, self-hosted or Mattrax Cloud, and who may create tenants. Does not require authentication.",
+        "Reports the server version, whether file storage and the metadata database are reachable, the state of the connection to Mattrax Cloud Services with the server key's ID, and who may create tenants. Does not require authentication.",
     ))
     .responses(Response::new().annotate(OpenAPI::Description(
         "The server and its dependencies are healthy.",
@@ -341,8 +352,8 @@ pub struct TenantView {
     pub warnings: Vec<Issue>,
     /// The URL people enroll devices at. Present when the caller has `devices:manage`.
     pub enrollment_url: Option<String>,
-    /// The tenant's link to Mattrax Cloud Services, with its billing state. `null` when the tenant is not linked.
-    pub link: Option<TenantLinkInfo>,
+    /// The tenant's use of Mattrax Cloud Services.
+    pub services: TenantServices,
 }
 
 pub const LIST_TENANTS: OkRoute<
@@ -1455,100 +1466,6 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
         "The issued token.",
     );
 
-public_group!(Services, "Services", V1);
-
-/// Whether a tenant's link to Mattrax Services can call it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum TenantLinkStatus {
-    /// The link can call Services.
-    Active,
-    /// Services revoked the link. Link the tenant again to use Services.
-    Revoked,
-}
-
-/// What Mattrax Cloud Services says about the organisation's billing for a link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum TenantBillingStatus {
-    /// Within the free tier, or nothing billable.
-    Free,
-    /// Subscribed.
-    Active,
-    /// Billable devices, but no subscription. A warning only.
-    None,
-    /// No subscription that covers the link. Signing APNs requests is refused.
-    Lapsed,
-}
-
-/// A tenant's link to Mattrax Cloud Services.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct TenantLinkInfo {
-    /// The link's identifier, starting with `tl_`.
-    pub id: String,
-    pub status: TenantLinkStatus,
-    /// The billing status from the last heartbeat or signed call, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_status: Option<TenantBillingStatus>,
-    /// Where to fix billing, when billing needs attention.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_url: Option<String>,
-    /// When the last heartbeat reached Mattrax Cloud Services.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_heartbeat_at: Option<Timestamp>,
-    /// The last failed call to Mattrax Cloud Services, if the last call failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<TenantLinkError>,
-}
-
-/// The last error recorded on a tenant's link.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct TenantLinkError {
-    /// Stable error code from Cloud Services, or a local transport error code.
-    pub code: String,
-    pub message: String,
-    pub at: Timestamp,
-}
-
-/// Request to link a tenant to Mattrax Cloud Services.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct StartTenantLinkRequest {
-    /// Same-origin path to return to after the link completes. Defaults to `/t/<tenant>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub return_to: Option<String>,
-}
-
-/// The approval for a link, to open in a browser.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct StartTenantLinkResponse {
-    /// Where the person approves the link. It runs on Mattrax Cloud Services.
-    pub approve_url: String,
-    /// When the approval expires. Start again after this.
-    pub expires_at: Timestamp,
-}
-
-pub const START_TENANT_SERVICES_LINK: OkRoute<
-    Input<TenantPath, (), (), Json<StartTenantLinkRequest>>,
-    StartTenantLinkResponse,
-    With<Services, (TenantPermission<TenantsWrite>,)>,
-> = described(
-    Endpoint::post("startTenantServicesLink", "/tenants/:tenant/services/link"),
-    "Link a tenant to Mattrax Cloud Services",
-    "Returns the approval to open in a browser. Refused while the tenant's link is active. Opening the approval links the tenant.",
-    "The approval to open.",
-);
-
-pub const UNLINK_TENANT_SERVICES: OkRoute<
-    Input<TenantPath>,
-    Tenant,
-    With<Services, (TenantPermission<TenantsWrite>,)>,
-> = described(
-    Endpoint::delete("unlinkTenantServices", "/tenants/:tenant/services"),
-    "Unlink a tenant from Mattrax Cloud Services",
-    "Revokes the tenant's link on Mattrax Cloud Services and removes it from this server. Refused on Mattrax Cloud, where tenants stay linked until they are purged. If Cloud Services can't be reached, nothing changes and the call fails.",
-    "The tenant.",
-);
-
 public_group!(Apple, "Apple", V1);
 
 /// Request to start an Apple APNs CSR signing request.
@@ -1673,7 +1590,7 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
         "/tenants/:tenant/apple/apns/requests",
     ),
     "Start an Apple APNs signing request",
-    "Generates a tenant RSA key and CSR, has Mattrax Cloud Services sign the CSR, and returns the signed plist. Nothing is stored unless signing succeeds. Fails with `402 billing-required` (with `billing_url`) when billing needs attention, and with `503 services-unavailable` when Cloud Services can't sign. Requires a linked tenant.",
+    "Generates a tenant RSA key and CSR, has Mattrax Cloud Services sign the CSR over this replica's connection, and returns the signed plist. Nothing is stored unless signing succeeds. Fails with `503 services-unavailable` when the connection isn't open or Cloud Services can't sign.",
     "The signed plist.",
 );
 

@@ -242,7 +242,7 @@ async fn any_mattrax_account_signs_in_without_a_tenant_and_an_unverified_email_d
 
 #[tokio::test]
 async fn mattrax_sign_in_is_unavailable_with_cloud_services_off() {
-    let server = TestServer::builder().services_url("off").build().await;
+    let server = TestServer::builder().services_off().build().await;
     server
         .post("/auth/sso/start")
         .header("origin", PUBLIC_URL)

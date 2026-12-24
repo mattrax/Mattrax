@@ -657,6 +657,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                     state.spawn(async move {
                         crate::apple_push::push_all(push_state, push_tenant).await;
                     });
+                    state.services.publish();
                     Ok(Responses::new(deployment))
                 }
                 DeploymentApprove::NotFound => Err(problem(

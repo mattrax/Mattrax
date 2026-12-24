@@ -25,7 +25,6 @@ use crate::auth::{
 };
 use crate::creation::{self, Creator, GrantError, VerifiedGrant};
 use crate::handlers_deployments::collect_config;
-use crate::handlers_services;
 use crate::http_util::OrInternal as _;
 use crate::services;
 use crate::sessions;
@@ -377,7 +376,6 @@ pub(crate) async fn create_genesis(
             },
             &grant.actor(&state.mattrax_identity().unwrap_or_default()),
             &access.index_rows(),
-            None,
         )
         .await
         .or_internal()?;
@@ -388,6 +386,7 @@ pub(crate) async fn create_genesis(
                     .await
                     .or_internal()?;
             }
+            state.services.publish();
             TenantCreated::Created(tenant)
         }
         TenantCreate::Exists { created_by } => TenantCreated::Exists { created_by },
@@ -434,21 +433,25 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
             } else {
                 None
             };
-            let link = state
-                .depot
-                .tenant_service_link_get(tenant)
+            let warnings = crate::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
-            let warnings = handlers_services::warnings(&state, tenant, link.as_ref())
-                .await
-                .or_internal()?;
+            let services = mttx_api::TenantServices {
+                state: services::api_state(&state),
+                key_id: services::key_id(&state).await.or_internal()?,
+                enrollment_limit: state
+                    .depot
+                    .tenant_enrollment_limit(tenant)
+                    .await
+                    .or_internal()?,
+            };
             Ok(Responses::new(TenantView {
                 tenant: record,
                 actor: caller.actor().clone(),
                 permissions: permission_names(caller.permissions().iter().copied()),
                 warnings,
                 enrollment_url,
-                link: link.as_ref().map(services::link_info),
+                services,
             }))
         }
     })
@@ -465,7 +468,10 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
             {
-                TenantDelete::Deleted(tenant) => Ok(Responses::new(tenant)),
+                TenantDelete::Deleted(tenant) => {
+                    state.services.publish();
+                    Ok(Responses::new(tenant))
+                }
                 TenantDelete::NotFound => Err(tenant_not_found()),
             }
         }
@@ -483,7 +489,10 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
             {
-                TenantRestore::Restored(tenant) => Ok(Responses::new(tenant)),
+                TenantRestore::Restored(tenant) => {
+                    state.services.publish();
+                    Ok(Responses::new(tenant))
+                }
                 TenantRestore::NotFound => Err(tenant_not_found()),
                 TenantRestore::NotDeleted => Err(problem(
                     StatusCode::CONFLICT,

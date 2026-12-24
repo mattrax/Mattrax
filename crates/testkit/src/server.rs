@@ -31,20 +31,33 @@ pub fn unique_email(tag: &str) -> Email {
 
 /// Configures a [`TestServer`].
 pub struct TestServerBuilder {
-    services_url: String,
+    services_url: Option<String>,
     apns_url: String,
     crypto_key: [u8; 32],
     clock: Option<Arc<dyn Clock>>,
-    cloud_platform_key: Option<String>,
+    cloud: Option<crate::FakeCloud>,
     tenant_creators: Option<String>,
     fake_oidc: bool,
     listen: bool,
 }
 
 impl TestServerBuilder {
-    /// Point the signing service client at `url`, usually a [`crate::FakeHttp`].
+    /// Point Cloud Services at `url`, such as a fake OIDC issuer's.
     pub fn services_url(mut self, url: impl Into<String>) -> Self {
-        self.services_url = url.into();
+        self.services_url = Some(url.into());
+        self
+    }
+
+    /// Turn Cloud Services off (`MATTRAX_SERVICES=off`).
+    pub fn services_off(mut self) -> Self {
+        self.services_url = None;
+        self
+    }
+
+    /// Connect the server to `cloud`: its WebSockets reach the fake, and the
+    /// connection runs in the background.
+    pub fn cloud(mut self, cloud: &crate::FakeCloud) -> Self {
+        self.cloud = Some(cloud.clone());
         self
     }
 
@@ -57,12 +70,6 @@ impl TestServerBuilder {
     /// Use a controllable clock.
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = Some(clock);
-        self
-    }
-
-    /// Set `MATTRAX_CLOUD_PLATFORM_KEY` to the base64 PKCS#8 key.
-    pub fn cloud_platform_key(mut self, key_base64: impl Into<String>) -> Self {
-        self.cloud_platform_key = Some(key_base64.into());
         self
     }
 
@@ -81,7 +88,7 @@ impl TestServerBuilder {
         self
     }
 
-    /// Make a fake OIDC issuer Mattrax SSO: `MATTRAX_SERVICES_URL` is its URL,
+    /// Make a fake OIDC issuer Mattrax SSO: Cloud Services' URL is its URL,
     /// so `mattrax` signs people in through it. Needed to approve enrollments
     /// with [`TestServer::approve_enrollment`].
     pub fn fake_oidc(mut self) -> Self {
@@ -124,14 +131,16 @@ impl TestServerBuilder {
         let mut settings = Settings::for_tests(&public_url);
         settings.services_url = self.services_url;
         settings.apns_url = self.apns_url;
-        settings.cloud_platform_key = self.cloud_platform_key;
         settings.tenant_creators = self
             .tenant_creators
-            .or_else(|| (settings.services_url == "off").then(|| "none".to_owned()));
+            .or_else(|| settings.services_url.is_none().then(|| "none".to_owned()));
         if let Some(issuer) = &oidc {
-            settings.services_url = issuer.issuer().to_owned();
+            settings.services_url = Some(issuer.issuer().to_owned());
         }
-        let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
+        let egress: Arc<dyn Egress> = match &self.cloud {
+            Some(cloud) => Arc::new(cloud.clone()),
+            None => Arc::new(ReqwestEgress::new().expect("egress")),
+        };
         let seams = Seams {
             clock: Arc::clone(&clock),
             ..Seams::production(Arc::clone(&egress))
@@ -152,6 +161,11 @@ impl TestServerBuilder {
         )
         .expect("trust the fake Apple device CA");
 
+        let connection = self.cloud.is_some().then(|| {
+            Background(tokio::spawn(mttx_api_backend::services::run(Arc::clone(
+                &state,
+            ))))
+        });
         let router = app_router(&state);
         let listening = listener.map(|listener| {
             let serve = ruse_hyper::serve(listener, app_router(&state));
@@ -168,8 +182,17 @@ impl TestServerBuilder {
             public_url,
             listening,
             oidc,
+            _connection: connection,
             _dir: dir,
         }
+    }
+}
+
+struct Background(tokio::task::JoinHandle<()>);
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -180,9 +203,6 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
         .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
         .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
     for endpoint in apple_device::routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
-    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
     router
@@ -197,6 +217,7 @@ pub struct TestServer {
     listening: Option<Listening>,
     /// The fake OIDC issuer, if the server was built with [`TestServerBuilder::fake_oidc`].
     pub(crate) oidc: Option<OidcIssuer>,
+    _connection: Option<Background>,
     _dir: TestDir,
 }
 
@@ -227,11 +248,11 @@ impl TestServer {
 
     pub fn builder() -> TestServerBuilder {
         TestServerBuilder {
-            services_url: "http://services.invalid".to_owned(),
+            services_url: Some("http://services.invalid".to_owned()),
             apns_url: "http://apns.invalid".to_owned(),
             crypto_key: [7u8; 32],
             clock: None,
-            cloud_platform_key: None,
+            cloud: None,
             tenant_creators: None,
             fake_oidc: false,
             listen: false,
@@ -351,7 +372,6 @@ impl TestServer {
                 },
                 &genesis_actor(),
                 &access.index_rows(),
-                None,
             )
             .await
             .expect("create tenant");

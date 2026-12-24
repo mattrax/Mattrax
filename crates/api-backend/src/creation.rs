@@ -85,7 +85,7 @@ impl TenantCreators {
                     keys: Vec::new(),
                 })
             } else {
-                Err("MATTRAX_TENANT_CREATORS is required when MATTRAX_SERVICES_URL=off: set it to an operator key from `mttx creator-key create` (p256:...) or `none`".to_owned())
+                Err("MATTRAX_TENANT_CREATORS is required when MATTRAX_SERVICES=off: set it to an operator key from `mttx creator-key create` (p256:...) or `none`".to_owned())
             };
         }
         if items.contains(&"none") {
@@ -100,7 +100,7 @@ impl TenantCreators {
             if item == "services" {
                 if !services_on {
                     return Err(
-                        "MATTRAX_TENANT_CREATORS=services needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
+                        "MATTRAX_TENANT_CREATORS=services needs Cloud Services: unset MATTRAX_SERVICES=off"
                             .to_owned(),
                     );
                 }
@@ -360,20 +360,23 @@ pub async fn verify(
     if issuer.starts_with("key:") {
         return verify_key_grant(token, &creators.keys, check);
     }
-    if !creators.services
-        || !state.services_enabled()
-        || mttx_config_schema::normalise_issuer(&issuer)
-            != mttx_config_schema::normalise_issuer(&state.services_url)
-    {
-        return Err(GrantError::Untrusted);
-    }
+    let services_url = match state.services_url() {
+        Some(url)
+            if creators.services
+                && mttx_config_schema::normalise_issuer(&issuer)
+                    == mttx_config_schema::normalise_issuer(url) =>
+        {
+            url
+        }
+        _ => return Err(GrantError::Untrusted),
+    };
     let header = grant_header(token)?;
     let jwk = oidc::issuer_key(
         &state.issuers,
         &*state.egress,
         state.now(),
         mttx_egress::Policy::Trusted,
-        &state.services_url,
+        services_url,
         header.kid.as_deref(),
         header.alg,
     )
@@ -383,7 +386,7 @@ pub async fn verify(
         BearerError::Malformed => GrantError::Malformed,
         BearerError::NoKey | BearerError::Invalid => GrantError::Untrusted,
     })?;
-    verify_services_grant(token, &jwk, &state.services_url, check)
+    verify_services_grant(token, &jwk, services_url, check)
 }
 
 #[cfg(test)]

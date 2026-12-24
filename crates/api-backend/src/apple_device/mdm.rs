@@ -152,6 +152,13 @@ pub(super) async fn handle_checkin(
                         "the tenant has reached its device limit",
                     );
                 }
+                Ok(AppleAuthenticateOutcome::EnrollmentLimitReached) => {
+                    return problem(
+                        StatusCode::FORBIDDEN,
+                        "enrollment-limit",
+                        "the tenant has reached its enrollment limit on Mattrax Cloud; a subscription lifts it",
+                    );
+                }
                 Err(error) => return internal_error(error),
             };
 

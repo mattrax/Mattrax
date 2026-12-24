@@ -1,5 +1,4 @@
-/** Fetch helpers for the Services pages. Errors carry the server's code and message. */
-import { API_PREFIX, LOGIN_PAGE_PATH } from "./paths";
+import { CLAIM_PATH, LOGIN_PAGE_PATH, MY_TENANTS_PATH, TENANTS_PATH } from "./paths";
 
 export class ServicesError extends Error {
   constructor(
@@ -24,76 +23,41 @@ export async function servicesFetch<T>(path: string, init: { method?: string; bo
   return data as T;
 }
 
-export type Role = "owner" | "admin" | "member";
-
-export interface Organization {
-  readonly id: string;
-  readonly name: string;
-  readonly slug: string;
-  readonly logo?: string | null;
+export interface Subscription {
+  readonly status: string;
+  readonly plan: string;
+  readonly period_end: number | null;
+  readonly trial_end: number | null;
+  readonly cancel_at_period_end: boolean;
 }
 
-export interface Membership {
-  readonly organization: Organization;
-  readonly role: Role;
-}
-
-export const canManage = (role: Role | undefined) => role === "owner" || role === "admin";
-
-export interface Link {
-  readonly id: string;
-  readonly organization_id: string;
+export interface Tenant {
+  readonly server_key: string;
   readonly tenant_id: string;
-  readonly tenant_name: string;
-  readonly server_origin: string;
+  readonly name: string;
+  readonly deleted: boolean;
+  readonly origin: string | null;
+  readonly connected: boolean;
   readonly hosted: boolean;
-  readonly status: "active" | "revoked";
-  readonly approved_by: string;
-  readonly approved_at: number;
-  readonly last_heartbeat_at: number | null;
-  readonly server_version: string | null;
-  readonly active_devices: number;
-  readonly apns_expires_at: number | null;
-  readonly warnings: readonly string[];
-  readonly billing_status: "free" | "active" | "none" | "lapsed" | null;
+  readonly permissions: readonly string[];
+  readonly subscription: Subscription | null;
 }
 
-export interface LinkDetail extends Link {
-  readonly approver: { readonly id: string; readonly name: string; readonly email: string } | null;
+export interface TenantDetail extends Tenant {
+  readonly version: string | null;
+  readonly last_seen_at: number;
+  readonly enrollment_limit: number | null;
 }
 
-export interface LinkApprovalRequest {
-  readonly organization_id: string;
-  readonly origin: string;
-  readonly tenant_id: string;
-  readonly name: string;
-  readonly key_sha256: string;
-  readonly requested_by: string;
-  readonly state: string;
-  readonly return_to?: string;
-}
-
-export type LinkApprovalResult = { readonly redirect: string } | { readonly checkout_url: string };
-
-const api = (path: string) => `${API_PREFIX}/v1/${path}`;
 const segment = (value: string) => encodeURIComponent(value);
 
-export const listMemberships = () => servicesFetch<Membership[]>(api("me/organizations"));
+export const listTenants = () => servicesFetch<Tenant[]>(MY_TENANTS_PATH);
 
-export const listLinks = (org: string) =>
-  servicesFetch<{ links: Link[]; billable_devices: number }>(api(`orgs/${segment(org)}/links`));
+export const getTenant = (server: string, tenant: string) => servicesFetch<TenantDetail>(`${TENANTS_PATH}/${segment(server)}/${segment(tenant)}`);
 
-export const getLink = (id: string) => servicesFetch<LinkDetail>(api(`links/${segment(id)}`));
+export const claimServer = (code: string) =>
+  servicesFetch<{ server_key: string; origin: string | null }>(CLAIM_PATH, { method: "POST", body: { code } });
 
-export const revokeLink = (id: string) => servicesFetch<Link>(api(`links/${segment(id)}/revoke`), { method: "POST" });
-
-export const createLinkApproval = (body: LinkApprovalRequest) =>
-  servicesFetch<LinkApprovalResult>(api("link-approvals"), { method: "POST", body });
-
-export const finishLinkApproval = (id: string) =>
-  servicesFetch<{ redirect: string }>(api(`link-approvals/${segment(id)}/finish`), { method: "POST" });
-
-/** Send a signed-out person to the login page, then back here. */
 export function redirectToLogin() {
   const here = `${window.location.pathname}${window.location.search}`;
   window.location.replace(`${LOGIN_PAGE_PATH}?next=${encodeURIComponent(here)}`);

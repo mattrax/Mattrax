@@ -1,12 +1,11 @@
 /// <reference types="@solidjs/vite-plugin/virtual-modules" />
-/**
- * The Worker's entrypoint: Solid Start serves every request, and the daily
- * cron runs the hosted services' scheduled work.
- */
 import solid from "virtual:solid-ssr-handler";
+import { connect, isConnectRequest } from "~/services/server-connection";
+
+export { ServerConnection } from "~/services/server-connection";
 
 export default {
-  fetch: (request) => solid.fetch(request),
+  fetch: (request) => (isConnectRequest(request) ? connect(request) : solid.fetch(request)),
   scheduled(_controller, _env, ctx) {
     ctx.waitUntil(import("~/services/worker").then(({ runDailyCron }) => runDailyCron()));
   },
