@@ -21,6 +21,10 @@ export const LINK_PAGE_PATH = "/services/link";
 /** Kept as the name the backend's approval redirects use. */
 export const AUTHORIZE_PAGE_PATH = LINK_PAGE_PATH;
 export const CONSENT_PAGE_PATH = "/services/consent";
+export const DEVICE_PAGE_PATH = "/services/device";
+export const TENANT_GRANT_PAGE_PATH = "/services/tenant-grant";
+export const ID_TOKEN_PATH = `${API_PREFIX}/id-token`;
+export const TENANT_GRANTS_PATH = `${API_PREFIX}/tenant-grants`;
 
 export const orgPagePath = (org: string) => `/services/o/${encodeURIComponent(org)}`;
 export const membersPagePath = (org: string) => `${orgPagePath(org)}/members`;

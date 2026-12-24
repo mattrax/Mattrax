@@ -1,17 +1,39 @@
 import type { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
-import { emailOTP, jwt, organization } from "better-auth/plugins";
+import type { BetterAuthPlugin } from "better-auth";
+import { APIError, createAuthEndpoint, createAuthMiddleware } from "better-auth/api";
+import { bearer, deviceAuthorization, emailOTP, jwt, organization, signJWT } from "better-auth/plugins";
+import type { JwtOptions } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { stripe } from "@better-auth/stripe";
 import type Stripe from "stripe";
+import { Schema } from "effect";
 import type { Effect } from "effect";
 import { authorizeReference, onSubscriptionComplete, stripePlans } from "./billing";
 import { mattraxServerDiscovery, orgsClaim } from "./sso";
 import { stripePriceIds } from "./stripe";
 import { assertOrganizationDeletable, notifyInvitation, sendSignInCode } from "./identity";
 import type { AppServices } from "./runtime";
+import { DEVICE_PAGE_PATH } from "./paths";
+import { MTTX_CLIENT_ID } from "./tokens";
+
+const SignedTokenBody = Schema.Struct({
+  claims: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)])),
+  typ: Schema.optional(Schema.String),
+});
+
+const mattraxTokens = (options: JwtOptions) =>
+  ({
+    id: "mattrax-tokens",
+    endpoints: {
+      signMattraxToken: createAuthEndpoint.serverOnly({ method: "POST", body: Schema.toStandardSchemaV1(SignedTokenBody) }, async (ctx) => {
+        const { claims, typ } = ctx.body;
+        const token = await signJWT(ctx, { options, payload: claims, ...(typ === undefined ? null : { header: { typ } }) });
+        return ctx.json({ token });
+      }),
+    },
+  }) satisfies BetterAuthPlugin;
 
 export type RunServices = <A, E>(effect: Effect.Effect<A, E, AppServices>) => Promise<A>;
 
@@ -29,6 +51,7 @@ export interface AuthDeps {
 
 export function createAuth(deps: AuthDeps) {
   const origin = new URL(deps.publicUrl);
+  const jwtOptions: JwtOptions = { jwks: { keyPairConfig: { alg: "ES256" } }, jwt: { issuer: origin.origin } };
   return betterAuth({
     baseURL: deps.publicUrl,
     basePath: "/services/auth",
@@ -106,7 +129,13 @@ export function createAuth(deps: AuthDeps) {
           },
         },
       }),
-      jwt({ jwks: { keyPairConfig: { alg: "ES256" } }, jwt: { issuer: origin.origin } }),
+      jwt(jwtOptions),
+      mattraxTokens(jwtOptions),
+      bearer(),
+      deviceAuthorization({
+        verificationUri: DEVICE_PAGE_PATH,
+        validateClient: (clientId) => clientId === MTTX_CLIENT_ID,
+      }),
       oauthProvider({
         loginPage: "/services/login",
         consentPage: "/services/consent",

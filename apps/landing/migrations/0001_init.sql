@@ -1,7 +1,8 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, organisations,
--- Mattrax SSO provider, Stripe subscriptions), then the tenant links, link
--- approvals and audit log. Generated from the Better Auth configuration in
--- src/services/auth.ts; regenerate it when a plugin changes its schema.
+-- Mattrax SSO provider, CLI device codes, Stripe subscriptions), then the
+-- tenant links, link approvals and audit log. Generated from the Better Auth
+-- configuration in src/services/auth.ts; regenerate it when a plugin changes
+-- its schema.
 
 DROP TABLE IF EXISTS tenant_links;
 DROP TABLE IF EXISTS link_approvals;
@@ -30,6 +31,7 @@ create table "oauthRefreshToken" ("id" text not null primary key, "token" text n
 create table "oauthAccessToken" ("id" text not null primary key, "token" text not null unique, "clientId" text not null references "oauthClient" ("clientId") on delete cascade, "sessionId" text references "session" ("id") on delete set null, "userId" text references "user" ("id") on delete cascade, "referenceId" text, "authorizationCodeId" text, "resources" text, "requestedUserInfoClaims" text, "refreshId" text references "oauthRefreshToken" ("id") on delete cascade, "expiresAt" date not null, "createdAt" date not null, "revoked" date, "confirmation" text, "scopes" text not null);
 create table "oauthConsent" ("id" text not null primary key, "clientId" text not null references "oauthClient" ("clientId") on delete cascade, "userId" text references "user" ("id") on delete cascade, "referenceId" text, "resources" text, "requestedUserInfoClaims" text, "scopes" text not null, "createdAt" date not null, "updatedAt" date not null);
 create table "oauthClientAssertion" ("id" text not null primary key, "expiresAt" date not null);
+create table "deviceCode" ("id" text not null primary key, "deviceCode" text not null, "userCode" text not null, "userId" text, "expiresAt" date not null, "status" text not null, "lastPolledAt" date, "pollingInterval" integer, "clientId" text, "scope" text);
 create table "subscription" ("id" text not null primary key, "plan" text not null, "referenceId" text not null, "stripeCustomerId" text, "stripeSubscriptionId" text, "status" text not null, "periodStart" date, "periodEnd" date, "trialStart" date, "trialEnd" date, "cancelAtPeriodEnd" integer, "cancelAt" date, "canceledAt" date, "endedAt" date, "seats" integer, "billingInterval" text, "stripeScheduleId" text);
 create index "session_userId_idx" on "session" ("userId");
 create index "account_userId_idx" on "account" ("userId");
@@ -54,6 +56,8 @@ create index "oauthAccessToken_authorizationCodeId_idx" on "oauthAccessToken" ("
 create index "oauthAccessToken_refreshId_idx" on "oauthAccessToken" ("refreshId");
 create index "oauthConsent_clientId_idx" on "oauthConsent" ("clientId");
 create index "oauthConsent_userId_idx" on "oauthConsent" ("userId");
+create unique index "deviceCode_deviceCode_uidx" on "deviceCode" ("deviceCode");
+create unique index "deviceCode_userCode_uidx" on "deviceCode" ("userCode");
 create unique index "oauthClientResource_clientId_resourceId_uidx" on "oauthClientResource" ("clientId", "resourceId");
 
 CREATE TABLE IF NOT EXISTS vendor_certificates (

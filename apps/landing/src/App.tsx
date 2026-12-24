@@ -28,6 +28,8 @@ const ServicesMembersPage = lazy(() => import("~/routes/services/org/members"));
 const ServicesBillingPage = lazy(() => import("~/routes/services/org/billing"));
 const ServicesSettingsPage = lazy(() => import("~/routes/services/org/settings"));
 const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
+const ServicesDevicePage = lazy(() => import("~/routes/services/device"));
+const ServicesTenantGrantPage = lazy(() => import("~/routes/services/tenant-grant"));
 
 const routes = defineRoutes([
   { path: "/", component: HomePage },
@@ -49,6 +51,8 @@ const routes = defineRoutes([
   { path: "/services/o/:org/billing", component: ServicesBillingPage },
   { path: "/services/o/:org/settings", component: ServicesSettingsPage },
   { path: "/services/vendor", component: ServicesVendorPage },
+  { path: "/services/device", component: ServicesDevicePage },
+  { path: "/services/tenant-grant", component: ServicesTenantGrantPage },
   { path: "*404", component: NotFoundPage },
 ]);
 

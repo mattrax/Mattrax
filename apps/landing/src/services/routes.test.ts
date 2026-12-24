@@ -41,6 +41,11 @@ describe("services routes", () => {
     expect(spec.status).toBe(200);
   });
 
+  it("provides the services plain routes need", async () => {
+    const response = await json(await handle(new Request("https://mattrax.app/services/vendor/csr")));
+    expect(response).toMatchObject({ status: 404, body: { _tag: "NotFound", code: "not_found" } });
+  });
+
   it("refuses the dashboard API without a session", async () => {
     const response = await json(await handle(new Request("https://mattrax.app/services/api/v1/me/organizations")));
     expect(response.status).toBe(401);

@@ -4,6 +4,7 @@
  * plain routes outside the versioned API. Better Auth is mounted by the worker.
  */
 import { Effect, Layer } from "effect";
+import type { Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { API_V1, BadRequest, ServicesApi, Unauthorized } from "./api";
@@ -12,10 +13,11 @@ import type { ApiError } from "./api";
 import { errorResponse } from "./errors";
 import { createApproval, finishApproval, getLink, heartbeat, listLinks, completeLink, organizationsFor, revokeLink, signApnsCsr, unlinkMe } from "./links";
 import type { CurrentUser } from "./links";
-import { VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
+import { ID_TOKEN_PATH, TENANT_GRANTS_PATH, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { AuthInstance } from "./auth-instance";
 import { ServicesConfig } from "./platform";
+import { IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, TenantGrantRequest } from "./grants";
 
 export const MAX_BODY_BYTES = 64 * 1024;
 
@@ -94,9 +96,24 @@ const startCheckout = (input: { approvalId: string; organizationId: string; user
     return result.url ?? "";
   });
 
+const route = <E extends ApiError, R>(method: "GET" | "POST", path: `/${string}`, handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<Exclude<R, HttpServerRequest.HttpServerRequest>>();
+      return HttpRouter.add(
+        method,
+        path,
+        handler.pipe(
+          Effect.catch((error: ApiError) => Effect.succeed(errorResponse(error))),
+          Effect.provide(context),
+        ),
+      );
+    }),
+  );
+
 function VendorRoutes() {
   return Layer.mergeAll(
-    HttpRouter.add(
+    route(
       "GET",
       VENDOR_CSR_PATH,
       Effect.gen(function* () {
@@ -105,9 +122,9 @@ function VendorRoutes() {
           contentType: "application/pkcs10",
           headers: { "content-disposition": 'attachment; filename="mattrax-vendor.certSigningRequest"' },
         });
-      }).pipe(Effect.catch((error: ApiError) => Effect.succeed(errorResponse(error)))),
+      }),
     ),
-    HttpRouter.add(
+    route(
       "POST",
       VENDOR_CERTIFICATE_PATH,
       Effect.gen(function* () {
@@ -116,7 +133,37 @@ function VendorRoutes() {
         const body = yield* request.text.pipe(Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "Could not read the request body." })));
         const ip = request.headers["cf-connecting-ip"]?.trim() || null;
         return HttpServerResponse.jsonUnsafe(yield* uploadVendorCertificate(body, ip));
-      }).pipe(Effect.catch((error: ApiError) => Effect.succeed(errorResponse(error)))),
+      }),
+    ),
+  );
+}
+
+const jsonBody = <A>(schema: Schema.ConstraintDecoder<A>) =>
+  HttpServerRequest.schemaBodyJson(schema).pipe(
+    Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "The request body is not valid JSON of the expected shape." })),
+  );
+
+function AccountTokenRoutes() {
+  return Layer.mergeAll(
+    route(
+      "POST",
+      ID_TOKEN_PATH,
+      Effect.gen(function* () {
+        yield* refuseCrossOrigin;
+        const account = yield* sessionAccount;
+        const input = yield* jsonBody(IdTokenRequest);
+        return HttpServerResponse.jsonUnsafe(yield* issueIdToken(account, input));
+      }),
+    ),
+    route(
+      "POST",
+      TENANT_GRANTS_PATH,
+      Effect.gen(function* () {
+        yield* refuseCrossOrigin;
+        const account = yield* sessionAccount;
+        const input = yield* jsonBody(TenantGrantRequest);
+        return HttpServerResponse.jsonUnsafe(yield* issueTenantGrant(account, input));
+      }),
     ),
   );
 }
@@ -185,6 +232,7 @@ export const ServicesRoutes = Layer.mergeAll(
     Layer.provide([SystemHandlers, LinkHandlers, ConsoleHandlers]),
   ),
   VendorRoutes(),
+  AccountTokenRoutes(),
   DocsRoute,
 ).pipe(Layer.provide(HttpServer.layerServices));
 
