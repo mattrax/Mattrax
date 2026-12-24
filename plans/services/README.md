@@ -1,0 +1,147 @@
+# Cloud Services: server keys, tenants and accounts
+
+Status: implementing on `oscar/o/tenant-creators` (PR #1122)
+Date: 2026-12-25
+Builds on `plans/tenant-creators/README.md`. Supersedes `plans/services-simplify/`.
+
+## Goal
+
+Cloud Services knows two things: **Mattrax accounts** and **tenants**. A tenant is keyed by **(server key, tenant ID)**: a tenant always belongs to the server that hosts it. Organisations, tenant links, platform keys and attestation are deleted. Billing moves onto the tenant.
+
+## Decisions (from the owner, 2026-12-25)
+
+| Question | Choice |
+|---|---|
+| How mattrax.app knows which tenants an account can act on | The server **publishes** each tenant's name and its flattened `provider: mattrax` access entries. Cloud matches the account. Seamless before first sign-in, works offline. |
+| Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. |
+| Who Cloud Services grants tenant creation for | **Hosted** servers: any verified account. **Self-hosted**: the account that **claimed** the server (claim code printed in the server's logs), or any account with `tenants:write` on a tenant of that server. |
+| Who may manage or cancel billing | Anyone the last published access gives `billing:manage`. Works while the server is offline. |
+| Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL` for local development. Tests inject it through `Settings`/`Context`. |
+
+## Identities
+
+| Identity | Proves itself with | Known on Cloud Services as |
+|---|---|---|
+| Server | ML-DSA-65 **server key**, generated on first boot, encrypted in the depot (`pki_state` key `services/server_key`, insert-if-absent so racing replicas agree) | Key ID: the existing `SigningKey::fingerprint()` (`sha256:<hex>`) |
+| Tenant | Its server | `(server key ID, tenant ID)` |
+| Mattrax account | Passkey or email code | Better Auth user |
+
+**Hosted** means the server key ID is in Cloud Services' `HOSTED_SERVER_KEYS` (JSON array). Mattrax Cloud's key ID comes from its health endpoint. `PLATFORM_KEYS`, `MATTRAX_CLOUD_PLATFORM_KEY`, attestation and Cloud mode are deleted.
+
+## Server settings
+
+- `MATTRAX_SERVICES=on|off` (default `on`) replaces `MATTRAX_SERVICES_URL`. `Settings` keeps an internal `services_url: Option<String>` (`None` = off) that tests set directly.
+- Debug builds only: `MATTRAX_SERVICES_URL` overrides the URL.
+- `MATTRAX_TENANT_CREATORS` rule unchanged (defaults to `services` when Services is on).
+- Anything Cloud mode turned on becomes a generic setting (e.g. `MATTRAX_ANALYTICS=on`) or is deleted.
+
+## Connection
+
+- Each replica connects to `wss://mattrax.app/services/connect` at startup when Services is on. No lease: every replica keeps its own socket.
+- The connection is a sans-IO machine in `crates/machine` (connecting → authenticating → open → backing off) with a reviewed `transitions!` table; a thin shell does the I/O. `Egress` gains an outbound WebSocket capability so the simulator can drive it. Backoff 1 s → 5 min with jitter from `Clock`/`Entropy`.
+- **Handshake:** the Durable Object sends `{type: "challenge", nonce}` (32 random bytes, base64). The server replies `{type: "auth", public_key, signature}`, the ML-DSA-65 signature over `"mattrax services connect\n" || nonce`. The key ID is derived from the public key; there is no registration. Then the server sends `hello`.
+- **Framing** after auth, both directions: requests `{id, type, body}`, responses `{id, ok: body}` or `{id, error: {code, message}}`. Requests time out after 10 s.
+- **Durable Object** `ServerConnection`, one per key ID (`idFromName`), Hibernation API, any number of sockets. Requests to the server go to the most recently active socket. It sets `servers.connected` when the first socket opens and clears it when the last closes, and updates `last_seen_at`.
+
+### Messages
+
+Rust types live in `crates/services-sdk` (replacing the OpenAPI-generated signed client). Rust tests write JSON fixtures to `crates/services-sdk/fixtures/`, and landing tests parse them, so both sides agree on the wire format.
+
+| Direction | Type | Body | Reply |
+|---|---|---|---|
+| server → Cloud | `hello` | `{origin, version}` | `{hosted, claimed, claim_url?, limits: [{tenant_id, limit}]}`. `claim_url` is present while the server is unclaimed and self-hosted. |
+| server → Cloud | `tenants` | `{tenants: [{id, name, deleted, access: [{subject? \| email? \| email_domain?, permissions: [string]}]}]}`, a full snapshot of every tenant | `{}`. Cloud replaces every row for this server key. |
+| server → Cloud | `apns_sign` | `{tenant_id, csr}` (base64 DER) | `{plist}` |
+| Cloud → server | `set_limit` | `{tenant_id, limit}` (`limit` null = none) | `{}` |
+| Cloud → server | `usage` | `{}` | `{tenants: [{tenant_id, active_devices}]}` |
+
+The server sends `tenants` after `hello` and after every tenant create, delete, restore and deployment activation (spawned, not awaited). If the socket isn't open, nothing is queued: the next `hello` resends.
+
+### Published access
+
+- For each tenant, every `tenant.access` entry on `provider: mattrax` becomes `{subject | email | email_domain, permissions}` with roles expanded to permission names.
+- `provider: mattrax` entries may narrow only by `subject`, `email` or `email_domain` (claims are refused: the organisation claim is gone).
+- A property test: for any compiled access and any Mattrax identity, the union of permissions from the published entries that match the identity equals what the server's access evaluator grants that identity.
+- Cloud's matcher: `subject` = account ID; `email` = the account's verified email (lowercase); `email_domain` = its domain. Unverified emails match nothing. A property test in landing mirrors the rule, and fixtures check both sides on the same cases.
+
+## Cloud Services data (D1, `0001_init.sql` edited in place)
+
+| Table | Columns |
+|---|---|
+| `servers` | `key_id` PK, `public_key`, `origin`, `version`, `connected`, `last_seen_at`, `owner_user_id` (claimer, nullable), `claim_code`, `claim_expires_at` |
+| `tenants` | PK `(server_key, tenant_id)`, `name`, `deleted`, `updated_at` |
+| `tenant_access` | `server_key`, `tenant_id`, `kind` (`subject` \| `email` \| `email_domain`), `value`, `permissions` (JSON); index on `(kind, value)` |
+| `subscription` | Better Auth Stripe plugin; `referenceId` = `<server key>/<tenant id>` |
+| `audit_events` | `server_key`, `tenant_id` instead of organisation and link |
+| Deleted | `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
+
+### Routes
+
+| Route | Purpose |
+|---|---|
+| `GET /services/connect` | WebSocket upgrade to the server key's Durable Object |
+| `GET /services/api/me/tenants` | The account's tenants: `[{server_key, tenant_id, name, origin, connected, hosted, permissions, subscription}]` from `tenant_access` |
+| `GET /services/api/tenants/:server/:tenant` | One tenant for an account with any permission on it |
+| `POST /services/api/claim {code}` | Claims a server for the signed-in account |
+| `POST /services/api/id-token`, `POST /services/api/tenant-grants` | Unchanged shapes. Grants follow the creation rule above (`403 not_allowed` otherwise). ID tokens drop the organisation claim. |
+| Better Auth Stripe endpoints | Billing, with `authorizeReference` = the caller has `billing:manage` on that tenant in `tenant_access`, and the tenant is hosted |
+| Deleted | `/tenant-links/*`, `/link-approvals/*`, `/me/organizations`, `/orgs/*`, `/links/*`, all signed server HTTP routes |
+
+### Pages
+
+`/services` (tenant list), `/services/t/:server/:tenant` (tenant, connection, billing for hosted tenants), `/services/claim`, plus the existing login, consent, device, tenant-grant, account and vendor pages. Organisation, invitation and link pages are deleted.
+
+### Claiming a self-hosted server
+
+- In the `hello` reply for an unclaimed self-hosted server, Cloud issues `claim_url` = `https://mattrax.app/services/claim?code=XXXX-XXXX` (random code stored on `servers`, valid 24 hours, reissued when expired).
+- The server logs the claim URL at `info` on every `hello` while unclaimed. It is never exposed over HTTP.
+- `GET /api/v1/health` reports `services: {state: off | connected | disconnected, key_id, claimed}`.
+- Re-claiming is a follow-up.
+
+## Billing
+
+- **One subscription per hosted tenant.** `referenceId = <server key>/<tenant id>`; the subscriber is the Stripe customer. Self-hosted tenants aren't billed yet; the model is the same so they can be later.
+- **`billing:manage`**: new tenant permission (`crates/domain`). The server never checks it; it only publishes it.
+- **Enrollment limit:** a hosted tenant without a live subscription (`active`, `trialing`, `past_due`) is limited to 5 active devices. Cloud sends `set_limit` when a subscription changes and returns all limits in the `hello` reply. The server stores `tenants.enrollment_limit` and refuses new enrollments with `enrollment-limit` once active devices reach it. Re-enrolling an active device is allowed. This rule is a `tear-pbt` property.
+- **Usage:** the daily cron sends `usage` to each connected hosted server and reports metered usage for subscribed tenants above 5.
+
+## APNs
+
+Any connected server can sign: `apns_sign` is validated with the existing checks, signed with the vendor certificate and audited (`server_key`, `tenant_id`). Rate limit: 20 per server key per day. `not-linked`, `402` and `revoked` are deleted.
+
+## Server deletions
+
+`tenant_service_links` and every depot method for it, link routes and the callback, `services.rs` link and heartbeat code, `cloud.rs`, `state.cloud`, `TenantLinkInfo` and related API types, `mttx services link|unlink`, `crates/client/src/machines/link.rs`. The server UI's link card becomes a Services line: connection state, server key ID, enrollment limit, and a link to `https://mattrax.app/services/t/<key>/<tenant>`.
+
+## `mttx`
+
+- Cloud Services URL hardcoded; debug builds read `MATTRAX_SERVICES_URL`.
+- `mttx services status`: connection state, server key ID, claimed, the tenant's enrollment limit.
+- `mttx init` with a services grant on an unclaimed self-hosted server explains how to claim it (the URL is in the server's logs).
+
+## Simulator
+
+Fake Durable Object behind the `Egress` WebSocket seam. Actions: connect and disconnect replicas, claim, publish, subscription start and lapse, `set_limit`, `usage`, APNs signing, enrollment against the limit. Properties:
+
+- After a server stays connected, Cloud's `tenant_access` for it equals the server's published access (liveness).
+- An account sees a tenant on mattrax.app exactly when the server's last published access matches it (safety).
+- Cloud issues a services grant for a self-hosted server only to its claimer or an account with `tenants:write` there.
+- A billing action happens only for an account the last published access gives `billing:manage`.
+- Enrollment is refused exactly when the limit is set and reached by other devices.
+- A self-hosted server never receives a limit.
+- The server never changes access because of anything Cloud says.
+
+## AGENTS.md (needs approval)
+
+- Remove **Organisation** and **Tenant link**.
+- Add **Server key**: "a server's ML-DSA-65 key, stored in the depot, which identifies it to Cloud Services. On Cloud Services a tenant is identified by server key and tenant ID."
+- Rewrite the Cloud Services bullets: accounts, tenants published by servers, billing per hosted tenant, APNs for connected servers, claim.
+- Rule: "Cloud Services never evaluates `tenant.access`; servers publish what their `mattrax` entries grant."
+- Add the `billing:manage` permission to the Permission examples if useful.
+
+## Follow-ups
+
+- Re-claiming a server, and transferring a claim.
+- Billing self-hosted tenants.
+- Remote access over the same connection.
+- Losing the depot loses the server key: the server reappears as a new identity, and a hosted server must never lose it because subscriptions are keyed on it.
