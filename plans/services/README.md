@@ -15,7 +15,8 @@ Cloud Services knows two things: **Mattrax accounts** and **tenants**. A tenant 
 | How mattrax.app knows which tenants an account can act on | The server **publishes** each tenant's name and its flattened `provider: mattrax` access entries. Cloud matches the account. Seamless before first sign-in, works offline. |
 | Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. |
 | Who Cloud Services grants tenant creation for | **Hosted** servers: any verified account. **Self-hosted**: the account that **claimed** the server (claim code printed in the server's logs), or any account with `tenants:write` on a tenant of that server. |
-| Who may manage or cancel billing | Anyone the last published access gives `billing:manage`. Works while the server is offline. |
+| Who may manage or cancel billing | Online: the server answers `authorize` for `billing:manage` before every billing operation. Offline: anyone the last published access gives `billing:manage`, so billing can still be cancelled after a server is gone. |
+| Audit log | **None on Cloud Services.** Operations that act on a tenant first ask the server (`authorize`), and the server keeps any audit record. APNs signings are already recorded by the server. |
 | Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL` for local development. Tests inject it through `Settings`/`Context`. |
 
 ## Identities
@@ -53,6 +54,7 @@ Rust types live in `crates/services-sdk` (replacing the OpenAPI-generated signed
 | server → Cloud | `hello` | `{origin, version}` | `{hosted, claimed, claim_url?, limits: [{tenant_id, limit}]}`. `claim_url` is present while the server is unclaimed and self-hosted. |
 | server → Cloud | `tenants` | `{tenants: [{id, name, deleted, access: [{subject? \| email? \| email_domain?, permissions: [string]}]}]}`, a full snapshot of every tenant | `{}`. Cloud replaces every row for this server key. |
 | server → Cloud | `apns_sign` | `{tenant_id, csr}` (base64 DER) | `{plist}` |
+| Cloud → server | `authorize` | `{id_token, tenant_id, permission, action}`: a Mattrax SSO ID token for the account (`aud` = the server's origin, minted by Cloud), the permission needed and a short action name (e.g. `billing.checkout`) | `{allowed}`. The server verifies the token like a sign-in, evaluates `tenant.access`, and records the decision in its own audit log if it has one. |
 | Cloud → server | `set_limit` | `{tenant_id, limit}` (`limit` null = none) | `{}` |
 | Cloud → server | `usage` | `{}` | `{tenants: [{tenant_id, active_devices}]}` |
 
@@ -73,8 +75,7 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 | `tenants` | PK `(server_key, tenant_id)`, `name`, `deleted`, `updated_at` |
 | `tenant_access` | `server_key`, `tenant_id`, `kind` (`subject` \| `email` \| `email_domain`), `value`, `permissions` (JSON); index on `(kind, value)` |
 | `subscription` | Better Auth Stripe plugin; `referenceId` = `<server key>/<tenant id>` |
-| `audit_events` | `server_key`, `tenant_id` instead of organisation and link |
-| Deleted | `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
+| Deleted | `audit_events`, `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
 
 ### Routes
 
@@ -85,7 +86,7 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 | `GET /services/api/tenants/:server/:tenant` | One tenant for an account with any permission on it |
 | `POST /services/api/claim {code}` | Claims a server for the signed-in account |
 | `POST /services/api/id-token`, `POST /services/api/tenant-grants` | Unchanged shapes. Grants follow the creation rule above (`403 not_allowed` otherwise). ID tokens drop the organisation claim. |
-| Better Auth Stripe endpoints | Billing, with `authorizeReference` = the caller has `billing:manage` on that tenant in `tenant_access`, and the tenant is hosted |
+| Better Auth Stripe endpoints | Billing, with `authorizeReference` = the tenant is hosted and the server answers `authorize` with `allowed` for `billing:manage`; if the server isn't connected, the caller has `billing:manage` in `tenant_access` |
 | Deleted | `/tenant-links/*`, `/link-approvals/*`, `/me/organizations`, `/orgs/*`, `/links/*`, all signed server HTTP routes |
 
 ### Pages
@@ -108,7 +109,7 @@ The server sends `tenants` after `hello` and after every tenant create, delete, 
 
 ## APNs
 
-Any connected server can sign: `apns_sign` is validated with the existing checks, signed with the vendor certificate and audited (`server_key`, `tenant_id`). Rate limit: 20 per server key per day. `not-linked`, `402` and `revoked` are deleted.
+Any connected server can sign: `apns_sign` is validated with the existing checks, signed with the vendor certificate. The server records the signing; Cloud Services keeps no audit row. Rate limit: 20 per server key per day. `not-linked`, `402` and `revoked` are deleted.
 
 ## Server deletions
 
@@ -127,7 +128,7 @@ Fake Durable Object behind the `Egress` WebSocket seam. Actions: connect and dis
 - After a server stays connected, Cloud's `tenant_access` for it equals the server's published access (liveness).
 - An account sees a tenant on mattrax.app exactly when the server's last published access matches it (safety).
 - Cloud issues a services grant for a self-hosted server only to its claimer or an account with `tenants:write` there.
-- A billing action happens only for an account the last published access gives `billing:manage`.
+- A billing action happens only after the server answered `authorize` with `allowed`, or, while the server is disconnected, for an account the last published access gives `billing:manage`.
 - Enrollment is refused exactly when the limit is set and reached by other devices.
 - A self-hosted server never receives a limit.
 - The server never changes access because of anything Cloud says.
