@@ -13,7 +13,8 @@ CREATE TABLE tenants (
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
   purge_started_at TEXT NULL,
-  enrollment_limit INTEGER NULL
+  enrollment_limit INTEGER NULL,
+  enrollment_limit_version INTEGER NOT NULL DEFAULT 0
 );
 
 -- Sessions and the tenant access index

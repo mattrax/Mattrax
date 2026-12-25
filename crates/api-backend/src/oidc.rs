@@ -230,6 +230,28 @@ pub async fn verify_bearer(
     audience: &str,
     token: &str,
 ) -> Result<Value, BearerError> {
+    verify_typed(
+        issuers,
+        egress,
+        now,
+        policy,
+        (issuer, audience),
+        token,
+        bearer_type_allowed,
+    )
+    .await
+}
+
+/// Verifies a token like `verify_bearer`, accepting only the `typ` headers `allowed` admits.
+pub async fn verify_typed(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    (issuer, audience): (&str, &str),
+    token: &str,
+    allowed: fn(Option<&str>) -> bool,
+) -> Result<Value, BearerError> {
     let header = jsonwebtoken::decode_header(token).map_err(|_| BearerError::Malformed)?;
     if !matches!(
         header.alg,
@@ -237,7 +259,7 @@ pub async fn verify_bearer(
     ) {
         return Err(BearerError::Malformed);
     }
-    if !bearer_type_allowed(header.typ.as_deref()) {
+    if !allowed(header.typ.as_deref()) {
         return Err(BearerError::Invalid);
     }
     let jwk = issuer_key(
@@ -275,6 +297,11 @@ pub async fn verify_bearer(
 /// absent or `JWT`, so a creation grant is never taken for an ID token.
 pub fn bearer_type_allowed(typ: Option<&str>) -> bool {
     typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT"))
+}
+
+/// Whether a token's `typ` header makes it one Cloud Services sends in `authorize`.
+pub fn authorize_type_allowed(typ: Option<&str>) -> bool {
+    typ == Some(mttx_services_sdk::AUTHORIZE_TOKEN_TYPE)
 }
 
 /// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
@@ -446,7 +473,19 @@ mod tests {
         let upper = typ.as_deref().map(str::to_ascii_uppercase);
         assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
         assert!(!bearer_type_allowed(Some(crate::creation::GRANT_TYPE)));
+        assert!(!bearer_type_allowed(Some(
+            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE
+        )));
         assert!(bearer_type_allowed(Some("jwt")));
+    }
+
+    #[tear_pbt::test]
+    fn no_token_is_both_a_bearer_and_an_authorize_token(typ: Option<String>) {
+        assert!(!(bearer_type_allowed(typ.as_deref()) && authorize_type_allowed(typ.as_deref())));
+        assert_eq!(
+            authorize_type_allowed(typ.as_deref()),
+            typ.as_deref() == Some(mttx_services_sdk::AUTHORIZE_TOKEN_TYPE)
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! tenants, `set_limit`, `usage`, `authorize` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
+use mttx_domain::TenantId;
 use mttx_services_sdk::{
     ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, HelloReply, Narrowing, Outcome,
     ServerRequest, SetLimit, TenantLimit, Tenants, Usage, UsageReply,
@@ -147,23 +148,90 @@ async fn deleting_a_tenant_publishes_it_as_deleted() {
     assert!(entry.deleted);
 }
 
+async fn view(server: &TestServer, tenant: &mttx_testkit::TestTenant) -> TenantView {
+    server
+        .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json::<TenantView>()
+}
+
+async fn set_limit(socket: &mut CloudSocket, tenant: &TenantId, limit: Option<u32>, version: u64) {
+    let outcome = socket
+        .call(CloudRequest::SetLimit(SetLimit {
+            tenant_id: tenant.clone(),
+            limit,
+            version,
+        }))
+        .await;
+    assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
+}
+
 #[tokio::test]
-async fn hello_replaces_the_enrollment_limits_and_set_limit_changes_one() {
+async fn a_hosted_server_keeps_only_newer_limits_and_leaves_unlisted_tenants_alone() {
     let (server, _cloud, mut socket) = connected().await;
     let limited = server.tenant().await;
     let other = server.tenant_named("Other").await;
     server
         .depot()
-        .tenant_enrollment_limits_set(&[(other.id.clone(), Some(3))], false)
+        .tenant_enrollment_limits_set(&[(other.id.clone(), Some(3), 2)])
         .await
         .unwrap();
 
     hello(
         &mut socket,
         HelloReply {
+            hosted: true,
+            claimed: false,
+            claim_url: None,
             limits: vec![TenantLimit {
                 tenant_id: limited.id.clone(),
                 limit: Some(5),
+                version: 4,
+            }],
+        },
+    )
+    .await;
+    tenants(&mut socket).await;
+    wait_connected(&server).await;
+
+    let seen = view(&server, &limited).await;
+    assert_eq!(seen.services.enrollment_limit, Some(5));
+    assert_eq!(seen.services.state, ServicesState::Connected);
+    assert_eq!(
+        view(&server, &other).await.services.enrollment_limit,
+        Some(3)
+    );
+
+    set_limit(&mut socket, &limited.id, None, 3).await;
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        Some(5)
+    );
+    set_limit(&mut socket, &limited.id, None, 5).await;
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        None
+    );
+    set_limit(&mut socket, &limited.id, Some(2), 5).await;
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_self_hosted_server_ignores_every_limit() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+    hello(
+        &mut socket,
+        HelloReply {
+            limits: vec![TenantLimit {
+                tenant_id: tenant.id.clone(),
+                limit: Some(1),
+                version: 1,
             }],
             ..unclaimed()
         },
@@ -171,31 +239,8 @@ async fn hello_replaces_the_enrollment_limits_and_set_limit_changes_one() {
     .await;
     tenants(&mut socket).await;
     wait_connected(&server).await;
-
-    let view = |tenant: mttx_testkit::TestTenant| {
-        let server = &server;
-        async move {
-            server
-                .get_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
-                .send()
-                .await
-                .assert_status(StatusCode::OK)
-                .json::<TenantView>()
-        }
-    };
-    let seen = view(limited.clone()).await;
-    assert_eq!(seen.services.enrollment_limit, Some(5));
-    assert_eq!(seen.services.state, ServicesState::Connected);
-    assert_eq!(view(other.clone()).await.services.enrollment_limit, None);
-
-    let outcome = socket
-        .call(CloudRequest::SetLimit(SetLimit {
-            tenant_id: limited.id.clone(),
-            limit: None,
-        }))
-        .await;
-    assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
-    assert_eq!(view(limited).await.services.enrollment_limit, None);
+    set_limit(&mut socket, &tenant.id, Some(1), 2).await;
+    assert_eq!(view(&server, &tenant).await.services.enrollment_limit, None);
 }
 
 #[tokio::test]
@@ -244,16 +289,23 @@ async fn authorize_answers_from_the_tenants_access_and_never_allows_a_bad_token(
     assert!(
         authorize(
             &mut socket,
-            request(idp.id_token(server.public_url(), "acct-1", owner))
+            request(idp.authorize_token(server.public_url(), "acct-1", owner))
         )
         .await
     );
     let refused = [
-        idp.id_token(server.public_url(), "acct-2", "someone@else.test"),
-        idp.id_token("https://another.example.test", "acct-1", owner),
-        idp.services_grant(server.public_url(), &tenant.id, "acct-1", owner),
+        idp.id_token(server.public_url(), "acct-1", owner),
+        idp.authorize_token(server.public_url(), "acct-2", "someone@else.test"),
+        idp.authorize_token("https://another.example.test", "acct-1", owner),
+        idp.services_grant(
+            server.public_url(),
+            &server.server_key_id().await,
+            &tenant.id,
+            "acct-1",
+            owner,
+        ),
         idp.sign_es256(
-            "JWT",
+            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
             &json!({"iss": "https://evil.test", "aud": server.public_url(), "sub": "acct-1", "email": owner, "email_verified": true, "iat": 0, "exp": 4_000_000_000_i64}),
         ),
         "not a token".to_owned(),
@@ -266,7 +318,7 @@ async fn authorize_answers_from_the_tenants_access_and_never_allows_a_bad_token(
             &mut socket,
             Authorize {
                 permission: "no-such:permission".to_owned(),
-                ..request(idp.id_token(server.public_url(), "acct-1", owner))
+                ..request(idp.authorize_token(server.public_url(), "acct-1", owner))
             }
         )
         .await

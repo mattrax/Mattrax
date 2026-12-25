@@ -1753,21 +1753,17 @@ impl Depot for $depot {
 
         async fn tenant_enrollment_limits_set(
         &self,
-        limits: &[(TenantId, Option<u32>)],
-        replace: bool,
+        limits: &[(TenantId, Option<u32>, u64)],
     ) -> Result<(), Error> {
         const OP: &str = "set tenant enrollment limits";
         let mut tx = begin_tx(&self.pool, OP).await?;
-        if replace {
-            mttx_sql::query("UPDATE tenants SET enrollment_limit = NULL")
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-        }
-        for (tenant, limit) in limits {
-            mttx_sql::query("UPDATE tenants SET enrollment_limit = ? WHERE id = ?")
+        for (tenant, limit, version) in limits {
+            let version = i64::try_from(*version).unwrap_or(i64::MAX);
+            mttx_sql::query("UPDATE tenants SET enrollment_limit = ?, enrollment_limit_version = ? WHERE id = ? AND enrollment_limit_version < ?")
                 .bind(limit.map(i64::from))
+                .bind(version)
                 .bind(tenant.as_str())
+                .bind(version)
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;

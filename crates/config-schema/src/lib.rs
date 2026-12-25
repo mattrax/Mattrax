@@ -54,7 +54,7 @@ pub enum ServerContext {
     Known {
         /// The server's origin. It is the default token audience and Mattrax SSO's client ID.
         public_url: String,
-        /// `MATTRAX_SERVICES_URL`, or `None` when Cloud Services is off and `mattrax` is unavailable.
+        /// Cloud Services' URL, or `None` when `MATTRAX_SERVICES=off` and `mattrax` is unavailable.
         services_url: Option<String>,
     },
 }

@@ -114,6 +114,7 @@ async fn a_services_grant_creates_a_tenant_its_mattrax_account_administers() {
     let tenant_id = new_id::<TenantId>();
     let grant = server.mattrax_idp().services_grant(
         server.public_url(),
+        &server.server_key_id().await,
         &tenant_id,
         owner.as_str(),
         owner.as_str(),
@@ -321,6 +322,7 @@ async fn only_a_grant_from_a_trusted_creator_for_this_tenant_creates_it() {
         key.grant("https://another.example.test", &tenant_id),
         server.mattrax_idp().services_grant(
             server.public_url(),
+            &server.server_key_id().await,
             &tenant_id,
             "user-1",
             owner.as_str(),
@@ -346,6 +348,25 @@ async fn only_a_grant_from_a_trusted_creator_for_this_tenant_creates_it() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_services_grant_bound_to_another_server_key_is_refused() {
+    let server = server_with("services").await;
+    let tenant_id = new_id::<TenantId>();
+    let grant = server.mattrax_idp().services_grant(
+        server.public_url(),
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        &tenant_id,
+        "user-1",
+        "user@example.test",
+    );
+    create_tenant(
+        &server,
+        json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant }),
+    )
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "invalid-grant");
 }
 
 #[tokio::test]

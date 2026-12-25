@@ -546,7 +546,7 @@ mod tests {
     }
 
     const MATTRAX: &str = "oidc:https://mattrax.example.test#https://mdm.example.test";
-    const NAMES: [&str; 3] = ["ada", "bo", "cy"];
+    const NAMES: [&str; 4] = ["ada", "bo", "cy", "émile"];
     const DOMAINS: [&str; 3] = ["example.com", "sub.example.com", "other.test"];
 
     fn permissions_from(bits: u16) -> PermissionSet {
@@ -598,7 +598,7 @@ mod tests {
         let subject = NAMES[usize::from(name) % NAMES.len()];
         let address = format!("{subject}@{}", DOMAINS[usize::from(domain) % DOMAINS.len()]);
         let address = if shout {
-            address.to_ascii_uppercase()
+            address.to_uppercase()
         } else {
             address
         };

@@ -508,7 +508,14 @@ async fn only_a_mattrax_id_token_for_this_server_exchanges() {
     let refused = [
         fake.id_token("https://another.example.test", "user-1", "user@example.test"),
         other.id_token(PUBLIC_URL, "user-1", "user@example.test"),
-        fake.services_grant(PUBLIC_URL, &tenant_id, "user-1", "user@example.test"),
+        fake.services_grant(
+            PUBLIC_URL,
+            "sha256:00",
+            &tenant_id,
+            "user-1",
+            "user@example.test",
+        ),
+        fake.authorize_token(PUBLIC_URL, "user-1", "user@example.test"),
         fake.sign_es256(
             "JWT",
             &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now - 600, "exp": now - 1 }),

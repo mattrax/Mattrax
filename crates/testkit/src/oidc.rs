@@ -202,11 +202,12 @@ impl OidcIssuer {
         )
     }
 
-    /// A services grant for `tenant` on the server at `audience`, naming the
-    /// Mattrax account `subject` with a verified `email`.
+    /// A services grant for `tenant` on the server at `audience` whose server key
+    /// ID is `server_key`, naming the Mattrax account `subject` with a verified `email`.
     pub fn services_grant(
         &self,
         audience: &str,
+        server_key: &str,
         tenant: &mttx_domain::TenantId,
         subject: &str,
         email: &str,
@@ -217,6 +218,7 @@ impl OidcIssuer {
             &json!({
                 "iss": self.issuer(),
                 "aud": audience,
+                "server_key": server_key,
                 "tenant_id": tenant.as_str(),
                 "sub": subject,
                 "email": email,
@@ -233,6 +235,23 @@ impl OidcIssuer {
         let now = now().unix_timestamp();
         self.sign_es256(
             "JWT",
+            &json!({
+                "iss": self.issuer(),
+                "aud": audience,
+                "sub": subject,
+                "email": email,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + 300,
+            }),
+        )
+    }
+
+    /// A token Cloud Services sends in `authorize` for the server at `audience`.
+    pub fn authorize_token(&self, audience: &str, subject: &str, email: &str) -> String {
+        let now = now().unix_timestamp();
+        self.sign_es256(
+            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
             &json!({
                 "iss": self.issuer(),
                 "aud": audience,

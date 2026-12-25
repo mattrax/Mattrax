@@ -237,9 +237,16 @@ async fn a_creation_grant_is_never_a_bearer_credential() {
     );
     server.activate_config(&tenant.id, &config).await;
     let grants = [
+        server.mattrax_idp().services_grant(
+            PUBLIC_URL,
+            &server.server_key_id().await,
+            &tenant.id,
+            "user-1",
+            "user@example.test",
+        ),
         server
             .mattrax_idp()
-            .services_grant(PUBLIC_URL, &tenant.id, "user-1", "user@example.test"),
+            .authorize_token(PUBLIC_URL, "user-1", "user@example.test"),
         issuer.sign_es256(
             mttx_testkit::GRANT_TYPE,
             &json!({

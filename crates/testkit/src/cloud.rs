@@ -101,12 +101,19 @@ impl CloudSocket {
             .expect("the replica's socket is open");
     }
 
+    /// The next frame the replica sends, answering every `ping` with `pong` as the
+    /// Durable Object does.
     pub async fn recv(&mut self) -> Option<CloudInbound> {
-        let text =
-            tokio::time::timeout(std::time::Duration::from_secs(10), self.from_server.next())
-                .await
-                .expect("the replica sends within 10 s")?;
-        Some(decode_cloud_inbound(&text).expect("the replica sends readable frames"))
+        loop {
+            let text =
+                tokio::time::timeout(std::time::Duration::from_secs(10), self.from_server.next())
+                    .await
+                    .expect("the replica sends within 10 s")?;
+            match decode_cloud_inbound(&text).expect("the replica sends readable frames") {
+                CloudInbound::Ping => self.send_text(mttx_services_sdk::PONG.to_owned()),
+                frame => return Some(frame),
+            }
+        }
     }
 
     /// Sends a challenge and checks the replica's `auth`. Returns the key ID it proved.

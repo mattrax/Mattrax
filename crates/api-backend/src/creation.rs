@@ -194,6 +194,8 @@ pub enum GrantError {
     Invalid(&'static str),
     /// Cloud Services' keys couldn't be fetched.
     Unreachable(String),
+    /// This server couldn't read its own server key.
+    Internal(String),
 }
 
 impl std::fmt::Display for GrantError {
@@ -206,6 +208,7 @@ impl std::fmt::Display for GrantError {
                 f,
                 "Mattrax Cloud Services is having an issue, try again: {message}"
             ),
+            Self::Internal(message) => write!(f, "could not check the creation grant: {message}"),
         }
     }
 }
@@ -312,17 +315,22 @@ pub fn verify_key_grant(
 }
 
 /// Verifies a services grant with the Cloud Services key its `kid` named:
-/// `iss` is `issuer`, and it names a Mattrax account with a verified email.
+/// `iss` is `issuer`, `server_key` is this server's key ID, and it names a
+/// Mattrax account with a verified email.
 pub fn verify_services_grant(
     token: &str,
     jwk: &Jwk,
     issuer: &str,
+    server_key: &str,
     check: GrantCheck<'_>,
 ) -> Result<VerifiedGrant, GrantError> {
     let header = grant_header(token)?;
     let key = DecodingKey::from_jwk(jwk).map_err(|_| GrantError::Untrusted)?;
     let claims = signed_claims(token, &key, issuer, check.audience)?;
     check_claims(&header, &claims, check)?;
+    if claims.get("server_key").and_then(Value::as_str) != Some(server_key) {
+        return Err(GrantError::Invalid("for a different server key"));
+    }
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)
@@ -386,7 +394,11 @@ pub async fn verify(
         BearerError::Malformed => GrantError::Malformed,
         BearerError::NoKey | BearerError::Invalid => GrantError::Untrusted,
     })?;
-    verify_services_grant(token, &jwk, services_url, check)
+    let server_key = crate::services::server_key(state)
+        .await
+        .map_err(GrantError::Internal)?
+        .fingerprint();
+    verify_services_grant(token, &jwk, services_url, &server_key, check)
 }
 
 #[cfg(test)]
@@ -401,6 +413,8 @@ mod tests {
     const AUDIENCE: &str = "https://mdm.example.test";
     const SERVICES: &str = "https://services.example.test";
     const NOW: i64 = 1_800_000_000;
+    const SERVER_KEY: &str =
+        "sha256:5f3a8d2c9b7e6f1a0d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b2a19087f6e";
 
     fn tenant(index: u8) -> TenantId {
         let ids = [
@@ -489,8 +503,10 @@ mod tests {
     fn a_services_grant_is_accepted_exactly_for_a_verified_mattrax_account(
         names: (bool, bool, bool),
         account: (bool, bool, bool),
+        server_key: Option<bool>,
     ) {
         let (right_typ, right_iss, right_key) = names;
+        let right_server = server_key == Some(true);
         let (has_sub, has_email, verified) = account;
         let key = signing_key(9);
         let published = signing_key(if right_key { 9 } else { 10 });
@@ -518,6 +534,9 @@ mod tests {
         if has_email {
             claims["email"] = json!("Ada@Example.test");
         }
+        if let Some(right) = server_key {
+            claims["server_key"] = json!(if right { SERVER_KEY } else { "sha256:00" });
+        }
         let header = json!({
             "alg": "ES256",
             "typ": if right_typ { GRANT_TYPE } else { "JWT" },
@@ -529,8 +548,9 @@ mod tests {
             tenant: &wanted,
             now: NOW,
         };
-        let outcome = verify_services_grant(&token, &jwk, SERVICES, check);
-        let should_accept = right_typ && right_iss && right_key && has_sub && has_email && verified;
+        let outcome = verify_services_grant(&token, &jwk, SERVICES, SERVER_KEY, check);
+        let should_accept =
+            right_typ && right_iss && right_key && right_server && has_sub && has_email && verified;
         assert_eq!(outcome.is_ok(), should_accept, "{outcome:?}");
         if let Ok(grant) = outcome {
             let identity = format!("oidc:{SERVICES}#{AUDIENCE}");

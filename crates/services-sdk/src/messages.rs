@@ -3,6 +3,9 @@ use std::collections::BTreeSet;
 use mttx_domain::TenantId;
 use serde::{Deserialize, Serialize};
 
+pub const PING: &str = "ping";
+pub const PONG: &str = "pong";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Challenge {
     pub nonce: String,
@@ -31,6 +34,7 @@ pub struct Hello {
 pub struct TenantLimit {
     pub tenant_id: TenantId,
     pub limit: Option<u32>,
+    pub version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +89,7 @@ pub struct ApnsSignReply {
 pub struct SetLimit {
     pub tenant_id: TenantId,
     pub limit: Option<u32>,
+    pub version: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +207,7 @@ pub struct ResponseFrame {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerInbound {
+    Pong,
     Challenge(Challenge),
     Request(RequestFrame<CloudRequest>),
     Response(ResponseFrame),
@@ -209,6 +215,7 @@ pub enum ServerInbound {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloudInbound {
+    Ping,
     Auth(Auth),
     Request(RequestFrame<ServerRequest>),
     Response(ResponseFrame),
@@ -244,6 +251,9 @@ fn from_value<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Resul
 }
 
 pub fn decode_server_inbound(text: &str) -> Result<ServerInbound, DecodeError> {
+    if text == PONG {
+        return Ok(ServerInbound::Pong);
+    }
     match frame_shape(text)? {
         (value, Some(kind), false) if kind == "challenge" => match from_value(value)? {
             Handshake::Challenge(challenge) => Ok(ServerInbound::Challenge(challenge)),
@@ -256,6 +266,9 @@ pub fn decode_server_inbound(text: &str) -> Result<ServerInbound, DecodeError> {
 }
 
 pub fn decode_cloud_inbound(text: &str) -> Result<CloudInbound, DecodeError> {
+    if text == PING {
+        return Ok(CloudInbound::Ping);
+    }
     match frame_shape(text)? {
         (value, Some(kind), false) if kind == "auth" => match from_value(value)? {
             Handshake::Auth(auth) => Ok(CloudInbound::Auth(auth)),

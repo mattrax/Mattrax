@@ -472,6 +472,14 @@ impl TestServer {
             .expect("build the server with fake_oidc() to use Mattrax SSO")
     }
 
+    /// The server key's ID. Panics when Cloud Services is off.
+    pub async fn server_key_id(&self) -> String {
+        mttx_api_backend::services::key_id(&self.state)
+            .await
+            .expect("read the server key")
+            .expect("the server key needs Cloud Services on")
+    }
+
     /// The server's public origin.
     pub fn public_url(&self) -> &str {
         &self.public_url

@@ -88,14 +88,14 @@ pub trait Depot: Send + Sync {
         let _ = id;
         Err(unsupported("tenant enrollment limit"))
     }
-    /// Sets the listed tenants' enrollment limits in one transaction. With `replace`,
-    /// every tenant not listed loses its limit.
+    /// Sets the listed tenants' enrollment limits in one transaction. Each
+    /// `(tenant, limit, version)` applies only when `version` is newer than the
+    /// tenant's stored version; other tenants are untouched.
     async fn tenant_enrollment_limits_set(
         &self,
-        limits: &[(TenantId, Option<u32>)],
-        replace: bool,
+        limits: &[(TenantId, Option<u32>, u64)],
     ) -> Result<(), Error> {
-        let _ = (limits, replace);
+        let _ = limits;
         Err(unsupported("tenant enrollment limits set"))
     }
     /// Devices that count against the tenant's limits: Android devices that are

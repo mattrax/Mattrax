@@ -147,6 +147,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                         "services-unavailable",
                         error.to_string(),
                     ),
+                    GrantError::Internal(_) => problem(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal",
+                        error.to_string(),
+                    ),
                     _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
                 })?;
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());

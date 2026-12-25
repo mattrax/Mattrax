@@ -3849,14 +3849,17 @@ async fn test_enrollment_limits(depot: &dyn Depot) {
     let other = create_test_tenant(depot, "Unlimited").await;
     assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), None);
     ok(depot
-        .tenant_enrollment_limits_set(
-            &[(tenant.clone(), Some(2)), (other.clone(), Some(9))],
-            false,
-        )
+        .tenant_enrollment_limits_set(&[(tenant.clone(), Some(2), 1), (other.clone(), Some(9), 4)])
         .await);
     assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
+    assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), Some(9));
     ok(depot
-        .tenant_enrollment_limits_set(&[(tenant.clone(), Some(2))], true)
+        .tenant_enrollment_limits_set(&[(tenant.clone(), Some(7), 1), (other.clone(), None, 3)])
+        .await);
+    assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
+    assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), Some(9));
+    ok(depot
+        .tenant_enrollment_limits_set(&[(other.clone(), None, 5)])
         .await);
     assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), None);
     assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
@@ -3914,7 +3917,7 @@ async fn test_enrollment_limits(depot: &dyn Depot) {
     );
 
     ok(depot
-        .tenant_enrollment_limits_set(&[(tenant.clone(), None)], false)
+        .tenant_enrollment_limits_set(&[(tenant.clone(), None, 2)])
         .await);
     let admitted = new_enrollment(
         &tenant,

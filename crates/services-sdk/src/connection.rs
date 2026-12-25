@@ -4,8 +4,8 @@ use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use time::{Duration, OffsetDateTime};
 
 use crate::messages::{
-    CloudRequest, ErrorBody, Outcome, RequestFrame, RequestKind, ResponseFrame, ServerInbound,
-    ServerRequest, encode,
+    CloudRequest, ErrorBody, Outcome, PING, RequestFrame, RequestKind, ResponseFrame,
+    ServerInbound, ServerRequest, encode,
 };
 
 pub const REQUEST_TIMEOUT: Duration = Duration::seconds(10);
@@ -13,11 +13,123 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::seconds(10);
 pub const BACKOFF_MIN_SECONDS: i64 = 1;
 pub const BACKOFF_MAX_SECONDS: i64 = 300;
 pub const REPUBLISH_INTERVAL: Duration = Duration::minutes(15);
+pub const PING_INTERVAL: Duration = Duration::seconds(30);
+pub const SILENCE_LIMIT: Duration = Duration::seconds(75);
+pub const PONG_TIMEOUT: Duration = Duration::seconds(45);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub kind: RequestKind,
     pub deadline: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub pending: BTreeMap<String, Pending>,
+    pub ping_at: OffsetDateTime,
+    pub unanswered_since: Option<OffsetDateTime>,
+}
+
+impl Session {
+    fn new(now: OffsetDateTime) -> Self {
+        Self {
+            pending: BTreeMap::new(),
+            ping_at: now + PING_INTERVAL,
+            unanswered_since: None,
+        }
+    }
+
+    fn next_deadline(&self) -> OffsetDateTime {
+        self.pending
+            .values()
+            .map(|pending| pending.deadline)
+            .chain([self.ping_at])
+            .chain(self.unanswered_since.map(|since| since + PONG_TIMEOUT))
+            .min()
+            .unwrap_or(self.ping_at)
+    }
+
+    fn frame(&self, frame: ServerInbound) -> Result<(Self, Vec<ConnectionEffect>), String> {
+        let mut session = self.clone();
+        session.unanswered_since = None;
+        let effects = match frame {
+            ServerInbound::Response(ResponseFrame { id, outcome }) => {
+                match session.pending.remove(&id) {
+                    Some(waiting) => vec![ConnectionEffect::Reply {
+                        id,
+                        kind: waiting.kind,
+                        outcome,
+                    }],
+                    None => Vec::new(),
+                }
+            }
+            ServerInbound::Request(RequestFrame { id, request }) => {
+                vec![ConnectionEffect::Handle { id, request }]
+            }
+            ServerInbound::Pong => Vec::new(),
+            ServerInbound::Challenge(_) => {
+                return Err("Cloud Services sent a second challenge".to_owned());
+            }
+        };
+        Ok((session, effects))
+    }
+
+    fn send(
+        &self,
+        id: String,
+        request: ServerRequest,
+        now: OffsetDateTime,
+    ) -> Result<(Self, Vec<ConnectionEffect>), ConnectionError> {
+        if self.pending.contains_key(&id) {
+            return Err(ConnectionError::DuplicateId);
+        }
+        let mut session = self.clone();
+        session.pending.insert(
+            id.clone(),
+            Pending {
+                kind: request.kind(),
+                deadline: now + REQUEST_TIMEOUT,
+            },
+        );
+        Ok((
+            session,
+            vec![ConnectionEffect::Write(encode(&RequestFrame {
+                id,
+                request,
+            }))],
+        ))
+    }
+
+    fn tick(&self, now: OffsetDateTime) -> Result<(Self, Vec<ConnectionEffect>), String> {
+        if self
+            .unanswered_since
+            .is_some_and(|since| now >= since + PONG_TIMEOUT)
+        {
+            return Err("Cloud Services didn't answer a ping".to_owned());
+        }
+        let (expired, pending): (BTreeMap<_, _>, BTreeMap<_, _>) = self
+            .pending
+            .iter()
+            .map(|(id, pending)| (id.clone(), *pending))
+            .partition(|(_, pending)| now >= pending.deadline);
+        let mut effects = fail_pending(&expired, "timeout", "Cloud Services didn't answer in time");
+        let mut unanswered_since = self.unanswered_since;
+        let ping_at = if now >= self.ping_at {
+            effects.push(ConnectionEffect::Write(PING.to_owned()));
+            unanswered_since.get_or_insert(now);
+            now + PING_INTERVAL
+        } else {
+            self.ping_at
+        };
+        Ok((
+            Self {
+                pending,
+                ping_at,
+                unanswered_since,
+            },
+            effects,
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Kind)]
@@ -29,8 +141,12 @@ pub enum ConnectionState {
         attempt: u32,
         deadline: OffsetDateTime,
     },
+    Greeting {
+        attempt: u32,
+        session: Session,
+    },
     Open {
-        pending: BTreeMap<String, Pending>,
+        session: Session,
         republish_at: OffsetDateTime,
     },
     BackingOff {
@@ -41,21 +157,29 @@ pub enum ConnectionState {
 
 impl ConnectionState {
     pub fn is_open(&self) -> bool {
+        self.session().is_some()
+    }
+
+    pub fn is_greeted(&self) -> bool {
         matches!(self, Self::Open { .. })
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        match self {
+            Self::Greeting { session, .. } | Self::Open { session, .. } => Some(session),
+            _ => None,
+        }
     }
 
     pub fn next_deadline(&self) -> Option<OffsetDateTime> {
         match self {
             Self::Connecting { .. } => None,
             Self::Authenticating { deadline, .. } => Some(*deadline),
+            Self::Greeting { session, .. } => Some(session.next_deadline()),
             Self::Open {
-                pending,
+                session,
                 republish_at,
-            } => pending
-                .values()
-                .map(|pending| pending.deadline)
-                .chain([*republish_at])
-                .min(),
+            } => Some(session.next_deadline().min(*republish_at)),
             Self::BackingOff { until, .. } => Some(*until),
         }
     }
@@ -70,6 +194,7 @@ pub enum ConnectionEvent {
     Frame(ServerInbound),
     Send { id: String, request: ServerRequest },
     Respond { id: String, outcome: Outcome },
+    Greeted,
     Tick,
 }
 
@@ -113,16 +238,25 @@ transitions! {
         _ : Start => Connecting,
         Connecting : Connected => Authenticating,
         Connecting : Lost => BackingOff,
-        Authenticating : Frame => Open,
+        Authenticating : Frame => Greeting,
         Authenticating : Frame => BackingOff,
         Authenticating : Lost => BackingOff,
         Authenticating : Tick => Authenticating,
         Authenticating : Tick => BackingOff,
+        Greeting : Frame => Greeting,
+        Greeting : Frame => BackingOff,
+        Greeting : Send => Greeting,
+        Greeting : Respond => Greeting,
+        Greeting : Tick => Greeting,
+        Greeting : Tick => BackingOff,
+        Greeting : Greeted => Open,
+        Greeting : Lost => BackingOff,
         Open : Frame => Open,
         Open : Frame => BackingOff,
         Open : Send => Open,
         Open : Respond => Open,
         Open : Tick => Open,
+        Open : Tick => BackingOff,
         Open : Lost => BackingOff,
         BackingOff : Tick => BackingOff,
         BackingOff : Due => Connecting,
@@ -178,6 +312,15 @@ fn fail_pending(
         .collect()
 }
 
+fn session_lost(session: &Session, attempt: u32, reason: String, cx: &Cx<'_>) -> Next<Connection> {
+    back_off(
+        attempt,
+        reason,
+        cx,
+        fail_pending(&session.pending, "disconnected", "the connection closed"),
+    )
+}
+
 impl Machine for Connection {
     type State = ConnectionState;
     type Event = ConnectionEvent;
@@ -192,6 +335,21 @@ impl Machine for Connection {
         use ConnectionEffect as Effect;
         use ConnectionEvent as Event;
         use ConnectionState as State;
+        let rebuild = |session: Session| match state {
+            Some(State::Greeting { attempt, .. }) => State::Greeting {
+                attempt: *attempt,
+                session,
+            },
+            Some(State::Open { republish_at, .. }) => State::Open {
+                session,
+                republish_at: *republish_at,
+            },
+            _ => unreachable!("only a session is rebuilt"),
+        };
+        let lost_attempt = match state {
+            Some(State::Greeting { attempt, .. }) => *attempt,
+            _ => 0,
+        };
         let next = match (state, event) {
             (None, Event::Start) => Next::new(
                 Some(State::Connecting { attempt: 0 }),
@@ -217,9 +375,9 @@ impl Machine for Connection {
             }
             (Some(State::Authenticating { attempt, .. }), Event::Frame(frame)) => match frame {
                 ServerInbound::Challenge(challenge) => Next::new(
-                    Some(State::Open {
-                        pending: BTreeMap::new(),
-                        republish_at: cx.now + REPUBLISH_INTERVAL,
+                    Some(State::Greeting {
+                        attempt: *attempt,
+                        session: Session::new(cx.now),
                     }),
                     vec![
                         Effect::Authenticate {
@@ -235,104 +393,65 @@ impl Machine for Connection {
                     Vec::new(),
                 ),
             },
+            (Some(State::Greeting { session, .. }), Event::Greeted) => Next::new(
+                Some(State::Open {
+                    session: session.clone(),
+                    republish_at: cx.now + REPUBLISH_INTERVAL,
+                }),
+                Vec::new(),
+            ),
+            (
+                Some(State::Greeting { session, .. } | State::Open { session, .. }),
+                Event::Frame(frame),
+            ) => match session.frame(frame) {
+                Ok((session, effects)) => Next::new(Some(rebuild(session)), effects),
+                Err(reason) => session_lost(session, lost_attempt, reason, cx),
+            },
+            (
+                Some(State::Greeting { session, .. } | State::Open { session, .. }),
+                Event::Send { id, request },
+            ) => {
+                let (session, effects) = session.send(id, request, cx.now)?;
+                Next::new(Some(rebuild(session)), effects)
+            }
+            (Some(State::Greeting { .. } | State::Open { .. }), Event::Respond { id, outcome }) => {
+                Next::new(
+                    state.cloned(),
+                    vec![Effect::Write(encode(&ResponseFrame { id, outcome }))],
+                )
+            }
+            (Some(State::Greeting { session, .. }), Event::Tick) => match session.tick(cx.now) {
+                Ok((session, effects)) => Next::new(Some(rebuild(session)), effects),
+                Err(reason) => session_lost(session, lost_attempt, reason, cx),
+            },
             (
                 Some(State::Open {
-                    pending,
+                    session,
                     republish_at,
                 }),
-                Event::Frame(frame),
-            ) => match frame {
-                ServerInbound::Response(ResponseFrame { id, outcome }) => {
-                    let mut pending = pending.clone();
-                    let effects = match pending.remove(&id) {
-                        Some(waiting) => vec![Effect::Reply {
-                            id,
-                            kind: waiting.kind,
-                            outcome,
-                        }],
-                        None => Vec::new(),
+                Event::Tick,
+            ) => match session.tick(cx.now) {
+                Ok((session, mut effects)) => {
+                    let republish_at = if cx.now >= *republish_at {
+                        effects.push(Effect::Publish);
+                        cx.now + REPUBLISH_INTERVAL
+                    } else {
+                        *republish_at
                     };
                     Next::new(
                         Some(State::Open {
-                            pending,
-                            republish_at: *republish_at,
+                            session,
+                            republish_at,
                         }),
                         effects,
                     )
                 }
-                ServerInbound::Request(RequestFrame { id, request }) => {
-                    Next::new(state.cloned(), vec![Effect::Handle { id, request }])
-                }
-                ServerInbound::Challenge(_) => back_off(
-                    0,
-                    "Cloud Services sent a second challenge".to_owned(),
-                    cx,
-                    fail_pending(pending, "disconnected", "the connection closed"),
-                ),
+                Err(reason) => session_lost(session, 0, reason, cx),
             },
             (
-                Some(State::Open {
-                    pending,
-                    republish_at,
-                }),
-                Event::Send { id, request },
-            ) => {
-                if pending.contains_key(&id) {
-                    return Err(ConnectionError::DuplicateId);
-                }
-                let mut pending = pending.clone();
-                pending.insert(
-                    id.clone(),
-                    Pending {
-                        kind: request.kind(),
-                        deadline: cx.now + REQUEST_TIMEOUT,
-                    },
-                );
-                Next::new(
-                    Some(State::Open {
-                        pending,
-                        republish_at: *republish_at,
-                    }),
-                    vec![Effect::Write(encode(&RequestFrame { id, request }))],
-                )
-            }
-            (Some(State::Open { .. }), Event::Respond { id, outcome }) => Next::new(
-                state.cloned(),
-                vec![Effect::Write(encode(&ResponseFrame { id, outcome }))],
-            ),
-            (
-                Some(State::Open {
-                    pending,
-                    republish_at,
-                }),
-                Event::Tick,
-            ) => {
-                let (expired, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = pending
-                    .iter()
-                    .map(|(id, pending)| (id.clone(), *pending))
-                    .partition(|(_, pending)| cx.now >= pending.deadline);
-                let mut effects =
-                    fail_pending(&expired, "timeout", "Cloud Services didn't answer in time");
-                let republish_at = if cx.now >= *republish_at {
-                    effects.push(Effect::Publish);
-                    cx.now + REPUBLISH_INTERVAL
-                } else {
-                    *republish_at
-                };
-                Next::new(
-                    Some(State::Open {
-                        pending: kept,
-                        republish_at,
-                    }),
-                    effects,
-                )
-            }
-            (Some(State::Open { pending, .. }), Event::Lost { reason }) => back_off(
-                0,
-                reason,
-                cx,
-                fail_pending(pending, "disconnected", "the connection closed"),
-            ),
+                Some(State::Greeting { session, .. } | State::Open { session, .. }),
+                Event::Lost { reason },
+            ) => session_lost(session, lost_attempt, reason, cx),
             (Some(State::BackingOff { until, .. }), Event::Tick) if cx.now < *until => {
                 Next::new(state.cloned(), Vec::new())
             }
@@ -368,18 +487,22 @@ mod tests {
             .unwrap_or_else(|_| unreachable!("valid ID"))
     }
 
+    fn challenge() -> ConnectionEvent {
+        ConnectionEvent::Frame(ServerInbound::Challenge(Challenge {
+            nonce: "AAAA".to_owned(),
+        }))
+    }
+
     fn event(byte: u8, index: usize) -> ConnectionEvent {
         let id = format!("{}", byte >> 4);
-        match byte % 10 {
+        match byte % 12 {
             0 => ConnectionEvent::Start,
             1 => ConnectionEvent::Connected,
             2 => ConnectionEvent::Lost {
                 reason: "closed".to_owned(),
             },
             3 => ConnectionEvent::Due,
-            4 => ConnectionEvent::Frame(ServerInbound::Challenge(Challenge {
-                nonce: "AAAA".to_owned(),
-            })),
+            4 => challenge(),
             5 => ConnectionEvent::Frame(ServerInbound::Response(ResponseFrame {
                 id,
                 outcome: Outcome::Ok(serde_json::json!({})),
@@ -392,6 +515,7 @@ mod tests {
                     CloudRequest::SetLimit(SetLimit {
                         tenant_id: tenant(),
                         limit: Some(5),
+                        version: u64::from(byte),
                     })
                 },
             })),
@@ -406,8 +530,14 @@ mod tests {
                 id,
                 outcome: Outcome::error("bad", "bad"),
             },
+            9 => ConnectionEvent::Greeted,
+            10 => ConnectionEvent::Frame(ServerInbound::Pong),
             _ => ConnectionEvent::Tick,
         }
+    }
+
+    fn is_ping(effect: &ConnectionEffect) -> bool {
+        matches!(effect, ConnectionEffect::Write(text) if text == PING)
     }
 
     #[tear_pbt::test]
@@ -418,6 +548,8 @@ mod tests {
         let mut coverage = Coverage::new::<Connection>();
         let mut state: Option<ConnectionState> = None;
         let mut now = OffsetDateTime::UNIX_EPOCH;
+        let mut unanswered: Option<OffsetDateTime> = None;
+        let mut pinged = now;
         for (index, byte) in bytes.into_iter().enumerate() {
             now += Duration::seconds(i64::from(seconds.get(index).copied().unwrap_or(0)));
             let entropy = Bytes(byte);
@@ -427,8 +559,13 @@ mod tests {
             };
             let was_open = state.as_ref().is_some_and(ConnectionState::is_open);
             let event = event(byte, index);
-            let republish_due = matches!(event, ConnectionEvent::Tick)
+            let ticking = matches!(event, ConnectionEvent::Tick);
+            let framed = matches!(event, ConnectionEvent::Frame(_));
+            let republish_due = ticking
                 && matches!(&state, Some(ConnectionState::Open { republish_at, .. }) if now >= *republish_at);
+            let silent =
+                was_open && ticking && unanswered.is_some_and(|since| now >= since + PONG_TIMEOUT);
+            let ping_due = was_open && ticking && !silent && now >= pinged + PING_INTERVAL;
             let sending = matches!(
                 event,
                 ConnectionEvent::Send { .. } | ConnectionEvent::Respond { .. }
@@ -453,10 +590,38 @@ mod tests {
                         .filter(|effect| matches!(effect, ConnectionEffect::Publish))
                         .count();
                     assert_eq!(publishes, usize::from(republish_due));
+                    let pings = transition.effects().iter().filter(|e| is_ping(e)).count();
+                    assert_eq!(pings, usize::from(ping_due));
+                    if silent {
+                        assert!(matches!(
+                            transition.to(),
+                            Some(ConnectionState::BackingOff { .. })
+                        ));
+                    }
                     if let Some(ConnectionState::BackingOff { until, .. }) = transition.to() {
                         let delay = *until - now;
                         assert!(delay <= Duration::seconds(BACKOFF_MAX_SECONDS));
                         assert!(delay >= Duration::milliseconds(BACKOFF_MIN_SECONDS * 500));
+                    }
+                    let opened = !was_open && transition.to().is_some_and(ConnectionState::is_open);
+                    if opened || (was_open && framed) {
+                        unanswered = None;
+                    }
+                    if pings > 0 {
+                        unanswered.get_or_insert(now);
+                    }
+                    if opened || pings > 0 {
+                        pinged = now;
+                    }
+                    if let Some(session) = transition.to().and_then(ConnectionState::session) {
+                        assert_eq!(session.unanswered_since, unanswered);
+                        assert!(
+                            !ticking
+                                || session
+                                    .unanswered_since
+                                    .is_none_or(|since| now < since + PONG_TIMEOUT)
+                        );
+                        assert!(SILENCE_LIMIT == PING_INTERVAL + PONG_TIMEOUT);
                     }
                     state = transition.into_parts().1.state;
                 }
@@ -464,6 +629,46 @@ mod tests {
                     !(sending && was_open) || matches!(state, Some(ConnectionState::Open { .. }))
                 ),
             }
+        }
+    }
+
+    fn step(state: Option<ConnectionState>, event: ConnectionEvent) -> Option<ConnectionState> {
+        let entropy = Bytes(0);
+        let cx = Cx {
+            now: OffsetDateTime::UNIX_EPOCH,
+            entropy: &entropy,
+        };
+        run::<Connection>(state.as_ref(), event, &cx)
+            .unwrap_or_else(|_| panic!("accepted"))
+            .into_parts()
+            .1
+            .state
+    }
+
+    #[tear_pbt::test]
+    fn backoff_grows_until_cloud_services_answers_hello(greetings: Vec<bool>) {
+        let mut state = step(None, ConnectionEvent::Start);
+        let mut expected = 0_u32;
+        for greeted in greetings {
+            for event in [ConnectionEvent::Connected, challenge()] {
+                state = step(state, event);
+            }
+            if greeted {
+                state = step(state, ConnectionEvent::Greeted);
+                expected = 0;
+            }
+            state = step(
+                state,
+                ConnectionEvent::Lost {
+                    reason: "closed".to_owned(),
+                },
+            );
+            expected = expected.saturating_add(1);
+            let Some(ConnectionState::BackingOff { attempt, .. }) = state else {
+                panic!("a lost socket backs off");
+            };
+            assert_eq!(attempt, expected);
+            state = step(state, ConnectionEvent::Due);
         }
     }
 
@@ -478,33 +683,22 @@ mod tests {
         for event in [
             ConnectionEvent::Start,
             ConnectionEvent::Connected,
-            ConnectionEvent::Frame(ServerInbound::Challenge(Challenge {
-                nonce: "n".to_owned(),
-            })),
+            challenge(),
         ] {
-            state = run::<Connection>(state.as_ref(), event, &cx)
-                .unwrap_or_else(|_| panic!("accepted"))
-                .into_parts()
-                .1
-                .state;
+            state = step(state, event);
         }
         let hello = ServerRequest::Hello(Hello {
             origin: "https://mdm.example.com".to_owned(),
             version: "0.0.0".to_owned(),
         });
         for id in ["1", "2"] {
-            state = run::<Connection>(
-                state.as_ref(),
+            state = step(
+                state,
                 ConnectionEvent::Send {
                     id: id.to_owned(),
                     request: hello.clone(),
                 },
-                &cx,
-            )
-            .unwrap_or_else(|_| panic!("accepted"))
-            .into_parts()
-            .1
-            .state;
+            );
         }
         let reply = |id: &str| {
             ConnectionEvent::Frame(ServerInbound::Response(ResponseFrame {

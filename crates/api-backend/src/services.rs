@@ -1,9 +1,3 @@
-//! Mattrax Cloud Services: the server key, and this replica's connection to Cloud Services.
-//!
-//! The connection is the sans-IO `Connection` machine from `mttx-services-sdk`. `run` is its
-//! shell: it owns the socket, feeds frames, commands and timers to the machine, and does the
-//! I/O the machine asks for. Handlers reach the shell through `Services`.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future as _;
 use std::sync::Arc;
@@ -41,6 +35,11 @@ pub struct Status {
 
 enum Command {
     Publish,
+    Respond {
+        generation: u64,
+        id: String,
+        outcome: Outcome,
+    },
     Sign {
         request: ApnsSign,
         reply: oneshot::Sender<Result<ApnsSignReply, SignError>>,
@@ -216,10 +215,11 @@ pub async fn snapshot(state: &ApiState) -> Result<Tenants, String> {
             &identity,
             state.active_config_and_version(&tenant.id).await?,
         ) {
-            (Some(identity), Some((config, _))) => match state.cached_access(&config).await {
-                Ok(access) => access.published(identity),
-                Err(_) => Vec::new(),
-            },
+            (Some(identity), Some((config, _))) => state
+                .cached_access(&config)
+                .await
+                .map_err(|_| format!("could not compile the access of tenant {}", tenant.id))?
+                .published(identity),
             _ => Vec::new(),
         };
         published.push(PublishedTenant {
@@ -238,7 +238,13 @@ pub async fn authorize(state: &ApiState, request: &Authorize) -> Result<Authoriz
     let Some(permission) = Permission::parse(&request.permission) else {
         return Ok(AuthorizeReply { allowed: false });
     };
-    let verified = match sessions::verify_mattrax_id_token(state, &request.id_token).await {
+    let verified = match sessions::verify_mattrax_id_token(
+        state,
+        &request.id_token,
+        sessions::MattraxToken::Authorize,
+    )
+    .await
+    {
         Ok(verified) => verified,
         Err(sessions::IdTokenError::Invalid) => {
             tracing::info!(tenant = %request.tenant_id, permission = %request.permission, action = %request.action, allowed = false, "services: refused an authorize with an invalid ID token");
@@ -290,16 +296,31 @@ async fn usage(state: &ApiState) -> Result<UsageReply, String> {
     Ok(UsageReply { tenants: usage })
 }
 
+async fn set_limits(
+    state: &ApiState,
+    limits: &[(TenantId, Option<u32>, u64)],
+) -> Result<(), String> {
+    if !state.services.status().hosted {
+        return Ok(());
+    }
+    state
+        .depot
+        .tenant_enrollment_limits_set(limits)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
     let result = match request {
         CloudRequest::Authorize(request) => authorize(state, &request)
             .await
             .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
-        CloudRequest::SetLimit(SetLimit { tenant_id, limit }) => state
-            .depot
-            .tenant_enrollment_limits_set(&[(tenant_id, limit)], false)
+        CloudRequest::SetLimit(SetLimit {
+            tenant_id,
+            limit,
+            version,
+        }) => set_limits(state, &[(tenant_id, limit, version)])
             .await
-            .map_err(|error| error.to_string())
             .and_then(|()| Outcome::ok(&Empty {}).map_err(|error| error.to_string())),
         CloudRequest::Usage(_) => usage(state)
             .await
@@ -325,7 +346,7 @@ struct Shell {
     machine: Option<ConnectionState>,
     socket: Option<WebSocket>,
     next_id: u64,
-    hello_answered: bool,
+    generation: u64,
     waiters: BTreeMap<String, oneshot::Sender<Result<ApnsSignReply, SignError>>>,
 }
 
@@ -333,6 +354,12 @@ impl Shell {
     fn next_id(&mut self) -> String {
         self.next_id += 1;
         self.next_id.to_string()
+    }
+
+    fn greeted(&self) -> bool {
+        self.machine
+            .as_ref()
+            .is_some_and(ConnectionState::is_greeted)
     }
 
     fn update_status(&self, change: impl FnOnce(&mut Status)) {
@@ -353,10 +380,7 @@ impl Shell {
             };
             let (_, next) = transition.into_parts();
             self.machine = next.state;
-            if !self.machine.as_ref().is_some_and(ConnectionState::is_open) {
-                self.hello_answered = false;
-            }
-            let connected = self.hello_answered;
+            let connected = self.greeted();
             self.update_status(|status| status.connected = connected);
             for effect in next.effects {
                 self.effect(effect, &mut queue).await;
@@ -366,13 +390,16 @@ impl Shell {
 
     async fn effect(&mut self, effect: ConnectionEffect, queue: &mut VecDeque<ConnectionEvent>) {
         match effect {
-            ConnectionEffect::Connect => match connect(&self.state, &self.url).await {
-                Ok(socket) => {
-                    self.socket = Some(socket);
-                    queue.push_back(ConnectionEvent::Connected);
+            ConnectionEffect::Connect => {
+                self.generation += 1;
+                match connect(&self.state, &self.url).await {
+                    Ok(socket) => {
+                        self.socket = Some(socket);
+                        queue.push_back(ConnectionEvent::Connected);
+                    }
+                    Err(reason) => queue.push_back(ConnectionEvent::Lost { reason }),
                 }
-                Err(reason) => queue.push_back(ConnectionEvent::Lost { reason }),
-            },
+            }
             ConnectionEffect::Authenticate { nonce } => {
                 let auth = match server_key(&self.state).await {
                     Ok(key) => key
@@ -396,7 +423,7 @@ impl Shell {
                 });
             }
             ConnectionEffect::Publish => {
-                if self.hello_answered {
+                if self.greeted() {
                     self.publish(queue).await;
                 }
             }
@@ -409,8 +436,16 @@ impl Shell {
             }
             ConnectionEffect::Sleep { .. } => {}
             ConnectionEffect::Handle { id, request } => {
-                let outcome = handle(&self.state, request).await;
-                queue.push_back(ConnectionEvent::Respond { id, outcome });
+                let state = Arc::clone(&self.state);
+                let generation = self.generation;
+                self.state.spawn(async move {
+                    let outcome = handle(&state, request).await;
+                    let _ = state.services.commands.send(Command::Respond {
+                        generation,
+                        id,
+                        outcome,
+                    });
+                });
             }
             ConnectionEffect::Reply { id, kind, outcome } => {
                 self.reply(id, kind, outcome, queue).await;
@@ -477,27 +512,19 @@ impl Shell {
         if let Some(claim_url) = &hello.claim_url {
             tracing::info!(%claim_url, "services: this server isn't claimed yet; open the claim URL signed in to the Mattrax account that should own it");
         }
-        let limits: Vec<(TenantId, Option<u32>)> = hello
+        self.update_status(|status| {
+            status.claimed = hello.claimed;
+            status.hosted = hello.hosted;
+        });
+        let limits: Vec<(TenantId, Option<u32>, u64)> = hello
             .limits
             .iter()
-            .map(|limit| (limit.tenant_id.clone(), limit.limit))
+            .map(|limit| (limit.tenant_id.clone(), limit.limit, limit.version))
             .collect();
-        if let Err(error) = self
-            .state
-            .depot
-            .tenant_enrollment_limits_set(&limits, true)
-            .await
-        {
+        if let Err(error) = set_limits(&self.state, &limits).await {
             tracing::error!(%error, "services: could not store the enrollment limits");
         }
-        self.hello_answered = true;
-        self.update_status(|status| {
-            *status = Status {
-                connected: true,
-                claimed: hello.claimed,
-                hosted: hello.hosted,
-            };
-        });
+        queue.push_back(ConnectionEvent::Greeted);
         self.publish(queue).await;
     }
 
@@ -523,8 +550,17 @@ impl Shell {
         let mut queue = VecDeque::new();
         match command {
             Command::Publish => self.publish(&mut queue).await,
+            Command::Respond {
+                generation,
+                id,
+                outcome,
+            } => {
+                if generation == self.generation {
+                    queue.push_back(ConnectionEvent::Respond { id, outcome });
+                }
+            }
             Command::Sign { request, reply } => {
-                if !self.hello_answered {
+                if !self.greeted() {
                     let _ = reply.send(Err(SignError::NotConnected));
                     return;
                 }
@@ -540,10 +576,12 @@ impl Shell {
             self.step(event).await;
         }
         let waiting: Vec<String> = self.waiters.keys().cloned().collect();
-        let pending = match &self.machine {
-            Some(ConnectionState::Open { pending, .. }) => pending.clone(),
-            _ => BTreeMap::new(),
-        };
+        let pending = self
+            .machine
+            .as_ref()
+            .and_then(ConnectionState::session)
+            .map(|session| session.pending.clone())
+            .unwrap_or_default();
         for id in waiting {
             if !pending.contains_key(&id)
                 && let Some(waiter) = self.waiters.remove(&id)
@@ -636,7 +674,7 @@ pub async fn run(state: Arc<ApiState>) {
         machine: None,
         socket: None,
         next_id: 0,
-        hello_answered: false,
+        generation: 0,
         waiters: BTreeMap::new(),
     };
     shell.step(ConnectionEvent::Start).await;
