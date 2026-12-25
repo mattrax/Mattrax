@@ -4,7 +4,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "production wiring: reads the MTTX_*, MATTRAX_SERVICES_URL and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
+    reason = "production wiring: reads the MTTX_*, MATTRAX_SERVICES* and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
 )]
 
 use std::fs::{self, OpenOptions};
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use mttx_client::services::DEFAULT_SERVICES_URL;
+use mttx_client::services::configured_url;
 use mttx_client::{Context, Credentials, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
 use mttx_domain::{SystemClock, SystemEntropy};
@@ -60,7 +60,11 @@ impl Host {
                 request_url,
                 request_token: env_value("ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap_or_default(),
             }),
-            services_url: services_url(),
+            services_url: configured_url(
+                cfg!(debug_assertions),
+                env_value("MATTRAX_SERVICES").as_deref(),
+                env_value("MATTRAX_SERVICES_URL").as_deref(),
+            )?,
         };
         discard_older_credentials(&context);
         Ok(Self {
@@ -129,15 +133,6 @@ fn credentials_path() -> Result<PathBuf, String> {
     let home = env_value("HOME")
         .ok_or_else(|| "HOME is not set; cannot locate the credentials file".to_owned())?;
     Ok(PathBuf::from(home).join(".config/mattrax/credentials.json"))
-}
-
-/// `MATTRAX_SERVICES_URL`, defaulting to Mattrax Cloud Services. `off` turns it off.
-fn services_url() -> Option<String> {
-    match env_value("MATTRAX_SERVICES_URL") {
-        Some(value) if value.eq_ignore_ascii_case("off") => None,
-        Some(value) => Some(value),
-        None => Some(DEFAULT_SERVICES_URL.to_owned()),
-    }
 }
 
 /// Replaces a credentials file an older `mttx` wrote, saying so once.

@@ -71,6 +71,16 @@ pub struct Facts {
     pub creation: TenantCreation,
     /// Whether Cloud Services is on at the server, so tenants can name `mattrax`.
     pub mattrax: bool,
+    /// Whether the server is connected to Cloud Services and no Mattrax account has claimed it.
+    pub unclaimed: bool,
+}
+
+/// Why no creation grant was had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantFailure {
+    /// Cloud Services refused the Mattrax account (`403 not_allowed`), with its reason.
+    NotAllowed(String),
+    Failed(String),
 }
 
 /// The person's answers for a key grant's genesis configuration.
@@ -119,10 +129,12 @@ pub enum InitState {
     Reserving {
         context: InitContext,
         pending: PendingInit,
+        facts: Facts,
     },
     Granting {
         context: InitContext,
         pending: PendingInit,
+        facts: Facts,
     },
     Creating {
         context: InitContext,
@@ -167,7 +179,7 @@ pub enum InitEvent {
     NameEntered(String),
     GenesisEntered(GenesisAnswer),
     PendingWritten(Result<(), String>),
-    Granted(Result<String, String>),
+    Granted(Result<String, GrantFailure>),
     TenantCreated(Result<CreateTenantResponse, CallError<CreateTenantError>>),
     SignedIn(Result<(), String>),
     ConfigExported(Result<String, CallError<GetDeploymentConfigYamlError>>),
@@ -267,12 +279,13 @@ fn grant_effect(context: &InitContext, pending: &PendingInit) -> InitEffect {
     }
 }
 
-fn granting(context: &InitContext, pending: PendingInit) -> Next<Init> {
+fn granting(context: &InitContext, pending: PendingInit, facts: &Facts) -> Next<Init> {
     let effect = grant_effect(context, &pending);
     Next::new(
         Some(InitState::Granting {
             context: context.clone(),
             pending,
+            facts: facts.clone(),
         }),
         vec![effect],
     )
@@ -283,6 +296,7 @@ fn reserving(
     name: String,
     creator: PendingCreator,
     genesis: Option<Genesis>,
+    facts: &Facts,
     cx: &Cx<'_>,
 ) -> Next<Init> {
     let pending = PendingInit {
@@ -296,6 +310,7 @@ fn reserving(
         Some(InitState::Reserving {
             context: context.clone(),
             pending: pending.clone(),
+            facts: facts.clone(),
         }),
         vec![InitEffect::WritePending {
             path: context.pending_path.clone(),
@@ -334,7 +349,7 @@ fn named(
 ) -> Next<Init> {
     match creator {
         PendingCreator::Key { .. } => asking_genesis(context, name, creator, facts, None),
-        PendingCreator::Services => reserving(context, name, creator, None, cx),
+        PendingCreator::Services => reserving(context, name, creator, None, facts, cx),
     }
 }
 
@@ -348,7 +363,7 @@ fn with_creator(
     cx: &Cx<'_>,
 ) -> Next<Init> {
     if let Some(pending) = pending {
-        return granting(context, pending);
+        return granting(context, pending, facts);
     }
     match context
         .name
@@ -468,6 +483,17 @@ fn parse_genesis(answer: GenesisAnswer, mattrax: bool) -> Result<Genesis, String
     })
 }
 
+fn grant_failure(server: &str, facts: &Facts, failure: GrantFailure) -> InitError {
+    match failure {
+        GrantFailure::NotAllowed(_) if facts.unclaimed => InitError::Grant(format!(
+            "{server} is self-hosted and nobody has claimed it on Mattrax Cloud Services yet, so Mattrax accounts can't create tenants on it. The server prints a claim URL (https://mattrax.app/services/claim?code=...) in its logs; open it while signed in to your Mattrax account to claim the server, then run `mttx init` again. After that, only the account that claimed it, or an account that can create tenants in one of its tenants, can create tenants there"
+        )),
+        GrantFailure::NotAllowed(message) | GrantFailure::Failed(message) => {
+            InitError::Grant(message)
+        }
+    }
+}
+
 fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError {
     let CallError::Api(failure) = &error else {
         return InitError::Api(error.to_string());
@@ -564,6 +590,8 @@ impl Machine for Init {
                 let facts = Facts {
                     creation: health.tenant_creation,
                     mattrax: health.services.state != ServicesState::Off,
+                    unclaimed: health.services.state == ServicesState::Connected
+                        && !health.services.claimed,
                 };
                 after_health(context, pending.clone(), facts)
             }
@@ -585,7 +613,7 @@ impl Machine for Init {
                             "the creator key {id} that started this tenant isn't on this machine; run `mttx creator-key list`, or `mttx init --abandon` to start again"
                         )));
                     }
-                    return Ok(granting(context, pending.clone()));
+                    return Ok(granting(context, pending.clone(), facts));
                 }
                 match local.iter().find(|id| facts.creation.keys.contains(id)) {
                     Some(id) => Ok(with_creator(
@@ -682,6 +710,7 @@ impl Machine for Init {
                     name.clone(),
                     creator.clone(),
                     Some(genesis),
+                    facts,
                     cx,
                 )),
                 Err(problem) => Ok(asking_genesis(
@@ -693,14 +722,26 @@ impl Machine for Init {
                 )),
             },
             (
-                Some(InitState::Reserving { context, pending }),
+                Some(InitState::Reserving {
+                    context,
+                    pending,
+                    facts,
+                }),
                 InitEvent::PendingWritten(result),
             ) => {
                 result.map_err(InitError::File)?;
-                Ok(granting(context, pending.clone()))
+                Ok(granting(context, pending.clone(), facts))
             }
-            (Some(InitState::Granting { context, pending }), InitEvent::Granted(result)) => {
-                let grant = result.map_err(InitError::Grant)?;
+            (
+                Some(InitState::Granting {
+                    context,
+                    pending,
+                    facts,
+                }),
+                InitEvent::Granted(result),
+            ) => {
+                let grant =
+                    result.map_err(|failure| grant_failure(&context.server, facts, failure))?;
                 let config = match &pending.genesis {
                     Some(genesis) => Some(Box::new(
                         genesis_config(&pending.tenant_id, &pending.name, genesis)

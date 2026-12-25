@@ -18,7 +18,7 @@ use mttx_api::CreateTenantResponse;
 use mttx_client::creator::{CreatorKeys, sign_grant};
 use mttx_client::init::{self, AdministratorBy, GenesisProvider};
 use mttx_client::machines::{
-    GenesisAnswer, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
+    GenesisAnswer, GrantFailure, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
 };
 use mttx_client::services::Services;
 use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
@@ -203,7 +203,8 @@ async fn init(
                     server,
                     tenant_id,
                 } => {
-                    let result = key_grant(&context, &key_id, &server, &tenant_id);
+                    let result = key_grant(&context, &key_id, &server, &tenant_id)
+                        .map_err(GrantFailure::Failed);
                     next_event = Some(InitEvent::Granted(result));
                 }
                 InitEffect::RequestServicesGrant { server, tenant_id } => {
@@ -373,15 +374,18 @@ async fn services_grant(
     context: &Context,
     server: &str,
     tenant: &TenantId,
-) -> Result<String, String> {
-    let credentials = Credentials::load(context)?;
+) -> Result<String, GrantFailure> {
+    let credentials = Credentials::load(context).map_err(GrantFailure::Failed)?;
     let account = credentials
         .account
-        .ok_or_else(|| mttx_client::Error::AccountSignedOut.to_string())?;
+        .ok_or_else(|| GrantFailure::Failed(mttx_client::Error::AccountSignedOut.to_string()))?;
     Services::new(&account.services_url, context.clone())
         .tenant_grant(&account.token, server, tenant)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            mttx_client::Error::NotAllowed(message) => GrantFailure::NotAllowed(message),
+            other => GrantFailure::Failed(other.to_string()),
+        })
 }
 
 /// Signs in to the new tenant, with a credential already held when one works,

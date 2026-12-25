@@ -3,8 +3,8 @@ use crate::error::{ApiFailure, CallError};
 use crate::init::{AdministratorBy, GenesisProvider, PendingCreator, PendingInit};
 use crate::machines::{
     AccountPoll, AccountSignIn, AccountSignInEffect, AccountSignInEvent, AccountSignInState,
-    GenesisAnswer, GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
-    SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
+    GenesisAnswer, GoneReason, GrantFailure, Init, InitContext, InitEffect, InitError, InitEvent,
+    InitState, SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
 };
 use crate::services::AccountDeviceCode;
 use mttx_api::{
@@ -597,6 +597,46 @@ fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
 }
 
 #[test]
+fn a_refused_services_grant_explains_claiming_only_while_the_server_is_unclaimed() {
+    for claimed in [false, true] {
+        let mut coverage = Coverage::new::<Init>();
+        let cx = cx_at(0);
+        let mut server = health(&[], true);
+        server.services.claimed = claimed;
+        let (state, _) = init_after_health(Some("Acme"), None, server, &cx, &mut coverage)
+            .expect("creation is on");
+        let (state, _) = step::<Init>(
+            state.as_ref(),
+            InitEvent::AccountChecked(true),
+            &cx,
+            &mut coverage,
+        );
+        let (state, effects) = step::<Init>(
+            state.as_ref(),
+            InitEvent::PendingWritten(Ok(())),
+            &cx,
+            &mut coverage,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [InitEffect::RequestServicesGrant { .. }]
+        ));
+        let refused = run::<Init>(
+            state.as_ref(),
+            InitEvent::Granted(Err(GrantFailure::NotAllowed("refused".to_owned()))),
+            &cx,
+        )
+        .err()
+        .map(|error| error.to_string());
+        if claimed {
+            assert_eq!(refused.as_deref(), Some("refused"));
+        } else {
+            assert!(refused.is_some_and(|message| message.contains("in its logs")));
+        }
+    }
+}
+
+#[test]
 fn init_without_a_usable_creator_explains_how_to_get_one() {
     let mut coverage = Coverage::new::<Init>();
     let cx = cx_at(0);
@@ -789,7 +829,11 @@ fn init_event(byte: u8) -> InitEvent {
         11 => InitEvent::SignedIn(Ok(())),
         12 => InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
         13 => InitEvent::Written(Ok(())),
-        14 => InitEvent::Granted(Err("no".to_owned())),
+        14 => InitEvent::Granted(Err(if byte & 0x10 == 0 {
+            GrantFailure::Failed("no".to_owned())
+        } else {
+            GrantFailure::NotAllowed("no".to_owned())
+        })),
         _ => InitEvent::SignedIn(Err("locked out".to_owned())),
     }
 }

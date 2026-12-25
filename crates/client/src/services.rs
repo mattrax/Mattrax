@@ -13,8 +13,37 @@ use crate::client::{header_value, json_request, normalise_server, parse_url};
 use crate::context::Context;
 use crate::error::Error;
 
-/// Cloud Services when `MATTRAX_SERVICES_URL` is unset.
+/// Mattrax Cloud Services. Only debug builds may point elsewhere, with `MATTRAX_SERVICES_URL`.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";
+
+/// Cloud Services' URL from `MATTRAX_SERVICES` (`on` or `off`, default `on`) and
+/// `MATTRAX_SERVICES_URL`, which only a debug build reads. `None` means off.
+pub fn configured_url(
+    debug: bool,
+    services: Option<&str>,
+    url: Option<&str>,
+) -> Result<Option<String>, String> {
+    let on = match services.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(other) => {
+            return Err(format!(
+                "MATTRAX_SERVICES must be `on` or `off`, not `{other}`"
+            ));
+        }
+    };
+    match url {
+        Some(url) if url.eq_ignore_ascii_case("off") => Err(
+            "MATTRAX_SERVICES_URL=off is gone: set MATTRAX_SERVICES=off to turn Cloud Services off"
+                .to_owned(),
+        ),
+        Some(_) if !debug => Err(format!(
+            "MATTRAX_SERVICES_URL is only read by debug builds; release builds always use {DEFAULT_SERVICES_URL} (set MATTRAX_SERVICES=off to turn Cloud Services off)"
+        )),
+        Some(url) => Ok(on.then(|| url.trim_end_matches('/').to_owned())),
+        None => Ok(on.then(|| DEFAULT_SERVICES_URL.to_owned())),
+    }
+}
 
 /// The OAuth client ID `mttx` signs in to Cloud Services as.
 pub const CLIENT_ID: &str = "mttx";
@@ -78,9 +107,7 @@ impl Services {
     /// Cloud Services as the context names it, or an error when it is off.
     pub fn from_context(context: &Context) -> Result<Self, Error> {
         let url = context.services_url.as_deref().ok_or_else(|| {
-            Error::Other(
-                "Mattrax Cloud Services is turned off (MATTRAX_SERVICES_URL=off)".to_owned(),
-            )
+            Error::Other("Mattrax Cloud Services is turned off (MATTRAX_SERVICES=off)".to_owned())
         })?;
         Ok(Self::new(url, context.clone()))
     }
@@ -244,6 +271,11 @@ fn failure(response: &Response) -> Error {
     let body = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
     let field = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_owned);
     let code = field("code").or_else(|| field("error"));
+    if response.status == StatusCode::FORBIDDEN && code.as_deref() == Some("not_allowed") {
+        return Error::NotAllowed(field("message").unwrap_or_else(|| {
+            "Mattrax Cloud Services doesn't allow your account to do this".to_owned()
+        }));
+    }
     if code.as_deref() == Some("email_unverified") {
         return Error::Other(
             "your Mattrax account's email address isn't verified; verify it on mattrax.app and try again".to_owned(),
@@ -256,4 +288,26 @@ fn failure(response: &Response) -> Error {
     Error::Other(format!(
         "Mattrax Cloud Services is having an issue, try again: {message}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tear_pbt::test]
+    fn only_debug_builds_leave_mattrax_app_and_off_is_always_off(
+        debug: bool,
+        on: Option<bool>,
+        url: Option<String>,
+    ) {
+        let services = on.map(|on| if on { "on" } else { "off" });
+        match configured_url(debug, services, url.as_deref()) {
+            Ok(Some(configured)) => {
+                assert_ne!(on, Some(false));
+                assert!(debug || configured == DEFAULT_SERVICES_URL);
+            }
+            Ok(None) => assert_eq!(on, Some(false)),
+            Err(_) => assert!(url.is_some()),
+        }
+    }
 }

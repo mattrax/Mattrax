@@ -15,7 +15,26 @@ pub struct ApiError {
 
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.problem.code, self.problem.detail)
+        write!(f, "{}: {}", self.problem.code, self.problem.detail)?;
+        write_hint(f, &self.problem.code)
+    }
+}
+
+/// What the person can do about a problem whose detail alone doesn't say.
+pub fn problem_hint(code: &str) -> Option<&'static str> {
+    match code {
+        "enrollment-limit" => Some(
+            "the tenant has reached its enrollment limit from Mattrax Cloud Services; a subscription on mattrax.app lifts it (`mttx services status` shows the limit)",
+        ),
+        "services-unavailable" => Some("Mattrax Cloud Services is having an issue, try again"),
+        _ => None,
+    }
+}
+
+fn write_hint(f: &mut fmt::Formatter<'_>, code: &str) -> fmt::Result {
+    match problem_hint(code) {
+        Some(hint) => write!(f, "\nhint: {hint}"),
+        None => Ok(()),
     }
 }
 
@@ -65,7 +84,10 @@ impl<E> CallError<E> {
 impl<E: fmt::Display> fmt::Display for CallError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Api(failure) => write!(f, "{}: {}", failure.problem.code, failure.error),
+            Self::Api(failure) => {
+                write!(f, "{}: {}", failure.problem.code, failure.error)?;
+                write_hint(f, &failure.problem.code)
+            }
             Self::Other(error) => write!(f, "{error}"),
         }
     }
@@ -94,6 +116,8 @@ pub enum Error {
     },
     /// The Mattrax account isn't signed in, or its session ended.
     AccountSignedOut,
+    /// Cloud Services refused because the account may not do this (`403 not_allowed`).
+    NotAllowed(String),
     Other(String),
     /// Configuration diagnostics produced before a request was sent.
     Config(Diagnostics),
@@ -132,7 +156,9 @@ impl fmt::Display for Error {
             Self::Http(error) => write!(f, "request failed: {error}"),
             Self::Json(error) => write!(f, "could not parse response: {error}"),
             Self::Api(error) => write!(f, "{error}"),
-            Self::Credentials(message) | Self::Other(message) => f.write_str(message),
+            Self::Credentials(message) | Self::NotAllowed(message) | Self::Other(message) => {
+                f.write_str(message)
+            }
             Self::NotSignedIn { server } => {
                 write!(
                     f,

@@ -9,6 +9,7 @@ pub use account::{
     AccountSignInState,
 };
 pub use init::{
-    Facts, GenesisAnswer, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
+    Facts, GenesisAnswer, GrantFailure, Init, InitContext, InitEffect, InitError, InitEvent,
+    InitState,
 };
 pub use sign_in::{GoneReason, SignIn, SignInEffect, SignInError, SignInEvent, SignInState};
