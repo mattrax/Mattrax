@@ -1,4 +1,4 @@
-import { env, exports } from "cloudflare:workers";
+import { env, exports, waitUntil } from "cloudflare:workers";
 import { Layer } from "effect";
 import Stripe from "stripe";
 import { createServicesApp } from "./app";
@@ -31,8 +31,6 @@ const config = {
 
 const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });
 
-let currentContext: ExecutionContext | undefined;
-
 const app = createServicesApp({
   infrastructure: Layer.mergeAll(
     Layer.succeed(Database, env.DB),
@@ -54,13 +52,12 @@ const app = createServicesApp({
     const outcome = await binding.limit({ key }).catch(() => ({ success: false }));
     return outcome.success;
   },
-  waitUntil: (promise) => currentContext?.waitUntil(promise),
+  waitUntil,
 });
 
 export const servicesApp = () => app;
 
-export function handleServicesApi(request: Request, ctx?: ExecutionContext): Promise<Response> {
-  currentContext = ctx;
+export function handleServicesApi(request: Request): Promise<Response> {
   return app.handle(request);
 }
 
