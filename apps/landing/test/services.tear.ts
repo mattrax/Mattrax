@@ -61,5 +61,7 @@ export default test<Action, undefined, { services: typeof services }>({
     "webhook-out-of-order": 0,
     metered: 0,
     cron: 0,
+    "hosted-changed": 0,
+    "limits-follow-hosted": 0,
   },
 });

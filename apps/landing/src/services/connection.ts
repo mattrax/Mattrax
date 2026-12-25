@@ -2,7 +2,7 @@ import { bytesToBase64 } from "./apple";
 import { decodeBase64 } from "./common";
 import type { RequestOutcome } from "./connections";
 import { DISCONNECTED, NOT_CONNECTED, TIMED_OUT } from "./connections";
-import type { CloudRequest, ErrorBody } from "./protocol";
+import type { CloudRequest, ErrorBody, ErrorFrame, Frame, OkFrame } from "./protocol";
 import { challengeFrame, errorFrame, okFrame, parseFrame, requestFrame } from "./protocol";
 import { CONNECT_NONCE_BYTES, connectMessage, keyFingerprint, verifyMlDsa65 } from "./signing";
 
@@ -89,7 +89,14 @@ export class ConnectionCore<S extends ConnectionSocket> {
   }
 
   message(socket: S, data: string | ArrayBuffer): Promise<void> {
-    const next = (this.queues.get(socket) ?? Promise.resolve()).then(() => this.process(socket, data));
+    const frame = typeof data === "string" ? parseFrame(data) : null;
+    const state = this.state(socket);
+    if (state?.publicKey && (frame?.kind === "ok" || frame?.kind === "error")) {
+      this.write(socket, { ...state, activeAt: this.deps.now() });
+      this.settle(socket, frame);
+      return Promise.resolve();
+    }
+    const next = (this.queues.get(socket) ?? Promise.resolve()).then(() => this.process(socket, frame));
     this.queues.set(
       socket,
       next.catch(() => undefined),
@@ -97,9 +104,16 @@ export class ConnectionCore<S extends ConnectionSocket> {
     return next;
   }
 
-  private async process(socket: S, data: string | ArrayBuffer) {
+  private settle(socket: S, frame: OkFrame | ErrorFrame) {
+    const pending = this.pending.get(frame.id);
+    if (!pending || pending.socket !== socket) return;
+    this.pending.delete(frame.id);
+    pending.timer.cancel();
+    pending.resolve(frame.kind === "ok" ? { ok: frame.ok } : { error: frame.error });
+  }
+
+  private async process(socket: S, frame: Frame | null) {
     const state = this.state(socket);
-    const frame = typeof data === "string" ? parseFrame(data) : null;
     if (!state || !frame) {
       socket.close(CLOSE_PROTOCOL_ERROR, "invalid frame");
       return;
@@ -127,14 +141,9 @@ export class ConnectionCore<S extends ConnectionSocket> {
         return;
       }
       case "ok":
-      case "error": {
-        const pending = this.pending.get(frame.id);
-        if (!pending || pending.socket !== socket) return;
-        this.pending.delete(frame.id);
-        pending.timer.cancel();
-        pending.resolve(frame.kind === "ok" ? { ok: frame.ok } : { error: frame.error });
+      case "error":
+        this.settle(socket, frame);
         return;
-      }
     }
   }
 

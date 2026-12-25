@@ -9,6 +9,7 @@ export interface ServerRow {
   readonly version: string | null;
   readonly last_seen_at: number;
   readonly limits_version: number;
+  readonly limits_hosted: number;
 }
 
 export interface AccountServerRow {
@@ -56,19 +57,27 @@ const make = Effect.gen(function* () {
   const recordHello = (keyId: string, origin: string, version: string, now: number) =>
     run("UPDATE servers SET origin = ?2, version = ?3, last_seen_at = ?4 WHERE key_id = ?1", keyId, origin, version, now);
 
-  const limitsState = (keyId: string) =>
-    first<{ limits_version: number; subscribed: string }>(
+  const limitsState = (keyId: string, hosted: boolean) =>
+    run("UPDATE servers SET limits_version = limits_version + 1, limits_hosted = ?2 WHERE key_id = ?1 AND limits_hosted != ?2", keyId, hosted ? 1 : 0).pipe(
+      Effect.andThen(
+        first<{ limits_version: number; subscribed: string }>(
       `SELECT limits_version, (SELECT json_group_array(tenant_id) FROM (SELECT tenant_id FROM tenant_billing WHERE server_key = ?1 AND subscription_status IN (${LIVE_SQL}) ORDER BY tenant_id)) AS subscribed FROM servers WHERE key_id = ?1`,
       keyId,
-    ).pipe(Effect.map((row): LimitsState | null => (row ? { limits_version: row.limits_version, subscribed: JSON.parse(row.subscribed) as string[] } : null)));
+        ),
+      ),
+      Effect.map((row): LimitsState | null => (row ? { limits_version: row.limits_version, subscribed: JSON.parse(row.subscribed) as string[] } : null)),
+    );
 
-  const recordSignIn = (accountId: string, keyId: string, origin: string) =>
+  const recordSignIn = (accountId: string, keyId: string, origin: string, now: number) =>
     run(
-      "INSERT INTO account_servers (account_id, server_key, origin) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM user WHERE id = ?1) AND EXISTS (SELECT 1 FROM servers WHERE key_id = ?2) ON CONFLICT (account_id, server_key) DO UPDATE SET origin = excluded.origin",
+      "INSERT INTO account_servers (account_id, server_key, origin, signed_in_at) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM user WHERE id = ?1) AND EXISTS (SELECT 1 FROM servers WHERE key_id = ?2) ON CONFLICT (account_id, server_key) DO UPDATE SET origin = excluded.origin, signed_in_at = excluded.signed_in_at",
       accountId,
       keyId,
       origin,
+      now,
     );
+
+  const forgetSignInsBefore = (cutoff: number) => run("DELETE FROM account_servers WHERE signed_in_at < ?1", cutoff);
 
   const serversOf = (accountId: string) =>
     all<AccountServerRow>("SELECT server_key, origin FROM account_servers WHERE account_id = ?1 ORDER BY origin, server_key", accountId);
@@ -113,6 +122,7 @@ const make = Effect.gen(function* () {
     recordSignIn,
     serversOf,
     forgetSignIn,
+    forgetSignInsBefore,
     billing,
     billingOf,
     billingByCustomer,

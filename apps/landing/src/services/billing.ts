@@ -47,8 +47,9 @@ const stripe = <A>(run: (client: Stripe) => Promise<A>) => StripeClient.call(run
 export const serverLimits = (keyId: string) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
-    const state = yield* store.limitsState(keyId);
-    return limitsFor(yield* isHosted(keyId), state?.limits_version ?? 0, state?.subscribed ?? []);
+    const hosted = yield* isHosted(keyId);
+    const state = yield* store.limitsState(keyId, hosted);
+    return limitsFor(hosted, state?.limits_version ?? 0, state?.subscribed ?? []);
   });
 
 export const pushLimits = (keyId: string) =>

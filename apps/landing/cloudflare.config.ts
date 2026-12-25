@@ -6,7 +6,6 @@ export default defineConfig((ctx) => ({
   worker: {
     name: "mattrax",
     compatibilityDate: "2026-12-19",
-    // webcrypto_modern_algorithms: ML-DSA-65 for the server connection handshake.
     compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
     domains: ["mattrax.app"],
     workersDev: false,
@@ -59,10 +58,6 @@ export default defineConfig((ctx) => ({
           ? "in-memory"
           : "arn:aws:kms:us-east-1:101829795063:key/mrk-70e91f38548f49bb922092f035768c23",
       ),
-      // Stripe billing for hosted tenants. Set as Worker secrets, or in .dev.vars
-      // for development. STRIPE_API_KEY is the runtime restricted key;
-      // STRIPE_WEBHOOK_SECRET is the webhook signing secret.
-      // Prices are found at runtime by their lookup keys (src/services/stripe.ts).
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
       HOSTED_SERVER_KEYS: bindings.text(JSON.stringify([])),

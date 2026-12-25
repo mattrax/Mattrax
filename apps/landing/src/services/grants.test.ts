@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect";
 import type { Clock } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { createServicesApp } from "./app";
+import { DAY } from "./common";
 import { BurstLimit } from "./platform";
 import { Connections } from "./connections";
 import type { RequestOutcome } from "./connections";
@@ -74,7 +75,7 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
   const server = (keyId: string, origin: string | null, lastSeen = seconds()) =>
     db.prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at) VALUES (?1, 'public', ?2, ?3)").run(keyId, origin, lastSeen);
   const route = (userId: string, keyId: string, origin: string) =>
-    db.prepare("INSERT INTO account_servers (account_id, server_key, origin) VALUES (?1, ?2, ?3)").run(userId, keyId, origin);
+    db.prepare("INSERT INTO account_servers (account_id, server_key, origin, signed_in_at) VALUES (?1, ?2, ?3, 0)").run(userId, keyId, origin);
   const routes = (userId: string) =>
     db.prepare("SELECT server_key FROM account_servers WHERE account_id = ?1 ORDER BY server_key").all(userId).map((row) => row.server_key);
   const forward = async (keyId: string, idToken: string) =>
@@ -262,6 +263,22 @@ describe("signed_in", () => {
     server(OTHER_KEY, SERVER);
     expect(await forward(OTHER_KEY, later)).toMatchObject({ error: { code: "invalid_token" } });
     expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
+  });
+
+  it("forgets a route at the daily cron once its last accepted sign-in is more than 90 days old", async () => {
+    const { app, signIn, server, routes, forward, advance } = build();
+    const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    const session = async () => (await (await app.auth.$context).internalAdapter.createSession(userId)).token;
+    server(SELF_HOSTED_KEY, SERVER);
+    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, token, SERVER))).toEqual({ ok: {} });
+    advance(60 * DAY);
+    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, await session(), SERVER))).toEqual({ ok: {} });
+    advance(89 * DAY);
+    await app.dailyCron();
+    expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
+    advance(2 * DAY);
+    await app.dailyCron();
+    expect(routes(userId)).toEqual([]);
   });
 });
 

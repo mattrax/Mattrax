@@ -71,7 +71,7 @@ const signedIn = (keyId: string, body: unknown) =>
     if (!origin || !token || !freshlyIssued(token.issuedAt, now) || !token.audiences.includes(origin)) {
       return failed("invalid_token", "The ID token is not a fresh Mattrax SSO ID token for this server's origin.");
     }
-    yield* store.recordSignIn(token.sub, keyId, origin);
+    yield* store.recordSignIn(token.sub, keyId, origin, now);
     return ok({});
   });
 

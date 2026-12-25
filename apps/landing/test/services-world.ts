@@ -23,6 +23,7 @@ const WEBHOOK_SECRET = "whsec_services_model";
 const FREE_DEVICES = 5;
 const CONNECTED_WITHIN = 120;
 const SIGNED_IN_MAX_AGE = 600;
+const ROUTE_MAX_AGE = 90 * DAY;
 const IP = "203.0.113.7";
 
 export const USERS = ["alice", "bob", "carol"] as const;
@@ -40,7 +41,6 @@ export const SERVERS = [
   { name: "Fabrikam", origin: FABRIKAM, hosted: false, keyId: `sha256:${"3".repeat(64)}` },
   { name: "Cloud", origin: CLOUD, hosted: true, keyId: `sha256:${"4".repeat(64)}` },
 ] as const;
-const HOSTED_KEYS = SERVERS.flatMap((server) => (server.hosted ? [server.keyId] : []));
 export const TENANT_SLOTS = ["A0", "B1"] as const;
 const tenantId = (server: number, slot: number) => `tnt_01JH6Z3Q8YV7M2K4D9R5T0W${"CDEF"[server]}${TENANT_SLOTS[slot]}`;
 const NEW_TENANT = "tnt_01JH6Z3Q8YV7M2K4D9R5T0WZZ0";
@@ -77,6 +77,7 @@ export type Action =
   | { readonly kind: "setDevices"; readonly server: number; readonly slot: number; readonly devices: number }
   | { readonly kind: "accessMode"; readonly server: number; readonly mode: "answer" | "timeout" }
   | { readonly kind: "ping"; readonly server: number }
+  | { readonly kind: "rehost"; readonly server: number }
   | { readonly kind: "signIn"; readonly user: UserName; readonly server: number; readonly token: SignInToken }
   | { readonly kind: "grant"; readonly user: UserName; readonly server: number }
   | { readonly kind: "list"; readonly user: UserName }
@@ -150,12 +151,13 @@ interface ServerModel {
   readonly index: number;
   readonly keyId: string;
   readonly origin: string;
-  readonly hosted: boolean;
+  hosted: boolean;
   connected: boolean;
   introduced: boolean;
   readonly tenants: (TenantModel | null)[];
   readonly states: TenantState[];
   limits: Limits | null;
+  limitsHosted: boolean | null;
   readonly devices: Map<string, number>;
   access: "answer" | "timeout";
   lastSeen: number;
@@ -211,7 +213,8 @@ export class ServicesWorld {
   readonly labels = new Set<string>();
   readonly mail: SentMail[] = [];
   readonly checkouts: CheckoutModel[] = [];
-  readonly routes = new Set<string>();
+  readonly routes = new Map<string, number>();
+  readonly hostedKeys: string[] = SERVERS.flatMap((server) => (server.hosted ? [server.keyId] : []));
   readonly servers: ServerModel[] = SERVERS.map((server, index) => ({
     index,
     keyId: server.keyId,
@@ -222,6 +225,7 @@ export class ServicesWorld {
     tenants: TENANT_SLOTS.map(() => null),
     states: TENANT_SLOTS.map(() => "absent"),
     limits: null,
+    limitsHosted: null,
     devices: new Map(),
     access: "answer",
     lastSeen: START,
@@ -286,7 +290,7 @@ export class ServicesWorld {
           appleTeamId: "TEAM123456",
           operatorEmail: "ops@mattrax.app",
           vendorKeyArn: "in-memory",
-          hostedServerKeys: HOSTED_KEYS,
+          hostedServerKeys: self.hostedKeys,
           stripeWebhookSecret: WEBHOOK_SECRET,
         }),
         Layer.succeed(Entropy, { bytes: (length: number) => Uint8Array.from({ length }, () => Math.floor(random() * 256)) }),
@@ -449,6 +453,7 @@ export class ServicesWorld {
       return;
     }
     server.limits = { version: limits.version, limit: limits.limit, exempt: [...limits.exempt] };
+    server.limitsHosted = server.hosted;
   }
 
   private limitOf(server: ServerModel, tenant: string) {
@@ -470,6 +475,7 @@ export class ServicesWorld {
         add({ kind: "disconnect", server: index }, index === 1 ? 2 : 1);
         add({ kind: "accessMode", server: index, mode: server.access === "answer" ? "timeout" : "answer" });
         add({ kind: "ping", server: index }, 2);
+        if (SERVERS[index]?.name === "Fabrikam") add({ kind: "rehost", server: index });
         for (const user of USERS) for (const token of SIGN_INS) add({ kind: "signIn", user, server: index, token }, token === "fresh" ? 4 : 1);
       } else {
         add({ kind: "connect", server: index }, index === 1 ? 1 : server.hosted ? 10 : 4);
@@ -539,6 +545,8 @@ export class ServicesWorld {
         return;
       case "ping":
         return this.ping(this.server(action.server));
+      case "rehost":
+        return this.rehost(this.server(action.server));
       case "signIn":
         return this.signInTo(action.user, this.server(action.server), action.token);
       case "grant":
@@ -595,6 +603,15 @@ export class ServicesWorld {
     return { version: this.limitsVersion(server), limit: server.hosted ? FREE_DEVICES : null, exempt: server.hosted ? sorted(subscribed) : [] };
   }
 
+  private rehost(server: ServerModel) {
+    server.hosted = !server.hosted;
+    const at = this.hostedKeys.indexOf(server.keyId);
+    if (server.hosted && at < 0) this.hostedKeys.push(server.keyId);
+    if (!server.hosted && at >= 0) this.hostedKeys.splice(at, 1);
+    server.connected = false;
+    this.labels.add("hosted-changed");
+  }
+
   private async connect(server: ServerModel) {
     const allowed = await this.services.server.connected(server.keyId, `public-${server.index}`, IP);
     await this.settle();
@@ -614,6 +631,11 @@ export class ServicesWorld {
       "hello-limits",
       () => `expected ${JSON.stringify(expectedLimits)}, got ${JSON.stringify(limits)}`,
     );
+    const rehosted = server.limits !== null && server.limitsHosted !== server.hosted;
+    if (rehosted) {
+      check(limits.version > (server.limits?.version ?? -1), "limits-follow-hosted", () => `${server.keyId} is now ${server.hosted ? "hosted" : "self-hosted"} but hello sent ${JSON.stringify(limits)} over stored ${JSON.stringify(server.limits)}`);
+      this.labels.add("limits-follow-hosted");
+    }
     this.storeLimits(server, limits);
   }
 
@@ -669,7 +691,7 @@ export class ServicesWorld {
       return;
     }
     check("ok" in reply, "signed-in-accepted", () => JSON.stringify(reply));
-    this.routes.add(routeOf(user, server.keyId));
+    this.routes.set(routeOf(user, server.keyId), this.now);
     this.labels.add(SERVERS.some((other) => other.keyId !== server.keyId && other.origin === server.origin) ? "signed-in-shared-origin" : "signed-in");
   }
 
@@ -849,6 +871,11 @@ export class ServicesWorld {
     await this.services.dailyCron();
     await this.settle();
     this.labels.add("cron");
+    for (const [route, at] of this.routes) {
+      if (at >= this.now - ROUTE_MAX_AGE) continue;
+      this.routes.delete(route);
+      this.labels.add("route-expired");
+    }
     if (!healthy) return;
     for (const row of this.billingRows()) {
       const live = this.liveInStripe(row.stripe_customer_id);
@@ -923,7 +950,7 @@ export class ServicesWorld {
       .all()
       .map((row) => routeOf(USERS.find((user) => this.users[user] === row.account_id) ?? fail("routes-only-for-accounts", String(row.account_id)), String(row.server_key)))
       .sort();
-    check(JSON.stringify(routes) === JSON.stringify(sorted(this.routes)), "routes-only-from-fresh-sign-ins", () => `${JSON.stringify(routes)} vs ${JSON.stringify(sorted(this.routes))}`);
+    check(JSON.stringify(routes) === JSON.stringify(sorted(this.routes.keys())), "routes-only-from-fresh-sign-ins", () => `${JSON.stringify(routes)} vs ${JSON.stringify(sorted(this.routes.keys()))}`);
     for (const server of this.servers) {
       const row = this.db.prepare("SELECT origin FROM servers WHERE key_id = ?1").get(server.keyId) as { origin: string | null } | undefined;
       if (!server.introduced) {
@@ -938,7 +965,7 @@ export class ServicesWorld {
           check(stored === expected, "hosted-limit-follows-subscription", () => `${tenant.id}: server has ${JSON.stringify(server.limits)}, expected ${expected}`);
         }
       }
-      if (!server.hosted) check((server.limits?.limit ?? null) === null, "self-hosted-never-limited", () => JSON.stringify(server.limits));
+      if (!server.hosted && server.connected) check((server.limits?.limit ?? null) === null, "self-hosted-never-limited", () => JSON.stringify(server.limits));
     }
   }
 
@@ -946,7 +973,7 @@ export class ServicesWorld {
     return {
       now: this.now,
       servers: this.servers.map((server) => ({ connected: server.connected, tenants: this.present(server).length, limits: server.limits })),
-      routes: sorted(this.routes),
+      routes: sorted(this.routes.keys()),
       billing: this.billingRows().map((row) => row.subscription_status),
       stripe: [...this.stripe.subscriptions.values()].map((subscription) => subscription.status),
       queuedWebhooks: this.stripe.events.length,

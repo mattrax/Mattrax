@@ -18,10 +18,10 @@ const clockAt = (now: () => number): Clock.Clock => ({
   sleep: () => Effect.void,
 });
 
-const world = (options: { readonly burst?: (key: string) => boolean } = {}) => {
+const world = (options: { readonly burst?: (key: string) => boolean; readonly hosted?: readonly string[] } = {}) => {
   const db = migratedDatabase();
   const now = 1_800_000_000;
-  const layer = testServices(db, { hostedServerKeys: [HOSTED], ...options });
+  const layer = testServices(db, { hostedServerKeys: options.hosted ?? [HOSTED], ...(options.burst ? { burst: options.burst } : null) });
   const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(Effect.provideService(effect, Clock.Clock, clockAt(() => now)));
   const send = (key: string, type: string, body: unknown, reserve: Effect.Effect<boolean> = Effect.succeed(true), ip: string | null = null) =>
     run(handleServerRequest(key, type, body, { reserveApns: reserve, ip }).pipe(Effect.provide(layer))).then((result) => result.reply);
@@ -41,7 +41,7 @@ describe("server requests", () => {
     await connect(HOSTED);
     const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
     expect(ok(await send(KEY, "hello", hello))).toEqual({ limits: { version: 0, limit: null, exempt: [] } });
-    expect(ok(await send(HOSTED, "hello", { origin: "https://manage.mattrax.app", version: "0.1.0" }))).toEqual({ limits: { version: 0, limit: 5, exempt: [] } });
+    expect(ok(await send(HOSTED, "hello", { origin: "https://manage.mattrax.app", version: "0.1.0" }))).toEqual({ limits: { version: 1, limit: 5, exempt: [] } });
     expect(db.prepare("SELECT origin, version FROM servers WHERE key_id = ?1").get(KEY)).toEqual(hello);
     expect(await send(KEY, "hello", { origin: "https://mdm.acme.com/path", version: "0.1.0" })).toMatchObject({ error: { code: "invalid_request" } });
   });
@@ -50,8 +50,21 @@ describe("server requests", () => {
     const { db, send, connect } = world();
     await connect(HOSTED);
     db.prepare("INSERT INTO tenant_billing (server_key, tenant_id, stripe_customer_id, stripe_subscription_id, subscription_status, updated_at) VALUES (?1, ?2, 'cus_1', 'sub_1', 'active', 0)").run(HOSTED, TENANT);
-    db.prepare("UPDATE servers SET limits_version = 3 WHERE key_id = ?1").run(HOSTED);
+    db.prepare("UPDATE servers SET limits_version = 3, limits_hosted = 1 WHERE key_id = ?1").run(HOSTED);
     expect(ok(await send(HOSTED, "hello", { origin: "https://manage.mattrax.app", version: "0.1.0" }))).toEqual({ limits: { version: 3, limit: 5, exempt: [TENANT] } });
+  });
+
+  it("gives a server whose key joins or leaves HOSTED_SERVER_KEYS its new limits with a higher version", async () => {
+    const hosted: string[] = [];
+    const { send, connect } = world({ hosted });
+    await connect(KEY);
+    const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
+    expect(ok(await send(KEY, "hello", hello))).toEqual({ limits: { version: 0, limit: null, exempt: [] } });
+    hosted.push(KEY);
+    expect(ok(await send(KEY, "hello", hello))).toEqual({ limits: { version: 1, limit: 5, exempt: [] } });
+    expect(ok(await send(KEY, "hello", hello))).toEqual({ limits: { version: 1, limit: 5, exempt: [] } });
+    hosted.pop();
+    expect(ok(await send(KEY, "hello", hello))).toEqual({ limits: { version: 2, limit: null, exempt: [] } });
   });
 
   it("refuses malformed signed_in and purged bodies and unknown types", async () => {

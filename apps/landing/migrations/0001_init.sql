@@ -75,13 +75,15 @@ CREATE TABLE servers (
     origin TEXT,
     version TEXT,
     last_seen_at INTEGER NOT NULL,
-    limits_version INTEGER NOT NULL DEFAULT 0
+    limits_version INTEGER NOT NULL DEFAULT 0,
+    limits_hosted INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE account_servers (
     account_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     server_key TEXT NOT NULL REFERENCES servers(key_id) ON DELETE CASCADE,
     origin TEXT NOT NULL,
+    signed_in_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, server_key)
 );
 

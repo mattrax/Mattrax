@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { isHosted } from "./billing";
-import { MINUTE, nowSeconds } from "./common";
+import { DAY, MINUTE, nowSeconds } from "./common";
 import { Connections } from "./connections";
 import type { AccessAccount } from "./protocol";
 import type { ServerRow } from "./tenant-store";
@@ -9,6 +9,7 @@ import type { Account } from "./tokens";
 
 export const CONNECTED_WITHIN_SECONDS = 2 * MINUTE;
 export const ACCESS_TIMEOUT_MS = 3000;
+export const ROUTE_MAX_AGE_SECONDS = 90 * DAY;
 
 export const isConnected = (server: ServerRow, now: number) => server.last_seen_at >= now - CONNECTED_WITHIN_SECONDS;
 

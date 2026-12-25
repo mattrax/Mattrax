@@ -5,7 +5,7 @@ import type { WeightedAction } from "./services-world";
 
 const RUNS = Number(process.env.SERVICES_MODEL_RUNS ?? 600);
 const STEPS = Number(process.env.SERVICES_MODEL_STEPS ?? 60);
-const SEED = Number(process.env.SERVICES_MODEL_SEED ?? 20_270_120);
+const SEED = Number(process.env.SERVICES_MODEL_SEED ?? 20_261_225);
 
 const pick = (choices: readonly WeightedAction[], draw: number) => {
   const total = choices.reduce((sum, choice) => sum + choice.weight, 0);
@@ -81,6 +81,8 @@ describe("Cloud Services model", () => {
       "webhook-dropped",
       "stripe-outage",
       "cron",
+      "hosted-changed",
+      "limits-follow-hosted",
     ];
     expect(required.filter((label) => !seen.has(label))).toEqual([]);
   }, 600_000);

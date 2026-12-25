@@ -72,8 +72,11 @@ impl Socket {
 pub(crate) struct ServerRow {
     /// The origin the key announced in `hello`.
     pub origin: Option<String>,
-    /// The limits' version, bumped on every subscription change of the server's tenants.
+    /// The limits' version, bumped on every subscription change of the server's tenants
+    /// and whenever the key joins or leaves `HOSTED_SERVER_KEYS`.
     pub limits_version: u64,
+    /// Whether the key was hosted when its limits were last computed.
+    pub limits_hosted: bool,
 }
 
 /// A tenant's billing row, keyed by its server key and tenant ID.
@@ -134,15 +137,17 @@ pub(crate) struct Cloud {
     waiting: BTreeMap<String, Waiting>,
     /// APNs signings by server key and day.
     apns: BTreeMap<(String, i64), u32>,
-    /// Every limits Cloud Services sent, by server key: in `hello` replies
-    /// and pushes.
-    pub limits_sent: Vec<(String, Limits)>,
+    /// Every limits Cloud Services sent, by server key, with whether the key
+    /// was hosted then: in `hello` replies and pushes.
+    pub limits_sent: Vec<(String, Limits, bool)>,
     /// Every limits Cloud Services sent, by server key and version.
     pub limit_history: BTreeMap<(String, u64), Limits>,
     /// The key the world's replicas proved.
     pub server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
     pub hosted_world: bool,
+    /// Whether the key joined or left `HOSTED_SERVER_KEYS` during the trial.
+    pub rehosted: bool,
 }
 
 impl Cloud {
@@ -224,6 +229,21 @@ impl Cloud {
         self.sockets.retain(Socket::open);
     }
 
+    /// Lists or unlists the world's key in `HOSTED_SERVER_KEYS`. Changing it
+    /// deploys the Worker, which resets the Durable Object and closes every
+    /// socket. Reports whether the status changed.
+    pub(crate) fn rehost(&mut self, hosted: bool) -> bool {
+        if self.hosted_world == hosted {
+            return false;
+        }
+        self.hosted_world = hosted;
+        self.rehosted = true;
+        while let Some(index) = self.sockets.iter().position(Socket::open) {
+            self.close(index);
+        }
+        true
+    }
+
     /// Closes the open sockets `replica` opened.
     pub(crate) fn drop_replica(&mut self, replica: usize) -> bool {
         let mut dropped = false;
@@ -276,19 +296,30 @@ impl Cloud {
     }
 
     fn record_limits(&mut self, key: &str, limits: &Limits) {
-        self.limits_sent.push((key.to_owned(), limits.clone()));
+        let hosted = self.hosted(key);
+        self.limits_sent
+            .push((key.to_owned(), limits.clone(), hosted));
         self.limit_history
             .insert((key.to_owned(), limits.version), limits.clone());
     }
 
-    /// Landing's server-wide limits: on a hosted server every tenant without a
-    /// live subscription is capped; a self-hosted server has no cap.
-    pub(crate) fn limits(&self, key: &str) -> Limits {
-        let version = self
-            .servers
-            .get(key)
-            .map_or(0, |server| server.limits_version);
-        if !self.hosted(key) {
+    /// Landing's `serverLimits`: on a hosted server every tenant without a
+    /// live subscription is capped; a self-hosted server has no cap. The
+    /// version is bumped first when the key's hosted status changed since its
+    /// limits were last computed.
+    pub(crate) fn limits(&mut self, key: &str) -> Limits {
+        let hosted = self.hosted(key);
+        let version = match self.servers.get_mut(key) {
+            Some(server) => {
+                if server.limits_hosted != hosted {
+                    server.limits_hosted = hosted;
+                    server.limits_version += 1;
+                }
+                server.limits_version
+            }
+            None => 0,
+        };
+        if !hosted {
             return Limits {
                 version,
                 limit: None,

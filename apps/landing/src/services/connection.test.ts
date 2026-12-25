@@ -263,6 +263,28 @@ describe("server connection", () => {
     expect(socket.sent.slice(-2)).toEqual([{ id: "1", ok: {} }, { id: "2", ok: {} }]);
   });
 
+  it("settles a reply to Cloud's request at once, while the socket's earlier request is still being handled", async () => {
+    const key = await serverKey();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const world = harness(async () => {
+      await gate;
+      return { reply: { ok: {} } };
+    });
+    const socket = await world.connect(key);
+    const slow = world.core.message(socket, JSON.stringify({ id: "1", type: "purged", body: {} }));
+    const access = world.core.request({ type: "access", body: { account: { sub: "usr_1", email: "ada@acme.com", email_verified: true, name: "Ada" } } });
+    const frame = socket.last();
+    await world.core.message(socket, JSON.stringify({ id: frame.id, ok: { tenants: [] } }));
+    expect(await access).toEqual({ ok: { tenants: [] } });
+    expect(socket.sent.some((sent) => sent.id === "1")).toBe(false);
+    release();
+    await slow;
+    expect(socket.last()).toEqual({ id: "1", ok: {} });
+  });
+
   it("keeps processing a socket's frames after one handler fails", async () => {
     const key = await serverKey();
     let calls = 0;

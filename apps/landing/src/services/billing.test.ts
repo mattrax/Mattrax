@@ -37,7 +37,7 @@ const setup = (server: Server) => {
   const asked: { keyId: string; request: CloudRequest }[] = [];
   let current = server;
   for (const key of [HOSTED, SELF_HOSTED]) {
-    db.prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at) VALUES (?1, 'public', ?2, 0)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com");
+    db.prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at, limits_hosted) VALUES (?1, 'public', ?2, 0, ?3)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com", key === HOSTED ? 1 : 0);
   }
   const connections = Connections.layer((keyId) => ({
     request: async (request) => {

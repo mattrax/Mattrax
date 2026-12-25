@@ -89,32 +89,39 @@ impl World {
             .transpose()
     }
 
-    /// Cloud Services never sends a self-hosted server a limit, so none of its
-    /// tenants is limited.
+    /// Cloud Services never sends a self-hosted server a limit, so a server
+    /// only stores a limit Cloud Services sent while its key was hosted.
     async fn check_self_hosted_limits(&self) -> Result<(), Failure> {
-        let sent: Vec<(String, Limits)> = {
-            let cloud = self.services.fake.cloud();
-            cloud
-                .limits_sent
-                .iter()
-                .filter(|(key, limits)| !cloud.hosted(key) && limits.limit.is_some())
-                .cloned()
-                .collect()
-        };
+        let sent: Vec<(String, Limits)> = self
+            .services
+            .fake
+            .cloud()
+            .limits_sent
+            .iter()
+            .filter(|(_, limits, hosted)| !hosted && limits.limit.is_some())
+            .map(|(key, limits, _)| (key.clone(), limits.clone()))
+            .collect();
         if let Some((key, limits)) = sent.first() {
             return Err(Failure::new(
                 "self-hosted-no-limit",
                 format!("Cloud Services sent self-hosted server {key} {limits:?}"),
             ));
         }
-        if self.config().services == ServicesMode::SelfHosted
-            && let Some(stored) = self.stored_limits().await?
+        if let Some(stored) = self.stored_limits().await?
             && stored.limit.is_some()
         {
-            return Err(Failure::new(
-                "self-hosted-no-limit",
-                format!("a self-hosted server stores {stored:?}"),
-            ));
+            let cloud = self.services.fake.cloud();
+            let while_hosted = cloud.limits_sent.iter().any(|(key, limits, hosted)| {
+                *hosted && Some(key) == cloud.server_key.as_ref() && *limits == stored
+            });
+            if !while_hosted {
+                return Err(Failure::new(
+                    "self-hosted-no-limit",
+                    format!(
+                        "the server stores {stored:?}, which Cloud Services never sent while its key was hosted"
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -209,6 +216,9 @@ impl World {
             return Err(fail(format!(
                 "the server stores limits {stored:?}, Cloud Services' are {expected:?}"
             )));
+        }
+        if self.services.fake.cloud().rehosted {
+            self.coverage.insert("limits-follow-hosted");
         }
         self.coverage.insert("services-converged");
         Ok(())

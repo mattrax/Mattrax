@@ -518,6 +518,9 @@ pub enum ServicesAction {
         replica: usize,
         tenant: usize,
     },
+    /// The operator adds the world's key to `HOSTED_SERVER_KEYS`, or removes it,
+    /// and deploys Cloud Services.
+    Rehost { hosted: bool },
 }
 
 /// Labels a bounded run must reach.
@@ -561,10 +564,13 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
                 SignInForgery::Replayed,
             ]),
         },
-        _ => ServicesAction::SignApns {
+        79..=94 => ServicesAction::SignApns {
             actor,
             replica,
             tenant,
+        },
+        _ => ServicesAction::Rehost {
+            hosted: !world.services.fake.cloud().hosted_world,
         },
     }))
 }
@@ -632,6 +638,13 @@ impl World {
                 replica,
                 tenant,
             } => self.sign_apns(*actor, *replica, *tenant).await,
+            ServicesAction::Rehost { hosted } => {
+                if !self.services.fake.cloud().rehost(*hosted) {
+                    return Ok(Outcome::Skipped);
+                }
+                self.coverage.insert("hosted-changed");
+                Ok(Outcome::Applied)
+            }
         }
     }
 
