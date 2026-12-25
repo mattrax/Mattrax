@@ -2,7 +2,7 @@
 //! and the few environment values it may use. The application builds one
 //! `Context` at startup; the client never reads the process environment itself.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mttx_domain::{Clock, Entropy};
@@ -26,16 +26,6 @@ pub struct Context {
     /// Mattrax Cloud Services, where the Mattrax account signs in. `None`
     /// when it is turned off.
     pub services_url: Option<String>,
-}
-
-impl Context {
-    /// The directory `mttx` keeps credentials and creator keys in.
-    pub fn config_dir(&self) -> PathBuf {
-        self.credentials_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2,12 +2,12 @@
 //! server that lists them in `MATTRAX_TENANT_CREATORS`.
 
 use lexopt::prelude::*;
-use mttx_client::KeyStore;
-use mttx_client::creator::{self, CreatorKeys};
+use mttx_client::creator;
+use mttx_client::{Credentials, KeyStore};
 
 use super::{Action, Command, no_args, print_action_help};
 use crate::error::{Error, Usage};
-use crate::signin::warn_software_key;
+use crate::signin::{key_label, warn_software_key};
 
 pub const COMMAND: Command = Command {
     name: "creator-key",
@@ -50,17 +50,8 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     if let Some(reason) = &made.hardware_unavailable {
         warn_software_key(reason);
     }
-    let protection = made.key.key.protection();
     println!("Created creator key {} ({name})", made.key.id);
-    println!(
-        "Key: {}{}",
-        protection.name(),
-        if protection.hardware_backed() {
-            " (hardware-backed)"
-        } else {
-            " (not hardware-backed; the private key is in the creator keys file)"
-        }
-    );
+    println!("Key: {}", key_label(made.key.key.protection()));
     println!();
     println!("Add this to the server's environment to let this key create tenants:");
     println!("  MATTRAX_TENANT_CREATORS={}", made.key.creators_value());
@@ -73,14 +64,16 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         return Ok(());
     }
     let context = crate::host::context()?;
-    let file = CreatorKeys::load(&context).map_err(crate::error::client)?;
-    if file.keys.is_empty() {
+    let keys = Credentials::load(&context)
+        .map_err(crate::error::msg)?
+        .creator_keys;
+    if keys.is_empty() {
         println!("No creator keys. Make one with `mttx creator-key create`.");
         return Ok(());
     }
-    for key in file.keys {
+    for key in keys {
         println!("{} {}", key.id, key.name);
-        println!("  key: {}", key.key.protection().name());
+        println!("  key: {}", key_label(key.key.protection()));
         println!("  created: {}", key.created_at);
         println!("  MATTRAX_TENANT_CREATORS={}", key.creators_value());
     }

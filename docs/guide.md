@@ -54,7 +54,7 @@ On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATO
 - `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a creator key, the provider and email you gave.
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
-If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) on, there's nothing else to set up: the tenant appears under your Mattrax account on mattrax.app, and Cloud Services can sign its Apple push certificate. If `mttx init` is interrupted, run it again in the same directory to resume. It doesn't create a second tenant.
+If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) on, there's nothing else to set up: the tenant appears under your Mattrax account on mattrax.app, and Cloud Services can sign its Apple push certificate.
 
 ### Signing in later
 

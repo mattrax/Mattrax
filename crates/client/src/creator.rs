@@ -1,10 +1,7 @@
 //! Creator keys: P-256 keys an operator lists in a server's
 //! `MATTRAX_TENANT_CREATORS`, which sign the key grants `mttx init` creates
-//! tenants with. Kept beside the credentials file, hardware-backed when the
+//! tenants with. Kept in the credentials file, hardware-backed when the
 //! machine can.
-
-use std::io;
-use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,10 +12,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::client::normalise_server;
 use crate::context::Context;
-use crate::credentials::StoredKey;
+use crate::credentials::{Credentials, StoredKey};
 use crate::dpop::{DpopKey, KeyStore, create_key};
 use crate::error::Error;
-use crate::files::Mode;
 
 /// The JWT `typ` of a tenant creation grant.
 pub const GRANT_TYPE: &str = "mattrax-tenant-grant+jwt";
@@ -51,49 +47,6 @@ impl std::fmt::Debug for StoredCreatorKey {
             .field("name", &self.name)
             .field("id", &self.id)
             .finish_non_exhaustive()
-    }
-}
-
-/// The creator keys file.
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct CreatorKeys {
-    pub keys: Vec<StoredCreatorKey>,
-}
-
-/// Where creator keys are kept: `creator-keys.json` beside the credentials file.
-pub fn path(context: &Context) -> PathBuf {
-    context.config_dir().join("creator-keys.json")
-}
-
-impl CreatorKeys {
-    pub fn load(context: &Context) -> Result<Self, Error> {
-        let path = path(context);
-        match context.files.read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                Error::Credentials(format!("could not parse '{}': {error}", path.display()))
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(Error::Credentials(format!(
-                "could not read '{}': {error}",
-                path.display()
-            ))),
-        }
-    }
-
-    pub fn save(&self, context: &Context) -> Result<(), Error> {
-        let path = path(context);
-        let bytes = serde_json::to_vec_pretty(self)?;
-        context
-            .files
-            .write(&path, &bytes, Mode::Private)
-            .map_err(|error| {
-                Error::Credentials(format!("could not write '{}': {error}", path.display()))
-            })
-    }
-
-    /// The first key whose ID is in `ids`.
-    pub fn find(&self, ids: &[String]) -> Option<&StoredCreatorKey> {
-        self.keys.iter().find(|key| ids.contains(&key.id))
     }
 }
 
@@ -130,9 +83,9 @@ pub fn create(context: &Context, name: &str, keys: KeyStore) -> Result<NewCreato
         created_at: context.clock.now(),
         key: StoredKey::from_key(&made.key),
     };
-    let mut file = CreatorKeys::load(context)?;
-    file.keys.push(key.clone());
-    file.save(context)?;
+    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
+    credentials.creator_keys.push(key.clone());
+    credentials.save(context).map_err(Error::Credentials)?;
     Ok(NewCreatorKey {
         key,
         hardware_unavailable: made.hardware_unavailable,

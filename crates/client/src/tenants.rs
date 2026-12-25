@@ -1,8 +1,6 @@
 //! The tenants a person can reach on a server, across every session stored
 //! there and the Mattrax account.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use mttx_api::{TenantEntry, TenantList};
 
 use crate::client::{Client, normalise_server};
@@ -15,30 +13,21 @@ use crate::select::{account_serves, exchange_account, mattrax_identity};
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.
 pub fn merge(lists: impl IntoIterator<Item = TenantList>) -> TenantList {
-    let mut order = Vec::new();
-    let mut merged: BTreeMap<String, (TenantEntry, BTreeSet<String>)> = BTreeMap::new();
+    let mut items: Vec<TenantEntry> = Vec::new();
     for entry in lists.into_iter().flat_map(|list| list.items) {
-        let id = entry.tenant.id.to_string();
-        let permissions = entry.permissions.iter().cloned();
-        match merged.get_mut(&id) {
-            Some((_, seen)) => seen.extend(permissions),
-            None => {
-                order.push(id.clone());
-                let seen = permissions.collect();
-                merged.insert(id, (entry, seen));
-            }
+        match items
+            .iter_mut()
+            .find(|seen| seen.tenant.id == entry.tenant.id)
+        {
+            Some(seen) => seen.permissions.extend(entry.permissions),
+            None => items.push(entry),
         }
     }
-    TenantList {
-        items: order
-            .into_iter()
-            .filter_map(|id| merged.remove(&id))
-            .map(|(mut entry, permissions)| {
-                entry.permissions = permissions.into_iter().collect();
-                entry
-            })
-            .collect(),
+    for entry in &mut items {
+        entry.permissions.sort();
+        entry.permissions.dedup();
     }
+    TenantList { items }
 }
 
 /// What listing across sessions found.
@@ -117,6 +106,8 @@ pub async fn list_all(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use mttx_domain::{Tenant, TenantId, Timestamp};
 
     use super::*;

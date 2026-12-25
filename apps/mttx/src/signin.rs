@@ -3,7 +3,7 @@
 //! and `mttx_client::account`.
 
 use mttx_client::signin::Notice;
-use mttx_client::{KeyStore, Stored, StoredAccount, StoredCredential};
+use mttx_client::{KeyProtection, KeyStore, Stored, StoredAccount, StoredCredential};
 use mttx_domain::TenantId;
 
 use crate::error::Error;
@@ -45,17 +45,17 @@ pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
         credential.display_name()
     );
     println!("Provider: {}", credential.provider);
-    print_key(credential);
+    println!("Key: {}", key_label(credential.key.protection()));
 }
 
-/// Prints where a session's key is held.
-pub fn print_key(credential: &StoredCredential) {
-    let protection = credential.key.protection();
-    if protection.hardware_backed() {
-        println!("Key: {} (hardware-backed)", protection.name());
+/// Where a key is held, for showing.
+pub fn key_label(protection: KeyProtection) -> String {
+    let backed = if protection.hardware_backed() {
+        "hardware-backed"
     } else {
-        println!("Key: {} (not hardware-backed)", protection.name());
-    }
+        "not hardware-backed"
+    };
+    format!("{}, {backed}", protection.name())
 }
 
 /// Warns that the sign-in's key is software because the hardware couldn't

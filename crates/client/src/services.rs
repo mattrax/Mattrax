@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::client::{header_value, json_request, normalise_server, parse_url};
 use crate::context::Context;
 use crate::error::Error;
+use crate::machines::{Approval, Authorization, Poll};
 
 /// Mattrax Cloud Services. Only debug builds may point elsewhere, with `MATTRAX_SERVICES_URL`.
 pub const DEFAULT_SERVICES_URL: &str = "https://mattrax.app";
@@ -44,31 +45,19 @@ pub fn configured_url(
 /// The OAuth client ID `mttx` signs in to Cloud Services as.
 pub const CLIENT_ID: &str = "mttx";
 
-/// A started device sign-in to a Mattrax account (RFC 8628).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct AccountDeviceCode {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    #[serde(default)]
-    pub verification_uri_complete: Option<String>,
-    pub expires_in: u64,
+#[derive(Deserialize)]
+struct DeviceCode {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
     #[serde(default = "default_interval")]
-    pub interval: u64,
+    interval: u64,
 }
 
 fn default_interval() -> u64 {
     5
-}
-
-/// Why a poll of the account device sign-in returned no token.
-#[derive(Debug)]
-pub enum AccountPollError {
-    Pending,
-    SlowDown,
-    Expired,
-    Denied,
-    Failed(Error),
 }
 
 #[derive(Deserialize)]
@@ -135,7 +124,7 @@ impl Services {
     }
 
     /// Starts a device sign-in to a Mattrax account.
-    pub async fn device_code(&self) -> Result<AccountDeviceCode, Error> {
+    pub async fn device_code(&self) -> Result<Authorization, Error> {
         let response = self
             .post(
                 "/services/auth/device/code",
@@ -143,13 +132,19 @@ impl Services {
                 &json!({ "client_id": CLIENT_ID }),
             )
             .await?;
-        let mut code: AccountDeviceCode = decode(&response)?;
-        code.verification_uri = self.absolute(&code.verification_uri)?;
-        code.verification_uri_complete = code
+        let code: DeviceCode = decode(&response)?;
+        let approve_url = code
             .verification_uri_complete
-            .map(|uri| self.absolute(&uri))
-            .transpose()?;
-        Ok(code)
+            .unwrap_or(code.verification_uri);
+        Ok(Authorization {
+            device_code: code.device_code,
+            approval: Approval {
+                user_code: code.user_code,
+                verification_uri_complete: self.absolute(&approve_url)?,
+            },
+            expires_in: code.expires_in,
+            interval: code.interval,
+        })
     }
 
     fn absolute(&self, uri: &str) -> Result<String, Error> {
@@ -160,7 +155,7 @@ impl Services {
     }
 
     /// Polls the device sign-in, returning the account's bearer token once approved.
-    pub async fn device_token(&self, device_code: &str) -> Result<String, AccountPollError> {
+    pub async fn device_token(&self, device_code: &str) -> Result<String, Poll> {
         let response = self
             .post(
                 "/services/auth/device/token",
@@ -172,21 +167,21 @@ impl Services {
                 }),
             )
             .await
-            .map_err(AccountPollError::Failed)?;
+            .map_err(|error| Poll::Failed(error.to_string()))?;
         if response.status.is_success() {
             return decode::<DeviceToken>(&response)
                 .map(|token| token.access_token)
-                .map_err(AccountPollError::Failed);
+                .map_err(|error| Poll::Failed(error.to_string()));
         }
         let error = serde_json::from_slice::<Value>(&response.body)
             .ok()
             .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned));
         Err(match error.as_deref() {
-            Some("authorization_pending") => AccountPollError::Pending,
-            Some("slow_down") => AccountPollError::SlowDown,
-            Some("expired_token") => AccountPollError::Expired,
-            Some("access_denied") => AccountPollError::Denied,
-            _ => AccountPollError::Failed(failure(&response)),
+            Some("authorization_pending") => Poll::Pending,
+            Some("slow_down") => Poll::SlowDown,
+            Some("expired_token") => Poll::Expired,
+            Some("access_denied") => Poll::Denied,
+            _ => Poll::Failed(failure(&response).to_string()),
         })
     }
 
@@ -268,7 +263,7 @@ fn failure(response: &Response) -> Error {
     let field = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_owned);
     let code = field("code").or_else(|| field("error"));
     if response.status == StatusCode::FORBIDDEN && code.as_deref() == Some("not_allowed") {
-        return Error::NotAllowed(field("message").unwrap_or_else(|| {
+        return Error::Other(field("message").unwrap_or_else(|| {
             "Mattrax Cloud Services doesn't allow your account to do this".to_owned()
         }));
     }

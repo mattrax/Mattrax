@@ -179,17 +179,11 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         println!();
         println!("{server}");
         for session in sessions {
-            let protection = session.key.protection();
             println!(
-                "  {} through {} (key: {}{})",
+                "  {} through {} (key: {})",
                 session.display_name(),
                 session.provider,
-                protection.name(),
-                if protection.hardware_backed() {
-                    ", hardware-backed"
-                } else {
-                    ""
-                }
+                signin::key_label(session.key.protection())
             );
         }
     }

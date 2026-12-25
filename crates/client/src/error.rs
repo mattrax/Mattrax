@@ -20,22 +20,15 @@ impl fmt::Display for ApiError {
     }
 }
 
-/// What the person can do about a problem whose detail alone doesn't say.
-pub fn problem_hint(code: &str) -> Option<&'static str> {
-    match code {
-        "device-limit-reached" => Some(
-            "the tenant's `max_devices` or its enrollment limit from Mattrax Cloud Services is reached; a subscription on mattrax.app lifts the enrollment limit (`mttx services status` shows it)",
-        ),
-        "services-unavailable" => Some("Mattrax Cloud Services is having an issue, try again"),
-        _ => None,
-    }
-}
-
 fn write_hint(f: &mut fmt::Formatter<'_>, code: &str) -> fmt::Result {
-    match problem_hint(code) {
-        Some(hint) => write!(f, "\nhint: {hint}"),
-        None => Ok(()),
-    }
+    let hint = match code {
+        "device-limit-reached" => {
+            "the tenant's `max_devices` or its enrollment limit from Mattrax Cloud Services is reached; a subscription on mattrax.app lifts the enrollment limit (`mttx services status` shows it)"
+        }
+        "services-unavailable" => "Mattrax Cloud Services is having an issue, try again",
+        _ => return Ok(()),
+    };
+    write!(f, "\nhint: {hint}")
 }
 
 impl std::error::Error for ApiError {}
@@ -116,8 +109,6 @@ pub enum Error {
     },
     /// The Mattrax account isn't signed in, or its session ended.
     AccountSignedOut,
-    /// Cloud Services refused because the account may not do this (`403 not_allowed`).
-    NotAllowed(String),
     Other(String),
     /// Configuration diagnostics produced before a request was sent.
     Config(Diagnostics),
@@ -156,9 +147,7 @@ impl fmt::Display for Error {
             Self::Http(error) => write!(f, "request failed: {error}"),
             Self::Json(error) => write!(f, "could not parse response: {error}"),
             Self::Api(error) => write!(f, "{error}"),
-            Self::Credentials(message) | Self::NotAllowed(message) | Self::Other(message) => {
-                f.write_str(message)
-            }
+            Self::Credentials(message) | Self::Other(message) => f.write_str(message),
             Self::NotSignedIn { server } => {
                 write!(
                     f,

@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use mttx_client::services::configured_url;
-use mttx_client::{Context, Credentials, Files, GithubOidc, Mode};
+use mttx_client::{Context, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
 use mttx_domain::{SystemClock, SystemEntropy};
 use mttx_egress::ReqwestEgress;
@@ -66,7 +66,6 @@ impl Host {
                 env_value("MATTRAX_SERVICES_URL").as_deref(),
             )?,
         };
-        discard_older_credentials(&context);
         Ok(Self {
             context,
             upload_jobs: env_value("MTTX_UPLOAD_JOBS").and_then(|value| value.parse().ok()),
@@ -133,20 +132,6 @@ fn credentials_path() -> Result<PathBuf, String> {
     let home = env_value("HOME")
         .ok_or_else(|| "HOME is not set; cannot locate the credentials file".to_owned())?;
     Ok(PathBuf::from(home).join(".config/mattrax/credentials.json"))
-}
-
-/// Replaces a credentials file an older `mttx` wrote, saying so once.
-fn discard_older_credentials(context: &Context) {
-    if let Ok(mut credentials) = Credentials::load(context)
-        && credentials.discarded_older_file()
-    {
-        eprintln!(
-            "note: your saved sign-ins were made by an older mttx and have been removed; sign in again with `mttx auth login`"
-        );
-        if let Err(error) = credentials.save(context) {
-            eprintln!("warning: {error}");
-        }
-    }
 }
 
 fn env_value(name: &str) -> Option<String> {

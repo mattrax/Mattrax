@@ -1,57 +1,23 @@
-//! The state `mttx init` keeps between runs, and the genesis configuration it
-//! creates a tenant with.
-//!
-//! The tenant ID is chosen and recorded in `<config>.pending` before the server
-//! is asked to create it. A run that stops part way resumes from this file, so a
-//! retry can't create a second tenant. Only `mttx init --abandon` removes it.
-
-use std::path::{Path, PathBuf};
+//! The genesis configuration `mttx init` creates a tenant with, and the
+//! configuration it writes from the server's export.
 
 use mttx_config::ResolvedConfig;
 use mttx_domain::{Email, TenantId};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::context::Context;
 use crate::error::Error;
-use crate::files::Mode;
 use crate::select::MATTRAX_PROVIDER;
-
-/// A tenant `mttx init` has started creating.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingInit {
-    /// The normalised server URL the tenant is created on.
-    pub server: String,
-    pub name: String,
-    pub tenant_id: TenantId,
-    /// Who grants the creation. A retry must be granted by the same creator.
-    pub creator: PendingCreator,
-    /// The genesis configuration's choices, with a creator key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub genesis: Option<Genesis>,
-}
-
-/// Who grants a tenant's creation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum PendingCreator {
-    /// A local creator key, by key ID.
-    Key { id: String },
-    /// Cloud Services, for the signed-in Mattrax account.
-    Services,
-}
 
 /// What a key grant's genesis configuration grants: the first administrator,
 /// by email or subject, through one sign-in provider.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Genesis {
     pub provider: GenesisProvider,
     pub administrator: GenesisAdministrator,
 }
 
 /// How the genesis `administrator` entry narrows to the first administrator.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "by", rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenesisAdministrator {
     /// A verified email address. An OpenID Connect provider must send
     /// `email_verified: true` for it to match.
@@ -68,8 +34,7 @@ pub enum AdministratorBy {
 }
 
 /// The sign-in provider of a genesis configuration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenesisProvider {
     /// Mattrax SSO, when Cloud Services is on.
     Mattrax,
@@ -98,18 +63,12 @@ pub fn genesis_config(
             GENESIS_OIDC_PROVIDER,
         ),
     };
-    let entry = match &genesis.administrator {
-        GenesisAdministrator::Email { email } => json!({
-            "role": "administrator",
-            "provider": provider,
-            "email": email.as_str(),
-        }),
-        GenesisAdministrator::Subject { subject } => json!({
-            "role": "administrator",
-            "provider": provider,
-            "subject": subject,
-        }),
+    let (field, value) = match &genesis.administrator {
+        GenesisAdministrator::Email { email } => ("email", email.as_str()),
+        GenesisAdministrator::Subject { subject } => ("subject", subject.as_str()),
     };
+    let mut entry = json!({ "role": "administrator", "provider": provider });
+    entry[field] = json!(value);
     Ok(serde_json::from_value(json!({
         "tenant": {
             "id": tenant.as_str(),
@@ -118,48 +77,6 @@ pub fn genesis_config(
             "access": [entry],
         },
     }))?)
-}
-
-/// The pending file beside the configuration: `mattrax.yaml` gives
-/// `mattrax.yaml.pending`.
-pub fn pending_path(config: &Path) -> PathBuf {
-    let mut name = config
-        .file_name()
-        .map(ToOwned::to_owned)
-        .unwrap_or_default();
-    name.push(".pending");
-    config.with_file_name(name)
-}
-
-pub fn read_pending(context: &Context, path: &Path) -> Result<Option<PendingInit>, Error> {
-    match context.files.read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
-            Error::Other(format!(
-                "could not read '{}': {error}; delete it and run `mttx init` again, or use --abandon",
-                path.display()
-            ))
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Error::Other(format!(
-            "could not read '{}': {error}",
-            path.display()
-        ))),
-    }
-}
-
-pub fn write_pending(context: &Context, path: &Path, pending: &PendingInit) -> Result<(), Error> {
-    let bytes = serde_json::to_vec_pretty(pending)?;
-    context
-        .files
-        .write(path, &bytes, Mode::Private)
-        .map_err(|error| Error::Other(format!("could not write '{}': {error}", path.display())))
-}
-
-pub fn remove_pending(context: &Context, path: &Path) -> Result<(), Error> {
-    context
-        .files
-        .remove(path)
-        .map_err(|error| Error::Other(format!("could not remove '{}': {error}", path.display())))
 }
 
 /// Adds the client-side `tenant.id` and `tenant.server` to a configuration the

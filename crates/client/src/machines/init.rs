@@ -2,88 +2,62 @@ use std::path::PathBuf;
 
 use mttx_api::{
     CommonError, CreateTenantError, CreateTenantResponse, GetDeploymentConfigYamlError, Health,
-    HealthStatus, ServicesState, TenantCreation,
+    HealthStatus, ServicesState,
 };
 use mttx_config::ResolvedConfig;
-use mttx_domain::{Email, Tenant, TenantId};
+use mttx_domain::{Email, TenantId};
 use mttx_machine::{Cx, Kind, Machine, Next};
 
 use crate::client::CLOUD_URL;
 use crate::error::CallError;
 use crate::init::{
-    AdministratorBy, Genesis, GenesisAdministrator, GenesisProvider, PendingCreator, PendingInit,
-    genesis_config,
+    AdministratorBy, Genesis, GenesisAdministrator, GenesisProvider, genesis_config, render_config,
 };
 
 #[derive(Clone, Debug)]
 pub struct InitContext {
     pub config_path: PathBuf,
-    pub pending_path: PathBuf,
     pub server: String,
     pub name: Option<String>,
+    pub key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitError {
     Invalid(&'static str),
-    Api(String),
-    ConfigExists,
-    /// Nobody this machine can act as may create tenants on the server.
-    CreationOff(String),
-    Unhealthy(String),
-    File(String),
-    Render(String),
-    /// No grant could be had, or the server refused it.
-    Grant(String),
-    /// Another creator already holds the pending tenant ID.
-    TenantIdTaken,
-    /// Signing in to the new tenant failed.
-    SignIn(String),
+    Failed(String),
 }
 
 impl std::fmt::Display for InitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
-            Self::Api(message)
-            | Self::CreationOff(message)
-            | Self::Unhealthy(message)
-            | Self::File(message)
-            | Self::Render(message)
-            | Self::Grant(message) => f.write_str(message),
-            Self::ConfigExists => f.write_str("a configuration already exists"),
-            Self::TenantIdTaken => f.write_str(
-                "another creator already created the tenant this run started; create it as the same creator, or run `mttx init --abandon`",
-            ),
-            Self::SignIn(message) => write!(
-                f,
-                "created the tenant, but signing in to it failed: {message}"
-            ),
+            Self::Failed(message) => f.write_str(message),
         }
     }
 }
 
 impl std::error::Error for InitError {}
 
-/// What the server said about creating tenants.
-#[derive(Clone, Debug)]
-pub struct Facts {
-    pub creation: TenantCreation,
-    /// Whether Cloud Services is on at the server, so tenants can name `mattrax`.
-    pub mattrax: bool,
-    /// The server key's ID, which Cloud Services grants are requested for.
-    pub server_key: Option<String>,
-}
-
-/// Why no creation grant was had.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GrantFailure {
-    /// Cloud Services refused the Mattrax account (`403 not_allowed`), with its reason.
-    NotAllowed(String),
-    Failed(String),
+pub struct LocalKey {
+    pub name: String,
+    pub id: String,
 }
 
-/// The person's answers for a key grant's genesis configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Creator {
+    Key { id: String },
+    Services { server_key: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    context: InitContext,
+    creator: Creator,
+    mattrax: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct GenesisAnswer {
     pub provider: GenesisProvider,
@@ -93,69 +67,42 @@ pub struct GenesisAnswer {
 
 #[derive(Clone, Kind)]
 pub enum InitState {
-    CheckingPath {
+    Inspecting {
         context: InitContext,
     },
     ReadingHealth {
         context: InitContext,
-        pending: Option<PendingInit>,
-    },
-    FindingKey {
-        context: InitContext,
-        pending: Option<PendingInit>,
-        facts: Facts,
-    },
-    CheckingAccount {
-        context: InitContext,
-        pending: Option<PendingInit>,
-        facts: Facts,
+        keys: Vec<LocalKey>,
+        account: bool,
     },
     SigningInAccount {
-        context: InitContext,
-        pending: Option<PendingInit>,
-        facts: Facts,
+        plan: Plan,
     },
     AskingName {
-        context: InitContext,
-        creator: PendingCreator,
-        facts: Facts,
+        plan: Plan,
     },
     AskingGenesis {
-        context: InitContext,
+        plan: Plan,
         name: String,
-        creator: PendingCreator,
-        facts: Facts,
-    },
-    Reserving {
-        context: InitContext,
-        pending: PendingInit,
-        facts: Facts,
     },
     Granting {
         context: InitContext,
-        pending: PendingInit,
-        facts: Facts,
+        tenant_id: TenantId,
+        name: String,
+        genesis: Option<Genesis>,
     },
     Creating {
         context: InitContext,
-        pending: PendingInit,
     },
     SigningIn {
         context: InitContext,
-        pending: PendingInit,
-        tenant: Tenant,
+        tenant_id: TenantId,
     },
     Exporting {
         context: InitContext,
-        pending: PendingInit,
-        tenant: Tenant,
+        tenant_id: TenantId,
     },
-    Writing {
-        context: InitContext,
-        pending: PendingInit,
-        tenant: Tenant,
-        contents: String,
-    },
+    Writing,
     Done,
 }
 
@@ -165,21 +112,16 @@ pub enum InitEvent {
     Begin {
         context: InitContext,
     },
-    PathsChecked {
+    Inspected {
         config_exists: bool,
-        config_tenant: Option<TenantId>,
-        pending: Option<PendingInit>,
+        keys: Vec<LocalKey>,
+        account: bool,
     },
     HealthChecked(Result<Health, CallError<CommonError>>),
-    /// The IDs of the creator keys on this machine.
-    KeysListed(Result<Vec<String>, String>),
-    /// Whether the Mattrax account is signed in.
-    AccountChecked(bool),
     AccountSignedIn(Result<(), String>),
     NameEntered(String),
     GenesisEntered(GenesisAnswer),
-    PendingWritten(Result<(), String>),
-    Granted(Result<String, GrantFailure>),
+    Granted(Result<String, String>),
     TenantCreated(Result<CreateTenantResponse, CallError<CreateTenantError>>),
     SignedIn(Result<(), String>),
     ConfigExported(Result<String, CallError<GetDeploymentConfigYamlError>>),
@@ -188,30 +130,17 @@ pub enum InitEvent {
 
 #[derive(Clone, Debug)]
 pub enum InitEffect {
-    CheckPath {
+    Inspect {
         config_path: PathBuf,
-        pending_path: PathBuf,
     },
     CheckHealth {
         server: String,
     },
-    ListCreatorKeys,
-    CheckAccount,
     SignInAccount,
     PromptName,
-    /// Ask for the genesis provider and first administrator. `mattrax` says
-    /// whether Mattrax SSO can be chosen; `problem` is why the last answer
-    /// was refused.
     PromptGenesis {
         mattrax: bool,
         problem: Option<String>,
-    },
-    WritePending {
-        path: PathBuf,
-        pending: PendingInit,
-    },
-    RemovePending {
-        path: PathBuf,
     },
     SignKeyGrant {
         key_id: String,
@@ -241,13 +170,13 @@ pub enum InitEffect {
         config_path: PathBuf,
         contents: String,
     },
-    ReportAlreadyDone {
-        config_path: PathBuf,
-        tenant_id: TenantId,
-    },
 }
 
 pub struct Init;
+
+fn failed<T>(message: impl Into<String>) -> Result<T, InitError> {
+    Err(InitError::Failed(message.into()))
+}
 
 fn generate_id(cx: &Cx<'_>) -> TenantId {
     let millis = u64::try_from(cx.now.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
@@ -259,198 +188,93 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
     })
 }
 
-fn creation_off(server: &str) -> InitError {
-    InitError::CreationOff(format!(
-        "tenant creation is off on {server} (MATTRAX_TENANT_CREATORS=none). Its operator turns it on by setting MATTRAX_TENANT_CREATORS to a key from `mttx creator-key create`, to `services` (every Mattrax account may create tenants), or to `mattrax:email=<address>` (one Mattrax account may)"
-    ))
-}
-
-fn grant_effect(
+fn choose_creator(
     context: &InitContext,
-    pending: &PendingInit,
-    facts: &Facts,
-) -> Result<InitEffect, InitError> {
-    match &pending.creator {
-        PendingCreator::Key { id } => Ok(InitEffect::SignKeyGrant {
-            key_id: id.clone(),
-            server: context.server.clone(),
-            tenant_id: pending.tenant_id.clone(),
-        }),
-        PendingCreator::Services => match &facts.server_key {
-            Some(server_key) => Ok(InitEffect::RequestServicesGrant {
+    keys: &[LocalKey],
+    health: &Health,
+) -> Result<Creator, InitError> {
+    let key = |key: &LocalKey| Creator::Key { id: key.id.clone() };
+    if let Some(name) = &context.key {
+        return match keys.iter().find(|key| &key.name == name) {
+            Some(found) => Ok(key(found)),
+            None => failed(format!(
+                "there is no creator key named '{name}' on this machine; run `mttx creator-key list`"
+            )),
+        };
+    }
+    match keys {
+        [only] => Ok(key(only)),
+        [] => match &health.services.key_id {
+            Some(server_key) if health.tenant_creation.services => Ok(Creator::Services {
                 server_key: server_key.clone(),
-                tenant_id: pending.tenant_id.clone(),
             }),
-            None => Err(InitError::CreationOff(format!(
-                "{} has Cloud Services off, so Mattrax accounts can't create tenants on it",
+            _ => failed(format!(
+                "{} doesn't let Mattrax accounts create tenants, and this machine has no creator key. Make one with `mttx creator-key create` and ask the server's operator to add it to MATTRAX_TENANT_CREATORS",
                 context.server
-            ))),
+            )),
         },
+        several => failed(format!(
+            "this machine has several creator keys; choose one with --key <name>: {}",
+            several
+                .iter()
+                .map(|key| key.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
 }
 
-fn granting(
-    context: &InitContext,
-    pending: PendingInit,
-    facts: &Facts,
-) -> Result<Next<Init>, InitError> {
-    let effect = grant_effect(context, &pending, facts)?;
-    Ok(Next::new(
-        Some(InitState::Granting {
-            context: context.clone(),
-            pending,
-            facts: facts.clone(),
-        }),
-        vec![effect],
-    ))
+fn named(plan: &Plan, name: String, cx: &Cx<'_>) -> Next<Init> {
+    match &plan.creator {
+        Creator::Key { .. } => asking_genesis(plan, name, None),
+        Creator::Services { server_key } => {
+            let tenant_id = generate_id(cx);
+            Next::new(
+                Some(InitState::Granting {
+                    context: plan.context.clone(),
+                    tenant_id: tenant_id.clone(),
+                    name,
+                    genesis: None,
+                }),
+                vec![InitEffect::RequestServicesGrant {
+                    server_key: server_key.clone(),
+                    tenant_id,
+                }],
+            )
+        }
+    }
 }
 
-fn reserving(
-    context: &InitContext,
-    name: String,
-    creator: PendingCreator,
-    genesis: Option<Genesis>,
-    facts: &Facts,
-    cx: &Cx<'_>,
-) -> Next<Init> {
-    let pending = PendingInit {
-        server: context.server.clone(),
-        name,
-        tenant_id: generate_id(cx),
-        creator,
-        genesis,
-    };
-    Next::new(
-        Some(InitState::Reserving {
-            context: context.clone(),
-            pending: pending.clone(),
-            facts: facts.clone(),
-        }),
-        vec![InitEffect::WritePending {
-            path: context.pending_path.clone(),
-            pending,
-        }],
-    )
-}
-
-fn asking_genesis(
-    context: &InitContext,
-    name: String,
-    creator: PendingCreator,
-    facts: &Facts,
-    problem: Option<String>,
-) -> Next<Init> {
+fn asking_genesis(plan: &Plan, name: String, problem: Option<String>) -> Next<Init> {
     Next::new(
         Some(InitState::AskingGenesis {
-            context: context.clone(),
+            plan: plan.clone(),
             name,
-            creator,
-            facts: facts.clone(),
         }),
         vec![InitEffect::PromptGenesis {
-            mattrax: facts.mattrax,
+            mattrax: plan.mattrax,
             problem,
         }],
     )
 }
 
-fn named(
-    context: &InitContext,
-    name: String,
-    creator: PendingCreator,
-    facts: &Facts,
-    cx: &Cx<'_>,
-) -> Next<Init> {
-    match creator {
-        PendingCreator::Key { .. } => asking_genesis(context, name, creator, facts, None),
-        PendingCreator::Services => reserving(context, name, creator, None, facts, cx),
-    }
+fn asking_name(plan: &Plan) -> Next<Init> {
+    Next::new(
+        Some(InitState::AskingName { plan: plan.clone() }),
+        vec![InitEffect::PromptName],
+    )
 }
 
-/// Continues once the creator is known: a pending tenant goes on to its
-/// grant; a new one needs its name, and with a creator key its genesis.
-fn with_creator(
-    context: &InitContext,
-    pending: Option<PendingInit>,
-    creator: PendingCreator,
-    facts: &Facts,
-    cx: &Cx<'_>,
-) -> Result<Next<Init>, InitError> {
-    if let Some(pending) = pending {
-        return granting(context, pending, facts);
-    }
-    match context
+fn named_or_asked(plan: &Plan, cx: &Cx<'_>) -> Next<Init> {
+    match plan
+        .context
         .name
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
     {
-        Some(name) => Ok(named(context, name.to_owned(), creator, facts, cx)),
-        None => Ok(Next::new(
-            Some(InitState::AskingName {
-                context: context.clone(),
-                creator,
-                facts: facts.clone(),
-            }),
-            vec![InitEffect::PromptName],
-        )),
-    }
-}
-
-fn checking_account(
-    context: &InitContext,
-    pending: Option<PendingInit>,
-    facts: &Facts,
-) -> Next<Init> {
-    Next::new(
-        Some(InitState::CheckingAccount {
-            context: context.clone(),
-            pending,
-            facts: facts.clone(),
-        }),
-        vec![InitEffect::CheckAccount],
-    )
-}
-
-fn after_health(
-    context: &InitContext,
-    pending: Option<PendingInit>,
-    facts: Facts,
-) -> Result<Next<Init>, InitError> {
-    let finding = |pending| {
-        Next::new(
-            Some(InitState::FindingKey {
-                context: context.clone(),
-                pending,
-                facts: facts.clone(),
-            }),
-            vec![InitEffect::ListCreatorKeys],
-        )
-    };
-    match pending.as_ref().map(|pending| &pending.creator) {
-        Some(PendingCreator::Key { id }) => {
-            if facts.creation.keys.contains(id) {
-                Ok(finding(pending))
-            } else {
-                Err(InitError::CreationOff(format!(
-                    "{} no longer trusts the creator key {id} that started this tenant; run `mttx init --abandon` to start again",
-                    context.server
-                )))
-            }
-        }
-        Some(PendingCreator::Services) => {
-            if facts.creation.services {
-                Ok(checking_account(context, pending, &facts))
-            } else {
-                Err(InitError::CreationOff(format!(
-                    "{} no longer lets Mattrax accounts create tenants; run `mttx init --abandon` to start again",
-                    context.server
-                )))
-            }
-        }
-        None if !facts.creation.keys.is_empty() => Ok(finding(None)),
-        None if facts.creation.services => Ok(checking_account(context, None, &facts)),
-        None => Err(creation_off(&context.server)),
+        Some(name) => named(plan, name.to_owned(), cx),
+        None => asking_name(plan),
     }
 }
 
@@ -497,37 +321,30 @@ fn parse_genesis(answer: GenesisAnswer, mattrax: bool) -> Result<Genesis, String
     })
 }
 
-fn grant_failure(failure: GrantFailure) -> InitError {
-    match failure {
-        GrantFailure::NotAllowed(message) | GrantFailure::Failed(message) => {
-            InitError::Grant(message)
-        }
-    }
-}
-
 fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError {
     let CallError::Api(failure) = &error else {
-        return InitError::Api(error.to_string());
+        return InitError::Failed(error.to_string());
     };
-    match &failure.error {
-        CreateTenantError::TenantIdTaken { .. } => InitError::TenantIdTaken,
-        CreateTenantError::TenantCreationOff { .. } => creation_off(server),
+    InitError::Failed(match &failure.error {
+        CreateTenantError::TenantCreationOff { .. } => format!(
+            "tenant creation is off on {server}. Its operator turns it on by setting MATTRAX_TENANT_CREATORS to a key from `mttx creator-key create`, to `services` (every Mattrax account may create tenants), or to `mattrax:email=<address>` (one Mattrax account may)"
+        ),
         CreateTenantError::InvalidGrant { detail } => {
-            InitError::Grant(format!("{server} refused the creation grant: {detail}"))
+            format!("{server} refused the creation grant: {detail}")
         }
         CreateTenantError::CreatorNotAllowed { detail } => {
-            InitError::Grant(format!("{server} refused to create the tenant: {detail}"))
+            format!("{server} refused to create the tenant: {detail}")
         }
-        CreateTenantError::InvalidConfig { issues, .. } => InitError::Api(format!(
+        CreateTenantError::InvalidConfig { issues, .. } => format!(
             "{server} refused the genesis configuration: {}",
             issues
                 .iter()
                 .map(|issue| format!("{} ({})", issue.message, issue.code))
                 .collect::<Vec<_>>()
                 .join("; ")
-        )),
-        _ => InitError::Api(error.to_string()),
-    }
+        ),
+        _ => error.to_string(),
+    })
 }
 
 impl Machine for Init {
@@ -543,47 +360,34 @@ impl Machine for Init {
     ) -> Result<Next<Self>, Self::Error> {
         match (state, event) {
             (None, InitEvent::Begin { context }) => Ok(Next::new(
-                Some(InitState::CheckingPath {
+                Some(InitState::Inspecting {
                     context: context.clone(),
                 }),
-                vec![InitEffect::CheckPath {
+                vec![InitEffect::Inspect {
                     config_path: context.config_path,
-                    pending_path: context.pending_path,
                 }],
             )),
             (None, _) => Err(InitError::Invalid("init has not started")),
             (Some(InitState::Done), _) => Err(InitError::Invalid("init has finished")),
             (
-                Some(InitState::CheckingPath { context }),
-                InitEvent::PathsChecked {
+                Some(InitState::Inspecting { context }),
+                InitEvent::Inspected {
                     config_exists,
-                    config_tenant,
-                    pending,
+                    keys,
+                    account,
                 },
             ) => {
                 if config_exists {
-                    if let Some(pending) = &pending
-                        && config_tenant.as_ref() == Some(&pending.tenant_id)
-                    {
-                        return Ok(Next::new(
-                            Some(InitState::Done),
-                            vec![
-                                InitEffect::RemovePending {
-                                    path: context.pending_path.clone(),
-                                },
-                                InitEffect::ReportAlreadyDone {
-                                    config_path: context.config_path.clone(),
-                                    tenant_id: pending.tenant_id.clone(),
-                                },
-                            ],
-                        ));
-                    }
-                    return Err(InitError::ConfigExists);
+                    return failed(format!(
+                        "a configuration already exists at '{}'; run `mttx validate` to check it",
+                        context.config_path.display()
+                    ));
                 }
                 Ok(Next::new(
                     Some(InitState::ReadingHealth {
                         context: context.clone(),
-                        pending,
+                        keys,
+                        account,
                     }),
                     vec![InitEffect::CheckHealth {
                         server: context.server.clone(),
@@ -591,262 +395,147 @@ impl Machine for Init {
                 ))
             }
             (
-                Some(InitState::ReadingHealth { context, pending }),
+                Some(InitState::ReadingHealth {
+                    context,
+                    keys,
+                    account,
+                }),
                 InitEvent::HealthChecked(result),
             ) => {
-                let health = result.map_err(|error| InitError::Api(error.to_string()))?;
+                let health = result.map_err(|error| InitError::Failed(error.to_string()))?;
                 if health.storage != HealthStatus::Ok || health.depot != HealthStatus::Ok {
-                    return Err(InitError::Unhealthy(format!(
+                    return failed(format!(
                         "server '{}' is not healthy (storage: {:?}, database: {:?})",
                         context.server, health.storage, health.depot
-                    )));
-                }
-                let facts = Facts {
-                    creation: health.tenant_creation,
-                    mattrax: health.services.state != ServicesState::Off,
-                    server_key: health.services.key_id,
-                };
-                after_health(context, pending.clone(), facts)
-            }
-            (
-                Some(InitState::FindingKey {
-                    context,
-                    pending,
-                    facts,
-                }),
-                InitEvent::KeysListed(result),
-            ) => {
-                let local = result.map_err(InitError::File)?;
-                if let Some(pending) = pending {
-                    let PendingCreator::Key { id } = &pending.creator else {
-                        return Err(InitError::Invalid("a services creator needs no key"));
-                    };
-                    if !local.contains(id) {
-                        return Err(InitError::CreationOff(format!(
-                            "the creator key {id} that started this tenant isn't on this machine; run `mttx creator-key list`, or `mttx init --abandon` to start again"
-                        )));
-                    }
-                    return granting(context, pending.clone(), facts);
-                }
-                match local.iter().find(|id| facts.creation.keys.contains(id)) {
-                    Some(id) => with_creator(
-                        context,
-                        None,
-                        PendingCreator::Key { id: id.clone() },
-                        facts,
-                        cx,
-                    ),
-                    None if facts.creation.services => Ok(checking_account(context, None, facts)),
-                    None => Err(InitError::CreationOff(format!(
-                        "{} only lets its creator keys create tenants ({}), and none of them is on this machine; run `mttx creator-key list`",
-                        context.server,
-                        facts.creation.keys.join(", ")
-                    ))),
-                }
-            }
-            (
-                Some(InitState::CheckingAccount {
-                    context,
-                    pending,
-                    facts,
-                }),
-                InitEvent::AccountChecked(signed_in),
-            ) => {
-                if signed_in {
-                    with_creator(
-                        context,
-                        pending.clone(),
-                        PendingCreator::Services,
-                        facts,
-                        cx,
-                    )
-                } else {
-                    Ok(Next::new(
-                        Some(InitState::SigningInAccount {
-                            context: context.clone(),
-                            pending: pending.clone(),
-                            facts: facts.clone(),
-                        }),
-                        vec![InitEffect::SignInAccount],
-                    ))
-                }
-            }
-            (
-                Some(InitState::SigningInAccount {
-                    context,
-                    pending,
-                    facts,
-                }),
-                InitEvent::AccountSignedIn(result),
-            ) => {
-                result.map_err(InitError::Grant)?;
-                with_creator(
-                    context,
-                    pending.clone(),
-                    PendingCreator::Services,
-                    facts,
-                    cx,
-                )
-            }
-            (
-                Some(InitState::AskingName {
-                    context,
-                    creator,
-                    facts,
-                }),
-                InitEvent::NameEntered(raw),
-            ) => {
-                let name = raw.trim().to_owned();
-                if name.is_empty() {
-                    return Ok(Next::new(
-                        Some(InitState::AskingName {
-                            context: context.clone(),
-                            creator: creator.clone(),
-                            facts: facts.clone(),
-                        }),
-                        vec![InitEffect::PromptName],
                     ));
                 }
-                Ok(named(context, name, creator.clone(), facts, cx))
+                let plan = Plan {
+                    context: context.clone(),
+                    creator: choose_creator(context, keys, &health)?,
+                    mattrax: health.services.state != ServicesState::Off,
+                };
+                if matches!(plan.creator, Creator::Services { .. }) && !account {
+                    return Ok(Next::new(
+                        Some(InitState::SigningInAccount { plan }),
+                        vec![InitEffect::SignInAccount],
+                    ));
+                }
+                Ok(named_or_asked(&plan, cx))
             }
-            (
-                Some(InitState::AskingGenesis {
-                    context,
-                    name,
-                    creator,
-                    facts,
-                }),
-                InitEvent::GenesisEntered(answer),
-            ) => match parse_genesis(answer, facts.mattrax) {
-                Ok(genesis) => Ok(reserving(
-                    context,
-                    name.clone(),
-                    creator.clone(),
-                    Some(genesis),
-                    facts,
-                    cx,
-                )),
-                Err(problem) => Ok(asking_genesis(
-                    context,
-                    name.clone(),
-                    creator.clone(),
-                    facts,
-                    Some(problem),
-                )),
-            },
-            (
-                Some(InitState::Reserving {
-                    context,
-                    pending,
-                    facts,
-                }),
-                InitEvent::PendingWritten(result),
-            ) => {
-                result.map_err(InitError::File)?;
-                granting(context, pending.clone(), facts)
+            (Some(InitState::SigningInAccount { plan }), InitEvent::AccountSignedIn(result)) => {
+                result.map_err(InitError::Failed)?;
+                Ok(named_or_asked(plan, cx))
+            }
+            (Some(InitState::AskingName { plan }), InitEvent::NameEntered(raw)) => {
+                match raw.trim() {
+                    "" => Ok(asking_name(plan)),
+                    name => Ok(named(plan, name.to_owned(), cx)),
+                }
+            }
+            (Some(InitState::AskingGenesis { plan, name }), InitEvent::GenesisEntered(answer)) => {
+                let Creator::Key { id } = &plan.creator else {
+                    return Err(InitError::Invalid("only a creator key sends a genesis"));
+                };
+                match parse_genesis(answer, plan.mattrax) {
+                    Ok(genesis) => {
+                        let tenant_id = generate_id(cx);
+                        Ok(Next::new(
+                            Some(InitState::Granting {
+                                context: plan.context.clone(),
+                                tenant_id: tenant_id.clone(),
+                                name: name.clone(),
+                                genesis: Some(genesis),
+                            }),
+                            vec![InitEffect::SignKeyGrant {
+                                key_id: id.clone(),
+                                server: plan.context.server.clone(),
+                                tenant_id,
+                            }],
+                        ))
+                    }
+                    Err(problem) => Ok(asking_genesis(plan, name.clone(), Some(problem))),
+                }
             }
             (
                 Some(InitState::Granting {
-                    context, pending, ..
+                    context,
+                    tenant_id,
+                    name,
+                    genesis,
                 }),
                 InitEvent::Granted(result),
             ) => {
-                let grant = result.map_err(grant_failure)?;
-                let config = match &pending.genesis {
-                    Some(genesis) => Some(Box::new(
-                        genesis_config(&pending.tenant_id, &pending.name, genesis)
-                            .map_err(|error| InitError::Render(error.to_string()))?,
-                    )),
-                    None => None,
-                };
+                let grant = result.map_err(InitError::Failed)?;
+                let config = genesis
+                    .as_ref()
+                    .map(|genesis| genesis_config(tenant_id, name, genesis).map(Box::new))
+                    .transpose()
+                    .map_err(|error| InitError::Failed(error.to_string()))?;
                 Ok(Next::new(
                     Some(InitState::Creating {
                         context: context.clone(),
-                        pending: pending.clone(),
                     }),
                     vec![InitEffect::CreateTenant {
                         server: context.server.clone(),
-                        tenant_id: pending.tenant_id.clone(),
-                        name: pending.name.clone(),
+                        tenant_id: tenant_id.clone(),
+                        name: name.clone(),
                         grant,
                         config,
                     }],
                 ))
             }
-            (Some(InitState::Creating { context, pending }), InitEvent::TenantCreated(result)) => {
-                let tenant = result
+            (Some(InitState::Creating { context }), InitEvent::TenantCreated(result)) => {
+                let tenant_id = result
                     .map_err(|error| create_error(&context.server, error))?
-                    .tenant;
+                    .tenant
+                    .id;
                 Ok(Next::new(
                     Some(InitState::SigningIn {
                         context: context.clone(),
-                        pending: pending.clone(),
-                        tenant: tenant.clone(),
+                        tenant_id: tenant_id.clone(),
                     }),
                     vec![InitEffect::SignInToTenant {
                         server: context.server.clone(),
-                        tenant_id: tenant.id,
+                        tenant_id,
                     }],
                 ))
             }
-            (
-                Some(InitState::SigningIn {
-                    context,
-                    pending,
-                    tenant,
-                }),
-                InitEvent::SignedIn(result),
-            ) => {
-                result.map_err(InitError::SignIn)?;
+            (Some(InitState::SigningIn { context, tenant_id }), InitEvent::SignedIn(result)) => {
+                result.map_err(|message| {
+                    InitError::Failed(format!(
+                        "created the tenant, but signing in to it failed: {message}"
+                    ))
+                })?;
                 Ok(Next::new(
                     Some(InitState::Exporting {
                         context: context.clone(),
-                        pending: pending.clone(),
-                        tenant: tenant.clone(),
+                        tenant_id: tenant_id.clone(),
                     }),
                     vec![InitEffect::ExportConfig {
                         server: context.server.clone(),
-                        tenant_id: tenant.id.clone(),
+                        tenant_id: tenant_id.clone(),
                     }],
                 ))
             }
             (
-                Some(InitState::Exporting {
-                    context,
-                    pending,
-                    tenant,
-                }),
+                Some(InitState::Exporting { context, tenant_id }),
                 InitEvent::ConfigExported(result),
             ) => {
-                let exported = result.map_err(|error| InitError::Api(error.to_string()))?;
-                let is_cloud = context.server == CLOUD_URL;
-                let contents = crate::init::render_config(
-                    &exported,
-                    &tenant.id,
-                    (!is_cloud).then_some(context.server.as_str()),
-                )
-                .map_err(|error| InitError::Render(error.to_string()))?;
+                let exported = result.map_err(|error| InitError::Failed(error.to_string()))?;
+                let server = (context.server != CLOUD_URL).then_some(context.server.as_str());
+                let contents = render_config(&exported, tenant_id, server)
+                    .map_err(|error| InitError::Failed(error.to_string()))?;
                 Ok(Next::new(
-                    Some(InitState::Writing {
-                        context: context.clone(),
-                        pending: pending.clone(),
-                        tenant: tenant.clone(),
-                        contents: contents.clone(),
-                    }),
+                    Some(InitState::Writing),
                     vec![InitEffect::WriteConfig {
                         config_path: context.config_path.clone(),
                         contents,
                     }],
                 ))
             }
-            (Some(InitState::Writing { context, .. }), InitEvent::Written(result)) => {
-                result.map_err(InitError::File)?;
-                Ok(Next::new(
-                    Some(InitState::Done),
-                    vec![InitEffect::RemovePending {
-                        path: context.pending_path.clone(),
-                    }],
-                ))
+            (Some(InitState::Writing), InitEvent::Written(result)) => {
+                result.map_err(InitError::Failed)?;
+                Ok(Next::new(Some(InitState::Done), vec![]))
             }
             _ => Err(InitError::Invalid("unexpected init event")),
         }
@@ -855,28 +544,19 @@ impl Machine for Init {
 
 mttx_machine::transitions! {
     Init {
-        _ : Begin => CheckingPath,
-        CheckingPath : PathsChecked => ReadingHealth,
-        CheckingPath : PathsChecked => Done,
-        ReadingHealth : HealthChecked => FindingKey,
-        ReadingHealth : HealthChecked => CheckingAccount,
-        FindingKey : KeysListed => Granting,
-        FindingKey : KeysListed => AskingName,
-        FindingKey : KeysListed => AskingGenesis,
-        FindingKey : KeysListed => CheckingAccount,
-        CheckingAccount : AccountChecked => SigningInAccount,
-        CheckingAccount : AccountChecked => Granting,
-        CheckingAccount : AccountChecked => AskingName,
-        CheckingAccount : AccountChecked => Reserving,
-        SigningInAccount : AccountSignedIn => Granting,
+        _ : Begin => Inspecting,
+        Inspecting : Inspected => ReadingHealth,
+        ReadingHealth : HealthChecked => SigningInAccount,
+        ReadingHealth : HealthChecked => AskingName,
+        ReadingHealth : HealthChecked => AskingGenesis,
+        ReadingHealth : HealthChecked => Granting,
         SigningInAccount : AccountSignedIn => AskingName,
-        SigningInAccount : AccountSignedIn => Reserving,
+        SigningInAccount : AccountSignedIn => Granting,
         AskingName : NameEntered => AskingName,
         AskingName : NameEntered => AskingGenesis,
-        AskingName : NameEntered => Reserving,
+        AskingName : NameEntered => Granting,
         AskingGenesis : GenesisEntered => AskingGenesis,
-        AskingGenesis : GenesisEntered => Reserving,
-        Reserving : PendingWritten => Granting,
+        AskingGenesis : GenesisEntered => Granting,
         Granting : Granted => Creating,
         Creating : TenantCreated => SigningIn,
         SigningIn : SignedIn => Exporting,

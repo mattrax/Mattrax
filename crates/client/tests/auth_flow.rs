@@ -490,12 +490,14 @@ fn providers(entries: &[(&str, &str)]) -> String {
 }
 
 fn with_account(context: &Context, sessions: Vec<StoredCredential>) {
-    let mut credentials = Credentials::default();
-    credentials.account = Some(StoredAccount {
-        services_url: SERVICES.to_owned(),
-        token: "account-token".to_owned(),
-        email: Some("ada@example.com".to_owned()),
-    });
+    let mut credentials = Credentials {
+        account: Some(StoredAccount {
+            services_url: SERVICES.to_owned(),
+            token: "account-token".to_owned(),
+            email: Some("ada@example.com".to_owned()),
+        }),
+        ..Credentials::default()
+    };
     for session in sessions {
         credentials.insert(SERVER, session);
     }
@@ -532,59 +534,17 @@ async fn a_sign_in_through_another_provider_keeps_the_first() {
 }
 
 #[tokio::test]
-async fn a_credentials_file_from_an_older_mttx_is_discarded() {
+async fn a_credentials_file_that_does_not_parse_says_to_delete_it() {
     let world = world(clock_at(1_000_000), |_| (500, String::new()));
-    let older = serde_json::json!({
-        SERVER: {
-            "email": "ada@example.com",
-            "provider": PROVIDER,
-            "subject": "subject-1",
-            "token": "old-token",
-            "key": { "protection": "software", "private_key": "AAAA" },
-        }
-    });
-    world
-        .files
-        .write(
-            std::path::Path::new(CREDENTIALS),
-            older.to_string().as_bytes(),
-            mttx_client::Mode::Private,
-        )
-        .unwrap();
-
-    let mut credentials = Credentials::load(&world.context).unwrap();
-
-    assert!(credentials.discarded_older_file());
-    assert!(credentials.servers.is_empty());
-    credentials.save(&world.context).unwrap();
-    assert!(
-        !Credentials::load(&world.context)
-            .unwrap()
-            .discarded_older_file()
-    );
-}
-
-#[tokio::test]
-async fn a_credentials_file_from_a_newer_mttx_is_kept_and_refused() {
-    let world = world(clock_at(1_000_000), |_| (500, String::new()));
-    let newer = serde_json::json!({ "version": 3, "servers": {}, "future": true });
     let path = std::path::Path::new(CREDENTIALS);
     world
         .files
-        .write(
-            path,
-            newer.to_string().as_bytes(),
-            mttx_client::Mode::Private,
-        )
+        .write(path, br#"{"version":2}"#, mttx_client::Mode::Private)
         .unwrap();
 
     let error = Credentials::load(&world.context).err().unwrap();
 
-    assert!(error.contains("upgrade mttx"), "{error}");
-    assert_eq!(
-        world.files.read(path).unwrap(),
-        newer.to_string().into_bytes()
-    );
+    assert!(error.contains("delete it"), "{error}");
 }
 
 #[tokio::test]

@@ -1,11 +1,10 @@
-//! The credentials file: the Mattrax account, and the sessions held on each
+//! The credentials file: the Mattrax account, the sessions held on each
 //! server, keyed by the identity of the provider each came through, with the
-//! DPoP key its requests are bound to.
+//! DPoP key its requests are bound to, and creator keys.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,6 +12,7 @@ use mttx_hardware_key::Protection;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
+use crate::creator::StoredCreatorKey;
 use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
@@ -132,90 +132,44 @@ impl fmt::Debug for StoredAccount {
     }
 }
 
-const VERSION: u32 = 2;
-
 /// The credentials file.
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Credentials {
-    version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<StoredAccount>,
     /// Sessions by normalised server URL, then by provider identity.
     #[serde(default)]
     pub servers: BTreeMap<String, BTreeMap<String, StoredCredential>>,
-    /// Keys of an older credentials file that was found and discarded. They
-    /// are deleted when this file is next saved.
-    #[serde(skip)]
-    discarded: Option<Vec<StoredKey>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creator_keys: Vec<StoredCreatorKey>,
 }
 
 impl Credentials {
     /// Load the credentials file, returning an empty file if it doesn't exist.
-    /// A file from an older `mttx` is discarded; see [`Credentials::discarded_older_file`].
     pub fn load(context: &Context) -> Result<Self, String> {
         let path = &context.credentials_path;
-        let bytes = match context.files.read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::empty()),
-            Err(error) => return Err(io_error("read", path, error)),
-        };
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|error| io_error("parse", path, error))?;
-        if let Some(version) = value.get("version") {
-            match version.as_u64() {
-                Some(version) if version == u64::from(VERSION) => {
-                    return serde_json::from_value(value)
-                        .map_err(|error| io_error("parse", path, error));
-                }
-                Some(version) if version < u64::from(VERSION) => {}
-                _ => {
-                    return Err(format!(
-                        "'{}' was written by a newer mttx (credentials version {version}); upgrade mttx",
-                        path.display()
-                    ));
-                }
-            }
+        match context.files.read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                format!(
+                    "could not parse '{}': {error}; delete it and sign in again with `mttx auth login`",
+                    path.display()
+                )
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("could not read '{}': {error}", path.display())),
         }
-        let keys = serde_json::from_value::<BTreeMap<String, StoredCredential>>(value)
-            .map(|older| {
-                older
-                    .into_values()
-                    .map(|credential| credential.key)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(Self {
-            discarded: Some(keys),
-            ..Self::empty()
-        })
-    }
-
-    fn empty() -> Self {
-        Self {
-            version: VERSION,
-            ..Self::default()
-        }
-    }
-
-    /// Whether the file on disk was written by an older `mttx` and has been
-    /// discarded. Its sessions are gone; sign in again.
-    pub fn discarded_older_file(&self) -> bool {
-        self.discarded.is_some()
     }
 
     /// Write the credentials file atomically with mode 0600.
-    pub fn save(&mut self, context: &Context) -> Result<(), String> {
-        self.version = VERSION;
+    pub fn save(&self, context: &Context) -> Result<(), String> {
+        let path = &context.credentials_path;
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("could not encode credentials: {error}"))?;
         context
             .files
-            .write(&context.credentials_path, &bytes, Mode::Private)
-            .map_err(|error| io_error("write", &context.credentials_path, error))?;
-        for key in self.discarded.take().unwrap_or_default() {
-            let _ = key.delete();
-        }
-        Ok(())
+            .write(path, &bytes, Mode::Private)
+            .map_err(|error| format!("could not write '{}': {error}", path.display()))
     }
 
     /// The session on `server` through the provider with `identity`.
@@ -259,8 +213,4 @@ impl Credentials {
             .map(|sessions| sessions.into_values().collect())
             .unwrap_or_default()
     }
-}
-
-fn io_error(action: &str, path: &Path, error: impl fmt::Display) -> String {
-    format!("could not {action} '{}': {error}", path.display())
 }
