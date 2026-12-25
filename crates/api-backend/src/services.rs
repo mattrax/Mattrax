@@ -395,6 +395,11 @@ impl Shell {
                     }),
                 });
             }
+            ConnectionEffect::Publish => {
+                if self.hello_answered {
+                    self.publish(queue).await;
+                }
+            }
             ConnectionEffect::Write(text) => self.write(text, queue).await,
             ConnectionEffect::Close { reason } => {
                 tracing::warn!(%reason, "services: the connection to Cloud Services closed");
@@ -475,7 +480,7 @@ impl Shell {
         let limits: Vec<(TenantId, Option<u32>)> = hello
             .limits
             .iter()
-            .map(|limit| (limit.tenant_id.clone(), Some(limit.limit)))
+            .map(|limit| (limit.tenant_id.clone(), limit.limit))
             .collect();
         if let Err(error) = self
             .state
@@ -536,7 +541,7 @@ impl Shell {
         }
         let waiting: Vec<String> = self.waiters.keys().cloned().collect();
         let pending = match &self.machine {
-            Some(ConnectionState::Open { pending }) => pending.clone(),
+            Some(ConnectionState::Open { pending, .. }) => pending.clone(),
             _ => BTreeMap::new(),
         };
         for id in waiting {

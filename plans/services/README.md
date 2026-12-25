@@ -58,7 +58,7 @@ Rust types live in `crates/services-sdk` (replacing the OpenAPI-generated signed
 | Cloud → server | `set_limit` | `{tenant_id, limit}` (`limit` null = none) | `{}` |
 | Cloud → server | `usage` | `{}` | `{tenants: [{tenant_id, active_devices}]}` |
 
-The server sends `tenants` after `hello` and after every tenant create, delete, restore and deployment activation (spawned, not awaited). If the socket isn't open, nothing is queued: the next `hello` resends.
+The server sends `tenants` after `hello`, after every tenant create, delete, restore and deployment activation (spawned, not awaited), and every 15 minutes while the socket is open. If the socket isn't open, nothing is queued: the next `hello` or the next periodic send resends. The periodic send covers changes made on a replica whose own socket is down or that runs with Cloud Services off, and publishes that arrive out of order, while other replicas stay connected.
 
 ### Published access
 

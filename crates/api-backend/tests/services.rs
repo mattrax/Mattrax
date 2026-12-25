@@ -163,7 +163,7 @@ async fn hello_replaces_the_enrollment_limits_and_set_limit_changes_one() {
         HelloReply {
             limits: vec![TenantLimit {
                 tenant_id: limited.id.clone(),
-                limit: 5,
+                limit: Some(5),
             }],
             ..unclaimed()
         },

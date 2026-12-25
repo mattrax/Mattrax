@@ -12,6 +12,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::seconds(10);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::seconds(10);
 pub const BACKOFF_MIN_SECONDS: i64 = 1;
 pub const BACKOFF_MAX_SECONDS: i64 = 300;
+pub const REPUBLISH_INTERVAL: Duration = Duration::minutes(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pending {
@@ -30,6 +31,7 @@ pub enum ConnectionState {
     },
     Open {
         pending: BTreeMap<String, Pending>,
+        republish_at: OffsetDateTime,
     },
     BackingOff {
         attempt: u32,
@@ -46,7 +48,14 @@ impl ConnectionState {
         match self {
             Self::Connecting { .. } => None,
             Self::Authenticating { deadline, .. } => Some(*deadline),
-            Self::Open { pending } => pending.values().map(|pending| pending.deadline).min(),
+            Self::Open {
+                pending,
+                republish_at,
+            } => pending
+                .values()
+                .map(|pending| pending.deadline)
+                .chain([*republish_at])
+                .min(),
             Self::BackingOff { until, .. } => Some(*until),
         }
     }
@@ -71,6 +80,7 @@ pub enum ConnectionEffect {
         nonce: String,
     },
     SendHello,
+    Publish,
     Write(String),
     Close {
         reason: String,
@@ -209,6 +219,7 @@ impl Machine for Connection {
                 ServerInbound::Challenge(challenge) => Next::new(
                     Some(State::Open {
                         pending: BTreeMap::new(),
+                        republish_at: cx.now + REPUBLISH_INTERVAL,
                     }),
                     vec![
                         Effect::Authenticate {
@@ -224,7 +235,13 @@ impl Machine for Connection {
                     Vec::new(),
                 ),
             },
-            (Some(State::Open { pending }), Event::Frame(frame)) => match frame {
+            (
+                Some(State::Open {
+                    pending,
+                    republish_at,
+                }),
+                Event::Frame(frame),
+            ) => match frame {
                 ServerInbound::Response(ResponseFrame { id, outcome }) => {
                     let mut pending = pending.clone();
                     let effects = match pending.remove(&id) {
@@ -235,7 +252,13 @@ impl Machine for Connection {
                         }],
                         None => Vec::new(),
                     };
-                    Next::new(Some(State::Open { pending }), effects)
+                    Next::new(
+                        Some(State::Open {
+                            pending,
+                            republish_at: *republish_at,
+                        }),
+                        effects,
+                    )
                 }
                 ServerInbound::Request(RequestFrame { id, request }) => {
                     Next::new(state.cloned(), vec![Effect::Handle { id, request }])
@@ -247,7 +270,13 @@ impl Machine for Connection {
                     fail_pending(pending, "disconnected", "the connection closed"),
                 ),
             },
-            (Some(State::Open { pending }), Event::Send { id, request }) => {
+            (
+                Some(State::Open {
+                    pending,
+                    republish_at,
+                }),
+                Event::Send { id, request },
+            ) => {
                 if pending.contains_key(&id) {
                     return Err(ConnectionError::DuplicateId);
                 }
@@ -260,7 +289,10 @@ impl Machine for Connection {
                     },
                 );
                 Next::new(
-                    Some(State::Open { pending }),
+                    Some(State::Open {
+                        pending,
+                        republish_at: *republish_at,
+                    }),
                     vec![Effect::Write(encode(&RequestFrame { id, request }))],
                 )
             }
@@ -268,17 +300,34 @@ impl Machine for Connection {
                 state.cloned(),
                 vec![Effect::Write(encode(&ResponseFrame { id, outcome }))],
             ),
-            (Some(State::Open { pending }), Event::Tick) => {
+            (
+                Some(State::Open {
+                    pending,
+                    republish_at,
+                }),
+                Event::Tick,
+            ) => {
                 let (expired, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = pending
                     .iter()
                     .map(|(id, pending)| (id.clone(), *pending))
                     .partition(|(_, pending)| cx.now >= pending.deadline);
+                let mut effects =
+                    fail_pending(&expired, "timeout", "Cloud Services didn't answer in time");
+                let republish_at = if cx.now >= *republish_at {
+                    effects.push(Effect::Publish);
+                    cx.now + REPUBLISH_INTERVAL
+                } else {
+                    *republish_at
+                };
                 Next::new(
-                    Some(State::Open { pending: kept }),
-                    fail_pending(&expired, "timeout", "Cloud Services didn't answer in time"),
+                    Some(State::Open {
+                        pending: kept,
+                        republish_at,
+                    }),
+                    effects,
                 )
             }
-            (Some(State::Open { pending }), Event::Lost { reason }) => back_off(
+            (Some(State::Open { pending, .. }), Event::Lost { reason }) => back_off(
                 0,
                 reason,
                 cx,
@@ -378,6 +427,8 @@ mod tests {
             };
             let was_open = state.as_ref().is_some_and(ConnectionState::is_open);
             let event = event(byte, index);
+            let republish_due = matches!(event, ConnectionEvent::Tick)
+                && matches!(&state, Some(ConnectionState::Open { republish_at, .. }) if now >= *republish_at);
             let sending = matches!(
                 event,
                 ConnectionEvent::Send { .. } | ConnectionEvent::Respond { .. }
@@ -396,6 +447,12 @@ mod tests {
                         .filter(|effect| matches!(effect, ConnectionEffect::Write(_)))
                         .count();
                     assert!(writes == 0 || was_open);
+                    let publishes = transition
+                        .effects()
+                        .iter()
+                        .filter(|effect| matches!(effect, ConnectionEffect::Publish))
+                        .count();
+                    assert_eq!(publishes, usize::from(republish_due));
                     if let Some(ConnectionState::BackingOff { until, .. }) = transition.to() {
                         let delay = *until - now;
                         assert!(delay <= Duration::seconds(BACKOFF_MAX_SECONDS));
