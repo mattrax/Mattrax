@@ -6,9 +6,8 @@ use mttx_api::{TenantEntry, TenantList};
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
 use crate::credentials::Credentials;
-use crate::dpop::KeyStore;
 use crate::error::Error;
-use crate::select::{account_serves, exchange_account, mattrax_identity};
+use crate::select::{account_credential, account_serves, mattrax_identity};
 
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.
@@ -40,13 +39,9 @@ pub struct Listed {
 
 /// Lists the tenants every stored session on `server` can reach, and those
 /// the Mattrax account can reach through `mattrax` when Cloud Services is on
-/// there. A token from the environment or CI lists only its own.
-pub async fn list_all(
-    context: &Context,
-    server: &str,
-    deleted: bool,
-    keys: KeyStore,
-) -> Result<Listed, Error> {
+/// there, in place of a stored session through `mattrax`. A token from the
+/// environment or CI lists only its own.
+pub async fn list_all(context: &Context, server: &str, deleted: bool) -> Result<Listed, Error> {
     let server = normalise_server(server);
     if context.oidc_token.is_some() || context.github_oidc.is_some() {
         let list = Client::new(&server, context.clone())
@@ -65,34 +60,26 @@ pub async fn list_all(
             .filter(|identity| account_serves(identity, &account.services_url, &server)),
         None => None,
     };
-    if let Some(identity) = &mattrax
-        && credentials.get(&server, identity).is_none()
-        && let Err(error) = exchange_account(context, &server, identity, keys).await
-    {
-        skipped.push((identity.clone(), error));
+    let mut sessions: Vec<_> = credentials
+        .sessions(&server)
+        .filter(|credential| mattrax.as_ref() != Some(&credential.provider))
+        .cloned()
+        .collect();
+    if let Some(identity) = &mattrax {
+        match account_credential(context, &server, identity).await {
+            Ok(credential) => sessions.push(credential),
+            Err(error) => skipped.push((identity.clone(), error)),
+        }
     }
-    let credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let sessions: Vec<_> = credentials.sessions(&server).cloned().collect();
     if sessions.is_empty() && skipped.is_empty() {
         return Err(Error::NotSignedIn { server });
     }
     let mut lists = Vec::new();
     for credential in sessions {
         let identity = credential.provider.clone();
-        let client = Client::with_credential(&server, context.clone(), Some(credential));
-        let listed = match client.list_tenants(deleted).await {
-            Err(error) if error.is_session_expired() && mattrax.as_ref() == Some(&identity) => {
-                match exchange_account(context, &server, &identity, keys).await {
-                    Ok(credential) => {
-                        Client::with_credential(&server, context.clone(), Some(credential))
-                            .list_tenants(deleted)
-                            .await
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            other => other,
-        };
+        let listed = Client::with_credential(&server, context.clone(), Some(credential))
+            .list_tenants(deleted)
+            .await;
         match listed {
             Ok(list) => lists.push(list),
             Err(error) => skipped.push((identity, error)),

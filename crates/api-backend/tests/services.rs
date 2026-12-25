@@ -15,8 +15,8 @@ use mttx_services_sdk::{
     ServerRequest, TenantFlags,
 };
 use mttx_testkit::{
-    CloudSocket, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer,
-    eventually,
+    CloudSocket, Credential, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _,
+    TestServer, eventually,
 };
 use serde_json::json;
 
@@ -148,40 +148,41 @@ async fn access_answers_from_each_live_tenants_access() {
 }
 
 #[tokio::test]
-async fn an_exchanged_mattrax_id_token_is_forwarded() {
+async fn a_presented_mattrax_id_token_is_forwarded_once() {
     let (server, _cloud, mut socket) = connected().await;
     hello(&mut socket, greeting()).await;
     wait_connected(&server).await;
 
-    let id_token = server
-        .mattrax_idp()
-        .id_token(PUBLIC_URL, "acct-1", "it@example.test");
     let key = DpopKey::generate();
-    let url = format!("{PUBLIC_URL}/oauth/token");
-    let exchanged = server
-        .post("/oauth/token")
-        .header("dpop", key.proof("POST", &url, None))
-        .form(&[
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            (
-                "subject_token_type",
-                "urn:ietf:params:oauth:token-type:id_token",
-            ),
-            ("subject_token", id_token.as_str()),
-        ])
-        .send();
-    let (response, request) = tokio::join!(exchanged, socket.request());
+    let credential = Credential {
+        secret: server.mattrax_idp().id_token(
+            PUBLIC_URL,
+            "acct-1",
+            "it@example.test",
+            &key.thumbprint(),
+        ),
+        key,
+    };
+    let presented = server.get_as("/auth/session", &credential).send();
+    let (response, request) = tokio::join!(presented, socket.request());
     response.assert_status(StatusCode::OK);
     let ServerRequest::SignedIn(signed_in) = request.request else {
         panic!("expected signed_in, got {:?}", request.request);
     };
-    assert_eq!(signed_in.id_token, id_token);
+    assert_eq!(signed_in.id_token, credential.secret);
     socket.respond(
         &request.id,
         Outcome::ok(&mttx_services_sdk::Empty {}).unwrap(),
+    );
+    server
+        .get_as("/auth/session", &credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), socket.request())
+            .await
+            .is_err()
     );
 }
 

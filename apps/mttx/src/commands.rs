@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use lexopt::prelude::*;
-use mttx_client::{CLOUD_URL, Client, KeyStore, normalise_server, select};
+use mttx_client::{CLOUD_URL, Client, normalise_server, select};
 use mttx_config::Resolved;
 use mttx_domain::TenantId;
 
@@ -190,17 +190,17 @@ pub fn target_server(server: Option<String>) -> Result<String, Error> {
 }
 
 /// A client for `tenant` on `server` with the credential `mttx` chooses: a
-/// stored session through one of the tenant's providers, else one exchanged
-/// for the Mattrax account.
+/// stored session through one of the tenant's providers, else the Mattrax
+/// account.
 pub async fn tenant_client(server: &str, tenant: &TenantId) -> Result<Client, Error> {
     let context = crate::host::context()?;
-    select::tenant_client(&context, server, tenant, KeyStore::Hardware)
+    select::tenant_client(&context, server, tenant)
         .await
         .map_err(crate::error::client)
 }
 
 /// Runs `run` as the credential [`tenant_client`] chooses. When its session
-/// has expired, a session from the Mattrax account is exchanged again; any
+/// has expired, the Mattrax account's sign-in is renewed; any
 /// other session is removed and, when `interactive`, signed in again through
 /// the tenant's sign-in options. Then `run` runs once more. Any other failure
 /// is returned as it is.
@@ -214,7 +214,7 @@ pub async fn signed_in<T>(
     let mut client = tenant_client(server, tenant).await?;
     match run(&mut client).await {
         Err(error) if is_session_expired(&error) => {
-            if let Some(mut fresh) = select::reexchange(&context, &client, KeyStore::Hardware)
+            if let Some(mut fresh) = select::renew(&context, &client)
                 .await
                 .map_err(crate::error::client)?
             {

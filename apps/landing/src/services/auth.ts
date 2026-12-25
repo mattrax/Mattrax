@@ -15,7 +15,7 @@ import { DEVICE_PAGE_PATH } from "./paths";
 import { MTTX_CLIENT_ID } from "./tokens";
 
 const SignedTokenBody = Schema.Struct({
-  claims: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)])),
+  claims: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String), Schema.Record(Schema.String, Schema.String)])),
   typ: Schema.optional(Schema.String),
 });
 

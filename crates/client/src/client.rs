@@ -345,30 +345,6 @@ impl Client {
         .await
     }
 
-    /// Exchanges a Mattrax SSO ID token for this server for a session through
-    /// `mattrax`, bound to `key`.
-    pub async fn exchange_id_token(
-        &self,
-        key: &DpopKey,
-        id_token: &str,
-    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
-        self.oauth_token(
-            key,
-            &[
-                (
-                    "grant_type",
-                    "urn:ietf:params:oauth:grant-type:token-exchange",
-                ),
-                (
-                    "subject_token_type",
-                    "urn:ietf:params:oauth:token-type:id_token",
-                ),
-                ("subject_token", id_token),
-            ],
-        )
-        .await
-    }
-
     async fn oauth_token(
         &self,
         key: &DpopKey,

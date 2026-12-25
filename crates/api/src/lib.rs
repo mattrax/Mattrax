@@ -1461,7 +1461,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
     described(
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
-        "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`), or a Mattrax SSO ID token for this server (RFC 8693, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token` and `subject_token`), for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header. An exchanged session goes through `mattrax` and ends at its 5-minute claims recheck.",
+        "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
         "The issued token.",
     );
 

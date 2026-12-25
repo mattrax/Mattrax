@@ -1,17 +1,19 @@
 //! Choosing the credential for a tenant: a stored session through one of the
-//! tenant's providers, else a session exchanged for the Mattrax account when
-//! the tenant offers `mattrax`, else the person has to sign in.
+//! tenant's providers, else the Mattrax account when the tenant offers
+//! `mattrax`, else the person has to sign in.
 
 use std::collections::BTreeSet;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mttx_api::SignInProvider;
 use mttx_domain::TenantId;
 
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
 use crate::credentials::{Credentials, StoredCredential, StoredKey};
-use crate::dpop::{DpopKey, KeyStore, create_key};
-use crate::error::{CallError, Error};
+use crate::dpop::DpopKey;
+use crate::error::Error;
 use crate::services::Services;
 
 /// The ID of the built-in Mattrax SSO provider.
@@ -22,9 +24,8 @@ pub const MATTRAX_PROVIDER: &str = "mattrax";
 pub enum Choice {
     /// The stored session through the provider with this identity.
     Stored(String),
-    /// A new session through `mattrax`, whose identity this is, exchanged for
-    /// the Mattrax account.
-    Exchange(String),
+    /// The Mattrax account, through `mattrax`, whose identity this is.
+    Account(String),
     /// Nothing stored can sign in. `mattrax` says whether signing in to the
     /// Mattrax account would.
     SignIn { mattrax: bool },
@@ -68,7 +69,7 @@ pub fn choose(
         account.is_some_and(|services_url| account_serves(&provider.identity, services_url, server))
     };
     match mattrax {
-        Some(provider) if serves(&provider) => Choice::Exchange(provider.identity.clone()),
+        Some(provider) if serves(&provider) => Choice::Account(provider.identity.clone()),
         _ => Choice::SignIn {
             mattrax: mattrax.is_some(),
         },
@@ -77,12 +78,10 @@ pub fn choose(
 
 /// A client for `tenant` on `server` with the credential [`choose`] picks. A
 /// token from the environment or CI takes precedence over every stored one.
-/// An exchanged session is stored, with a key made in `keys`.
 pub async fn tenant_client(
     context: &Context,
     server: &str,
     tenant: &TenantId,
-    keys: KeyStore,
 ) -> Result<Client, Error> {
     let server = normalise_server(server);
     if context.oidc_token.is_some() || context.github_oidc.is_some() {
@@ -100,26 +99,18 @@ pub async fn tenant_client(
         .account
         .as_ref()
         .map(|account| account.services_url.as_str());
-    match choose(&offered, &stored, account, &server) {
-        Choice::Stored(identity) => Ok(Client::with_credential(
-            &server,
-            context.clone(),
-            credentials.get(&server, &identity).cloned(),
-        )),
-        Choice::Exchange(identity) => {
-            let credential = exchange_account(context, &server, &identity, keys).await?;
-            Ok(Client::with_credential(
+    let credential = match choose(&offered, &stored, account, &server) {
+        Choice::Stored(identity) => credentials.get(&server, &identity).cloned(),
+        Choice::Account(identity) => Some(account_credential(context, &server, &identity).await?),
+        Choice::SignIn { mattrax } => {
+            return Err(Error::TenantSignInNeeded {
                 server,
-                context.clone(),
-                Some(credential),
-            ))
+                tenant: tenant.clone(),
+                mattrax,
+            });
         }
-        Choice::SignIn { mattrax } => Err(Error::TenantSignInNeeded {
-            server,
-            tenant: tenant.clone(),
-            mattrax,
-        }),
-    }
+    };
+    Ok(Client::with_credential(server, context.clone(), credential))
 }
 
 /// The identity of `mattrax` on `server`, when Cloud Services is on there.
@@ -132,26 +123,22 @@ pub async fn mattrax_identity(context: &Context, server: &str) -> Result<Option<
         .map(|provider| provider.identity))
 }
 
-/// After a session through `mattrax` expired, exchanges the Mattrax account
-/// for a new one with the same key. `None` when `client`'s session isn't
-/// through `mattrax`, or the account isn't signed in.
-pub async fn reexchange(
-    context: &Context,
-    client: &Client,
-    keys: KeyStore,
-) -> Result<Option<Client>, Error> {
+/// After `client`'s sign-in through `mattrax` expired, a client with a fresh
+/// ID token from the Mattrax account. `None` when the account isn't signed in
+/// or doesn't serve that identity.
+pub async fn renew(context: &Context, client: &Client) -> Result<Option<Client>, Error> {
     let Some(stored) = client.stored() else {
         return Ok(None);
     };
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    if credentials.account.is_none() {
-        return Ok(None);
-    }
     let server = client.server();
-    if mattrax_identity(context, server).await?.as_deref() != Some(stored.provider.as_str()) {
+    if !credentials
+        .account
+        .is_some_and(|account| account_serves(&stored.provider, &account.services_url, server))
+    {
         return Ok(None);
     }
-    let credential = exchange_account(context, server, &stored.provider, keys).await?;
+    let credential = account_credential(context, server, &stored.provider).await?;
     Ok(Some(Client::with_credential(
         server,
         context.clone(),
@@ -159,70 +146,43 @@ pub async fn reexchange(
     )))
 }
 
-/// Exchanges the Mattrax account for a session on `server` through `mattrax`
-/// (whose identity is `identity`) and stores it. The key of a session already
-/// stored there is kept; otherwise a key is made in `keys`.
-pub async fn exchange_account(
+/// The Mattrax account's credential on `server` through `mattrax` (whose
+/// identity is `identity`): an ID token Cloud Services binds to a key made for
+/// this command alone. Nothing is stored.
+pub async fn account_credential(
     context: &Context,
     server: &str,
     identity: &str,
-    keys: KeyStore,
 ) -> Result<StoredCredential, Error> {
     let server = normalise_server(server);
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    let account = credentials.account.clone().ok_or(Error::AccountSignedOut)?;
+    let account = credentials.account.ok_or(Error::AccountSignedOut)?;
     if !account_serves(identity, &account.services_url, &server) {
         return Err(Error::Other(format!(
             "{server} signs in to Mattrax with another Cloud Services than your account's ({}); run `mttx auth login --server {server}`",
             account.services_url
         )));
     }
-    let previous = credentials.get(&server, identity).cloned();
-    let key = match &previous {
-        Some(previous) => previous.key.load().map_err(Error::Credentials)?,
-        None => {
-            create_key(keys, &*context.entropy)
-                .map_err(Error::Credentials)?
-                .key
-        }
-    };
-    let id_token = Services::new(&account.services_url, context.clone())
-        .id_token(&account.token, &server)
+    let key = DpopKey::generate(&*context.entropy).map_err(Error::Credentials)?;
+    let token = Services::new(&account.services_url, context.clone())
+        .id_token(&account.token, &key, &server)
         .await?;
-    let client = Client::new(&server, context.clone());
-    let exchanged = exchange(&client, &key, &id_token).await;
-    let credential = match exchanged {
-        Ok(credential) => credential,
-        Err(error) => {
-            if previous.is_none() {
-                let _ = StoredKey::from_key(&key).delete();
-            }
-            return Err(error);
-        }
-    };
-    let mut credentials = Credentials::load(context).map_err(Error::Credentials)?;
-    credentials.insert(server, credential.clone());
-    credentials.save(context).map_err(Error::Credentials)?;
-    Ok(credential)
+    let subject = subject_of(&token).ok_or_else(|| {
+        Error::Other("Mattrax Cloud Services returned a malformed ID token".to_owned())
+    })?;
+    Ok(StoredCredential {
+        email: account.email,
+        provider: identity.to_owned(),
+        subject,
+        token,
+        key: StoredKey::from_key(&key),
+    })
 }
 
-async fn exchange(
-    client: &Client,
-    key: &DpopKey,
-    id_token: &str,
-) -> Result<StoredCredential, Error> {
-    let grant = client
-        .exchange_id_token(key, id_token)
-        .await
-        .map_err(CallError::into_error)?;
-    let session = client.session_with_key(&grant.access_token, key).await?;
-    Ok(StoredCredential {
-        email: session.email.as_ref().map(ToString::to_string),
-        provider: session.provider,
-        subject: session.subject,
-        token: grant.access_token,
-        key: StoredKey::from_key(key),
-    })
+fn subject_of(id_token: &str) -> Option<String> {
+    let payload = URL_SAFE_NO_PAD.decode(id_token.split('.').nth(1)?).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims.get("sub")?.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -297,8 +257,8 @@ mod tests {
                 assert!(identities.contains(identity.as_str()));
                 assert!(stored.contains(&identity));
             }
-            Choice::Exchange(identity) => {
-                let services = account.expect("exchanging needs the account");
+            Choice::Account(identity) => {
+                let services = account.expect("the account is signed in");
                 assert!(!any_stored);
                 assert!(matches(&identity, services));
                 assert_eq!(

@@ -81,8 +81,25 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
     db.prepare("SELECT server_key FROM account_servers WHERE account_id = ?1 ORDER BY server_key").all(userId).map((row) => row.server_key);
   const forward = async (keyId: string, idToken: string) =>
     (await app.server.handle(keyId, "signed_in", { id_token: idToken }, { reserveApns: async () => true, ip: null, origin: origins.get(keyId) ?? null })).reply;
-  return { db, app, asked, signIn, server, route, routes, forward, advance: (by: number) => (offset += by) };
+  return { db, app, asked, signIn, server, route, routes, forward, now: seconds, advance: (by: number) => (offset += by) };
 };
+
+const ID_TOKEN_URL = `${BASE}/services/api/id-token`;
+
+const dpopKey = async () => {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const thumbprint = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ crv, kty, x, y })))).toString("base64url");
+  const proof = async (claims: { readonly htm?: string; readonly htu?: string; readonly iat: number }) => {
+    const signed = `${part({ typ: "dpop+jwt", alg: "ES256", jwk: { kty, crv, x, y } })}.${part({ jti: crypto.randomUUID(), htm: "POST", htu: ID_TOKEN_URL, ...claims })}`;
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(signed));
+    return `${signed}.${Buffer.from(signature).toString("base64url")}`;
+  };
+  return { thumbprint, proof };
+};
+
+const bound = async (now: number, token: string) => ({ ...bearer(token), dpop: await (await dpopKey()).proof({ iat: now }) });
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   new Request(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
@@ -132,11 +149,12 @@ describe("account token routes", () => {
     expect(response.body).toMatchObject({ code: "cross_origin" });
   });
 
-  it("issues an ID token for a server with the Mattrax SSO keys, issuer and claims", async () => {
-    const { app, signIn } = build();
+  it("issues an ID token for a server with the Mattrax SSO keys, issuer and claims, bound to the proof's key", async () => {
+    const { app, signIn, now } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
 
-    const response = await json(await app.handle(post("/services/api/id-token", { audience: `${SERVER}/` }, bearer(token))));
+    const key = await dpopKey();
+    const response = await json(await app.handle(post("/services/api/id-token", { audience: `${SERVER}/` }, { ...bearer(token), dpop: await key.proof({ iat: now() }) })));
     expect(response.status).toBe(200);
     const idToken = response.body.id_token as string;
     const { valid, header, claims } = await verify(app.handle, idToken);
@@ -150,10 +168,28 @@ describe("account token routes", () => {
       email: "ada@example.com",
       email_verified: true,
       name: "Ada Lovelace",
+      cnf: { jkt: key.thumbprint },
     });
     expect(claims.nonce).toBeUndefined();
     expect((claims.exp as number) - (claims.iat as number)).toBe(300);
     expect(response.body.expires_at).toBe(claims.exp);
+  });
+
+  it("refuses an ID token without a fresh proof for this request", async () => {
+    const { app, signIn, now } = build();
+    const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    const key = await dpopKey();
+    for (const dpop of [
+      undefined,
+      "not-a-proof",
+      await key.proof({ iat: now(), htm: "GET" }),
+      await key.proof({ iat: now(), htu: `${BASE}/services/api/tenant-grants` }),
+      await key.proof({ iat: now() - 120 }),
+    ]) {
+      const headers = dpop === undefined ? bearer(token) : { ...bearer(token), dpop };
+      const response = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, headers)));
+      expect(response.status).toBe(400);
+    }
   });
 
   it("refuses an audience that is not a server origin", async () => {
@@ -229,8 +265,8 @@ describe("account token routes", () => {
   });
 });
 
-const idTokenFor = async (app: ReturnType<typeof build>["app"], token: string, audience: string) =>
-  (await json(await app.handle(post("/services/api/id-token", { audience }, bearer(token))))).body.id_token as string;
+const idTokenFor = async ({ app, now }: ReturnType<typeof build>, token: string, audience: string) =>
+  (await json(await app.handle(post("/services/api/id-token", { audience }, await bound(now(), token))))).body.id_token as string;
 
 const forgedToken = async (claims: JsonObject, kid: string) => {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
@@ -242,12 +278,13 @@ const forgedToken = async (claims: JsonObject, kid: string) => {
 
 describe("signed_in", () => {
   it("routes an account to a server only for Cloud's own fresh ID token whose audience is the origin that key announced", async () => {
-    const { app, signIn, server, routes, forward, advance } = build();
+    const built = build();
+    const { signIn, server, routes, forward, advance } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER);
     server(SQUATTER_KEY, null);
-    const fresh = await idTokenFor(app, token, SERVER);
-    const elsewhere = await idTokenFor(app, token, CLOUD);
+    const fresh = await idTokenFor(built, token, SERVER);
+    const elsewhere = await idTokenFor(built, token, CLOUD);
     const header = decodePart(fresh.split(".")[0] ?? "");
     const forged = await forgedToken(decodePart(fresh.split(".")[1] ?? ""), String(header.kid));
 
@@ -259,7 +296,7 @@ describe("signed_in", () => {
     expect(await forward(SELF_HOSTED_KEY, fresh)).toEqual({ ok: {} });
     expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
 
-    const later = await idTokenFor(app, token, SERVER);
+    const later = await idTokenFor(built, token, SERVER);
     advance(601);
     server(OTHER_KEY, SERVER);
     expect(await forward(OTHER_KEY, later)).toMatchObject({ error: { code: "invalid_token" } });
@@ -267,13 +304,14 @@ describe("signed_in", () => {
   });
 
   it("forgets a route at the daily cron once its last accepted sign-in is more than 90 days old", async () => {
-    const { app, signIn, server, routes, forward, advance } = build();
+    const built = build();
+    const { app, signIn, server, routes, forward, advance } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const session = async () => (await (await app.auth.$context).internalAdapter.createSession(userId)).token;
     server(SELF_HOSTED_KEY, SERVER);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, token, SERVER))).toEqual({ ok: {} });
+    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, token, SERVER))).toEqual({ ok: {} });
     advance(60 * DAY);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, await session(), SERVER))).toEqual({ ok: {} });
+    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, await session(), SERVER))).toEqual({ ok: {} });
     advance(89 * DAY);
     await app.dailyCron();
     expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
@@ -316,10 +354,11 @@ describe("my tenants", () => {
   });
 
   it("shows a fresh sign-in's server end to end", async () => {
-    const { app, signIn, server, forward } = build({ answer: () => ({ ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } }) });
+    const built = build({ answer: () => ({ ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } }) });
+    const { app, signIn, server, forward } = built;
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, token, SERVER))).toEqual({ ok: {} });
+    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, token, SERVER))).toEqual({ ok: {} });
     const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
     expect(response.body).toEqual([{ server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] }]);
   });
@@ -327,7 +366,7 @@ describe("my tenants", () => {
 
 describe("CLI device sign-in", () => {
   it("gives mttx a bearer session once a signed-in account approves the code", async () => {
-    const { app, signIn } = build();
+    const { app, signIn, now } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
 
     const refused = await app.handle(post("/services/auth/device/code", { client_id: "other" }));
@@ -351,7 +390,7 @@ describe("CLI device sign-in", () => {
     expect(issued.body.token_type).toBe("Bearer");
     const accessToken = issued.body.access_token as string;
 
-    const idToken = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, bearer(accessToken))));
+    const idToken = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, await bound(now(), accessToken))));
     expect(idToken.status).toBe(200);
     expect((await verify(app.handle, idToken.body.id_token as string)).claims.sub).toBe(userId);
   });

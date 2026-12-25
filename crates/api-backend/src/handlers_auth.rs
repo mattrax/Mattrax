@@ -1,5 +1,5 @@
 //! The Auth and OAuth routes (part 02): sign-in, sessions, approvals and the
-//! device-code token exchange.
+//! device-code grant.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -44,9 +44,7 @@ pub fn auth(state: Arc<ApiState>) -> Group<Auth> {
 
 pub fn oauth(state: Arc<ApiState>) -> Group<OAuth> {
     Group::<OAuth>::new()
-        .annotate(OpenAPI::Description(
-            "The device-code grant and the Mattrax SSO token exchange for mttx.",
-        ))
+        .annotate(OpenAPI::Description("The device-code grant for mttx."))
         .with(device_authorization(Arc::clone(&state)))
         .with(token(state))
 }
@@ -313,25 +311,19 @@ fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
     GET_SESSION.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &Caller = req.provided.get();
-            let session = caller.session().ok_or_else(|| {
+            let who = state.who(req.raw()).await?;
+            let session = who.session.ok_or_else(|| {
                 unauthorized_code("session-required", "this endpoint needs a session")
             })?;
-            let record = state
-                .depot
-                .session_get(session)
-                .await
-                .map_err(internal)?
-                .ok_or_else(|| unauthorized_code("session-revoked", "this session has ended"))?;
-            let identity = sessions::identity_of(&record);
             Ok(Responses::new(SessionInfo {
-                provider: identity.provider.clone(),
-                subject: identity.subject.clone(),
-                email: identity
+                provider: who.identity.provider,
+                subject: who.identity.subject,
+                email: who
+                    .identity
                     .email
                     .as_deref()
                     .and_then(|email| mttx_domain::Email::parse(email).ok()),
-                claims_checked_at: record.claims_checked_at,
+                claims_checked_at: session.claims_checked_at,
             }))
         }
     })
@@ -436,7 +428,7 @@ async fn token_inner(
     form: &BTreeMap<String, String>,
 ) -> Result<String, PollError> {
     let grant_type = form.get("grant_type").map(String::as_str);
-    if grant_type != Some(DEVICE_CODE_GRANT) && grant_type != Some(TOKEN_EXCHANGE_GRANT) {
+    if grant_type != Some(DEVICE_CODE_GRANT) {
         return Err(PollError::InvalidGrant);
     }
     let proof = headers
@@ -446,20 +438,11 @@ async fn token_inner(
     let url = format!("{}{}", state.base_url().trim_end_matches('/'), uri.path());
     let verified = dpop::verify(proof, method.as_str(), &url, None, state.now())
         .map_err(|_| PollError::InvalidGrant)?;
-    if grant_type == Some(TOKEN_EXCHANGE_GRANT) {
-        if form.get("subject_token_type").map(String::as_str) != Some(ID_TOKEN_TYPE) {
-            return Err(PollError::InvalidGrant);
-        }
-        let id_token = form.get("subject_token").ok_or(PollError::InvalidGrant)?;
-        return sessions::exchange(state, id_token, &verified.jkt).await;
-    }
     let device_code = form.get("device_code").ok_or(PollError::InvalidGrant)?;
     approvals::token(state, device_code, &verified.jkt).await
 }
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
-const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 
 fn json(status: StatusCode, value: &serde_json::Value) -> http::Response<Body> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());

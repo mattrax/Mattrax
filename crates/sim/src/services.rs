@@ -18,7 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mttx_domain::{Clock, Entropy};
+use mttx_domain::{Clock, Entropy, Timestamp};
 use mttx_egress::{
     ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocket, WebSocketRequest,
 };
@@ -306,10 +306,22 @@ impl ServicesFake {
                 else {
                     return invalid("The audience must be a Mattrax server origin.");
                 };
+                let Some(proof) = header(request, "dpop").and_then(|proof| {
+                    mttx_api_backend::dpop::verify(
+                        proof,
+                        "POST",
+                        request.url.as_str(),
+                        None,
+                        Timestamp::from_unix_timestamp(now).ok()?,
+                    )
+                    .ok()
+                }) else {
+                    return invalid("A DPoP proof is required.");
+                };
                 (
                     StatusCode::OK,
                     json!({
-                        "id_token": self.mattrax.exchange_token(&user, &audience),
+                        "id_token": self.mattrax.account_token(&user, &audience, &proof.jkt),
                         "expires_at": now + MINTED_TTL_SECONDS,
                     }),
                 )
@@ -387,9 +399,9 @@ impl ServicesFake {
     }
 
     /// An ID token for `user`'s Mattrax account with `audience`, as Cloud
-    /// Services mints it for `mttx` to exchange.
+    /// Services mints it for `mttx`.
     pub(crate) fn id_token(&self, user: &str, audience: &str) -> String {
-        self.mattrax.exchange_token(user, audience)
+        self.mattrax.account_token(user, audience, "forged")
     }
 
     pub(crate) fn set_down(&self, down: bool) {

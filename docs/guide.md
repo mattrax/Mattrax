@@ -268,7 +268,7 @@ tenant:
       provider: entra
 ```
 
-`provider` is one of your providers' `id`s, or `mattrax`, which means Mattrax accounts (available when the server has Cloud Services on). Narrow every `mattrax` entry with exactly one of `subject`, `email` or `email_domain`. Claims aren't allowed on `mattrax` entries. Mattrax refuses a broad `mattrax` entry because it would match every Mattrax account.
+`provider` is one of your providers' `id`s, or `mattrax`, which means Mattrax accounts (available when the server has Cloud Services on). Every entry must narrow by at least one of `subject`, `claims`, `email` or `email_domain`; Mattrax refuses a broad entry because it would match everyone the provider signs in.
 
 These permissions can be granted:
 
@@ -526,7 +526,7 @@ Mattrax always requests `openid`, `email`, `profile` and `offline_access`. `auth
 
 ### Mattrax SSO
 
-Mattrax SSO is the built-in provider of Mattrax Cloud. It signs in any Mattrax account. Self-hosted servers can use it too when [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) is on. Mattrax SSO has no tenant provider entry. Use `provider: mattrax` in access entries, and narrow each one by exactly one of `subject` (the Mattrax account ID), `email` or `email_domain`:
+Mattrax SSO is the built-in provider of Mattrax Cloud. It signs in any Mattrax account. Self-hosted servers can use it too when [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) is on. Mattrax SSO has no tenant provider entry. Use `provider: mattrax` in access entries, and narrow each one like any other entry, for example by `subject` (the Mattrax account ID), `email` or `email_domain`:
 
 ```yaml
 tenant:
@@ -539,7 +539,7 @@ tenant:
       email_domain: acme.example
 ```
 
-`mttx validate` reports `mattrax-entry-not-narrowed`, `mattrax-entry-narrowed-twice` or `mattrax-claim-not-allowed` for an entry that breaks this.
+A Mattrax account's claims are `sub`, `email`, `email_verified` and `name`.
 
 When Cloud Services asks, the server reports what its `mattrax` entries grant, so mattrax.app shows each account the tenants it has access to. Cloud Services never decides access: the server checks every request against the tenant's access.
 

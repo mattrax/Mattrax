@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{Caller, TenantCaller, TenantsWrite};
+use mttx_api::access::{TenantCaller, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, CreateTenantResponse, DELETE_TENANT, GET_TENANT, Issue,
     LIST_TENANTS, Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView,
@@ -17,7 +17,6 @@ use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::json;
 
-use crate::access::{SessionRef, Who};
 use crate::android_deploy::{prepare_android_compilation, store_android_compilation};
 use crate::auth::{
     PublicLayer, SessionLayer, TenantAdminLayer, TenantPermissionIncludingDeletedLayer,
@@ -27,7 +26,6 @@ use crate::creation::{self, Creator, GrantError, VerifiedGrant};
 use crate::handlers_deployments::collect_config;
 use crate::http_util::OrInternal as _;
 use crate::services;
-use crate::sessions;
 use crate::state::{ApiState, config_key};
 
 pub fn tenants(state: Arc<ApiState>) -> Group<Tenants> {
@@ -47,37 +45,9 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
     LIST_TENANTS.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
-            let caller: &Caller = req.provided.get();
             let deleted = req.query.deleted.unwrap_or(false);
-            let session_id = caller.session().ok_or_else(|| {
-                problem(
-                    StatusCode::UNAUTHORIZED,
-                    "session-required",
-                    "this endpoint needs a session",
-                )
-            })?;
-            let record = state
-                .depot
-                .session_get(session_id)
-                .await
-                .or_internal()?
-                .ok_or_else(|| {
-                    problem(
-                        StatusCode::UNAUTHORIZED,
-                        "session-revoked",
-                        "this session has ended",
-                    )
-                })?;
-            let identity = sessions::identity_of(&record);
-            let who = Who {
-                identity: identity.clone(),
-                session: Some(SessionRef {
-                    id: record.id.clone(),
-                    origin: record.origin.clone(),
-                    claims_checked_at: record.claims_checked_at,
-                }),
-            };
-            let hashes = crate::access::lookup_hashes(&identity);
+            let who = state.who(req.raw()).await?;
+            let hashes = crate::access::lookup_hashes(&who.identity);
             let candidates = state
                 .depot
                 .tenant_grants_lookup(&hashes)

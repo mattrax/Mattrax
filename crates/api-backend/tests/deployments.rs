@@ -195,7 +195,7 @@ async fn access_entries_must_narrow_the_people_they_grant() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|issue| issue["code"] == "mattrax-entry-not-narrowed")
+        .filter(|issue| issue["code"] == "access-not-narrowed")
         .map(|issue| issue["pointer"].as_str().unwrap())
         .collect();
     assert_eq!(pointers, ["/tenant/access/1"]);

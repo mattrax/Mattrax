@@ -2,7 +2,6 @@
 //! every session on the server and the Mattrax account.
 
 use lexopt::prelude::*;
-use mttx_client::KeyStore;
 
 use super::{Action, Command, block_on, print_action_help, target_server};
 use crate::error::{Error, Usage};
@@ -45,7 +44,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     let server = target_server(server)?;
     block_on(async {
         let context = crate::host::context()?;
-        let listed = mttx_client::tenants::list_all(&context, &server, deleted, KeyStore::Hardware)
+        let listed = mttx_client::tenants::list_all(&context, &server, deleted)
             .await
             .map_err(crate::error::client)?;
         for (provider, error) in &listed.skipped {

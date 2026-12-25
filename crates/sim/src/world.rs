@@ -396,9 +396,6 @@ enum CliSession {
         refresh: String,
         tenant: Option<String>,
     },
-    /// Exchanged for the Mattrax account at `at`. It has no IdP grant, so it
-    /// ends when its claims are due for the recheck.
-    Exchanged { at: i64 },
 }
 
 /// One person's CLI: its credentials file, the session it holds and whether
@@ -1241,7 +1238,6 @@ impl World {
                             .any(|model| model.id == tenant && model.live())
                     })
             }
-            Some(CliSession::Exchanged { at }) => self.now_unix() - at <= REFRESH_AFTER,
             None => false,
         }
     }
@@ -1494,8 +1490,8 @@ impl World {
     }
 
     /// `mttx tenants list`: the CLI lists exactly the tenants the active
-    /// configurations grant the actor through what it holds. A session through
-    /// `mattrax` that ended at its recheck is exchanged again for the account.
+    /// configurations grant the actor through what it holds. With the account,
+    /// `mattrax` is listed through a fresh ID token rather than a stored session.
     async fn cli_list_tenants(&mut self, actor: Actor, replica: usize) -> Result<Outcome, Failure> {
         let Some(cli) = self.clis.get(&actor) else {
             return Ok(Outcome::Skipped);
@@ -1506,17 +1502,11 @@ impl World {
         }
         let mattrax = self.config().provider == Provider::Mattrax;
         let session_ok = self.cli_session_usable(actor);
-        let lapsed = matches!(session, Some(CliSession::Exchanged { .. })) && !session_ok;
         let sees = session_ok || (mattrax && account);
         let context = self.cli_context(actor, replica);
-        let listed = mttx_client::tenants::list_all(
-            &context,
-            PUBLIC_URL,
-            false,
-            mttx_client::KeyStore::Software,
-        )
-        .await
-        .map(|listed| listed.list);
+        let listed = mttx_client::tenants::list_all(&context, PUBLIC_URL, false)
+            .await
+            .map(|listed| listed.list);
         self.cli_errors()?;
         let listed: BTreeSet<String> = listed
             .map_err(|error| Failure::new("cli", format!("listing tenants: {error}")))?
@@ -1537,21 +1527,16 @@ impl World {
                 ),
             ));
         }
-        if mattrax && account && !session_ok {
-            let at = self.now_unix();
-            self.cli(actor).session = Some(CliSession::Exchanged { at });
-            self.coverage.insert("cli-exchanged");
-            if lapsed {
-                self.coverage.insert("cli-reexchanged");
-            }
+        if mattrax && account {
+            self.coverage.insert("cli-account-token");
         }
         self.coverage.insert("cli-list");
         Ok(Outcome::Applied)
     }
 
     /// A tenant command on the actor's CLI: it chooses its credential from the
-    /// tenant's providers and uses it, exchanging the account again when a
-    /// session through `mattrax` ended. The credential it picks is always one
+    /// tenant's providers and uses it, renewing through the account when a
+    /// sign-in through `mattrax` ended. The credential it picks is always one
     /// of the tenant's providers, and it asks for a sign-in only when nothing
     /// it holds would do.
     async fn cli_show_tenant(
@@ -1585,13 +1570,7 @@ impl World {
         let stored: BTreeSet<String> = stored_sessions(&context)?.into_keys().collect();
         let account = self.cli_account(actor);
         let session_ok = self.cli_session_usable(actor);
-        let chosen = mttx_client::select::tenant_client(
-            &context,
-            PUBLIC_URL,
-            &tenant_id,
-            mttx_client::KeyStore::Software,
-        )
-        .await;
+        let chosen = mttx_client::select::tenant_client(&context, PUBLIC_URL, &tenant_id).await;
         self.cli_errors()?;
         let client = match chosen {
             Ok(client) => client,
@@ -1629,25 +1608,19 @@ impl World {
                 ),
             ));
         }
-        let exchanged = !stored.contains(&identity);
-        if exchanged {
-            let at = self.now_unix();
-            self.cli(actor).session = Some(CliSession::Exchanged { at });
-            self.coverage.insert("cli-exchanged");
+        let through_account = !stored.contains(&identity);
+        if through_account {
+            self.coverage.insert("cli-account-token");
         }
-        let mut reexchanged = false;
+        let mut renewed = false;
         let shown = match client.get_tenant(&tenant_id).await {
             Err(error) if error.is_session_expired() => {
-                match mttx_client::select::reexchange(
-                    &context,
-                    &client,
-                    mttx_client::KeyStore::Software,
-                )
-                .await
-                .map_err(|error| Failure::new("cli", format!("exchanging again: {error}")))?
+                match mttx_client::select::renew(&context, &client)
+                    .await
+                    .map_err(|error| Failure::new("cli", format!("renewing: {error}")))?
                 {
                     Some(again) => {
-                        reexchanged = true;
+                        renewed = true;
                         again.get_tenant(&tenant_id).await
                     }
                     None => Err(error),
@@ -1657,19 +1630,17 @@ impl World {
         };
         self.cli_errors()?;
         let mattrax = self.config().provider == Provider::Mattrax;
-        if reexchanged {
+        if renewed {
             if !(mattrax && account) {
                 return Err(Failure::new(
-                    "cli-reexchange",
-                    format!("the CLI exchanged a Mattrax account it doesn't hold for {id}"),
+                    "cli-renew",
+                    format!("the CLI renewed through a Mattrax account it doesn't hold for {id}"),
                 ));
             }
-            let at = self.now_unix();
-            self.cli(actor).session = Some(CliSession::Exchanged { at });
-            self.coverage.insert("cli-reexchanged");
+            self.coverage.insert("cli-account-renewed");
         }
         let people = identity == self.people_identity();
-        let reliable = exchanged || (people && (session_ok || (mattrax && account)));
+        let reliable = through_account || (people && (session_ok || (mattrax && account)));
         let readable = self.visible(actor).contains(&id)
             && self.role_of(actor, tenant) == Some(Role::Administrator);
         if reliable && shown.is_ok() != readable {

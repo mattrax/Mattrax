@@ -180,6 +180,8 @@ pub enum Presented {
     Cookie(String),
     /// A DPoP-bound session secret and the thumbprint of its verified proof.
     Dpop { secret: String, jkt: String },
+    /// A Mattrax SSO ID token bound to the thumbprint of its verified proof.
+    MattraxToken { token: String, jkt: String },
     /// An OIDC bearer token, from a tenant's token provider.
     Bearer(String),
 }
@@ -210,6 +212,12 @@ pub fn present(
             let verified =
                 crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
                     .map_err(|error| unauthorized(error.to_string()))?;
+            if token.contains('.') {
+                return Ok(Presented::MattraxToken {
+                    token: token.to_owned(),
+                    jkt: verified.jkt,
+                });
+            }
             return Ok(Presented::Dpop {
                 secret: token.to_owned(),
                 jkt: verified.jkt,
@@ -246,8 +254,13 @@ pub struct Authenticated {
 impl Authenticated {
     /// The API's view of the caller.
     pub fn caller(&self) -> Caller {
-        match &self.who.session {
-            Some(session) => Caller::__from_session(self.who.identity.actor(), session.id.clone()),
+        match self
+            .who
+            .session
+            .as_ref()
+            .and_then(|session| session.id.clone())
+        {
+            Some(session) => Caller::__from_session(self.who.identity.actor(), session),
             None => Caller::__from_bearer(self.who.identity.actor()),
         }
     }
@@ -277,6 +290,9 @@ impl ApiState {
             Presented::Dpop { secret, jkt } => {
                 sessions::authenticate(self, &secret, Some(&jkt)).await?
             }
+            Presented::MattraxToken { token, jkt } => {
+                sessions::mattrax_token(self, &token, &jkt).await?
+            }
             Presented::Bearer(token) => {
                 let context = tenant.ok_or_else(|| {
                     unauthorized("bearer tokens are only accepted by tenant routes")
@@ -285,6 +301,14 @@ impl ApiState {
             }
         };
         Ok(Authenticated { who })
+    }
+
+    /// The caller of a session route, as `SessionLayer` checked it.
+    pub async fn who(&self, request: &http::request::Parts) -> Result<Who, Errors<()>> {
+        Ok(self
+            .authenticate(&request.headers, &request.method, &request.uri, None)
+            .await?
+            .who)
     }
 
     /// Loads a tenant and its active access rules. `include_deleted` finds

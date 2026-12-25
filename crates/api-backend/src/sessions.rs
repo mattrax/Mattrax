@@ -1,5 +1,6 @@
 //! Sessions: creating them at sign-in, looking them up on each request, keeping
-//! their claims fresh, and checking bearer tokens from token providers (parts 02, 03).
+//! their claims fresh, and checking bearer tokens from token providers and
+//! Mattrax SSO ID tokens from `mttx` (parts 02, 03).
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,6 @@ use serde_json::Value;
 use mttx_config_schema::MATTRAX_PROVIDER;
 
 use crate::access::{Identity, SessionRef, Who};
-use crate::approvals::PollError;
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -153,8 +153,7 @@ pub async fn authenticate(
     let record = check_origin(state, record).await?;
     let identity = identity_of(&record);
     let session = SessionRef {
-        id: record.id.clone(),
-        origin: record.origin.clone(),
+        id: Some(record.id.clone()),
         claims_checked_at: record.claims_checked_at,
     };
     Ok(Who {
@@ -201,7 +200,7 @@ fn sign_in_again(origin: &str) -> (Option<mttx_domain::TenantId>, Option<String>
 
 /// Checks a session against its origin provider: the same provider, within
 /// its `max_session_age`. OIDC claims are refreshed once stale, and an OIDC
-/// session with no refresh token ends then, as an exchanged session does.
+/// session with no refresh token ends then.
 async fn check_origin(
     state: &ApiState,
     record: SessionRecord,
@@ -414,84 +413,78 @@ pub async fn bearer(
     })
 }
 
-/// A Mattrax account, from a Mattrax SSO ID token whose issuer is Cloud Services and
-/// whose audience is this server. Only `verify_mattrax_id_token` builds one.
-#[derive(Clone, Debug)]
-pub struct VerifiedMattraxToken {
-    identity: Identity,
-}
-
-impl VerifiedMattraxToken {
-    pub fn identity(&self) -> &Identity {
-        &self.identity
-    }
-}
-
-/// Why a Mattrax SSO ID token didn't verify.
-#[derive(Debug)]
-pub enum IdTokenError {
-    /// The token is malformed, expired, signed by another key, for another audience or
-    /// issuer, a creation grant, or Cloud Services is off.
-    Invalid,
-    /// Cloud Services' keys couldn't be fetched.
-    Unreachable(String),
-}
-
-/// Verifies a Mattrax SSO ID token for this server.
-pub async fn verify_mattrax_id_token(
-    state: &ApiState,
-    id_token: &str,
-) -> Result<VerifiedMattraxToken, IdTokenError> {
-    let mattrax = state.mattrax.as_ref().ok_or(IdTokenError::Invalid)?;
-    let Some(oidc) = &mattrax.oidc else {
-        return Err(IdTokenError::Invalid);
+/// Checks a Mattrax SSO ID token `mttx` presents for its Mattrax account:
+/// issued by Cloud Services for this server, unexpired, and bound by `cnf.jkt`
+/// to the key that signed the request's DPoP proof. Its claims were checked
+/// when it was issued. Cloud Services is told of each token once.
+pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Who, Errors<()>> {
+    let rejected = || {
+        expired(
+            "this Mattrax sign-in has expired or isn't for this server; sign in again",
+            None,
+            Some(MATTRAX_PROVIDER.to_owned()),
+        )
     };
+    let mattrax = state.mattrax.as_ref().ok_or_else(rejected)?;
+    let oidc = mattrax.oidc.as_ref().ok_or_else(rejected)?;
     let claims = oidc::verify_typed(
         &state.issuers,
         &*state.egress,
         state.now(),
         mttx_egress::Policy::Trusted,
         (&oidc.issuer, &oidc.client_id),
-        id_token,
+        token,
         oidc::bearer_type_allowed,
     )
     .await
     .map_err(|error| match error {
-        BearerError::Unreachable(message) => IdTokenError::Unreachable(format!(
-            "Mattrax Cloud Services is having an issue, try again: {message}"
-        )),
-        _ => IdTokenError::Invalid,
+        BearerError::Unreachable(message) => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "idp-unavailable",
+            format!("Mattrax Cloud Services is having an issue, try again: {message}"),
+        ),
+        _ => rejected(),
     })?;
+    if claims.pointer("/cnf/jkt").and_then(Value::as_str) != Some(jkt) {
+        return Err(unauthorized(
+            "this token isn't for the key that signed the request",
+        ));
+    }
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)
         .filter(|subject| !subject.is_empty())
-        .ok_or(IdTokenError::Invalid)?;
-    Ok(VerifiedMattraxToken {
-        identity: identity_from_claims(&mattrax.identity, subject, &claims),
-    })
-}
-
-/// Exchanges a Mattrax SSO ID token for this server for a DPoP-bound session
-/// through `mattrax` (RFC 8693). The session has no refresh token, so it ends
-/// at its first claims recheck.
-pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<String, PollError> {
-    let verified = verify_mattrax_id_token(state, id_token)
+        .ok_or_else(rejected)?;
+    let time = |name: &str| {
+        claims
+            .get(name)
+            .and_then(Value::as_i64)
+            .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
+            .ok_or_else(rejected)
+    };
+    let (issued, expires) = (time("iat")?, time("exp")?);
+    let now = state.now();
+    let first = state
+        .depot
+        .ephemeral_insert(
+            "mattrax-token-seen",
+            &hex::encode(crypto::hash_secret(token)),
+            &[],
+            expires,
+            now,
+        )
         .await
-        .map_err(|error| match error {
-            IdTokenError::Unreachable(message) => PollError::Server(message),
-            IdTokenError::Invalid => PollError::InvalidGrant,
-        })?;
-    crate::services::signed_in(state, id_token);
-    create(
-        state,
-        verified.identity(),
-        MATTRAX_PROVIDER,
-        Some(jkt.to_owned()),
-        None,
-    )
-    .await
-    .map_err(|_| PollError::Server("could not create the session".to_owned()))
+        .map_err(internal)?;
+    if first {
+        crate::services::signed_in(state, token);
+    }
+    Ok(Who {
+        identity: identity_from_claims(&mattrax.identity, subject, &claims),
+        session: Some(SessionRef {
+            id: None,
+            claims_checked_at: issued.min(now),
+        }),
+    })
 }
 
 /// The newest session's claims timestamp, for tests and diagnostics.

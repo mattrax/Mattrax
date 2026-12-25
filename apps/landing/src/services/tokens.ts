@@ -35,7 +35,7 @@ export interface Account {
   readonly emailVerified: boolean;
 }
 
-export type Claim = string | number | boolean | readonly string[];
+export type Claim = string | number | boolean | readonly string[] | Readonly<Record<string, string>>;
 
 export interface SignedTokenRequest {
   readonly claims: Readonly<Record<string, Claim>>;
@@ -70,6 +70,7 @@ export function idToken(input: {
   readonly issuer: string;
   readonly audience: string;
   readonly account: Account;
+  readonly jkt: string;
   readonly now: number;
 }): SignedTokenRequest {
   return {
@@ -80,6 +81,7 @@ export function idToken(input: {
       email: input.account.email,
       email_verified: input.account.emailVerified,
       name: input.account.name,
+      cnf: { jkt: input.jkt },
       iat: input.now,
       exp: input.now + ID_TOKEN_TTL_SECONDS,
     },
@@ -133,24 +135,42 @@ const decodeJson = (segment: string): JsonObject | null => {
   }
 };
 
-export async function verifyCloudIdToken(token: string, keys: readonly CloudKey[], issuer: string): Promise<VerifiedIdToken | null> {
+const decodeJws = async (token: string, key: (header: JsonObject) => JsonWebKey | null) => {
   const [headerPart, payloadPart, signaturePart, ...rest] = token.split(".");
   if (headerPart === undefined || payloadPart === undefined || signaturePart === undefined || rest.length > 0) return null;
   const header = decodeJson(headerPart);
   const payload = decodeJson(payloadPart);
   const signature = decodeSegment(signaturePart);
-  if (!header || !payload || !signature || header.alg !== "ES256" || typeof header.kid !== "string") return null;
-  if (header.typ !== undefined && header.typ !== "JWT") return null;
-  const jwk = keys.find((key) => key.kid === header.kid);
-  if (!jwk || jwk.kty !== "EC" || jwk.crv !== "P-256") return null;
-  let valid: boolean;
+  if (!header || !payload || !signature || header.alg !== "ES256") return null;
+  const jwk = key(header);
+  if (!jwk || jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.x !== "string" || typeof jwk.y !== "string") return null;
   try {
-    const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature, new TextEncoder().encode(`${headerPart}.${payloadPart}`));
+    const verifier = await crypto.subtle.importKey("jwk", { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, verifier, signature, new TextEncoder().encode(`${headerPart}.${payloadPart}`));
+    return valid ? { header, payload, jwk: { x: jwk.x, y: jwk.y } } : null;
   } catch {
     return null;
   }
-  if (!valid || payload.iss !== issuer || typeof payload.sub !== "string" || payload.sub.length === 0 || typeof payload.iat !== "number") return null;
+};
+
+const encodeSegment = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+
+export async function dpopThumbprint(proof: string, method: string, htu: string, now: number): Promise<string | null> {
+  const decoded = await decodeJws(proof, (header) => (header.typ === "dpop+jwt" && typeof header.jwk === "object" && header.jwk !== null && !Array.isArray(header.jwk) ? (header.jwk as JsonWebKey) : null));
+  if (!decoded) return null;
+  const { payload, jwk } = decoded;
+  if (payload.htm !== method || payload.htu !== htu || typeof payload.jti !== "string" || typeof payload.iat !== "number" || Math.abs(now - payload.iat) > CLOCK_SKEW_SECONDS) return null;
+  const canonical = JSON.stringify({ crv: "P-256", kty: "EC", x: jwk.x, y: jwk.y });
+  return encodeSegment(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))));
+}
+
+export async function verifyCloudIdToken(token: string, keys: readonly CloudKey[], issuer: string): Promise<VerifiedIdToken | null> {
+  const decoded = await decodeJws(token, (header) =>
+    typeof header.kid === "string" && (header.typ === undefined || header.typ === "JWT") ? (keys.find((key) => key.kid === header.kid) ?? null) : null,
+  );
+  if (!decoded) return null;
+  const { payload } = decoded;
+  if (payload.iss !== issuer || typeof payload.sub !== "string" || payload.sub.length === 0 || typeof payload.iat !== "number") return null;
   const aud = payload.aud;
   const audiences = typeof aud === "string" ? [aud] : Array.isArray(aud) ? aud.flatMap((entry) => (typeof entry === "string" ? [entry] : [])) : [];
   return audiences.length > 0 ? { sub: payload.sub, audiences, issuedAt: payload.iat } : null;

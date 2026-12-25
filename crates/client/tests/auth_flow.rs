@@ -17,8 +17,8 @@ use http::{HeaderMap, StatusCode};
 use mttx_api::{Issue, Problem};
 use mttx_client::Files as _;
 use mttx_client::{
-    ApiError, ApproveDeploymentError, Client, Context, Credentials, DpopKey, KeyStore,
-    StoredAccount, StoredCredential, StoredKey, auth, select, signin,
+    ApiError, ApproveDeploymentError, Client, Context, Credentials, DpopKey, StoredAccount,
+    StoredCredential, StoredKey, auth, select, signin,
 };
 use mttx_domain::{Clock, SystemClock, TenantId};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
@@ -548,8 +548,10 @@ async fn a_credentials_file_that_does_not_parse_says_to_delete_it() {
 }
 
 #[tokio::test]
-async fn a_tenant_offering_mattrax_gets_a_session_exchanged_for_the_account() {
-    let world = world(clock_at(1_000_000), |seen| {
+async fn a_tenant_offering_mattrax_gets_a_bound_id_token_from_the_account() {
+    let id_token = format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(br#"{"sub":"acct-1"}"#));
+    let issued = id_token.clone();
+    let world = world(clock_at(1_000_000), move |seen| {
         if seen.url.contains("/auth/providers") {
             return (
                 200,
@@ -558,39 +560,24 @@ async fn a_tenant_offering_mattrax_gets_a_session_exchanged_for_the_account() {
         }
         if seen.url == format!("{SERVICES}/services/api/id-token") {
             assert_eq!(seen.authorization.as_deref(), Some("Bearer account-token"));
-            assert!(seen.body.contains(SERVER), "{}", seen.body);
-            return (
-                200,
-                r#"{"id_token":"id-token-1","expires_at":1}"#.to_owned(),
-            );
-        }
-        if seen.url.ends_with("/oauth/token") {
-            assert!(seen.body.contains("token-exchange"), "{}", seen.body);
-            assert!(
-                seen.body.contains("subject_token=id-token-1"),
-                "{}",
-                seen.body
-            );
             assert!(seen.dpop.is_some());
-            return (
-                200,
-                r#"{"access_token":"exchanged","token_type":"DPoP"}"#.to_owned(),
-            );
-        }
-        if seen.url.ends_with("/auth/session") {
-            return (200, SESSION.replace(PROVIDER, MATTRAX));
+            assert!(seen.body.contains(SERVER), "{}", seen.body);
+            return (200, format!(r#"{{"id_token":"{issued}","expires_at":1}}"#));
         }
         (500, "unexpected".to_owned())
     });
     with_account(&world.context, vec![through("saml:okta", "okta-token")]);
 
-    let client = select::tenant_client(&world.context, SERVER, &tenant(), KeyStore::Software)
+    let client = select::tenant_client(&world.context, SERVER, &tenant())
         .await
         .unwrap();
 
-    assert_eq!(client.stored().unwrap().token, "exchanged");
+    let credential = client.stored().unwrap();
+    assert_eq!(credential.token, id_token);
+    assert_eq!(credential.provider, MATTRAX);
+    assert_eq!(credential.subject, "acct-1");
     let credentials = stored_credentials(&world.files);
-    assert_eq!(credentials.get(SERVER, MATTRAX).unwrap().token, "exchanged");
+    assert!(credentials.get(SERVER, MATTRAX).is_none());
     assert_eq!(
         credentials.get(SERVER, "saml:okta").unwrap().token,
         "okta-token"
@@ -610,7 +597,7 @@ async fn a_stored_session_through_an_offered_provider_is_used_before_the_account
         vec![stored("entra-token", "ada@example.com")],
     );
 
-    let client = select::tenant_client(&world.context, SERVER, &tenant(), KeyStore::Software)
+    let client = select::tenant_client(&world.context, SERVER, &tenant())
         .await
         .unwrap();
 
@@ -627,9 +614,7 @@ async fn a_tenant_no_credential_can_reach_says_how_to_sign_in() {
         (500, "unexpected".to_owned())
     });
 
-    let Err(error) =
-        select::tenant_client(&world.context, SERVER, &tenant(), KeyStore::Software).await
-    else {
+    let Err(error) = select::tenant_client(&world.context, SERVER, &tenant()).await else {
         panic!("no credential can reach the tenant");
     };
 
@@ -682,7 +667,7 @@ async fn listing_tenants_merges_every_session_on_the_server() {
     credentials.insert(SERVER, through("saml:okta", "two"));
     credentials.save(&world.context).unwrap();
 
-    let listed = mttx_client::tenants::list_all(&world.context, SERVER, false, KeyStore::Software)
+    let listed = mttx_client::tenants::list_all(&world.context, SERVER, false)
         .await
         .unwrap();
 

@@ -20,8 +20,6 @@ const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
 const APPROVAL_COOKIE: &str = "__Host-mattrax_approval";
 const TOKEN_PATH: &str = "/oauth/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
-const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 const CODE_ALPHABET: &str = "BCDFGHJKLMNPQRSTVWXZ";
 
 struct TestClock(Mutex<i64>);
@@ -83,20 +81,6 @@ async fn poll(server: &TestServer, device_code: &str, key: &DpopKey) -> TestResp
         .post(TOKEN_PATH)
         .header("dpop", key.proof("POST", &url, None))
         .form(&[("grant_type", DEVICE_GRANT), ("device_code", device_code)])
-        .send()
-        .await
-}
-
-async fn exchange(server: &TestServer, id_token: &str, key: &DpopKey) -> TestResponse {
-    let url = format!("{PUBLIC_URL}{TOKEN_PATH}");
-    server
-        .post(TOKEN_PATH)
-        .header("dpop", key.proof("POST", &url, None))
-        .form(&[
-            ("grant_type", EXCHANGE_GRANT),
-            ("subject_token_type", ID_TOKEN_TYPE),
-            ("subject_token", id_token),
-        ])
         .send()
         .await
 }
@@ -444,22 +428,21 @@ async fn approvals_expire_ten_minutes_after_they_start() {
         .assert_error(StatusCode::UNAUTHORIZED, "approval-not-found");
 }
 
+async fn session_with(server: &TestServer, token: String, key: DpopKey) -> TestResponse {
+    let credential = Credential { secret: token, key };
+    server.get_as("/auth/session", &credential).send().await
+}
+
 #[tokio::test]
-async fn a_mattrax_id_token_exchanges_for_a_dpop_session_that_ends_at_its_recheck() {
+async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
     let clock = TestClock::start();
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).clock(clock.clone()).build().await;
     let tenant = server.tenant().await;
     let key = DpopKey::generate();
-    let id_token = fake.id_token(PUBLIC_URL, tenant.owner.as_str(), tenant.owner.as_str());
-
-    let token = exchange(&server, &id_token, &key)
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(token["token_type"], json!("DPoP"));
+    let owner = tenant.owner.as_str();
     let credential = Credential {
-        secret: token["access_token"].as_str().unwrap().to_owned(),
+        secret: fake.id_token(PUBLIC_URL, owner, owner, &key.thumbprint()),
         key,
     };
     let session = server
@@ -469,12 +452,19 @@ async fn a_mattrax_id_token_exchanges_for_a_dpop_session_that_ends_at_its_rechec
         .assert_status(StatusCode::OK)
         .json_value();
     assert_eq!(session["provider"], json!(server.mattrax_identity()));
-    assert_eq!(session["email"], json!(tenant.owner.as_str()));
+    assert_eq!(session["email"], json!(owner));
     server
         .get_as(format!("/api/v1/tenants/{}", tenant.id), &credential)
         .send()
         .await
         .assert_status(StatusCode::OK);
+    let listed = server
+        .get_as("/api/v1/tenants", &credential)
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert_eq!(listed["items"][0]["tenant"]["id"], json!(tenant.id));
 
     clock.advance(301);
     let url = format!("{PUBLIC_URL}/auth/session");
@@ -488,7 +478,7 @@ async fn a_mattrax_id_token_exchanges_for_a_dpop_session_that_ends_at_its_rechec
                 &url,
                 Some(&credential.secret),
                 clock.now().unix_timestamp(),
-                "after-recheck",
+                "after-expiry",
             ),
         )
         .send()
@@ -499,15 +489,23 @@ async fn a_mattrax_id_token_exchanges_for_a_dpop_session_that_ends_at_its_rechec
 }
 
 #[tokio::test]
-async fn only_a_mattrax_id_token_for_this_server_exchanges() {
+async fn only_a_mattrax_id_token_for_this_server_and_key_signs_in() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let other = OidcIssuer::start().await;
+    let key = DpopKey::generate();
+    let jkt = key.thumbprint();
     let tenant_id = mttx_testkit::new_id::<mttx_domain::TenantId>();
     let now = mttx_testkit::now().unix_timestamp();
     let refused = [
-        fake.id_token("https://another.example.test", "user-1", "user@example.test"),
-        other.id_token(PUBLIC_URL, "user-1", "user@example.test"),
+        fake.id_token("https://another.example.test", "user-1", "user@example.test", &jkt),
+        other.id_token(PUBLIC_URL, "user-1", "user@example.test", &jkt),
+        fake.id_token(
+            PUBLIC_URL,
+            "user-1",
+            "user@example.test",
+            &DpopKey::generate().thumbprint(),
+        ),
         fake.services_grant(
             PUBLIC_URL,
             "sha256:00",
@@ -517,40 +515,29 @@ async fn only_a_mattrax_id_token_for_this_server_exchanges() {
         ),
         fake.sign_es256(
             "JWT",
-            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now - 600, "exp": now - 1 }),
+            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now, "exp": now + 300 }),
         ),
-        "not-a-jwt".to_owned(),
+        fake.sign_es256(
+            "JWT",
+            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "cnf": { "jkt": jkt }, "iat": now - 600, "exp": now - 1 }),
+        ),
     ];
-    for id_token in refused {
-        let response = exchange(&server, &id_token, &DpopKey::generate()).await;
+    for token in refused {
+        let response = session_with(&server, token, key.clone()).await;
         assert_eq!(
             response.status,
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
             "{}",
             response.text()
         );
-        assert_eq!(oauth_error(&response), "invalid_grant");
     }
 
-    let id_token = fake.id_token(PUBLIC_URL, "user-1", "user@example.test");
-    let unproven = server
-        .post(TOKEN_PATH)
-        .form(&[
-            ("grant_type", EXCHANGE_GRANT),
-            ("subject_token_type", ID_TOKEN_TYPE),
-            ("subject_token", id_token.as_str()),
-        ])
-        .send()
-        .await;
-    assert_eq!(oauth_error(&unproven), "invalid_grant");
-}
-
-#[tokio::test]
-async fn token_exchange_is_refused_with_cloud_services_off() {
-    let fake = OidcIssuer::start().await;
-    let server = TestServer::builder().services_off().build().await;
-    let id_token = fake.id_token(PUBLIC_URL, "user-1", "user@example.test");
-    let response = exchange(&server, &id_token, &DpopKey::generate()).await;
-    assert_eq!(response.status, StatusCode::BAD_REQUEST);
-    assert_eq!(oauth_error(&response), "invalid_grant");
+    let off = TestServer::builder().services_off().build().await;
+    let response = session_with(
+        &off,
+        fake.id_token(PUBLIC_URL, "user-1", "user@example.test", &jkt),
+        key,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
 }

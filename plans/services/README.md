@@ -20,7 +20,7 @@ Cloud Services knows **Mattrax accounts** and which **servers** (by server key) 
 | Billing record | **Stripe only.** A hosted tenant is a Stripe customer with metadata `server_key` and `tenant_id`, found live with Stripe's customer search. No webhook, no D1 mirror. |
 | Free devices | **Per-tenant flags from Cloud Services.** A hosted server reports each tenant's usage; Cloud answers `{enrollment_blocked}`. `FREE_DEVICES` is a Worker setting (default 5), so it changes without a server update. |
 | Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL`. Tests inject it through `Settings`/`Context`. |
-| `mttx` Mattrax account (device flow, `id-token`, token exchange) | Kept. |
+| `mttx` Mattrax account (device flow, `id-token` bound to a DPoP key) | Kept. |
 
 ## Identities
 
@@ -66,7 +66,7 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 | server → Cloud | `apns_sign` | `{tenant_id, csr}` | `{plist}` |
 | Cloud → server | `access` | `{account: {sub, email, email_verified, name}}` | `{tenants: [{tenant_id, name, permissions}]}` |
 
-- **`signed_in`** is sent (spawned, never queued) whenever the server receives a Mattrax SSO ID token: at a `mattrax` sign-in callback, at each claims recheck that returns a new ID token, and at token exchange. Cloud records `account_servers (account = sub, server key, origin)` only when the token carries Cloud's own valid signature, was issued in the last 10 minutes, and its `aud` equals the origin that socket announced in `hello`.
+- **`signed_in`** is sent (spawned, never queued) whenever the server receives a Mattrax SSO ID token: at a `mattrax` sign-in callback, at each claims recheck that returns a new ID token, and the first time `mttx` presents one. Cloud records `account_servers (account = sub, server key, origin)` only when the token carries Cloud's own valid signature, was issued in the last 10 minutes, and its `aud` equals the origin that socket announced in `hello`.
 - **`access`**: the server builds the identity exactly as for a `mattrax` sign-in (verified email only when `email_verified`) and returns every non-deleted tenant whose access grants it anything, with its permission names. Cloud is the issuer of these identities, so the claims are trusted as the IdP's.
 - **`purged`** is sent when the server purges a tenant. Cloud cancels the live subscriptions of that tenant's Stripe customers. A lost message costs nothing for a free tenant; a billed one keeps its subscription until someone cancels it in Stripe.
 - **`usage`**: a hosted server reports a tenant's active devices after each new device, every hour (one replica, under the depot lease `services/usage`), and before refusing a device. Cloud answers the tenant's **flags**: `enrollment_blocked` is true when the tenant has no live subscription and `active_devices >= FREE_DEVICES`. A self-hosted server gets `{}` and is never blocked; Cloud reads nothing from Stripe for it. The server stores the flags on the tenant (`tenants.services_flags`); unknown flags are ignored, so more can be added. While the stored flags block, the server refuses new devices with `device-limit-reached`, but first reports usage live and takes the fresh flags, so subscribing unblocks at once. If Cloud can't answer, the stored flags stay.

@@ -187,14 +187,7 @@ async fn required_narrowing_is_checked_when_access_compiles() {
             json!([]),
             json!({ "viewer": ["devices:read"] }),
             json!([admin.clone(), { "provider": "mattrax", "role": "viewer" }]),
-            "mattrax-entry-not-narrowed",
-        ),
-        (
-            "a mattrax entry that narrows by a claim",
-            json!([]),
-            json!({ "viewer": ["devices:read"] }),
-            json!([admin.clone(), { "provider": "mattrax", "claims": { "email_verified": true }, "role": "viewer" }]),
-            "mattrax-claim-not-allowed",
+            "access-not-narrowed",
         ),
         (
             "a token provider entry without a subject",
@@ -223,6 +216,7 @@ async fn required_narrowing_is_checked_when_access_compiles() {
         json!({ "ci": ["deployments:write", "secrets:read"], "spare": ["apns:read"] }),
         json!([
             admin,
+            { "provider": "mattrax", "email_domain": "acme.test", "claims": { "email_verified": true }, "role": "spare" },
             { "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" },
         ]),
     );

@@ -6,7 +6,8 @@ import { invalidRequest, normaliseOrigin, notFound, nowSeconds, servicesUnavaila
 import { BurstLimit, ServicesConfig } from "./platform";
 import { isKeyId } from "./signing";
 import { Connections } from "./connections";
-import { ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
+import { dpopThumbprint, ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
+import { ID_TOKEN_PATH } from "./paths";
 import type { Account, SignedTokenRequest } from "./tokens";
 
 export const IdTokenRequest = Schema.Struct({ audience: Schema.String });
@@ -57,7 +58,12 @@ export const issueIdToken = Effect.fn("tokens.idToken")(function* (account: Acco
   const audience = normaliseOrigin(input.audience);
   if (!audience) return yield* invalidRequest("The audience must be a Mattrax server origin.");
   const now = yield* nowSeconds;
-  const token = yield* sign(idToken({ issuer: yield* issuer, audience, account, now }));
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const config = yield* ServicesConfig;
+  const proof = request.headers.dpop;
+  const jkt = proof === undefined ? null : yield* Effect.promise(() => dpopThumbprint(proof, "POST", new URL(ID_TOKEN_PATH, config.publicUrl).toString(), now));
+  if (!jkt) return yield* invalidRequest("A DPoP proof of the key to bind the token to is required.");
+  const token = yield* sign(idToken({ issuer: yield* issuer, audience, account, jkt, now }));
   return { id_token: token, expires_at: now + ID_TOKEN_TTL_SECONDS };
 });
 

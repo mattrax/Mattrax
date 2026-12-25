@@ -341,7 +341,7 @@ async fn an_id_token_is_never_a_services_grant() {
     let id_token =
         server
             .mattrax_idp()
-            .id_token(server.public_url(), "user-1", "user@example.test");
+            .id_token(server.public_url(), "user-1", "user@example.test", "jkt");
     create_tenant(
         &server,
         json!({ "tenant_id": tenant_id, "name": "Acme", "grant": id_token }),

@@ -31,7 +31,7 @@ pub const PROVIDER_ID: &str = "sso";
 /// `mttx` and Cloud Services' creation grants.
 const EC_KID: &str = "sim-ec-1";
 /// How long an ID token Cloud Services mints for `mttx` lives.
-const EXCHANGE_TOKEN_LIFETIME: i64 = 300;
+const ACCOUNT_TOKEN_LIFETIME: i64 = 300;
 /// How long a creation grant from Cloud Services lives.
 const GRANT_LIFETIME: i64 = 600;
 /// How long an ID token is valid for, in the world's time.
@@ -222,8 +222,9 @@ impl SimIdp {
     }
 
     /// An ID token for `subject` whose audience is the server at `audience`,
-    /// as Cloud Services mints it for `mttx` to exchange.
-    pub fn exchange_token(&self, subject: &str, audience: &str) -> String {
+    /// bound to the key whose thumbprint is `jkt`, as Cloud Services mints it
+    /// for `mttx`.
+    pub fn account_token(&self, subject: &str, audience: &str, jkt: &str) -> String {
         let now = self.now();
         let mut claims = json!({
             "iss": self.issuer,
@@ -231,8 +232,9 @@ impl SimIdp {
             "sub": subject,
             "email": subject,
             "email_verified": true,
+            "cnf": { "jkt": jkt },
             "iat": now,
-            "exp": now + EXCHANGE_TOKEN_LIFETIME,
+            "exp": now + ACCOUNT_TOKEN_LIFETIME,
         });
         if let Some(Value::Object(extra)) = self.state().extra.get(subject).cloned() {
             for (key, value) in extra {

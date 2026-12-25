@@ -47,7 +47,7 @@ fn recorded_coverage() -> BTreeSet<&'static str> {
 }
 
 /// Labels that the trials must reach, or the run proves nothing about them.
-const REQUIRED: [&str; 36] = [
+const REQUIRED: [&str; 35] = [
     "check-in",
     "replay-refused",
     "enrolled-self",
@@ -80,8 +80,7 @@ const REQUIRED: [&str; 36] = [
     "cli-account-sign-in",
     "cli-account-denied",
     "cli-account-sign-out",
-    "cli-exchanged",
-    "cli-reexchanged",
+    "cli-account-token",
     "cli-sign-in-needed",
     "cli-tenant-credential",
 ];

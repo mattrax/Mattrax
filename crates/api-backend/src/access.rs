@@ -59,17 +59,17 @@ impl Identity {
     }
 }
 
-/// A caller's session: its id, origin and when its claims were last checked.
+/// A caller's sign-in through a sign-in provider: its stored session, none
+/// for a Mattrax SSO ID token `mttx` presents, and when its claims were last
+/// checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRef {
-    pub id: SessionId,
-    /// `mattrax` or `<tenant_id>/<provider_id>`.
-    pub origin: String,
+    pub id: Option<SessionId>,
     pub claims_checked_at: Timestamp,
 }
 
-/// One caller: an identity, and the session it came through. Bearer tokens
-/// have no session.
+/// One caller: an identity, and the sign-in it came through. Bearer tokens
+/// from token providers have none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Who {
     pub identity: Identity,

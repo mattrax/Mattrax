@@ -69,7 +69,7 @@ pub struct DpopToken;
 impl Name for DpopToken {
     const NAME: &'static str = "dpopToken";
     const DESCRIPTION: Option<&'static str> = Some(
-        "A DPoP-bound token from the device flow: `Authorization: DPoP <token>` with a `DPoP` proof",
+        "A DPoP-bound token from the device flow, or a Mattrax SSO ID token for this server whose `cnf.jkt` names the proof's key: `Authorization: DPoP <token>` with a `DPoP` proof",
     );
 }
 

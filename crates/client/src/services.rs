@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::client::{header_value, json_request, normalise_server, parse_url};
 use crate::context::Context;
+use crate::dpop::DpopKey;
 use crate::error::Error;
 use crate::machines::{Approval, Authorization, Poll};
 
@@ -206,15 +207,32 @@ impl Services {
             .map(str::to_owned))
     }
 
-    /// An ID token for the account whose audience is the server at `server`.
-    pub async fn id_token(&self, token: &str, server: &str) -> Result<String, Error> {
-        let response = self
-            .post(
-                "/services/api/id-token",
-                Some(token),
-                &json!({ "audience": normalise_server(server) }),
-            )
-            .await?;
+    /// An ID token for the account whose audience is the server at `server`,
+    /// bound to `key`, which signs the request's DPoP proof.
+    pub async fn id_token(
+        &self,
+        token: &str,
+        key: &DpopKey,
+        server: &str,
+    ) -> Result<String, Error> {
+        let url = format!("{}/services/api/id-token", self.url);
+        let mut request = json_request(Method::POST, &url)?;
+        let proof = crate::dpop::proof(
+            key,
+            self.context.entropy.as_ref(),
+            self.context.clock.now().unix_millis(),
+            "POST",
+            &parse_url(&url)?,
+            None,
+        )
+        .map_err(Error::Other)?;
+        request.headers.extend([
+            (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            (AUTHORIZATION, header_value(&format!("Bearer {token}"))?),
+            (http::HeaderName::from_static("dpop"), header_value(&proof)?),
+        ]);
+        request.body = serde_json::to_vec(&json!({ "audience": normalise_server(server) }))?.into();
+        let response = self.send(request).await?;
         decode::<IdToken>(&response).map(|token| token.id_token)
     }
 

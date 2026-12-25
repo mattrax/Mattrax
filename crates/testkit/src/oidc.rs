@@ -229,9 +229,9 @@ impl OidcIssuer {
         )
     }
 
-    /// A Mattrax SSO ID token for the server at `audience`, as Cloud Services
-    /// mints it for `mttx` to exchange.
-    pub fn id_token(&self, audience: &str, subject: &str, email: &str) -> String {
+    /// A Mattrax SSO ID token for the server at `audience`, bound to the key
+    /// whose thumbprint is `jkt`, as Cloud Services mints it for `mttx`.
+    pub fn id_token(&self, audience: &str, subject: &str, email: &str, jkt: &str) -> String {
         let now = now().unix_timestamp();
         self.sign_es256(
             "JWT",
@@ -241,6 +241,7 @@ impl OidcIssuer {
                 "sub": subject,
                 "email": email,
                 "email_verified": true,
+                "cnf": { "jkt": jkt },
                 "iat": now,
                 "exp": now + 300,
             }),

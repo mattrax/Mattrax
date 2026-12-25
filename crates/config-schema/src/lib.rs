@@ -423,32 +423,7 @@ impl ResolvedConfig {
                         "`provider: mattrax` needs Mattrax Cloud Services, which this server has turned off".to_owned(),
                     );
                 }
-                let narrowings = usize::from(entry.subject.is_some())
-                    + usize::from(entry.email.is_some())
-                    + usize::from(entry.email_domain.is_some());
-                if narrowings == 0 && entry.claims.is_empty() {
-                    issue(
-                        "mattrax-entry-not-narrowed",
-                        pointer.clone(),
-                        "an entry for `provider: mattrax` must narrow with `subject`, `email` or `email_domain`, or it would match every Mattrax account".to_owned(),
-                    );
-                }
-                if narrowings > 1 {
-                    issue(
-                        "mattrax-entry-narrowed-twice",
-                        pointer.clone(),
-                        "an entry for `provider: mattrax` narrows with exactly one of `subject`, `email` or `email_domain`; write one entry for each".to_owned(),
-                    );
-                }
-                let claims_allowed = entry.claims.is_empty();
-                if !claims_allowed {
-                    issue(
-                        "mattrax-claim-not-allowed",
-                        format!("{pointer}/claims"),
-                        "Mattrax SSO entries can't narrow by claims; use `subject`, `email` or `email_domain`".to_owned(),
-                    );
-                }
-                if narrowings == 1 && claims_allowed && mttx_domain::is_administrator(&grants) {
+                if narrowed && mttx_domain::is_administrator(&grants) {
                     sign_in_admin = true;
                 }
             } else {
@@ -472,14 +447,14 @@ impl ResolvedConfig {
                         }
                     }
                 }
-                if !narrowed {
-                    issue(
-                        "access-not-narrowed",
-                        pointer.clone(),
-                        "name the people with `subject`, `email`, `email_domain` or `claims`"
-                            .to_owned(),
-                    );
-                }
+            }
+            if !narrowed {
+                issue(
+                    "access-not-narrowed",
+                    pointer.clone(),
+                    "name the people with `subject`, `email`, `email_domain` or `claims`"
+                        .to_owned(),
+                );
             }
         }
 
