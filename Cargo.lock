@@ -1701,6 +1701,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "keygu"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91c15122c315b82d151f036796adba8775c806a2bb7e2ea2812937f2f8078df6"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "p256",
+ "security-framework-sys",
+ "windows-sys",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1987,13 +2000,13 @@ dependencies = [
  "bytes",
  "futures-util",
  "http",
+ "keygu",
  "mttx-api",
  "mttx-api-backend",
  "mttx-config",
  "mttx-config-schema",
  "mttx-domain",
  "mttx-egress",
- "mttx-hardware-key",
  "mttx-machine",
  "p256",
  "ruse",
@@ -2105,18 +2118,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "url",
-]
-
-[[package]]
-name = "mttx-hardware-key"
-version = "0.0.0"
-dependencies = [
- "core-foundation",
- "core-foundation-sys",
- "p256",
- "security-framework-sys",
- "sha2 0.11.3",
- "windows-sys",
 ]
 
 [[package]]

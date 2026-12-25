@@ -8,7 +8,7 @@ use std::io;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_hardware_key::Protection;
+use keygu::Protection;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
@@ -61,9 +61,12 @@ impl StoredKey {
             },
             DpopKey::Hardware(hardware) => {
                 let reference = URL_SAFE_NO_PAD.encode(hardware.reference());
-                match hardware.protection() {
-                    Protection::SecureEnclave => Self::SecureEnclave { reference },
-                    Protection::Tpm => Self::Tpm { reference },
+                match KeyProtection::from(hardware.protection()) {
+                    KeyProtection::SecureEnclave => Self::SecureEnclave { reference },
+                    KeyProtection::Tpm => Self::Tpm { reference },
+                    KeyProtection::Software => {
+                        unreachable!("hardware keys are never software-backed")
+                    }
                 }
             }
         }
@@ -98,7 +101,7 @@ impl StoredKey {
         let reference = URL_SAFE_NO_PAD
             .decode(reference)
             .map_err(|error| format!("stored key reference is not base64url: {error}"))?;
-        mttx_hardware_key::delete(protection, &reference).map_err(|error| error.to_string())
+        keygu::delete(protection, &reference).map_err(|error| error.to_string())
     }
 }
 

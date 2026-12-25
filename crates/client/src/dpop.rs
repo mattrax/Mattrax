@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use keygu::{HardwareKey, Protection};
 use mttx_domain::Entropy;
-use mttx_hardware_key::{HardwareKey, Protection};
 use p256::SecretKey;
 use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use p256::elliptic_curve::sec1::ToSec1Point as _;
@@ -49,6 +49,7 @@ impl From<Protection> for KeyProtection {
         match protection {
             Protection::SecureEnclave => Self::SecureEnclave,
             Protection::Tpm => Self::Tpm,
+            _ => unreachable!("keygu returned an unknown hardware protection"),
         }
     }
 }
@@ -79,7 +80,7 @@ pub fn create_key(store: KeyStore, entropy: &dyn Entropy) -> Result<NewKey, Stri
 pub fn create_key_with(
     store: KeyStore,
     entropy: &dyn Entropy,
-    hardware: impl FnOnce(&[u8; 32]) -> Result<HardwareKey, mttx_hardware_key::Error>,
+    hardware: impl FnOnce(&[u8; 32]) -> Result<HardwareKey, keygu::Error>,
 ) -> Result<NewKey, String> {
     let mut hardware_unavailable = None;
     if store == KeyStore::Hardware {

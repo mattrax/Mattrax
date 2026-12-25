@@ -115,7 +115,7 @@ fn a_stored_key_restores_the_same_identity() {
 fn a_software_key_is_made_when_hardware_is_unavailable_or_not_asked_for() {
     for seed in 1..=8u8 {
         let fallback = create_key_with(KeyStore::Hardware, &FixedEntropy(seed), |_| {
-            Err(mttx_hardware_key::Error::Unavailable(
+            Err(keygu::Error::Unavailable(
                 "no permission to use the TPM".to_owned(),
             ))
         })
