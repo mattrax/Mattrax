@@ -137,7 +137,7 @@ impl TestServerBuilder {
         }
         let egress: Arc<dyn Egress> = match &self.cloud {
             Some(cloud) => Arc::new(cloud.clone()),
-            None => Arc::new(ReqwestEgress::new().expect("egress")),
+            None => Arc::new(ReqwestEgress::new("mattrax-test").expect("egress")),
         };
         let seams = Seams {
             clock: Arc::clone(&clock),

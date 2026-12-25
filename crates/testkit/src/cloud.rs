@@ -25,7 +25,7 @@ impl Default for FakeCloud {
         mttx_api_backend::install_tls_provider();
         let (connections, accepted) = mpsc::unbounded_channel();
         Self {
-            http: ReqwestEgress::new().expect("egress"),
+            http: ReqwestEgress::new("mattrax-test").expect("egress"),
             accepted: Arc::new(Mutex::new(accepted)),
             connections,
         }

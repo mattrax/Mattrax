@@ -49,7 +49,7 @@ impl Host {
     fn from_environment() -> Result<Self, String> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let egress = ReqwestEgress::new()
+        let egress = ReqwestEgress::new(concat!("mttx/", env!("CARGO_PKG_VERSION")))
             .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
         let context = Context {
             clock: Arc::new(SystemClock),
