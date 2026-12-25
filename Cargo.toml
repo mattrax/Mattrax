@@ -6,7 +6,6 @@ members = [
     "apps/mttx",
     "crates/api",
     "crates/client",
-    "crates/hardware-key",
     "crates/config",
     "crates/config-schema",
     "crates/api-backend",
@@ -53,7 +52,6 @@ mttx-config-schema = { path = "crates/config-schema" }
 mttx-depot = { path = "crates/depot" }
 mttx-domain = { path = "crates/domain" }
 mttx-egress = { path = "crates/egress" }
-mttx-hardware-key = { path = "crates/hardware-key" }
 mttx-machine = { path = "crates/machine" }
 mttx-depot-mysql = { path = "crates/depot-mysql" }
 mttx-depot-sqlite = { path = "crates/depot-sqlite" }

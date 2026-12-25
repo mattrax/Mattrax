@@ -1,6 +1,3 @@
-Make `hardware-key` a Specta library
-
-
 
 Can we breakout OIDC and SAML and sessions into Ruse???
     - https://github.com/salasebas/rustauth
