@@ -4,7 +4,6 @@ import { displayTenantName, parseTenantId } from "./tokens";
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const MAX_TENANTS = 1000;
 export const MAX_PERMISSIONS = 64;
-export const MAX_ID_TOKEN_LENGTH = 16 * 1024;
 
 export type Json = null | boolean | number | string | readonly Json[] | JsonObject;
 
@@ -56,10 +55,6 @@ export interface Hello {
 
 export interface HelloReply {
   readonly hosted: boolean;
-}
-
-export interface SignedIn {
-  readonly id_token: string;
 }
 
 export interface Purged {
@@ -149,11 +144,6 @@ export function parseHello(body: unknown): Hello | null {
 }
 
 const PERMISSION = /^[a-z][a-z0-9._-]*(:[a-z0-9._-]+)*$/;
-
-export function parseSignedIn(body: unknown): SignedIn | null {
-  if (!isObject(body) || !keysAre(body, ["id_token"]) || !isString(body.id_token, MAX_ID_TOKEN_LENGTH)) return null;
-  return { id_token: body.id_token };
-}
 
 export function parsePurged(body: unknown): Purged | null {
   if (!isObject(body) || !keysAre(body, ["tenant_id"])) return null;

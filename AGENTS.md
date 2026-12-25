@@ -22,7 +22,7 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Mattrax Cloud** (`apps/mattrax/cloud`, `https://manage.mattrax.app`): Mattrax Server we host, many tenants.
 - **Mattrax Cloud Services** (`apps/landing` under `/services`, `https://mattrax.app`, Cloudflare Worker + D1, not open source, only run by us): optional for self-hosted, required by Mattrax Cloud.
   - Mattrax accounts (Better Auth). Mattrax SSO: OIDC provider for any server.
-  - Dashboard: servers forward the Mattrax SSO ID tokens they receive, so Cloud Services knows which servers an account signed in to; mattrax.app asks each of them live, over its connection, which tenants the account has access to.
+  - Dashboard: Cloud Services issues every Mattrax SSO ID token, so it records the server origin each was issued for; mattrax.app asks the one connected server key that announced that origin, live over its connection, which tenants the account has access to. An origin announced by more than one key is shown as a conflict and no key is asked.
   - Billing: Stripe is the only record. Each hosted (Mattrax Cloud) tenant is a Stripe customer found by server key and tenant ID. Hosted servers report each tenant's usage; Cloud Services answers per-tenant flags (`enrollment_blocked` past `FREE_DEVICES` without a subscription), which the server stores.
   - APNs: holds Apple MDM vendor certificate; signs connected servers' APNs CSRs.
 

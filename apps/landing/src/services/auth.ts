@@ -8,7 +8,9 @@ import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { Schema } from "effect";
 import type { Effect } from "effect";
+import { isServerOrigin } from "./common";
 import { mattraxServerDiscovery } from "./sso";
+import { recordRoute } from "./tenants";
 import { sendSignInCode } from "./identity";
 import type { AppServices } from "./runtime";
 import { DEVICE_PAGE_PATH } from "./paths";
@@ -111,11 +113,14 @@ export function createAuth(deps: AuthDeps) {
           {
             clientDiscovery: mattraxServerDiscovery,
             claims: {
-              idToken: (input) => ({
-                email: input.user?.email,
-                email_verified: input.user?.emailVerified ?? false,
-                name: input.user?.name,
-              }),
+              idToken: async (input) => {
+                if (input.user && isServerOrigin(input.client.clientId)) await deps.run(recordRoute(input.user.id, input.client.clientId));
+                return {
+                  email: input.user?.email,
+                  email_verified: input.user?.emailVerified ?? false,
+                  name: input.user?.name,
+                };
+              },
               userInfo: (input) => ({
                 email: input.user.email,
                 email_verified: input.user.emailVerified,

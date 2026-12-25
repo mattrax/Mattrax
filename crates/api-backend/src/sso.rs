@@ -1110,9 +1110,6 @@ pub async fn callback(
         .ok_or_else(|| unauthorized_code("idp-rejected", "the ID token has no subject"))?
         .to_owned();
     let identity = identity_from_claims(&provider.identity, &subject, &claims);
-    if sign_in.provider == MATTRAX_PROVIDER {
-        crate::services::signed_in(state, &id_token.to_string());
-    }
     let refresh = exchange.refresh_token().map(|token| token.secret().clone());
     Ok(SignedIn {
         identity,
@@ -1369,9 +1366,6 @@ pub async fn refresh_claims(
             })
     {
         return Err(RefreshError::Refused);
-    }
-    if provider.id == MATTRAX_PROVIDER && provider.tenant.is_none() {
-        crate::services::signed_in(state, &id_token.to_string());
     }
     Ok(RefreshOutcome {
         claims,

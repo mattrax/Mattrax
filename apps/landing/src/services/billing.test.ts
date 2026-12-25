@@ -93,7 +93,7 @@ const setup = (server: Server = answers(["billing:manage"])) => {
   const run = <A, E>(effect: Effect.Effect<A, E, unknown>) => Effect.runPromise(Effect.result(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, E, never>));
   const billing = (keyId = HOSTED, tenant = TENANT) => run(startBilling(ACCOUNT, keyId, tenant));
   const send = async (keyId: string, type: string, body: unknown) =>
-    (await Effect.runPromise(handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), ip: null, origin: null }).pipe(Effect.provide(layer)) as Effect.Effect<MessageResult>)).reply;
+    (await Effect.runPromise(handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), ip: null }).pipe(Effect.provide(layer)) as Effect.Effect<MessageResult>)).reply;
   return { stub, asked, billing, send };
 };
 

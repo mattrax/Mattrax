@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)]
 //! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
 //! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, `access`,
-//! `signed_in`, `usage`, `purged` and APNs signing.
+//! `usage`, `purged` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
 use mttx_services_sdk::{
@@ -148,42 +148,34 @@ async fn access_answers_from_each_live_tenants_access() {
 }
 
 #[tokio::test]
-async fn a_presented_mattrax_id_token_is_forwarded_once() {
+async fn a_presented_mattrax_id_token_signs_in_only_with_its_bound_key() {
     let (server, _cloud, mut socket) = connected().await;
     hello(&mut socket, greeting()).await;
     wait_connected(&server).await;
 
     let key = DpopKey::generate();
-    let credential = Credential {
-        secret: server.mattrax_idp().id_token(
-            PUBLIC_URL,
-            "acct-1",
-            "it@example.test",
-            &key.thumbprint(),
-        ),
+    let secret =
+        server
+            .mattrax_idp()
+            .id_token(PUBLIC_URL, "acct-1", "it@example.test", &key.thumbprint());
+    let bound = Credential {
+        secret: secret.clone(),
         key,
     };
-    let presented = server.get_as("/auth/session", &credential).send();
-    let (response, request) = tokio::join!(presented, socket.request());
-    response.assert_status(StatusCode::OK);
-    let ServerRequest::SignedIn(signed_in) = request.request else {
-        panic!("expected signed_in, got {:?}", request.request);
-    };
-    assert_eq!(signed_in.id_token, credential.secret);
-    socket.respond(
-        &request.id,
-        Outcome::ok(&mttx_services_sdk::Empty {}).unwrap(),
-    );
     server
-        .get_as("/auth/session", &credential)
+        .get_as("/auth/session", &bound)
         .send()
         .await
         .assert_status(StatusCode::OK);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(300), socket.request())
-            .await
-            .is_err()
-    );
+    let stolen = Credential {
+        secret,
+        key: DpopKey::generate(),
+    };
+    server
+        .get_as("/auth/session", &stolen)
+        .send()
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

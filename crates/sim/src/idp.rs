@@ -45,18 +45,11 @@ struct Grant {
     confirmed_at: i64,
 }
 
-/// An ID token the IdP signed, as Cloud Services records it.
-#[derive(Clone, Debug)]
-pub struct Issued {
-    pub subject: String,
-    pub audience: String,
-    pub issued_at: i64,
-}
-
 #[derive(Debug, Default)]
 struct State {
-    /// Every ID token the IdP signed, by its serialization.
-    issued: BTreeMap<String, Issued>,
+    /// The server origins the IdP issued each subject an ID token for, with when it
+    /// last did: as Cloud Services, the routes its dashboard follows.
+    routes: BTreeMap<(String, String), i64>,
     /// Claims added to every ID token for a subject.
     extra: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
@@ -241,9 +234,8 @@ impl SimIdp {
                 claims[key] = value;
             }
         }
-        let token = self.sign_es256("JWT", &claims);
-        self.issue(&token, subject, audience, now);
-        token
+        self.issue(subject, audience, now);
+        self.sign_es256("JWT", &claims)
     }
 
     /// A creation grant for `tenant` on the server at `audience` whose key ID is
@@ -291,28 +283,39 @@ impl SimIdp {
                 claims[key] = value;
             }
         }
-        let token = mttx_testkit::sign_test_token(&claims);
-        self.issue(&token, subject, &self.client_id, now);
-        token
+        self.issue(subject, &self.client_id, now);
+        mttx_testkit::sign_test_token(&claims)
     }
 
-    /// Records a token the IdP signed, so Cloud Services can tell its own
-    /// ID tokens from any other.
-    fn issue(&self, token: &str, subject: &str, audience: &str, issued_at: i64) {
-        self.state().issued.insert(
-            token.to_owned(),
-            Issued {
-                subject: subject.to_owned(),
-                audience: audience.to_owned(),
-                issued_at,
-            },
-        );
+    /// Routes `subject` to `audience` when it is a server origin, as Cloud Services
+    /// does each time it issues an ID token.
+    fn issue(&self, subject: &str, audience: &str, issued_at: i64) {
+        let origin = url::Url::parse(audience)
+            .ok()
+            .map(|url| url.origin().ascii_serialization());
+        if origin.as_deref() == Some(audience) {
+            self.state()
+                .routes
+                .insert((subject.to_owned(), audience.to_owned()), issued_at);
+        }
     }
 
-    /// Who an ID token the IdP signed names, and when it was issued. `None`
-    /// for any token the IdP never signed, forged or altered ones included.
-    pub fn issued(&self, token: &str) -> Option<Issued> {
-        self.state().issued.get(token).cloned()
+    /// The server origins `subject` is routed to.
+    pub fn routes_of(&self, subject: &str) -> Vec<String> {
+        self.state()
+            .routes
+            .keys()
+            .filter(|(routed, _)| routed == subject)
+            .map(|(_, origin)| origin.clone())
+            .collect()
+    }
+
+    /// Forgets `subject`'s route to `origin`, as the dashboard does when its server
+    /// answers with no tenants.
+    pub fn unroute(&self, subject: &str, origin: &str) {
+        self.state()
+            .routes
+            .remove(&(subject.to_owned(), origin.to_owned()));
     }
 
     fn token(&self, form: &BTreeMap<String, String>) -> (StatusCode, Value) {

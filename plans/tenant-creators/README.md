@@ -43,12 +43,11 @@ Two problems with how a person reaches a Mattrax server:
 
 - `mttx` presents a Mattrax SSO ID token (issuer the Cloud Services URL, audience `MATTRAX_PUBLIC_URL`) directly as `Authorization: DPoP <token>` with a DPoP proof. The token's `cnf.jkt` must be the proof key's thumbprint. The server treats it as a sign-in through `mattrax` whose claims were checked at `iat`; nothing is stored.
 - The token lives 5 minutes. Once it expires the server answers `session-expired` naming `mattrax`, and `mttx` asks Cloud Services for a fresh one.
-- The server forwards each such token to Cloud Services (`signed_in`) once, keyed by the token's hash in the depot until it expires.
 
 ### Mattrax Cloud Services (`apps/landing`)
 
 - **CLI sign-in:** Better Auth `deviceAuthorization` and `bearer` plugins, client ID `mttx`, approval page `/services/device`.
-- **`POST /services/api/id-token {audience}`** (account session and a DPoP proof for that URL): an ID token for `aud` = a server origin, 5 minutes, the same claims and keys as Mattrax SSO, plus `cnf.jkt` = the proof key's thumbprint.
+- **`POST /services/api/id-token {audience}`** (account session and a DPoP proof for that URL): an ID token for `aud` = a server origin, 5 minutes, the same claims and keys as Mattrax SSO, plus `cnf.jkt` = the proof key's thumbprint. Issuing it routes the account to that origin on the dashboard.
 - **`POST /services/api/tenant-grants {server_key, tenant_id}`** (account session, verified email): a services grant for the server with that key ID, from its health endpoint. `aud` is the origin that key last reported.
 - **`GET /services/tenant-grant?server_key&tenant_id&name`**: the browser flow. After sign-in it always redirects to `<key's origin>/new#grant=<jwt>&tenant_id=<id>&name=<name>`; there is no `return_to`, so the page can't be used to send a grant anywhere but that server's `/new`.
 

@@ -57,17 +57,6 @@ pub struct TenantFlags {
     pub enrollment_blocked: bool,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedIn {
-    pub id_token: String,
-}
-
-impl std::fmt::Debug for SignedIn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SignedIn").finish_non_exhaustive()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Purged {
     pub tenant_id: TenantId,
@@ -106,7 +95,6 @@ pub struct Empty {}
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum ServerRequest {
     Hello(Hello),
-    SignedIn(SignedIn),
     Usage(Usage),
     Purged(Purged),
     ApnsSign(ApnsSign),
@@ -115,7 +103,6 @@ pub enum ServerRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RequestKind {
     Hello,
-    SignedIn,
     Usage,
     Purged,
     ApnsSign,
@@ -125,7 +112,6 @@ impl ServerRequest {
     pub fn kind(&self) -> RequestKind {
         match self {
             Self::Hello(_) => RequestKind::Hello,
-            Self::SignedIn(_) => RequestKind::SignedIn,
             Self::Usage(_) => RequestKind::Usage,
             Self::Purged(_) => RequestKind::Purged,
             Self::ApnsSign(_) => RequestKind::ApnsSign,

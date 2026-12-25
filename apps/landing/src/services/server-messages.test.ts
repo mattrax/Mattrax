@@ -10,9 +10,9 @@ const TENANT = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FA0";
 
 const world = (options: { readonly burst?: (key: string) => boolean } = {}) => {
   const layer = testServices(migratedDatabase(), { hostedServerKeys: [HOSTED], ...(options.burst ? { burst: options.burst } : null) });
-  return (key: string, type: string, body: unknown, context: { readonly reserve?: boolean; readonly ip?: string; readonly origin?: string } = {}): Promise<MessageResult> =>
+  return (key: string, type: string, body: unknown, context: { readonly reserve?: boolean; readonly ip?: string } = {}): Promise<MessageResult> =>
     Effect.runPromise(
-      handleServerRequest(key, type, body, { reserveApns: Effect.succeed(context.reserve ?? true), ip: context.ip ?? null, origin: context.origin ?? null }).pipe(Effect.provide(layer)),
+      handleServerRequest(key, type, body, { reserveApns: Effect.succeed(context.reserve ?? true), ip: context.ip ?? null }).pipe(Effect.provide(layer)),
     );
 };
 
@@ -31,11 +31,9 @@ describe("server requests", () => {
     expect((await send(KEY, "usage", { tenant_id: TENANT })).reply).toMatchObject({ error: { code: "invalid_request" } });
   });
 
-  it("refuses malformed bodies, a signed_in before hello or with a bad token, and unknown types", async () => {
+  it("refuses malformed bodies and unknown types", async () => {
     const send = world();
-    expect((await send(KEY, "signed_in", { id_token: "" })).reply).toMatchObject({ error: { code: "invalid_request" } });
-    expect((await send(KEY, "signed_in", { id_token: "a.b.c" })).reply).toMatchObject({ error: { code: "invalid_token" } });
-    expect((await send(KEY, "signed_in", { id_token: "a.b.c" }, { origin: "https://mdm.acme.com" })).reply).toMatchObject({ error: { code: "invalid_token" } });
+    expect((await send(KEY, "signed_in", { id_token: "a.b.c" })).reply).toMatchObject({ error: { code: "unknown_type" } });
     expect((await send(KEY, "purged", { tenant_id: "contoso" })).reply).toMatchObject({ error: { code: "invalid_request" } });
     expect((await send(KEY, "tenants", { tenants: [] })).reply).toMatchObject({ error: { code: "unknown_type" } });
   });

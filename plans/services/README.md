@@ -6,13 +6,13 @@ Builds on `plans/tenant-creators/README.md`. Takes the access model from the own
 
 ## Goal
 
-Cloud Services knows **Mattrax accounts** and which **servers** (by server key) they signed in to. **Tenants** exist only as Stripe customers, found by metadata **(server key, tenant ID)**. Cloud Services is a relay: it keeps no billing, server or tenant state of its own. It never stores, caches or evaluates `tenant.access`: whenever it needs to know what an account may see or do on a tenant, it asks the server that hosts it, at that moment, over the server's connection. Organisations, tenant links, platform keys, attestation, claims and published access are gone.
+Cloud Services knows **Mattrax accounts** and which **server origins** it issued them ID tokens for. **Tenants** exist only as Stripe customers, found by metadata **(server key, tenant ID)**. Cloud Services is a relay: it keeps no billing, server or tenant state of its own. It never stores, caches or evaluates `tenant.access`: whenever it needs to know what an account may see or do on a tenant, it asks the server that hosts it, at that moment, over the server's connection. Organisations, tenant links, platform keys, attestation, claims and published access are gone.
 
 ## Decisions (from the owner, 2026-12-25)
 
 | Question | Choice |
 |---|---|
-| How mattrax.app knows which tenants an account can act on | **Asked live.** The server forwards Mattrax SSO ID tokens it receives (`signed_in`), so Cloud knows which servers to ask about an account (`account_servers`, routing only). The dashboard sends `access {account}` to each of them and shows the answers. Offline servers are listed by origin as offline, with no tenants. |
+| How mattrax.app knows which tenants an account can act on | **Asked live.** Cloud issues every Mattrax SSO ID token (`aud` = the server origin), so it records the route (account, origin) when it issues one (`account_servers`, routing only). The dashboard sends `access {account}` to the one connected key that announced each origin in `hello` and shows the answers. An origin no connected key announced is offline; one announced by more than one key is a conflict, and no key is asked. |
 | Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. Works behind firewalls and NAT: no inbound route to the server is ever needed. |
 | Who may create tenants with a Cloud Services grant | **The server decides.** Cloud issues a grant to any verified account for a known server key. The server accepts it only if `MATTRAX_TENANT_CREATORS` allows that account (`services` = any Mattrax account; `mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…` = named accounts). |
 | Billing permission | Before every billing operation Cloud asks the server live (`access`) and requires `billing:manage` on that tenant. If the server isn't connected, the operation is refused. Billing is hosted-only, and hosted servers are ours. |
@@ -49,7 +49,7 @@ Cloud Services knows **Mattrax accounts** and which **servers** (by server key) 
 - Sans-IO machine in `crates/services-sdk`: connecting → authenticating → awaiting hello → open → backing off. Backoff 1 s → 5 min with jitter, reset only after a `hello` reply.
 - **Handshake:** `{type: "challenge", nonce}` (32 bytes), then `{type: "auth", public_key, signature}`: pure ML-DSA-65 over `"mattrax services connect\n" || nonce`. A failed `auth` closes with 4001.
 - **Framing:** `{id, type, body}` requests, `{id, ok}` / `{id, error: {code, message}}` responses, both directions, 10 s timeout, one retry on the next open socket.
-- **Durable Object** `ServerConnection`, one per key ID, Hibernation API, any number of sockets, request frames processed in order per socket; `ok`/`error` replies to Cloud's own requests settle at once, never queued behind a slow request. Requests go to the most recently active socket. The origin a socket announced in `hello` is kept on that socket. A server is **connected** when it answers a request; there's no stored last-seen time.
+- **Durable Object** `ServerConnection`, one per key ID, Hibernation API, any number of sockets, request frames processed in order per socket; `ok`/`error` replies to Cloud's own requests settle at once, never queued behind a slow request. Requests go to the most recently active socket. The origin a socket announced in `hello` is kept on that socket, and Cloud records it per key (`server_origins`). A server is **connected** when it answers a request; there's no stored last-seen time.
 - **Keepalive:** the server sends `ping` every 30 s; the Durable Object auto-responds `pong`; a ping unanswered for 45 s loses the connection.
 - Cloud requests are handled off the connection loop through `ApiState::spawn`.
 
@@ -60,31 +60,31 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 | Direction | Type | Body | Reply |
 |---|---|---|---|
 | server → Cloud | `hello` | `{origin, version}` | `{hosted}` |
-| server → Cloud | `signed_in` | `{id_token}` | `{}` |
 | server → Cloud | `usage` | `{tenant_id, active_devices}` | `{enrollment_blocked}` when hosted, `{}` otherwise |
 | server → Cloud | `purged` | `{tenant_id}` | `{}` |
 | server → Cloud | `apns_sign` | `{tenant_id, csr}` | `{plist}` |
 | Cloud → server | `access` | `{account: {sub, email, email_verified, name}}` | `{tenants: [{tenant_id, name, permissions}]}` |
 
-- **`signed_in`** is sent (spawned, never queued) whenever the server receives a Mattrax SSO ID token: at a `mattrax` sign-in callback, at each claims recheck that returns a new ID token, and the first time `mttx` presents one. Cloud records `account_servers (account = sub, server key, origin)` only when the token carries Cloud's own valid signature, was issued in the last 10 minutes, and its `aud` equals the origin that socket announced in `hello`.
 - **`access`**: the server builds the identity exactly as for a `mattrax` sign-in (verified email only when `email_verified`) and returns every non-deleted tenant whose access grants it anything, with its permission names. Cloud is the issuer of these identities, so the claims are trusted as the IdP's.
 - **`purged`** is sent when the server purges a tenant. Cloud cancels the live subscriptions of that tenant's Stripe customers. A lost message costs nothing for a free tenant; a billed one keeps its subscription until someone cancels it in Stripe.
 - **`usage`**: a hosted server reports a tenant's active devices after each new device, every hour (one replica, under the depot lease `services/usage`), and before refusing a device. Cloud answers the tenant's **flags**: `enrollment_blocked` is true when the tenant has no live subscription and `active_devices >= FREE_DEVICES`. A self-hosted server gets `{}` and is never blocked; Cloud reads nothing from Stripe for it. The server stores the flags on the tenant (`tenants.services_flags`); unknown flags are ignored, so more can be added. While the stored flags block, the server refuses new devices with `device-limit-reached`, but first reports usage live and takes the fresh flags, so subscribing unblocks at once. If Cloud can't answer, the stored flags stay.
 
 ### Why spoofing doesn't matter
 
-- **Routing rows need a real Mattrax SSO ID token** Cloud issued to that account for the origin the key announced. A rogue key's tenants only appear for people who signed in to it.
+- **Routes are made only by Cloud issuing an ID token** to that account for that origin. Nothing a server sends routes an account.
+- **A contested origin asks no one.** When more than one connected key announces an origin, the dashboard shows it as a conflict and sends `access` to none of them, so a rogue key announcing a real server's origin learns nothing while that server is connected.
 - **Answers are scoped to the key that gave them.** Cloud never acts on what one server says about another.
 - **Visibility grants nothing.** Every action is decided by the server.
 - **Grants are bound to a server key** (`server_key` claim, checked by the server), so announcing another server's origin gets nothing.
-- **No origin confirmation is needed.** It existed only to stop published `email_domain` entries from listing a rogue tenant to a whole domain. With live answers routed by real sign-ins, that can't happen, and servers behind firewalls work exactly like reachable ones.
-- **Accepted risk:** someone holding a leaked ID token inside its 10-minute window can replay it through their own key announcing the same origin. That routes the victim's account to the attacker's key: whenever the victim opens the dashboard, the attacker's key receives an `access` request carrying the victim's `sub`, email and name, and can answer with any tenant names, which the dashboard shows under the victim's real server origin. It grants nothing on any server. The row lasts until 90 days after the last `signed_in` the key forwarded that Cloud accepted, and the attacker cannot renew it without another fresh token.
+- **No origin confirmation is needed.** It existed only to stop published `email_domain` entries from listing a rogue tenant to a whole domain. With live answers routed by issued ID tokens, that can't happen, and servers behind firewalls work exactly like reachable ones.
+- **Accepted risk:** while a server is offline, any key can announce its origin and be the only one. Whenever an account routed to that origin opens the dashboard, that key receives an `access` request carrying the account's `sub`, email and name, and can answer with any tenant names, which the dashboard shows under the real server's origin. It grants nothing on any server, and it ends when the real server reconnects (a conflict) or the route expires.
 
 ## Cloud Services data (D1, `0001_init.sql` edited in place)
 
 | Table | Columns |
 |---|---|
-| `account_servers` | PK `(account_id, server_key)`, `origin`, `signed_in_at` (the last accepted `signed_in`). Routing only. A row is deleted when the server successfully answers `access` for that account with no tenants, and by the daily cron once `signed_in_at` is more than 90 days old. |
+| `account_servers` | PK `(account_id, origin)`, `issued_at` (the last ID token Cloud issued the account for that origin: the browser OIDC flow and `POST /services/api/id-token`). Routing only. A row is deleted when the origin's server successfully answers `access` for that account with no tenants, and by the daily cron once `issued_at` is more than 90 days old. |
+| `server_origins` | PK `server_key`, `origin`, `announced_at` (the key's last `hello`). The dashboard counts a key for an origin only while its connection still reports that origin. The daily cron deletes rows announced more than 90 days ago. |
 | Kept | The Better Auth tables, and the vendor certificate and upload-token tables for APNs |
 | Deleted | `servers`, `tenant_billing`, `tenants`, `tenant_access`, the claim and origin-confirmation columns, `subscription`, `user.stripeCustomerId`, `audit_events`, organisation tables, `tenant_links`, `link_approvals` |
 
@@ -93,8 +93,8 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 | Route | Purpose |
 |---|---|
 | `GET /services/connect` | WebSocket upgrade |
-| `GET /services/api/me/tenants` | Sends `access` to each of the account's `account_servers` in parallel (3 s each). Returns `[{server_key, origin, connected, hosted, tenants: [{tenant_id, name, permissions}]}]`; a server that doesn't answer is offline, with `tenants: []`. The tenant page reads this list. |
-| `POST /services/api/id-token {audience}` | Unchanged |
+| `GET /services/api/me/tenants` | For each of the account's `account_servers` origins in parallel, sends `access` (3 s) to the one connected key that announced it. Returns `[{status: "connected", origin, server_key, hosted, tenants: [{tenant_id, name, permissions}]} \| {status: "offline" \| "conflict", origin}]`; an origin with no announcing key, or whose key doesn't answer, is offline; one announced by more than one key is a conflict. The tenant page reads this list. |
+| `POST /services/api/id-token {audience}` | Records the route (account, `audience`) |
 | `POST /services/api/tenant-grants {server_key, tenant_id}` | Any verified account; `aud` = the origin the key's connected socket announced; `404` when it isn't connected |
 | `GET /services/tenant-grant?server_key&tenant_id&name` | Browser flow, redirects to `<origin>/new#grant=…` |
 | `POST /services/api/tenants/:server/:tenant/billing` | Hosted only; live `access` must include `billing:manage` on that tenant; then the portal when the tenant's Stripe customer has a live subscription, otherwise Checkout. `503` when the server isn't connected. |
@@ -114,7 +114,7 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 ## Server
 
 - Delete: publishing (`tenants` snapshots, republish timer, `PublishedEntry`, flattening and its property), `authorize` and the `mattrax-authorize+jwt` type, claim handling and health `unclaimed`.
-- Add: `signed_in` forwarding, the `access` handler (property: its answer equals the evaluator's permissions for that identity on every tenant), `usage` reports and stored flags, `purged` on purge, the creator entries above. A refused Cloud Services grant is `403 creator-not-allowed`.
+- Add: the `access` handler (property: its answer equals the evaluator's permissions for that identity on every tenant), `usage` reports and stored flags, `purged` on purge, the creator entries above. A refused Cloud Services grant is `403 creator-not-allowed`.
 - Tenant view `services`: `{enrollment_blocked, active_devices}`; the web tenant page links to billing on mattrax.app while blocked.
 - Health `services`: `{state: off | connected | disconnected, key_id}`.
 
@@ -125,7 +125,7 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 
 ## Simulator properties
 
-- A routing row for (account, key) exists only if that key forwarded a fresh ID token Cloud issued to the account for the key's announced origin.
+- The dashboard asks about each routed origin exactly the one connected key that announced it, and no key while more than one does.
 - For a connected server, an account's dashboard entry equals the server's live `access` answer at that moment; offline servers show no tenants.
 - A billing action happens only after a live `access` answer containing `billing:manage` for that tenant.
 - A tenant created with a Cloud Services grant was allowed by `MATTRAX_TENANT_CREATORS`.

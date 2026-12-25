@@ -30,22 +30,24 @@ export interface Tenant {
   readonly permissions: readonly string[];
 }
 
-export interface Server {
-  readonly server_key: string;
+export interface ConnectedServer {
+  readonly status: "connected";
   readonly origin: string;
-  readonly connected: boolean;
+  readonly server_key: string;
   readonly hosted: boolean;
   readonly tenants: readonly Tenant[];
 }
 
+export type Server = ConnectedServer | { readonly status: "offline" | "conflict"; readonly origin: string };
+
 export const listServers = () => servicesFetch<Server[]>(MY_TENANTS_PATH);
 
-export async function getTenant(server: string, tenant: string): Promise<{ readonly server: Server; readonly tenant: Tenant }> {
+export async function getTenant(server: string, tenant: string): Promise<{ readonly server: ConnectedServer; readonly tenant: Tenant }> {
   const tenantId = parseTenantId(tenant);
-  const found = (await listServers()).find((entry) => entry.server_key === server);
+  const found = (await listServers()).find((entry): entry is ConnectedServer => entry.status === "connected" && entry.server_key === server);
   const entry = found?.tenants.find((candidate) => candidate.tenant_id === tenantId);
   if (!found || !entry) {
-    throw new ServicesError(404, "not_found", found && !found.connected ? "This tenant's server is offline, so it can't confirm your access right now." : "This tenant doesn't exist or its access gives your account no permission.");
+    throw new ServicesError(404, "not_found", "This tenant doesn't exist, its server is offline, or its access gives your account no permission.");
   }
   return { server: found, tenant: entry };
 }

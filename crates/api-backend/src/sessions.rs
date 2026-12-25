@@ -416,7 +416,7 @@ pub async fn bearer(
 /// Checks a Mattrax SSO ID token `mttx` presents for its Mattrax account:
 /// issued by Cloud Services for this server, unexpired, and bound by `cnf.jkt`
 /// to the key that signed the request's DPoP proof. Its claims were checked
-/// when it was issued. Cloud Services is told of each token once.
+/// when it was issued.
 pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Who, Errors<()>> {
     let rejected = || {
         expired(
@@ -462,22 +462,8 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
             .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
             .ok_or_else(rejected)
     };
-    let (issued, expires) = (time("iat")?, time("exp")?);
+    let issued = time("iat")?;
     let now = state.now();
-    let first = state
-        .depot
-        .ephemeral_insert(
-            "mattrax-token-seen",
-            &hex::encode(crypto::hash_secret(token)),
-            &[],
-            expires,
-            now,
-        )
-        .await
-        .map_err(internal)?;
-    if first {
-        crate::services::signed_in(state, token);
-    }
     Ok(Who {
         identity: identity_from_claims(&mattrax.identity, subject, &claims),
         session: Some(SessionRef {

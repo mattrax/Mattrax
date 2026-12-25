@@ -1,6 +1,7 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, Mattrax SSO
--- provider, CLI device codes), then the vendor certificate tables and which
--- accounts signed in to which server. The Better Auth tables are generated from the
+-- provider, CLI device codes), then the vendor certificate tables, which
+-- server origins Cloud issued each account ID tokens for, and the origin each
+-- server key announced. The Better Auth tables are generated from the
 -- configuration in src/services/auth.ts; regenerate them when a plugin
 -- changes its schema.
 
@@ -72,8 +73,15 @@ CREATE TABLE IF NOT EXISTS vendor_upload_tokens (
 
 CREATE TABLE account_servers (
     account_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-    server_key TEXT NOT NULL,
     origin TEXT NOT NULL,
-    signed_in_at INTEGER NOT NULL,
-    PRIMARY KEY (account_id, server_key)
+    issued_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, origin)
 );
+
+CREATE TABLE server_origins (
+    server_key TEXT PRIMARY KEY,
+    origin TEXT NOT NULL,
+    announced_at INTEGER NOT NULL
+);
+
+CREATE INDEX server_origins_origin ON server_origins (origin);

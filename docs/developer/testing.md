@@ -160,9 +160,8 @@ honest:
   a missing property, or to dead code.
 - **Adversarial fakes.** The identity-provider and Cloud Services fakes have
   modes the generator switches on: a replayed assertion, a dropped or refused
-  socket, a forged, foreign-origin or replayed `signed_in` sent through another
-  server key, and creation grants for accounts the server doesn't allow. These
-  test that the server copes.
+  socket, another server key announcing the world's origin, and creation grants
+  for accounts the server doesn't allow. These test that the server copes.
 
 ## Running the tests
 

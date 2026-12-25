@@ -1,11 +1,10 @@
 //! Cloud Services' side of the server connection, in process: the Durable
 //! Object every replica's WebSocket reaches through the `Egress::connect` seam, the
-//! account routes `signed_in` messages made, and Stripe's subscriptions. Its rules
-//! mirror `apps/landing`: the handshake, routing requests to the most recently active
-//! socket, answering `ping` with `pong`, `hello` with whether the key is hosted,
-//! `signed_in` only for a fresh ID token Cloud issued for the origin that socket
-//! announced, `usage` with the tenant's flags, and `purged` by cancelling that tenant's
-//! subscription. It sends the server only what landing sends.
+//! origin each key announced, and Stripe's subscriptions. Its rules mirror
+//! `apps/landing`: the handshake, routing requests to the most recently active socket,
+//! answering `ping` with `pong`, `hello` with whether the key is hosted, `usage` with
+//! the tenant's flags, and `purged` by cancelling that tenant's subscription. It sends
+//! the server only what landing sends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -19,8 +18,8 @@ use mttx_egress::{ConnectFuture, WebSocket, WebSocketRequest};
 use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
     ApnsSign, ApnsSignReply, Challenge, CloudInbound, CloudRequest, Empty, Handshake, Hello,
-    HelloReply, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, SignedIn, TenantFlags,
-    Usage, decode_cloud_inbound, encode,
+    HelloReply, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, TenantFlags, Usage,
+    decode_cloud_inbound, encode,
 };
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -34,8 +33,6 @@ use crate::services::ServicesFake;
 pub(crate) const FREE_DEVICES: u32 = 1;
 /// APNs signings per server key per day, as landing allows.
 pub(crate) const APNS_SIGNS_PER_DAY: u32 = 20;
-/// How old an ID token can be and still route its account to a server.
-pub(crate) const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// How long Cloud Services waits for the server to answer a request.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Subscription statuses that unblock enrollment.
@@ -81,21 +78,6 @@ impl TenantRow {
     }
 }
 
-/// What a server forwarded in `signed_in`, and whether Cloud Services took it.
-#[derive(Clone, Debug)]
-pub(crate) struct SignIn {
-    pub key: String,
-    /// The account the token names: empty when Cloud Services never issued it.
-    pub subject: String,
-    /// The origin the key had announced when the token arrived.
-    pub origin: String,
-    /// Whether Cloud Services issued the token.
-    pub genuine: bool,
-    /// Whether the token was at most `SIGN_IN_TTL_SECONDS` old and named that origin.
-    pub fresh: bool,
-    pub accepted: bool,
-}
-
 /// A request Cloud Services sent the server that is waiting for its answer.
 struct Waiting {
     socket: u64,
@@ -115,11 +97,10 @@ pub(crate) struct Cloud {
     pub blocked: BTreeSet<usize>,
     /// Stripe's customers, by server key and tenant ID.
     pub tenants: BTreeMap<(String, String), TenantRow>,
-    /// Routing rows: the account's `sub` and the server key, with the origin
-    /// the key announced. Visibility only: every answer comes from the server.
-    pub routes: BTreeMap<(String, String), String>,
-    /// Every `signed_in` a server forwarded.
-    pub sign_ins: Vec<SignIn>,
+    /// The origin each key last announced in `hello`, landing's `server_origins`.
+    announced: BTreeMap<String, String>,
+    /// How many requests Cloud Services sent each key.
+    pub requests: BTreeMap<String, u64>,
     /// The tenants whose `purged` a server delivered, by server key.
     pub purges: BTreeSet<(String, String)>,
     waiting: BTreeMap<String, Waiting>,
@@ -144,11 +125,6 @@ impl Cloud {
         self.sockets
             .iter()
             .filter(move |socket| socket.open() && socket.key_id.as_deref() == Some(key))
-    }
-
-    /// Whether any socket for `key` is open and authenticated.
-    pub(crate) fn connected(&self, key: &str) -> bool {
-        self.authenticated(key).next().is_some()
     }
 
     /// The replicas whose sockets are open and authenticated.
@@ -262,6 +238,7 @@ impl Cloud {
             },
         );
         let replica = self.sockets[index].replica;
+        *self.requests.entry(key.to_owned()).or_default() += 1;
         self.activity += 1;
         self.write(index, encode(&RequestFrame { id, request }));
         Some(replica)
@@ -311,18 +288,25 @@ impl Cloud {
             .and_then(|index| self.sockets[index].origin.clone())
     }
 
-    /// The servers an account is routed to, as `(server key, origin)` pairs.
-    pub(crate) fn routes_of(&self, subject: &str) -> Vec<(String, String)> {
-        self.routes
+    /// The keys the dashboard counts for `origin`, as landing's `announcingKeys`: those
+    /// whose last `hello` announced it and whose connection still reports it.
+    pub(crate) fn announcing(&self, origin: &str) -> BTreeSet<String> {
+        self.announced
             .iter()
-            .filter(|((sub, _), _)| sub == subject)
-            .map(|((_, key), origin)| (key.clone(), origin.clone()))
+            .filter(|(key, announced)| {
+                *announced == origin && self.origin(key).as_deref() == Some(origin)
+            })
+            .map(|(key, _)| key.clone())
             .collect()
     }
 
-    /// Removes an account's route to a server.
-    pub(crate) fn unroute(&mut self, subject: &str, key: &str) {
-        self.routes.remove(&(subject.to_owned(), key.to_owned()));
+    /// The connected keys whose requests go to a socket that announced `origin`.
+    pub(crate) fn claimants(&self, origin: &str) -> BTreeSet<String> {
+        self.sockets
+            .iter()
+            .filter_map(|socket| socket.key_id.clone())
+            .filter(|key| self.origin(key).as_deref() == Some(origin))
+            .collect()
     }
 
     /// Whether the tenant has a live subscription on the server `key`.
@@ -471,39 +455,11 @@ impl ServicesFake {
         let now = self.clock.now().to_offset_date_time().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
+                cloud.announced.insert(key.to_owned(), origin.clone());
                 cloud.sockets[index].origin = Some(origin);
                 Outcome::Ok(json!(HelloReply {
                     hosted: cloud.hosted(key)
                 }))
-            }
-            ServerRequest::SignedIn(SignedIn { id_token }) => {
-                let issued = self.mattrax.issued(&id_token);
-                let origin = cloud.sockets[index].origin.clone();
-                let genuine = issued.is_some();
-                let fresh = issued.as_ref().is_some_and(|issued| {
-                    let age = now - issued.issued_at;
-                    (0..=SIGN_IN_TTL_SECONDS).contains(&age)
-                        && origin.as_deref() == Some(issued.audience.as_str())
-                });
-                let (subject, audience) = issued
-                    .map(|issued| (issued.subject, issued.audience))
-                    .unwrap_or_default();
-                cloud.sign_ins.push(SignIn {
-                    key: key.to_owned(),
-                    subject: subject.clone(),
-                    origin: origin.unwrap_or_default(),
-                    genuine,
-                    fresh,
-                    accepted: fresh,
-                });
-                if fresh {
-                    cloud.routes.insert((subject, key.to_owned()), audience);
-                    return Outcome::Ok(json!({}));
-                }
-                Outcome::error(
-                    "invalid_token",
-                    "The ID token is not a fresh Mattrax SSO ID token for this server's origin.",
-                )
             }
             ServerRequest::Usage(Usage {
                 tenant_id,

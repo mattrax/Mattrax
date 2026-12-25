@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import Stripe from "stripe";
-import { Entropy, BurstLimit, CloudKeys, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { Connections } from "./connections";
 import { TenantStore } from "./tenant-store";
 import { StripeClient } from "./stripe";
@@ -126,7 +126,6 @@ export const testServices = (
         Layer.succeed(StripeClient, options.stripe ?? new Stripe("sk_test_unused")),
         Layer.succeed(Mailer, { send: () => Effect.succeed("message") }),
         Layer.succeed(BurstLimit, { allow: (key: string) => Effect.sync(() => options.burst?.(key) ?? true) }),
-        CloudKeys.layerNone,
         KeyAudit.layerNone,
         VendorTrust.layerApple,
         Vendor.layerGenerated,

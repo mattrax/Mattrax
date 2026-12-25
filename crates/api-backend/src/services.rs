@@ -11,8 +11,8 @@ use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
     AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Connection,
     ConnectionEffect, ConnectionEvent, ConnectionState, Handshake, Hello, HelloReply, Outcome,
-    Purged, RequestKind, ServerRequest, SignedIn, SigningKey, TenantFlags, Usage,
-    decode_server_inbound, encode,
+    Purged, RequestKind, ServerRequest, SigningKey, TenantFlags, Usage, decode_server_inbound,
+    encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
@@ -203,17 +203,6 @@ fn notify(state: &ApiState, request: ServerRequest) {
             tracing::warn!(?kind, %code, %message, "services: Cloud Services refused a notification");
         }
     });
-}
-
-/// Tells Cloud Services this server received a Mattrax SSO ID token, so it can route the
-/// account's dashboard here. Dropped when this replica isn't connected.
-pub fn signed_in(state: &ApiState, id_token: &str) {
-    notify(
-        state,
-        ServerRequest::SignedIn(SignedIn {
-            id_token: id_token.to_owned(),
-        }),
-    );
 }
 
 /// Tells Cloud Services this server purged a tenant. Dropped when this replica isn't connected.
@@ -548,10 +537,7 @@ impl Shell {
                     reason: format!("Cloud Services refused hello: {}", error.message),
                 }),
             },
-            RequestKind::SignedIn
-            | RequestKind::Usage
-            | RequestKind::Purged
-            | RequestKind::ApnsSign => {
+            RequestKind::Usage | RequestKind::Purged | RequestKind::ApnsSign => {
                 let Some(waiter) = self.waiters.remove(&id) else {
                     return;
                 };

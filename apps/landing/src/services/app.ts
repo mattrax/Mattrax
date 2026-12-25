@@ -9,13 +9,11 @@ import type { Connections } from "./connections";
 import type { Handled, SocketContext } from "./connection";
 import { handleServerRequest } from "./server-messages";
 import { TenantStore } from "./tenant-store";
-import { CloudKeys } from "./platform";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
 import type { StripeClient } from "./stripe";
 import { VendorStore } from "./store";
-import type { CloudKey } from "./tokens";
 import type { Database } from "./store";
 
 export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections;
@@ -33,10 +31,7 @@ export interface ServicesAppOptions {
 }
 
 export function createServicesApp(options: ServicesAppOptions) {
-  const keys = Layer.succeed(CloudKeys, {
-    keys: Effect.promise(async () => (await auth.api.getJwks()).keys as readonly CloudKey[]),
-  });
-  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer, keys).pipe(Layer.provideMerge(options.infrastructure));
+  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
   const clock = options.clock;
   const withClock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     const timed = clock ? Effect.provideService(effect, Clock.Clock, clock) : effect;

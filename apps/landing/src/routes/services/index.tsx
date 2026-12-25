@@ -6,10 +6,10 @@ import { createLoader } from "~/lib/loader";
 import { hostOf } from "~/lib/server-origin";
 import { session } from "~/services/auth-client";
 import { errorMessage, listServers } from "~/services/client";
-import type { Server, Tenant } from "~/services/client";
+import type { ConnectedServer, Server, Tenant } from "~/services/client";
 import { tenantPagePath } from "~/services/paths";
 
-function TenantRow(props: { server: Server; tenant: Tenant }) {
+function TenantRow(props: { server: ConnectedServer; tenant: Tenant }) {
   return (
     <li>
       <a
@@ -25,25 +25,39 @@ function TenantRow(props: { server: Server; tenant: Tenant }) {
   );
 }
 
+const STATUS = {
+  connected: { label: "Connected", variant: "success", dot: "success" },
+  offline: { label: "Offline", variant: "subtle", dot: "neutral" },
+  conflict: { label: "Conflict", variant: "warning", dot: "warning" },
+} as const;
+
+const UNREACHABLE = {
+  offline: "This server isn't connected, so it can't tell us which of its tenants you can use.",
+  conflict: "More than one server key claims this address, so we ask none of them. Check which servers you run at this address.",
+} as const;
+
 function ServerCard(props: { server: Server }) {
+  const connected = () => (props.server.status === "connected" ? props.server : null);
   return (
     <section class="overflow-hidden rounded-xl border border-border bg-card shadow-card">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-surface px-5 py-3">
         <div class="min-w-0 flex-1">
-          <p class="truncate text-sm font-semibold text-foreground">{props.server.hosted ? "Mattrax Cloud" : hostOf(props.server.origin)}</p>
-          <p class="mt-0.5 truncate font-mono text-xs text-muted-foreground">{props.server.server_key}</p>
+          <p class="truncate text-sm font-semibold text-foreground">{connected()?.hosted ? "Mattrax Cloud" : hostOf(props.server.origin)}</p>
+          <Show when={connected()}>{(server) => <p class="mt-0.5 truncate font-mono text-xs text-muted-foreground">{server().server_key}</p>}</Show>
         </div>
-        <Badge variant={props.server.connected ? "success" : "subtle"} dot={props.server.connected ? "success" : "neutral"}>
-          {props.server.connected ? "Connected" : "Offline"}
+        <Badge variant={STATUS[props.server.status].variant} dot={STATUS[props.server.status].dot}>
+          {STATUS[props.server.status].label}
         </Badge>
       </div>
       <Show
-        when={props.server.tenants.length > 0}
-        fallback={<p class="px-5 py-4 text-sm text-muted-foreground">This server isn't connected, so it can't tell us which of its tenants you can use.</p>}
+        when={connected()}
+        fallback={<p class="px-5 py-4 text-sm text-muted-foreground">{props.server.status === "connected" ? null : UNREACHABLE[props.server.status]}</p>}
       >
-        <ul class="divide-y divide-border">
-          <For each={props.server.tenants}>{(tenant) => <TenantRow server={props.server} tenant={tenant} />}</For>
-        </ul>
+        {(server) => (
+          <ul class="divide-y divide-border">
+            <For each={server().tenants}>{(tenant) => <TenantRow server={server()} tenant={tenant} />}</For>
+          </ul>
+        )}
       </Show>
     </section>
   );

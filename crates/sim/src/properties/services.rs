@@ -1,6 +1,6 @@
-//! Cloud Services and the server's connection to it. Checked after every
-//! step: a routing row exists only for a server that forwarded a fresh ID
-//! token Cloud issued for that server's origin; a delivered purge leaves its
+//! Cloud Services and the server's connection to it. Checked at every dashboard:
+//! it asks exactly the one key that announced a routed origin, and no key when
+//! more than one does. Checked after every step: a delivered purge leaves its
 //! tenant with no live subscription; a hosted tenant past its free devices,
 //! without a subscription and blocked by its flags never gains a device; a
 //! subscribed tenant Cloud Services has answered since is never blocked. Checked
@@ -14,7 +14,7 @@ use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as Clo
 
 use crate::actions::Actor;
 use crate::cloud::FREE_DEVICES;
-use crate::services::account;
+use crate::services::{DashboardEntry, account};
 use crate::world::{Failure, ServicesMode, World};
 
 impl World {
@@ -23,7 +23,6 @@ impl World {
         if self.config().services == ServicesMode::Off {
             return Ok(());
         }
-        self.check_routing()?;
         self.check_free_devices().await?;
         self.check_purge_ends_billing()?;
         let connected = self.services.fake.cloud().connected_replicas();
@@ -38,33 +37,24 @@ impl World {
         Ok(())
     }
 
-    /// Every routing row was made by a `signed_in` that Cloud Services accepted, and
-    /// every accepted one carried a token it issued, fresh, for the origin
-    /// its server announced. Nothing else routes an account.
-    fn check_routing(&self) -> Result<(), Failure> {
-        let cloud = self.services.fake.cloud();
-        for sign_in in cloud.sign_ins.iter().filter(|sign_in| sign_in.accepted) {
-            if !(sign_in.genuine && sign_in.fresh) {
+    /// The dashboard asks about a routed origin only the one connected key that
+    /// announced it, and no key at all while more than one does.
+    pub(crate) fn check_dashboard_routing(
+        &self,
+        entries: &[DashboardEntry],
+    ) -> Result<(), Failure> {
+        for entry in entries {
+            let expected: Vec<String> = if entry.claimants.len() == 1 {
+                entry.claimants.iter().cloned().collect()
+            } else {
+                Vec::new()
+            };
+            if entry.asked != expected {
                 return Err(Failure::new(
-                    "routing-genuine",
+                    "dashboard-routing",
                     format!(
-                        "Cloud Services routed {sign_in:?}, which isn't a fresh token it issued for its origin"
-                    ),
-                ));
-            }
-        }
-        for ((subject, key), origin) in &cloud.routes {
-            let forwarded = cloud.sign_ins.iter().any(|sign_in| {
-                sign_in.accepted
-                    && sign_in.key == *key
-                    && sign_in.subject == *subject
-                    && sign_in.origin == *origin
-            });
-            if !forwarded {
-                return Err(Failure::new(
-                    "routing-genuine",
-                    format!(
-                        "{subject} is routed to {key} at {origin}, but no accepted sign-in made that row"
+                        "the dashboard asked {:?} about {}, which {:?} announced",
+                        entry.asked, entry.origin, entry.claimants
                     ),
                 ));
             }

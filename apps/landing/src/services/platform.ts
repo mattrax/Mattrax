@@ -2,7 +2,6 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { appleTrustStore, base64ToBytes, bytesToBase64 } from './apple';
 import type { TrustStore } from './apple';
-import type { CloudKey } from "./tokens";
 import { AWS_REGION, MATTRAX_SENDER } from "./constants";
 import { sha256HexBytes } from "./signing";
 
@@ -137,10 +136,6 @@ export class BurstLimit extends Context.Service<
           Effect.catch((error) => Effect.logWarning("Burst limiter failed", error).pipe(Effect.as(true))),
         ),
     });
-}
-
-export class CloudKeys extends Context.Service<CloudKeys, { readonly keys: Effect.Effect<readonly CloudKey[]> }>()("mattrax/services/CloudKeys") {
-  static readonly layerNone = Layer.succeed(CloudKeys, { keys: Effect.succeed([]) });
 }
 
 export interface KeyAuditEvent {

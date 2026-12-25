@@ -16,7 +16,6 @@ import {
   parseFrame,
   parseHello,
   parsePurged,
-  parseSignedIn,
   parseUsage,
   requestFrame,
 } from "./protocol";
@@ -68,15 +67,6 @@ const checks: Record<string, () => void | Promise<void>> = {
   "hello.response.json": () => {
     const frame = reply("hello.response.json");
     expect(okFrame(frame.id, helloReplyBody({ hosted: (frame.ok as { hosted: boolean }).hosted }))).toEqual(fixture("hello.response.json"));
-  },
-  "signed_in.request.json": () => {
-    const frame = request("signed_in.request.json");
-    expect(frame.type).toBe("signed_in");
-    expect(parseSignedIn(frame.body)).toEqual(frame.body);
-  },
-  "signed_in.response.json": () => {
-    const frame = reply("signed_in.response.json");
-    expect(okFrame(frame.id, {})).toEqual(fixture("signed_in.response.json"));
   },
   "purged.request.json": () => {
     const frame = request("purged.request.json");

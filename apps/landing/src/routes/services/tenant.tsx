@@ -7,9 +7,9 @@ import { createAction } from "~/lib/actions";
 import { openTenantBilling } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
 import { errorMessage, getTenant } from "~/services/client";
-import type { Server, Tenant } from "~/services/client";
+import type { ConnectedServer, Tenant } from "~/services/client";
 
-function Billing(props: { server: Server; tenant: Tenant }) {
+function Billing(props: { server: ConnectedServer; tenant: Tenant }) {
   const { busy, error, run } = createAction();
 
   return (
@@ -51,11 +51,6 @@ export default function TenantPage() {
             <>
               <Section
                 title="Server"
-                badge={
-                  <Badge variant={current().server.connected ? "success" : "subtle"} dot={current().server.connected ? "success" : "neutral"}>
-                    {current().server.connected ? "Connected" : "Offline"}
-                  </Badge>
-                }
                 description={current().server.hosted ? "Hosted by Mattrax Cloud." : "A self-hosted Mattrax server."}
               >
                 <DetailList>

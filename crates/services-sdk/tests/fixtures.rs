@@ -80,7 +80,6 @@ struct TypedResponse<'a, T> {
 fn every_server_request_fixture_round_trips() {
     for name in [
         "hello.request.json",
-        "signed_in.request.json",
         "usage.request.json",
         "purged.request.json",
         "apns_sign.request.json",
@@ -102,7 +101,6 @@ fn the_access_request_fixture_round_trips() {
 #[test]
 fn every_response_fixture_round_trips() {
     let _: HelloReply = response_round_trips("hello.response.json");
-    let _: Empty = response_round_trips("signed_in.response.json");
     let _: Empty = response_round_trips("purged.response.json");
     let _: ApnsSignReply = response_round_trips("apns_sign.response.json");
     let _: TenantFlags = response_round_trips("usage.response.json");

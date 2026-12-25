@@ -38,7 +38,6 @@ export interface Handled {
 
 export interface SocketContext {
   readonly ip: string | null;
-  readonly origin: string | null;
 }
 
 export interface ConnectionDeps<S extends ConnectionSocket> {
@@ -136,7 +135,7 @@ export class ConnectionCore<S extends ConnectionSocket> {
         socket.close(CLOSE_PROTOCOL_ERROR, "already authenticated");
         return;
       case "request": {
-        const handled = await this.deps.handle(state.keyId, frame.type, frame.body, { ip: state.ip, origin: state.origin });
+        const handled = await this.deps.handle(state.keyId, frame.type, frame.body, { ip: state.ip });
         const current = this.state(socket);
         if (handled.origin !== undefined && current) this.write(socket, { ...current, origin: handled.origin });
         socket.send(JSON.stringify("ok" in handled.reply ? okFrame(frame.id, handled.reply.ok) : errorFrame(frame.id, handled.reply.error)));

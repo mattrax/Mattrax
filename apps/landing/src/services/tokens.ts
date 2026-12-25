@@ -3,7 +3,6 @@ import type { JsonObject } from "./protocol";
 export const TENANT_GRANT_TYP = "mattrax-tenant-grant+jwt";
 export const TENANT_GRANT_TTL_SECONDS = 600;
 export const ID_TOKEN_TTL_SECONDS = 300;
-export const SIGNED_IN_MAX_AGE_SECONDS = 600;
 export const CLOCK_SKEW_SECONDS = 60;
 export const MTTX_CLIENT_ID = "mttx";
 
@@ -104,16 +103,6 @@ export function tenantGrantRedirect(input: {
   return `${new URL("/new", input.server).toString()}#${fragment}`;
 }
 
-export interface CloudKey extends JsonWebKey {
-  readonly kid?: string;
-}
-
-export interface VerifiedIdToken {
-  readonly sub: string;
-  readonly audiences: readonly string[];
-  readonly issuedAt: number;
-}
-
 const decodeSegment = (segment: string): Uint8Array<ArrayBuffer> | null => {
   if (!/^[A-Za-z0-9_-]*$/.test(segment)) return null;
   try {
@@ -163,17 +152,3 @@ export async function dpopThumbprint(proof: string, method: string, htu: string,
   const canonical = JSON.stringify({ crv: "P-256", kty: "EC", x: jwk.x, y: jwk.y });
   return encodeSegment(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))));
 }
-
-export async function verifyCloudIdToken(token: string, keys: readonly CloudKey[], issuer: string): Promise<VerifiedIdToken | null> {
-  const decoded = await decodeJws(token, (header) =>
-    typeof header.kid === "string" && (header.typ === undefined || header.typ === "JWT") ? (keys.find((key) => key.kid === header.kid) ?? null) : null,
-  );
-  if (!decoded) return null;
-  const { payload } = decoded;
-  if (payload.iss !== issuer || typeof payload.sub !== "string" || payload.sub.length === 0 || typeof payload.iat !== "number") return null;
-  const aud = payload.aud;
-  const audiences = typeof aud === "string" ? [aud] : Array.isArray(aud) ? aud.flatMap((entry) => (typeof entry === "string" ? [entry] : [])) : [];
-  return audiences.length > 0 ? { sub: payload.sub, audiences, issuedAt: payload.iat } : null;
-}
-
-export const freshlyIssued = (issuedAt: number, now: number) => issuedAt <= now + CLOCK_SKEW_SECONDS && now - issuedAt <= SIGNED_IN_MAX_AGE_SECONDS;

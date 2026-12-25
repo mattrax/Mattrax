@@ -75,13 +75,13 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
     return { userId: user.id, token: session.token };
   };
   const server = (keyId: string, origin: string | null) => origins.set(keyId, origin);
-  const route = (userId: string, keyId: string, origin: string) =>
-    db.prepare("INSERT INTO account_servers (account_id, server_key, origin, signed_in_at) VALUES (?1, ?2, ?3, 0)").run(userId, keyId, origin);
+  const announce = async (keyId: string, origin: string) => {
+    origins.set(keyId, origin);
+    return (await app.server.handle(keyId, "hello", { origin, version: "0.1.0" }, { reserveApns: async () => true, ip: null })).reply;
+  };
   const routes = (userId: string) =>
-    db.prepare("SELECT server_key FROM account_servers WHERE account_id = ?1 ORDER BY server_key").all(userId).map((row) => row.server_key);
-  const forward = async (keyId: string, idToken: string) =>
-    (await app.server.handle(keyId, "signed_in", { id_token: idToken }, { reserveApns: async () => true, ip: null, origin: origins.get(keyId) ?? null })).reply;
-  return { db, app, asked, signIn, server, route, routes, forward, now: seconds, advance: (by: number) => (offset += by) };
+    db.prepare("SELECT origin FROM account_servers WHERE account_id = ?1 ORDER BY origin").all(userId).map((row) => row.origin);
+  return { db, app, asked, signIn, server, announce, routes, now: seconds, advance: (by: number) => (offset += by) };
 };
 
 const ID_TOKEN_URL = `${BASE}/services/api/id-token`;
@@ -268,53 +268,21 @@ describe("account token routes", () => {
 const idTokenFor = async ({ app, now }: ReturnType<typeof build>, token: string, audience: string) =>
   (await json(await app.handle(post("/services/api/id-token", { audience }, await bound(now(), token))))).body.id_token as string;
 
-const forgedToken = async (claims: JsonObject, kid: string) => {
-  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-  const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const signed = `${part({ alg: "ES256", kid })}.${part(claims)}`;
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(signed));
-  return `${signed}.${Buffer.from(signature).toString("base64url")}`;
-};
-
-describe("signed_in", () => {
-  it("routes an account to a server only for Cloud's own fresh ID token whose audience is the origin that key announced", async () => {
+describe("routes", () => {
+  it("records the audience origin each time Cloud issues an ID token, and forgets it at the daily cron 90 days after the last one", async () => {
     const built = build();
-    const { signIn, server, routes, forward, advance } = built;
-    const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    server(SELF_HOSTED_KEY, SERVER);
-    server(SQUATTER_KEY, null);
-    const fresh = await idTokenFor(built, token, SERVER);
-    const elsewhere = await idTokenFor(built, token, CLOUD);
-    const header = decodePart(fresh.split(".")[0] ?? "");
-    const forged = await forgedToken(decodePart(fresh.split(".")[1] ?? ""), String(header.kid));
-
-    expect(await forward(SELF_HOSTED_KEY, forged)).toMatchObject({ error: { code: "invalid_token" } });
-    expect(await forward(SELF_HOSTED_KEY, elsewhere)).toMatchObject({ error: { code: "invalid_token" } });
-    expect(await forward(SQUATTER_KEY, fresh)).toMatchObject({ error: { code: "invalid_token" } });
-    expect(routes(userId)).toEqual([]);
-
-    expect(await forward(SELF_HOSTED_KEY, fresh)).toEqual({ ok: {} });
-    expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
-
-    const later = await idTokenFor(built, token, SERVER);
-    advance(601);
-    server(OTHER_KEY, SERVER);
-    expect(await forward(OTHER_KEY, later)).toMatchObject({ error: { code: "invalid_token" } });
-    expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
-  });
-
-  it("forgets a route at the daily cron once its last accepted sign-in is more than 90 days old", async () => {
-    const built = build();
-    const { app, signIn, server, routes, forward, advance } = built;
+    const { app, signIn, routes, advance } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const session = async () => (await (await app.auth.$context).internalAdapter.createSession(userId)).token;
-    server(SELF_HOSTED_KEY, SERVER);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, token, SERVER))).toEqual({ ok: {} });
+    expect(routes(userId)).toEqual([]);
+    await idTokenFor(built, token, `${SERVER}/`);
+    await idTokenFor(built, token, CLOUD);
+    expect(routes(userId)).toEqual([CLOUD, SERVER]);
     advance(60 * DAY);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, await session(), SERVER))).toEqual({ ok: {} });
+    await idTokenFor(built, await session(), SERVER);
     advance(89 * DAY);
     await app.dailyCron();
-    expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
+    expect(routes(userId)).toEqual([SERVER]);
     advance(2 * DAY);
     await app.dailyCron();
     expect(routes(userId)).toEqual([]);
@@ -324,43 +292,52 @@ describe("signed_in", () => {
 describe("my tenants", () => {
   const ACCESS = { account: { sub: "", email: "ada@example.com", email_verified: true, name: "Ada Lovelace" } };
   const tenant = (tenant_id: string, name: string, permissions: string[]) => ({ tenant_id, name, permissions });
+  const EMPTY = "https://empty.example.com";
+  const SLOW = "https://slow.example.com";
+  const SILENT = "https://silent.example.com";
+  const CONTESTED = "https://contested.example.com";
+  const MOVED_KEY = `sha256:${"6".repeat(64)}`;
+  const RIVAL_KEY = `sha256:${"7".repeat(64)}`;
 
-  it("asks every routed server live, lists the ones that don't answer as offline without tenants, and forgets a route only when its server answers with none", async () => {
+  it("asks the one live key that announced each routed origin, shows a contested origin as a conflict without asking, and forgets a route only when its server answers with no tenants", async () => {
     const answers: Record<string, RequestOutcome> = {
       [SELF_HOSTED_KEY]: { ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } },
       [HOSTED_KEY]: { ok: { tenants: [tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"]), tenant(TENANT, "Acme", ["devices:self-enroll"])] } },
       [SQUATTER_KEY]: { ok: { tenants: [] } },
       [OTHER_KEY]: { error: { code: "timeout", message: "The server did not answer in time." } },
     };
-    const { app, asked, signIn, server, route, routes } = build({ answer: (keyId) => answers[keyId] ?? { error: { code: "not_connected", message: "no" } } });
+    const built = build({ answer: (keyId) => answers[keyId] ?? { ok: { tenants: [tenant(TENANT, "Rogue", ["tenants:write"])] } } });
+    const { app, asked, signIn, announce, server, routes } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const stranger = await signIn({ email: "grace@example.com", emailVerified: true });
-    for (const key of [SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY]) server(key, key === HOSTED_KEY ? CLOUD : SERVER);
-    for (const key of [SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY, SILENT_KEY]) route(userId, key, key === HOSTED_KEY ? CLOUD : key === SILENT_KEY ? "https://silent.example.com" : SERVER);
-    route(stranger.userId, SELF_HOSTED_KEY, SERVER);
+    for (const origin of [SERVER, CLOUD, EMPTY, SLOW, SILENT, CONTESTED]) await idTokenFor(built, token, origin);
+    await idTokenFor(built, stranger.token, SERVER);
+    for (const [key, origin] of [
+      [SELF_HOSTED_KEY, SERVER],
+      [HOSTED_KEY, CLOUD],
+      [SQUATTER_KEY, EMPTY],
+      [OTHER_KEY, SLOW],
+      [SILENT_KEY, CONTESTED],
+      [RIVAL_KEY, CONTESTED],
+      [MOVED_KEY, SERVER],
+    ] as const) {
+      expect(await announce(key, origin)).toMatchObject({ ok: {} });
+    }
+    server(MOVED_KEY, SLOW);
 
     const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
     expect(response.status).toBe(200);
     expect(response.body).toEqual([
-      { server_key: HOSTED_KEY, origin: CLOUD, connected: true, hosted: true, tenants: [tenant(TENANT, "Acme", ["devices:self-enroll"]), tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"])] },
-      { server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] },
-      { server_key: OTHER_KEY, origin: SERVER, connected: false, hosted: false, tenants: [] },
-      { server_key: SILENT_KEY, origin: "https://silent.example.com", connected: false, hosted: false, tenants: [] },
+      { status: "conflict", origin: CONTESTED },
+      { status: "connected", origin: CLOUD, server_key: HOSTED_KEY, hosted: true, tenants: [tenant(TENANT, "Acme", ["devices:self-enroll"]), tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"])] },
+      { status: "connected", origin: SERVER, server_key: SELF_HOSTED_KEY, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] },
+      { status: "offline", origin: SILENT },
+      { status: "offline", origin: SLOW },
     ]);
-    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY, SILENT_KEY].sort());
+    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY].sort());
     expect(asked.every((entry) => JSON.stringify(entry.request) === JSON.stringify({ type: "access", body: { account: { ...ACCESS.account, sub: userId } } }))).toBe(true);
-    expect(routes(userId)).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, OTHER_KEY, SILENT_KEY].sort());
-    expect(routes(stranger.userId)).toEqual([SELF_HOSTED_KEY]);
-  });
-
-  it("shows a fresh sign-in's server end to end", async () => {
-    const built = build({ answer: () => ({ ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } }) });
-    const { app, signIn, server, forward } = built;
-    const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    server(SELF_HOSTED_KEY, SERVER);
-    expect(await forward(SELF_HOSTED_KEY, await idTokenFor(built, token, SERVER))).toEqual({ ok: {} });
-    const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
-    expect(response.body).toEqual([{ server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] }]);
+    expect(routes(userId)).toEqual([CONTESTED, CLOUD, SERVER, SILENT, SLOW]);
+    expect(routes(stranger.userId)).toEqual([SERVER]);
   });
 });
 

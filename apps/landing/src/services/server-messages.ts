@@ -3,11 +3,10 @@ import type { ApiError } from "./api";
 import { endTenantBilling, isHosted, tenantUsage } from "./billing";
 import { decodeBase64, nowSeconds } from "./common";
 import type { RequestOutcome } from "./connections";
-import { BurstLimit, CloudKeys, ServicesConfig } from "./platform";
-import { flagsBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseSignedIn, parseUsage } from "./protocol";
+import { BurstLimit } from "./platform";
+import { flagsBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseUsage } from "./protocol";
 import type { AppServices } from "./runtime";
 import { TenantStore } from "./tenant-store";
-import { freshlyIssued, verifyCloudIdToken } from "./tokens";
 import { signPushCsr } from "./vendor";
 
 export const APNS_SIGNS_PER_DAY = 20;
@@ -20,7 +19,6 @@ export interface MessageResult {
 export interface MessageContext {
   readonly reserveApns: Effect.Effect<boolean>;
   readonly ip: string | null;
-  readonly origin: string | null;
 }
 
 const failed = (code: string, message: string): MessageResult => ({ reply: { error: { code, message } } });
@@ -40,24 +38,9 @@ const hello = (keyId: string, body: unknown) =>
   Effect.gen(function* () {
     const input = parseHello(body);
     if (!input) return invalid("hello");
-    return { ...ok(helloReplyBody({ hosted: yield* isHosted(keyId) })), origin: input.origin };
-  });
-
-const signedIn = (keyId: string, body: unknown, context: MessageContext) =>
-  Effect.gen(function* () {
-    const input = parseSignedIn(body);
-    if (!input) return invalid("signed_in");
-    const config = yield* ServicesConfig;
-    const keys = yield* (yield* CloudKeys).keys;
-    const now = yield* nowSeconds;
-    const origin = context.origin;
-    const token = yield* Effect.promise(() => verifyCloudIdToken(input.id_token, keys, new URL(config.publicUrl).origin));
-    if (!origin || !token || !freshlyIssued(token.issuedAt, now) || !token.audiences.includes(origin)) {
-      return failed("invalid_token", "The ID token is not a fresh Mattrax SSO ID token for this server's origin.");
-    }
     const store = yield* TenantStore;
-    yield* store.recordSignIn(token.sub, keyId, origin, now);
-    return ok({});
+    yield* store.announce(keyId, input.origin, yield* nowSeconds);
+    return { ...ok(helloReplyBody({ hosted: yield* isHosted(keyId) })), origin: input.origin };
   });
 
 const purged = (keyId: string, body: unknown) =>
@@ -92,8 +75,6 @@ export const handleServerRequest = (keyId: string, type: string, body: unknown, 
     switch (type) {
       case "hello":
         return yield* hello(keyId, body);
-      case "signed_in":
-        return yield* signedIn(keyId, body, context);
       case "purged":
         return yield* purged(keyId, body);
       case "usage":

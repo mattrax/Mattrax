@@ -24,8 +24,8 @@ use mttx_egress::{
 };
 use mttx_services_sdk::{
     AccessReply, AccessRequest, CloudRequest, Handshake, Hello, KEY_ID_HEADER,
-    Outcome as CloudOutcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SignedIn,
-    SigningKey, TenantAccess, decode_server_inbound, encode,
+    Outcome as CloudOutcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey,
+    TenantAccess, decode_server_inbound, encode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,8 +36,7 @@ use crate::idp::SimIdp;
 use crate::trial::Prng;
 use crate::world::Auth;
 use crate::world::{
-    Ctx, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL,
-    ServicesMode, World,
+    Ctx, Failure, Outcome, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, World,
 };
 
 const AUTH_PREFIX: &str = "/services/auth";
@@ -398,12 +397,6 @@ impl ServicesFake {
         self.grant_for(user, key, tenant)
     }
 
-    /// An ID token for `user`'s Mattrax account with `audience`, as Cloud
-    /// Services mints it for `mttx`.
-    pub(crate) fn id_token(&self, user: &str, audience: &str) -> String {
-        self.mattrax.account_token(user, audience, "forged")
-    }
-
     pub(crate) fn set_down(&self, down: bool) {
         self.state().down = down;
     }
@@ -444,6 +437,8 @@ impl Egress for ServicesFake {
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {
     pub(crate) fake: Arc<ServicesFake>,
+    /// Another server key's socket, announcing the world's origin while it is open.
+    pub(crate) squatter: Option<WebSocket>,
 }
 
 impl ServicesWorld {
@@ -453,7 +448,10 @@ impl ServicesWorld {
             ctx.net
                 .register(SERVICES_HOST, Arc::clone(&fake) as Arc<dyn Egress>);
         }
-        Self { fake }
+        Self {
+            fake,
+            squatter: None,
+        }
     }
 
     /// Whether Cloud Services' API is down, so a `503 services-unavailable`
@@ -472,20 +470,6 @@ impl ServicesWorld {
     pub(crate) fn server_key(&self) -> Option<String> {
         self.fake.cloud().server_key.clone()
     }
-}
-
-/// How a forwarded ID token that Cloud Services didn't issue for the key's origin is forged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SignInForgery {
-    /// A token the IdP never signed, naming the account.
-    Unissued,
-    /// A genuine token Cloud issued for another origin.
-    OtherOrigin,
-    /// A genuine, fresh token for the origin the key announced: the replay
-    /// Cloud accepts, since whoever holds it can only show the victim's
-    /// tenants under that origin.
-    Replayed,
 }
 
 /// This module's actions.
@@ -513,12 +497,9 @@ pub enum ServicesAction {
     Lapse { tenant: usize },
     /// A hosted server reports its tenants' usage from the replica.
     Usage { replica: usize },
-    /// A server key that isn't the world's forwards a `signed_in` token. Cloud
-    /// Services must route nothing for a token it didn't issue for that origin.
-    ForgedSignIn {
-        actor: Actor,
-        forgery: SignInForgery,
-    },
+    /// A server key that isn't the world's connects and announces the world's origin,
+    /// or disconnects. While both keys announce it, the dashboard asks neither.
+    Squat { on: bool },
     /// The actor has the server ask Cloud Services to sign an APNs request.
     SignApns {
         actor: Actor,
@@ -565,13 +546,8 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         42..=57 => ServicesAction::Billing { actor, tenant },
         58..=63 => ServicesAction::Lapse { tenant },
         64..=70 => ServicesAction::Usage { replica },
-        71..=78 => ServicesAction::ForgedSignIn {
-            actor,
-            forgery: prng.pick(&[
-                SignInForgery::Unissued,
-                SignInForgery::OtherOrigin,
-                SignInForgery::Replayed,
-            ]),
+        71..=78 => ServicesAction::Squat {
+            on: world.services.squatter.is_none(),
         },
         79..=94 => ServicesAction::SignApns {
             actor,
@@ -584,13 +560,16 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     }))
 }
 
-/// One server a dashboard lists for an account.
+/// One origin a dashboard lists for an account.
 #[derive(Clone, Debug)]
 pub(crate) struct DashboardEntry {
-    pub key: String,
     pub origin: String,
-    pub connected: bool,
-    pub tenants: Vec<TenantAccess>,
+    /// The connected keys whose requests go to a socket that announced the origin.
+    pub claimants: BTreeSet<String>,
+    /// The keys the dashboard asked about this origin.
+    pub asked: Vec<String>,
+    /// The key that answered `access`, with the tenants it gave.
+    pub answer: Option<(String, Vec<TenantAccess>)>,
 }
 
 /// Whether a Cloud Services request failed only because the server or the
@@ -639,9 +618,7 @@ impl World {
             ServicesAction::Billing { actor, tenant } => self.billing(*actor, *tenant).await,
             ServicesAction::Lapse { tenant } => self.lapse(*tenant),
             ServicesAction::Usage { replica } => self.usage(*replica).await,
-            ServicesAction::ForgedSignIn { actor, forgery } => {
-                self.forged_sign_in(*actor, *forgery).await
-            }
+            ServicesAction::Squat { on } => self.squat(*on).await,
             ServicesAction::SignApns {
                 actor,
                 replica,
@@ -827,54 +804,68 @@ impl World {
         Ok(())
     }
 
-    /// The dashboard mattrax.app shows `actor`: every server the account is routed to. A
-    /// connected server answers `access` live, and one that answers with no tenants
-    /// loses its route. An offline server is listed by origin with no tenants.
+    /// The dashboard mattrax.app shows `actor`: every origin Cloud Services issued the
+    /// account an ID token for. The one connected key that announced an origin answers
+    /// `access` live, and an answer with no tenants forgets the route. An origin no
+    /// connected key announced is offline; one more than one key announced is a
+    /// conflict, and no key is asked.
     pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
         let subject = actor.email();
-        let routes = self.services.fake.cloud().routes_of(&subject);
+        let origins = self.services.fake.mattrax.routes_of(&subject);
         let mut entries = Vec::new();
-        for (key, origin) in routes {
-            let connected = self.services.fake.cloud().connected(&key);
-            let answered = if connected {
+        for origin in origins {
+            let (announcing, claimants, before) = {
+                let cloud = self.services.fake.cloud();
+                (
+                    cloud.announcing(&origin),
+                    cloud.claimants(&origin),
+                    cloud.requests.clone(),
+                )
+            };
+            let mut answer = None;
+            if let (Some(key), 1) = (announcing.first(), announcing.len()) {
+                let key = key.clone();
                 let request = CloudRequest::Access(AccessRequest {
                     account: account(&subject),
                 });
-                self.cloud_request_for(&key, request).await?
-            } else {
-                None
-            };
-            let tenants = match answered {
-                None => Vec::new(),
-                Some((_, CloudOutcome::Ok(body))) => {
-                    let reply: AccessReply =
-                        serde_json::from_value(body.clone()).map_err(|error| {
-                            Failure::new(
-                                "access",
-                                format!("the server answered access with {body}: {error}"),
-                            )
-                        })?;
-                    if reply.tenants.is_empty() {
-                        self.services.fake.cloud().unroute(&subject, &key);
+                match self.cloud_request_for(&key, request).await? {
+                    Some((_, CloudOutcome::Ok(body))) => {
+                        let reply: AccessReply =
+                            serde_json::from_value(body.clone()).map_err(|error| {
+                                Failure::new(
+                                    "access",
+                                    format!("the server answered access with {body}: {error}"),
+                                )
+                            })?;
+                        if reply.tenants.is_empty() {
+                            self.services.fake.mattrax.unroute(&subject, &origin);
+                        }
+                        answer = Some((key, reply.tenants));
                     }
-                    reply.tenants
+                    None => {}
+                    Some((_, CloudOutcome::Error(error))) if unanswered(&error.code) => {}
+                    Some((_, CloudOutcome::Error(error))) => {
+                        return Err(Failure::new(
+                            "access",
+                            format!(
+                                "the server couldn't answer access: {} {}",
+                                error.code, error.message
+                            ),
+                        ));
+                    }
                 }
-                Some((_, CloudOutcome::Error(error))) if unanswered(&error.code) => Vec::new(),
-                Some((_, CloudOutcome::Error(error))) => {
-                    return Err(Failure::new(
-                        "access",
-                        format!(
-                            "the server couldn't answer access: {} {}",
-                            error.code, error.message
-                        ),
-                    ));
-                }
-            };
+            }
+            let after = self.services.fake.cloud().requests.clone();
+            let asked = after
+                .iter()
+                .filter(|(key, count)| before.get(*key) != Some(count))
+                .map(|(key, _)| key.clone())
+                .collect();
             entries.push(DashboardEntry {
-                key,
                 origin,
-                connected,
-                tenants,
+                claimants,
+                asked,
+                answer,
             });
         }
         Ok(entries)
@@ -892,20 +883,21 @@ impl World {
         if !self.services.fake.account_active(&actor.email()) {
             return Ok(Outcome::Skipped);
         }
-        for entry in self.dashboard(actor).await? {
-            if !entry.connected {
-                if !entry.tenants.is_empty() {
-                    return Err(Failure::new(
-                        "access",
-                        format!("the offline server at {} lists tenants", entry.origin),
-                    ));
+        let entries = self.dashboard(actor).await?;
+        self.check_dashboard_routing(&entries)?;
+        for entry in entries {
+            match entry.answer {
+                None if entry.claimants.len() > 1 => {
+                    self.coverage.insert("dashboard-conflict");
                 }
-                self.coverage.insert("dashboard-offline");
-                continue;
-            }
-            if entry.key == key {
-                self.judge_access(actor, &entry.tenants)?;
-                self.coverage.insert("dashboard-answered");
+                None => {
+                    self.coverage.insert("dashboard-offline");
+                }
+                Some((answered, tenants)) if answered == key => {
+                    self.judge_access(actor, &tenants)?;
+                    self.coverage.insert("dashboard-answered");
+                }
+                Some(_) => {}
             }
         }
         Ok(Outcome::Applied)
@@ -1001,18 +993,18 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// A server key other than the world's forwards `signed_in`. The key connects
-    /// as any server does, announces the origin the world's server uses, and forwards a
-    /// token of the given forgery. Cloud Services must route only the replayed one.
-    async fn forged_sign_in(
-        &mut self,
-        actor: Actor,
-        forgery: SignInForgery,
-    ) -> Result<Outcome, Failure> {
-        if !self.services.fake.account_active(&actor.email()) {
+    /// A server key other than the world's connects as any server does and announces
+    /// the origin the world's server uses, or the squatter disconnects.
+    async fn squat(&mut self, on: bool) -> Result<Outcome, Failure> {
+        if !on {
+            return Ok(match self.services.squatter.take() {
+                Some(_) => Outcome::Applied,
+                None => Outcome::Skipped,
+            });
+        }
+        if self.services.squatter.is_some() {
             return Ok(Outcome::Skipped);
         }
-        let email = actor.email();
         let rogue = SigningKey::generate(&*self.shared.entropy);
         let key = rogue.fingerprint();
         let url = mttx_api_backend::services::connect_url(SERVICES_URL)
@@ -1028,12 +1020,12 @@ impl World {
             .fake
             .upgrade(&request)
             .await
-            .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+            .map_err(|error| Failure::new("squat", error.to_string()))?;
         let nonce = match read_frame(&mut socket).await? {
             ServerInbound::Challenge(challenge) => challenge.nonce,
             other => {
                 return Err(Failure::new(
-                    "sign-in",
+                    "squat",
                     format!("expected a challenge, got {other:?}"),
                 ));
             }
@@ -1045,58 +1037,14 @@ impl World {
             .sink
             .send(encode(&Handshake::Auth(auth)))
             .await
-            .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+            .map_err(|error| Failure::new("squat", error.to_string()))?;
         let hello = ServerRequest::Hello(Hello {
             origin: PUBLIC_URL.to_owned(),
-            version: "forged".to_owned(),
+            version: "squatter".to_owned(),
         });
         send_request(&mut socket, "1", hello).await?;
-        let now = self.now_unix();
-        let id_token = match forgery {
-            SignInForgery::Unissued => mttx_testkit::sign_test_token(&json!({
-                "iss": SERVICES_URL,
-                "aud": PUBLIC_URL,
-                "sub": email,
-                "email": email,
-                "email_verified": true,
-                "iat": now,
-                "exp": now + MINTED_TTL_SECONDS,
-            })),
-            SignInForgery::OtherOrigin => self.services.fake.id_token(&email, EVIL_ORIGIN),
-            SignInForgery::Replayed => self.services.fake.id_token(&email, PUBLIC_URL),
-        };
-        let outcome = send_request(
-            &mut socket,
-            "2",
-            ServerRequest::SignedIn(SignedIn { id_token }),
-        )
-        .await?;
-        drop(socket);
-        let routed = self
-            .services
-            .fake
-            .cloud()
-            .routes_of(&email)
-            .iter()
-            .any(|(route, _)| *route == key);
-        match (forgery, outcome) {
-            (SignInForgery::Replayed, CloudOutcome::Ok(_)) if routed => {
-                self.coverage.insert("replayed-sign-in-routed");
-            }
-            (SignInForgery::Unissued | SignInForgery::OtherOrigin, CloudOutcome::Error(error))
-                if error.code == "invalid_token" && !routed =>
-            {
-                self.coverage.insert("forged-sign-in-refused");
-            }
-            (forgery, outcome) => {
-                return Err(Failure::new(
-                    "sign-in-routing",
-                    format!(
-                        "a {forgery:?} token forwarded by another key was answered {outcome:?}, routed {routed}"
-                    ),
-                ));
-            }
-        }
+        self.services.squatter = Some(socket);
+        self.coverage.insert("origin-squatted");
         Ok(Outcome::Applied)
     }
 
@@ -1292,11 +1240,11 @@ impl World {
 async fn read_frame(socket: &mut WebSocket) -> Result<ServerInbound, Failure> {
     let Some(Ok(text)) = socket.stream.next().await else {
         return Err(Failure::new(
-            "sign-in",
+            "squat",
             "the socket closed before its next frame",
         ));
     };
-    decode_server_inbound(&text).map_err(|error| Failure::new("sign-in", error.to_string()))
+    decode_server_inbound(&text).map_err(|error| Failure::new("squat", error.to_string()))
 }
 
 /// Sends one request over a socket and returns the answer to it.
@@ -1312,14 +1260,14 @@ async fn send_request(
             request,
         }))
         .await
-        .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+        .map_err(|error| Failure::new("squat", error.to_string()))?;
     match read_frame(socket).await? {
         ServerInbound::Response(ResponseFrame {
             id: answered,
             outcome,
         }) if answered == id => Ok(outcome),
         other => Err(Failure::new(
-            "sign-in",
+            "squat",
             format!("expected the answer to {id}, got {other:?}"),
         )),
     }

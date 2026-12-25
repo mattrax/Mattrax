@@ -285,7 +285,7 @@ It's on by default (`MATTRAX_SERVICES=on`). A server uses it for:
 - **Mattrax SSO.** Mattrax accounts sign in to your tenants through Mattrax SSO,
   if their access entries use `provider: mattrax`.
 - **Tenants on mattrax.app.** Each Mattrax account sees the tenants it has
-  access to on the servers it signed in to, and can create tenants on servers
+  access to on the servers it signs in to, and can create tenants on servers
   that allow it.
 
 Pushes still go straight from your server to Apple, and device traffic never
@@ -302,14 +302,15 @@ connection drops, the replica reconnects with backoff.
 On connecting, the server proves its [server key](#server-key) and tells
 Cloud Services its public URL and version. It sends no tenant list.
 
-When a Mattrax account signs in to your server through Mattrax SSO, the server
-forwards the ID token to Cloud Services, which then knows to ask your server
-about that account. When the account opens mattrax.app, Cloud Services asks
-each server it signed in to which tenants the account has access to, at that
-moment, over the server's connection. The server answers from each tenant's
-access, as if the account had signed in through `provider: mattrax`, with the
-tenant's ID, name and the account's permissions. A server that isn't connected
-is listed as offline, with no tenants.
+Cloud Services issues every Mattrax SSO ID token, so when it issues one for
+your server's URL it remembers that the account signs in there. When the
+account opens mattrax.app, Cloud Services asks the server connected with that
+URL which tenants the account has access to, at that moment, over the server's
+connection. The server answers from each tenant's access, as if the account had
+signed in through `provider: mattrax`, with the tenant's ID, name and the
+account's permissions. A URL no connected server announces is listed as
+offline, with no tenants. If more than one server key announces the same URL,
+Cloud Services asks none of them and lists it as a conflict.
 
 Cloud Services never stores or evaluates `tenant.access`, and nothing it sends
 changes access on your server. When a tenant is purged, the server tells Cloud

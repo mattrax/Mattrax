@@ -214,16 +214,16 @@ describe("server connection", () => {
     expect(await world.core.request(ACCESS)).toMatchObject({ error: { code: "not_connected" } });
   });
 
-  it("handles each socket's frames strictly in order, so a request after hello sees hello's origin", async () => {
+  it("handles each socket's frames strictly in order", async () => {
     const key = await serverKey();
     const log: string[] = [];
     let release = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const world = harness(async (_keyId, type, _body, context) => {
+    const world = harness(async (_keyId, type) => {
       if (type === "hello") await gate;
-      log.push(`${type} ${context.origin}`);
+      log.push(type);
       return type === "hello" ? { reply: { ok: {} }, origin: "https://mdm.acme.com" } : { reply: { ok: {} } };
     });
     const socket = world.open(key.keyId);
@@ -234,7 +234,7 @@ describe("server connection", () => {
     expect(log).toEqual([]);
     release();
     await Promise.all([auth, hello, purged]);
-    expect(log).toEqual(["hello null", "purged https://mdm.acme.com"]);
+    expect(log).toEqual(["hello", "purged"]);
     expect(socket.sent.slice(-2)).toEqual([{ id: "1", ok: {} }, { id: "2", ok: {} }]);
   });
 
@@ -274,7 +274,7 @@ describe("server connection", () => {
     expect(socket.last()).toEqual({ id: "2", ok: {} });
   });
 
-  it("passes each socket's own connecting IP and origin to handlers", async () => {
+  it("passes each socket's own connecting IP to handlers", async () => {
     const key = await serverKey();
     const seen: SocketContext[] = [];
     const world = harness(async (_keyId, type, _body, context) => {
@@ -287,9 +287,9 @@ describe("server connection", () => {
     await world.core.message(a, JSON.stringify({ id: "2", type: "purged", body: {} }));
     await world.core.message(b, JSON.stringify({ id: "3", type: "purged", body: {} }));
     expect(seen).toEqual([
-      { ip: "203.0.113.7", origin: null },
-      { ip: "203.0.113.7", origin: "https://mdm.acme.com" },
-      { ip: "198.51.100.9", origin: null },
+      { ip: "203.0.113.7" },
+      { ip: "203.0.113.7" },
+      { ip: "198.51.100.9" },
     ]);
   });
 

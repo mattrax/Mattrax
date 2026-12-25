@@ -1,10 +1,6 @@
-import { assert, asyncProperty, boolean, constantFrom, integer, property, record, string, stringMatching } from "fast-check";
+import { assert, boolean, constantFrom, integer, property, record, string, stringMatching } from "fast-check";
 import { describe, it } from "vite-plus/test";
 import {
-  CLOCK_SKEW_SECONDS,
-  freshlyIssued,
-  SIGNED_IN_MAX_AGE_SECONDS,
-  verifyCloudIdToken,
   parseTenantId,
   TENANT_GRANT_TTL_SECONDS,
   TENANT_GRANT_TYP,
@@ -43,45 +39,6 @@ describe("tenant grants", () => {
           token.claims.exp === at + TENANT_GRANT_TTL_SECONDS &&
           TENANT_GRANT_TTL_SECONDS === 600
         );
-      }),
-    );
-  });
-});
-
-const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-
-const signingKey = async (kid: string) => {
-  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid };
-  const sign = async (header: object, claims: object) => {
-    const signed = `${base64url(new TextEncoder().encode(JSON.stringify(header)))}.${base64url(new TextEncoder().encode(JSON.stringify(claims)))}`;
-    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(signed)));
-    return `${signed}.${base64url(signature)}`;
-  };
-  return { jwk, sign };
-};
-
-describe("Cloud ID token verification", () => {
-  it("accepts exactly the tokens signed by a listed key with Cloud's issuer, and returns their subject, audiences and issue time", async () => {
-    const cloud = await signingKey("k1");
-    const foreign = await signingKey("k1");
-    await assert(
-      asyncProperty(account, server, now, constantFrom("cloud", "foreign", "issuer", "typ", "tampered"), async (who, aud, at, variant) => {
-        const claims = { iss: variant === "issuer" ? "https://evil.example.com" : "https://mattrax.app", aud, sub: who.id, iat: at, exp: at + 300 };
-        const header = { alg: "ES256", kid: "k1", ...(variant === "typ" ? { typ: TENANT_GRANT_TYP } : null) };
-        const token = await (variant === "foreign" ? foreign : cloud).sign(header, claims);
-        const presented = variant === "tampered" ? `${token.split(".")[0]}.${base64url(new TextEncoder().encode(JSON.stringify({ ...claims, sub: "usr_other" })))}.${token.split(".")[2]}` : token;
-        const verified = await verifyCloudIdToken(presented, [cloud.jwk], "https://mattrax.app");
-        return variant === "cloud" ? JSON.stringify(verified) === JSON.stringify({ sub: who.id, audiences: [aud], issuedAt: at }) : verified === null;
-      }),
-      { numRuns: 60 },
-    );
-  });
-
-  it("counts a token as fresh only within ten minutes of its issue time, allowing a minute of clock skew", async () => {
-    await assert(
-      property(now, integer({ min: -2 * SIGNED_IN_MAX_AGE_SECONDS, max: 2 * SIGNED_IN_MAX_AGE_SECONDS }), (at, age) => {
-        return freshlyIssued(at - age, at) === (age >= -CLOCK_SKEW_SECONDS && age <= SIGNED_IN_MAX_AGE_SECONDS) && SIGNED_IN_MAX_AGE_SECONDS === 600;
       }),
     );
   });

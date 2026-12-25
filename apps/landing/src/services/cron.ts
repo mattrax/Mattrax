@@ -11,7 +11,7 @@ export const dailyCron = Effect.fn("cron.daily")(function* () {
   yield* renewVendorCertificate().pipe(Effect.catch((error) => Effect.logError("Vendor certificate renewal failed", error)));
   yield* checkVendorKeyActivity().pipe(Effect.catch((error) => Effect.logError("Vendor key check failed", error)));
   const store = yield* TenantStore;
-  yield* store.forgetSignInsBefore(now - ROUTE_MAX_AGE_SECONDS);
+  yield* store.forgetBefore(now - ROUTE_MAX_AGE_SECONDS);
   const vendor = yield* VendorStore;
   yield* vendor.tokensDeleteExpired(now);
 });
