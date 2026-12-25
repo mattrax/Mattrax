@@ -239,8 +239,6 @@ pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, comm
 
 pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
 
-pub const TENANT_SERVICE_LINK_COLUMNS: &str = "tenant_id, link_id, status, encrypted_private_key, billing_status, billing_url, last_heartbeat_at, last_error";
-
 pub fn decode_device_platform(
     value: &str,
     operation: &'static str,

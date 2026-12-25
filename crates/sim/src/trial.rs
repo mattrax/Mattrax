@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{Action, Actor, EnrollTwist, Grant, Role};
+use crate::creators::Creator;
 use crate::seams::splitmix;
 use crate::world::{Failure, World};
 
@@ -78,6 +79,27 @@ impl Prng {
     }
 }
 
+/// What a generated creation carries: mostly a creator the world's server
+/// trusts, sometimes one it must refuse.
+pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
+    let services = world.config().services;
+    match prng.below(100) {
+        0..=13 => Creator::WrongSecret,
+        14..=19 => Creator::Services,
+        _ if crate::creators::trusts_secret(services)
+            && crate::creators::trusts_services(services) =>
+        {
+            if prng.chance(50) {
+                Creator::Secret
+            } else {
+                Creator::Services
+            }
+        }
+        _ if crate::creators::trusts_secret(services) => Creator::Secret,
+        _ => Creator::Services,
+    }
+}
+
 /// Chooses the next action from what the world allows. The choices are weighted
 /// toward valid actions, and valid-looking invalid ones (stale versions, other
 /// people's tenants, signed-out sessions) come up on purpose.
@@ -95,17 +117,18 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
             actor,
             replica,
             tenant,
+            creator: creator(prng, world),
         }
     };
     if world.credentials(actor).is_empty() && prng.chance(70) {
         return Action::SignIn { actor };
     }
     let module: fn(&mut Prng, &World) -> Option<Action> = match prng.below(100) {
-        0..=7 => crate::services::generate,
-        8..=11 => crate::apple::generate,
-        12..=16 => crate::ci::generate,
-        17..=20 => crate::saml::generate,
-        21..=34 => crate::lifecycle::generate,
+        0..=11 => crate::services::generate,
+        12..=15 => crate::apple::generate,
+        16..=20 => crate::ci::generate,
+        21..=24 => crate::saml::generate,
+        25..=38 => crate::lifecycle::generate,
         _ => |_, _| None,
     };
     if let Some(action) = module(prng, world) {
@@ -115,17 +138,32 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Action {
     if tenants == 0 && roll >= 8 {
         return create(prng);
     }
-    if prng.chance(12) {
-        return if !world.cli_usable(actor) {
+    if prng.chance(14) {
+        let services = world.config().services != crate::world::ServicesMode::Off;
+        let account = services && prng.chance(40);
+        return if (account && !world.cli_account(actor))
+            || (!account && !world.cli_session_usable(actor) && prng.chance(70))
+        {
             Action::CliSignIn {
                 actor,
                 replica,
-                wrong_code: prng.chance(30),
+                wrong_code: prng.chance(25),
+                account,
+            }
+        } else if tenants > 0 && prng.chance(35) {
+            Action::CliShowTenant {
+                actor,
+                replica,
+                tenant: prng.below(tenants),
             }
         } else if prng.chance(70) {
             Action::CliListTenants { actor, replica }
         } else {
-            Action::CliSignOut { actor, replica }
+            Action::CliSignOut {
+                actor,
+                replica,
+                account,
+            }
         };
     }
     let enrolled: Vec<usize> = (0..tenants)

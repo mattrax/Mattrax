@@ -7,8 +7,9 @@
 //! so the goal's chain is interleaved with everything else.
 
 use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Role};
+use crate::creators::Creator;
 use crate::trial::Prng;
-use crate::world::{DeploymentModel, ServicesMode, World};
+use crate::world::{DeploymentModel, World};
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,30 +24,28 @@ enum Goal {
     MaxDevices,
     /// `refresh-race`.
     RefreshRace,
-    /// `link-refused-cleaned-up`.
-    LinkRefused,
-    /// `webhook-out-of-order`.
-    Webhooks,
 }
 
-const GOALS: [Goal; 7] = [
-    Goal::Lockout,
-    Goal::DomainTaken,
-    Goal::Enrollment,
-    Goal::MaxDevices,
-    Goal::RefreshRace,
-    Goal::LinkRefused,
-    Goal::Webhooks,
+/// Each goal and its weight. A goal whose chain is longer gets more trials,
+/// so each required label is reached in a bounded run.
+const GOALS: [(Goal, u64); 5] = [
+    (Goal::Lockout, 2),
+    (Goal::DomainTaken, 4),
+    (Goal::Enrollment, 2),
+    (Goal::MaxDevices, 2),
+    (Goal::RefreshRace, 1),
 ];
 
 fn goal(world: &World) -> Goal {
-    let services = world.config().services != ServicesMode::Off;
-    let goals: Vec<Goal> = GOALS
-        .into_iter()
-        .filter(|goal| services || !matches!(goal, Goal::LinkRefused | Goal::Webhooks))
-        .collect();
-    let index = crate::seams::splitmix(world.seed ^ 0x6041_0000) % goals.len() as u64;
-    goals[index as usize]
+    let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
+    let mut draw = crate::seams::splitmix(world.seed ^ 0x6041_0000) % total;
+    for (goal, weight) in GOALS {
+        if draw < weight {
+            return goal;
+        }
+        draw -= weight;
+    }
+    Goal::Lockout
 }
 
 /// Whether two actions do the same thing, wherever they're sent.
@@ -80,12 +79,6 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
         }
     }
     vec![match goal(world) {
-        Goal::LinkRefused | Goal::Webhooks => {
-            match crate::services::directed(prng, world, goal(world) == Goal::Webhooks) {
-                Some(action) => action,
-                None => return Vec::new(),
-            }
-        }
         Goal::RefreshRace => Action::RefreshRace {
             actor: Actor::Alice,
             index: 0,
@@ -147,11 +140,17 @@ fn owned(world: &World, creator: Actor) -> Option<usize> {
         .rposition(|tenant| tenant.live() && tenant.creator == creator)
 }
 
-fn create(world: &World, actor: Actor, replica: usize) -> Action {
+/// A new tenant for `actor`, with a creator the world's server trusts.
+pub(crate) fn create(world: &World, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
         tenant: world.tenants.len(),
+        creator: if crate::creators::trusts_secret(world.config().services) {
+            Creator::Secret
+        } else {
+            Creator::Services
+        },
     }
 }
 

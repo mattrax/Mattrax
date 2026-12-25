@@ -149,5 +149,6 @@ pub fn context(files: Arc<MemoryFiles>, clock: Arc<dyn Clock>) -> Context {
         credentials_path: PathBuf::from("/virtual/mattrax/credentials.json"),
         oidc_token: None,
         github_oidc: None,
+        services_url: None,
     }
 }

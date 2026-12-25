@@ -10,13 +10,14 @@ use std::sync::Arc;
 use mttx_api::Problem;
 use mttx_api::access::{
     Caller, DeploymentsApprove, PermissionMarker, Public, Session, TenantAdmin, TenantCaller,
-    TenantCreator, TenantPermission, TenantPermissionIncludingDeleted,
+    TenantPermission, TenantPermissionIncludingDeleted,
 };
+use mttx_config_schema::MATTRAX_PROVIDER;
 use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId};
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, SERVER_KEY, Who};
+use crate::access::{CompiledAccess, Who};
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -87,16 +88,18 @@ pub fn session_expired<L: ruse::ResponseSet>(
 fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &Who) -> Errors<L> {
     let tenant = &context.tenant.id;
     let provider = who.session.as_ref().and_then(|_| {
-        if who.identity.via_server {
-            context.access.uses_server().then(|| SERVER_KEY.to_owned())
-        } else {
-            context
-                .access
-                .providers
-                .iter()
-                .find(|provider| !provider.token && provider.identity == who.identity.provider)
-                .map(|provider| format!("{tenant}/{}", provider.id))
-        }
+        context
+            .access
+            .providers
+            .iter()
+            .find(|provider| !provider.token && provider.identity == who.identity.provider)
+            .map(|provider| {
+                if provider.id == MATTRAX_PROVIDER {
+                    MATTRAX_PROVIDER.to_owned()
+                } else {
+                    format!("{tenant}/{}", provider.id)
+                }
+            })
     });
     session_expired(
         "this sign-in has expired for this tenant; sign in again",
@@ -177,6 +180,8 @@ pub enum Presented {
     Cookie(String),
     /// A DPoP-bound session secret and the thumbprint of its verified proof.
     Dpop { secret: String, jkt: String },
+    /// A Mattrax SSO ID token bound to the thumbprint of its verified proof.
+    MattraxToken { token: String, jkt: String },
     /// An OIDC bearer token, from a tenant's token provider.
     Bearer(String),
 }
@@ -207,6 +212,12 @@ pub fn present(
             let verified =
                 crate::dpop::verify(proof, method.as_str(), &url, Some(token), state.now())
                     .map_err(|error| unauthorized(error.to_string()))?;
+            if token.contains('.') {
+                return Ok(Presented::MattraxToken {
+                    token: token.to_owned(),
+                    jkt: verified.jkt,
+                });
+            }
             return Ok(Presented::Dpop {
                 secret: token.to_owned(),
                 jkt: verified.jkt,
@@ -243,12 +254,13 @@ pub struct Authenticated {
 impl Authenticated {
     /// The API's view of the caller.
     pub fn caller(&self) -> Caller {
-        match &self.who.session {
-            Some(session) => Caller::__from_session(
-                self.who.identity.actor(),
-                session.id.clone(),
-                self.who.identity.via_server,
-            ),
+        match self
+            .who
+            .session
+            .as_ref()
+            .and_then(|session| session.id.clone())
+        {
+            Some(session) => Caller::__from_session(self.who.identity.actor(), session),
             None => Caller::__from_bearer(self.who.identity.actor()),
         }
     }
@@ -278,6 +290,9 @@ impl ApiState {
             Presented::Dpop { secret, jkt } => {
                 sessions::authenticate(self, &secret, Some(&jkt)).await?
             }
+            Presented::MattraxToken { token, jkt } => {
+                sessions::mattrax_token(self, &token, &jkt).await?
+            }
             Presented::Bearer(token) => {
                 let context = tenant.ok_or_else(|| {
                     unauthorized("bearer tokens are only accepted by tenant routes")
@@ -286,6 +301,14 @@ impl ApiState {
             }
         };
         Ok(Authenticated { who })
+    }
+
+    /// The caller of a session route, as `SessionLayer` checked it.
+    pub async fn who(&self, request: &http::request::Parts) -> Result<Who, Errors<()>> {
+        Ok(self
+            .authenticate(&request.headers, &request.method, &request.uri, None)
+            .await?
+            .who)
     }
 
     /// Loads a tenant and its active access rules. `include_deleted` finds
@@ -345,7 +368,6 @@ macro_rules! layer_struct {
 }
 
 layer_struct!(SessionLayer);
-layer_struct!(TenantCreatorLayer);
 layer_struct!(TenantAdminLayer);
 /// Checks one named permission in the tenant from the path.
 pub struct TenantPermissionLayer<P: PermissionMarker> {
@@ -488,30 +510,6 @@ impl ruse::Layer for SessionLayer {
             .state
             .authenticate(&headers, &method, &uri, None)
             .await?;
-        let caller = authenticated.caller();
-        Ok(next.run(request, (caller,)).await)
-    }
-}
-
-impl ruse::Layer for TenantCreatorLayer {
-    type Middleware = TenantCreator;
-
-    async fn call(
-        &self,
-        request: LayerRequest,
-        next: Next<TenantCreator>,
-    ) -> Result<http::Response<Body>, Errors<()>> {
-        let (headers, method, uri) = parts(&request);
-        let authenticated = self
-            .state
-            .authenticate(&headers, &method, &uri, None)
-            .await?;
-        if !self.state.can_create_tenants(&authenticated.who) {
-            return Err(forbidden(
-                "tenant-creation-denied",
-                "this sign-in can't create tenants",
-            ));
-        }
         let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }

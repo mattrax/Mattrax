@@ -1,14 +1,7 @@
-import { authClient } from "~/services/auth-client";
+import { servicesFetch } from "~/services/client";
+import { tenantBillingPath } from "~/services/paths";
 
-/** Billing is one subscription per organisation, referenced by the organisation's ID. */
-export const billingReference = (org: string) => ({ referenceId: org, customerType: "organization" as const });
-
-export async function listSubscriptions(org: string) {
-  const { data, error } = await authClient.subscription.list({ query: billingReference(org) });
-  if (error) throw new Error(error.message ?? "Could not load billing. Try again.");
-  return data ?? [];
+export async function openTenantBilling(server: string, tenant: string) {
+  const session = await servicesFetch<{ kind: "checkout" | "portal"; url: string }>(tenantBillingPath(server, tenant), { method: "POST" });
+  window.location.assign(session.url);
 }
-
-/** The subscription that counts for the organisation: live, or still in its free period. */
-export const liveSubscription = <T extends { status: string }>(subscriptions: readonly T[]) =>
-  subscriptions.find((subscription) => ["active", "trialing", "past_due"].includes(subscription.status));

@@ -29,7 +29,6 @@ use crate::apple::{
     AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
     NewAppleIssuedCertificate, NewAppleUserChannel,
 };
-use crate::services::{TenantServiceLink, TenantServiceLinkStatus};
 use crate::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, Depot, DeviceActionCancelOutcome,
     DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter,
@@ -126,8 +125,7 @@ pub async fn run(depot: &dyn Depot) {
     test_android_cleanup(depot).await;
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
-    test_tenant_services(depot).await;
-    test_tenant_active_device_count(depot).await;
+    test_server_key_state(depot).await;
     test_ephemeral_values(depot).await;
     auth::run(depot).await;
     concurrency::run(depot).await;
@@ -163,7 +161,6 @@ pub(super) async fn create_tenant(
             genesis(&format!("config-genesis-{id}")),
             &actor_for(owner.clone()),
             grants,
-            None,
         )
         .await)
 }
@@ -2692,6 +2689,7 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_devices(depot).await;
     test_apple_certificate_stays_with_its_device(depot).await;
     test_apple_device_limits(depot).await;
+    test_tenant_services_allowance(depot).await;
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
@@ -2727,6 +2725,24 @@ async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
     .await;
     assert_eq!(reenrolled.id, first.id);
     assert_eq!(reenrolled.certificate_id, Some(renewed_certificate));
+}
+
+async fn test_tenant_services_allowance(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Services Allowance").await;
+    assert_eq!(ok(depot.tenant_services_allowance(&tenant).await), None);
+    let allowance = r#"{"allowed_devices":5,"free_devices":5,"valid_until":10}"#;
+    assert!(ok(depot
+        .tenant_services_allowance_set(&tenant, allowance)
+        .await));
+    assert_eq!(
+        ok(depot.tenant_services_allowance(&tenant).await).as_deref(),
+        Some(allowance)
+    );
+    let missing = new_id::<TenantId>();
+    assert!(!ok(depot
+        .tenant_services_allowance_set(&missing, "{}")
+        .await));
+    assert_eq!(ok(depot.tenant_services_allowance(&missing).await), None);
 }
 
 async fn test_apple_device_limits(depot: &dyn Depot) {
@@ -3787,148 +3803,34 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert_eq!(completed.updated_at, now4);
 }
 
-async fn test_tenant_services(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Services").await;
-    let now = apple_timestamp("2026-03-05T00:00:00Z");
-    let link = TenantServiceLink {
-        tenant_id: tenant.clone(),
-        link_id: "tl_conformance_link".to_owned(),
-        status: TenantServiceLinkStatus::Active,
-        encrypted_private_key: vec![1, 2, 3],
-        billing_status: Some("free".to_owned()),
-        billing_url: None,
-        last_heartbeat_at: Some(now),
-        last_error: None,
-    };
-    ok(depot.tenant_service_link_save(&link).await);
+async fn test_server_key_state(depot: &dyn Depot) {
+    let key = format!("services/server_key-{}", new_id::<TenantId>());
+    let now = test_now();
     assert_eq!(
-        ok(depot.tenant_service_link_get(&tenant).await),
-        Some(link.clone())
-    );
-    assert_eq!(
-        ok(depot.tenant_service_link_list_active().await),
-        vec![link.clone()]
-    );
-
-    let lapsed = TenantServiceLink {
-        status: TenantServiceLinkStatus::Revoked,
-        billing_status: Some("lapsed".to_owned()),
-        billing_url: Some("https://mattrax.app/services/billing".to_owned()),
-        last_error: Some(
-            r#"{"code":"link_revoked","message":"revoked","at":"2026-03-05T00:00:00Z"}"#.to_owned(),
-        ),
-        ..link.clone()
-    };
-    ok(depot.tenant_service_link_save(&lapsed).await);
-    assert_eq!(
-        ok(depot.tenant_service_link_get(&tenant).await),
-        Some(lapsed.clone())
-    );
-    assert!(ok(depot.tenant_service_link_list_active().await).is_empty());
-
-    assert!(ok(depot.tenant_service_link_delete(&tenant).await));
-    assert_eq!(ok(depot.tenant_service_link_get(&tenant).await), None);
-    assert!(!ok(depot.tenant_service_link_delete(&tenant).await));
-}
-
-async fn test_tenant_active_device_count(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Active Devices").await;
-    let start = apple_timestamp("2026-07-01T00:00:00Z");
-    let end = apple_timestamp("2026-08-01T00:00:00Z");
-
-    let android_in = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: android_in.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: android_in.facts.clone(),
-            command_acks: Vec::new(),
-            last_error: None,
-            now: start,
-        })
-        .await);
-    let android_at_end = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    ok(depot
-        .device_sync(DeviceSyncUpdate {
-            tenant_id: tenant.clone(),
-            device_id: android_at_end.id.clone(),
-            manifest_token: None,
-            status_token: None,
-            statuses: None,
-            facts: android_at_end.facts.clone(),
-            command_acks: Vec::new(),
-            last_error: None,
-            now: end,
-        })
-        .await);
-
-    let mut apple_ids = Vec::new();
-    for (t, index) in [
-        (start.add_seconds(1), 0),
-        (start.add_seconds(-1), 1),
-        (end, 2),
-    ] {
-        let cert = ok(depot
-            .apple_certificate_create(NewAppleIssuedCertificate {
-                id: format!("active-cert-{}-{index}", new_id::<TenantId>()),
-                tenant_id: tenant.clone(),
-                device_id: None,
-                serial: format!("active-serial-{}", new_id::<TenantId>()),
-                issuer_id: "apple-issuer".to_owned(),
-                certificate_chain_pem:
-                    "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----".to_owned(),
-                issued_at: start,
-                expires_at: start.add_days(365),
-                binding: apple_binding(),
-            })
-            .await);
-        let apple = apple_authenticated(
-            depot,
-            AppleAuthenticateInput {
-                tenant_id: tenant.clone(),
-                new_device_id: format!("active-apple-{}", new_id::<TenantId>()),
-                udid: format!("ACTIVE-UDID-{}", new_id::<TenantId>()),
-                certificate_id: cert.id,
-                tenant_max_devices: None,
-                device_name: None,
-                model: None,
-                model_identifier: None,
-                product_name: None,
-                os_version: None,
-                build_version: None,
-                serial_number: None,
-                now: t,
-            },
-        )
-        .await;
-        apple_ids.push(apple.id);
-    }
-
-    assert_eq!(
-        ok(depot.tenant_active_device_count(&tenant, start, end).await),
-        2
+        ok(depot.pki_state_insert_if_absent(&key, "first", now).await),
+        "first"
     );
     assert_eq!(
         ok(depot
-            .tenant_active_device_count(&tenant, start.add_seconds(-60), start)
+            .pki_state_insert_if_absent(&key, "second", now.add_seconds(1))
             .await),
-        1
+        "first"
     );
-    assert_eq!(
-        ok(depot
-            .tenant_active_device_count(&tenant, end, end.add_days(1))
-            .await),
-        2
-    );
-    assert_eq!(
-        ok(depot
-            .tenant_active_device_count(&new_id::<TenantId>(), start, end)
-            .await),
-        0
-    );
+    let record = some(ok(depot.pki_state_get(&key).await), "server key record");
+    assert_eq!(record.value, "first");
+    assert_eq!(record.updated_at, now);
+    assert!(!ok(depot
+        .pki_state_replace(&key, "second", "third", now.add_seconds(2))
+        .await));
+    assert!(ok(depot
+        .pki_state_replace(&key, "first", "third", now.add_seconds(2))
+        .await));
+    let record = some(ok(depot.pki_state_get(&key).await), "replaced record");
+    assert_eq!(record.value, "third");
+    assert_eq!(record.updated_at, now.add_seconds(2));
+    assert!(!ok(depot
+        .pki_state_replace(&format!("{key}-missing"), "first", "third", now)
+        .await));
 }
 
 async fn test_apple_purge(depot: &dyn Depot) {

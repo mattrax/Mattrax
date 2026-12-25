@@ -6,14 +6,7 @@ export const APPLE_TEAM_ID = "68994Z5PT3";
 /** Mattrax's own mail: Services sign-in, operator alerts and Mattrax Cloud tenants. */
 export const MATTRAX_SENDER = { name: "Mattrax", address: "hello@mattrax.app" } as const;
 
-/**
- * Mail that self-hosted servers send through Services. A separate address and
- * name keep it from being mistaken for Mattrax's own mail, or harming its reputation.
- */
-export const SELF_HOSTED_SENDER = { name: "Self-hosted Mattrax", address: "services@mattrax.app" } as const;
-
-/** Active devices each hosted tenant gets free before its organisation pays for the rest. */
-export const FREE_DEVICES_PER_SERVER = 5;
+export const LIVE_SUBSCRIPTION_STATUSES: readonly string[] = ["active", "trialing", "past_due"];
 
 /** Who receives vendor renewal reminders and vendor key alerts. */
 export const OPERATOR_EMAIL = "hello@mattrax.app";

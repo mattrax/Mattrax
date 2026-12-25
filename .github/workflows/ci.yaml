@@ -110,10 +110,6 @@ jobs:
       - name: Test
         run: pnpm --filter @mattrax/landing test
 
-      # The Cloud Services model test under tear (plans/refactor/13-testing.md).
-      - name: Services model test
-        run: pnpm --filter @mattrax/landing test:tear
-
       # Build the landing page and Rspress docs, then copy docs into the
       # Worker's static assets under /docs/.
       - name: Build landing page
@@ -174,26 +170,6 @@ jobs:
 
       - name: Build landing page
         run: pnpm --filter @mattrax/landing build
-
-      # Creates the webhook endpoint on first deploy, when Stripe returns its
-      # signing secret.
-      - name: Ensure Stripe webhook
-        id: stripe
-        env:
-          STRIPE_SETUP_API_KEY: ${{ secrets.STRIPE_API_KEY }}
-        run: node apps/landing/scripts/stripe-sync.mjs webhook
-
-      # The runtime key and BETTER_AUTH_SECRET are Cloudflare Worker secrets set
-      # outside CI, so GitHub never holds them. Only the webhook secret Stripe
-      # returns once is passed on.
-      - name: Set Worker Stripe webhook secret
-        if: steps.stripe.outputs.webhook_created == 'true'
-        env:
-          STRIPE_WEBHOOK_SECRET: ${{ steps.stripe.outputs.webhook_secret }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          pnpm --filter @mattrax/landing exec cf workers secrets update STRIPE_WEBHOOK_SECRET \
-            --worker mattrax --type secret_text --text "$STRIPE_WEBHOOK_SECRET"
 
       # Migrations run before the new version takes traffic, so each one must
       # keep working with the version that is live.

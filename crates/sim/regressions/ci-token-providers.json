@@ -44,15 +44,6 @@
             "subject": "deploy",
             "claim": true,
             "role": "approver"
-          },
-          {
-            "issuer": "server",
-            "audience": "default",
-            "subject": {
-              "person": "mallory"
-            },
-            "claim": false,
-            "role": "administrator"
           }
         ]
       }
@@ -284,98 +275,8 @@
       }
     },
     {
-      "op": "ci",
-      "kind": "call",
-      "tenant": 0,
-      "replica": 1,
-      "route": "read",
-      "token": {
-        "issuer": "server",
-        "audience": "default",
-        "subject": {
-          "person": "mallory"
-        },
-        "claim": true,
-        "expired": false,
-        "tampered": false
-      }
-    },
-    {
-      "op": "ci",
-      "kind": "call",
-      "tenant": 0,
-      "replica": 2,
-      "route": "read",
-      "token": {
-        "issuer": "server",
-        "audience": "sign_in",
-        "subject": {
-          "person": "mallory"
-        },
-        "claim": true,
-        "expired": false,
-        "tampered": false
-      }
-    },
-    {
-      "op": "ci",
-      "kind": "call",
-      "tenant": 0,
-      "replica": 0,
-      "route": "read",
-      "token": {
-        "issuer": "server",
-        "audience": "default",
-        "subject": {
-          "person": "alice"
-        },
-        "claim": true,
-        "expired": false,
-        "tampered": false
-      }
-    },
-    {
       "op": "advance",
       "seconds": 900
-    },
-    {
-      "op": "ci",
-      "kind": "call",
-      "tenant": 0,
-      "replica": 1,
-      "route": "write",
-      "token": {
-        "issuer": "server",
-        "audience": "default",
-        "subject": {
-          "person": "mallory"
-        },
-        "claim": true,
-        "expired": false,
-        "tampered": false
-      }
-    },
-    {
-      "op": "ci",
-      "kind": "call",
-      "tenant": 0,
-      "replica": 2,
-      "route": {
-        "approve": {
-          "version": 1,
-          "force": true
-        }
-      },
-      "token": {
-        "issuer": "server",
-        "audience": "default",
-        "subject": {
-          "person": "mallory"
-        },
-        "claim": true,
-        "expired": false,
-        "tampered": false
-      }
     }
   ]
 }

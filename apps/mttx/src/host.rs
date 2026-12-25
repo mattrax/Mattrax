@@ -4,7 +4,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "production wiring: reads the MTTX_* and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
+    reason = "production wiring: reads the MTTX_*, MATTRAX_SERVICES* and GitHub Actions variables once, and FsFiles is the disk behind the client's Files seam"
 )]
 
 use std::fs::{self, OpenOptions};
@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use mttx_client::services::configured_url;
+use mttx_client::setup_secret::SETUP_SECRET_ENV;
 use mttx_client::{Context, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
 use mttx_domain::{SystemClock, SystemEntropy};
@@ -29,6 +31,7 @@ static CONFIG_OVERRIDE: OnceLock<Option<PathBuf>> = OnceLock::new();
 struct Host {
     context: Context,
     upload_jobs: Option<usize>,
+    setup_secret: Option<String>,
 }
 
 /// Records the `--config` path for this invocation. Called once, before any command runs.
@@ -48,23 +51,27 @@ impl Host {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let egress = ReqwestEgress::new()
             .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
+        let context = Context {
+            clock: Arc::new(SystemClock),
+            entropy: Arc::new(SystemEntropy),
+            egress: Arc::new(egress),
+            files: Arc::new(FsFiles),
+            credentials_path: credentials_path()?,
+            oidc_token: env_value("MTTX_OIDC_TOKEN"),
+            github_oidc: env_value("ACTIONS_ID_TOKEN_REQUEST_URL").map(|request_url| GithubOidc {
+                request_url,
+                request_token: env_value("ACTIONS_ID_TOKEN_REQUEST_TOKEN").unwrap_or_default(),
+            }),
+            services_url: configured_url(
+                cfg!(debug_assertions),
+                env_value("MATTRAX_SERVICES").as_deref(),
+                env_value("MATTRAX_SERVICES_URL").as_deref(),
+            )?,
+        };
         Ok(Self {
-            context: Context {
-                clock: Arc::new(SystemClock),
-                entropy: Arc::new(SystemEntropy),
-                egress: Arc::new(egress),
-                files: Arc::new(FsFiles),
-                credentials_path: credentials_path()?,
-                oidc_token: env_value("MTTX_OIDC_TOKEN"),
-                github_oidc: env_value("ACTIONS_ID_TOKEN_REQUEST_URL").map(|request_url| {
-                    GithubOidc {
-                        request_url,
-                        request_token: env_value("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-                            .unwrap_or_default(),
-                    }
-                }),
-            },
+            context,
             upload_jobs: env_value("MTTX_UPLOAD_JOBS").and_then(|value| value.parse().ok()),
+            setup_secret: env_value(SETUP_SECRET_ENV),
         })
     }
 }
@@ -77,6 +84,11 @@ pub fn context() -> Result<Context, String> {
 /// `MTTX_UPLOAD_JOBS`, when it is set to a number.
 pub fn upload_jobs() -> Result<Option<usize>, String> {
     Ok(host()?.upload_jobs)
+}
+
+/// `MATTRAX_SETUP_SECRET`, when it is set.
+pub fn setup_secret() -> Result<Option<String>, String> {
+    Ok(host()?.setup_secret.clone())
 }
 
 /// The configuration file the command acts on: `--config`, else the nearest

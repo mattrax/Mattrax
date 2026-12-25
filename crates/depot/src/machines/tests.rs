@@ -6,7 +6,7 @@ use super::device::{
     Device, Effect as DeviceEffect, Event as DeviceEvent, PlatformChannel, State as DeviceState,
 };
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
-use super::tenant::{Event as TenantEvent, Tenant, TenantPurgeOutcome, TenantState};
+use super::tenant::{Event as TenantEvent, Tenant, TenantState};
 use super::{DomainEntropy, machine_now};
 use crate::lifecycle::CommandState;
 use crate::machines::device::Resume;
@@ -49,9 +49,7 @@ fn tenant_transitions_cover_the_table() {
         TenantEvent::Delete,
         TenantEvent::Restore,
         TenantEvent::Delete,
-        TenantEvent::Purge {
-            outcome: TenantPurgeOutcome::Unlinked,
-        },
+        TenantEvent::Purge,
     ] {
         if let Ok(transition) = run::<Tenant>(state.as_ref(), event, &cx.as_cx()) {
             assert!(
@@ -67,24 +65,6 @@ fn tenant_transitions_cover_the_table() {
     let _ = TenantState::Active.kind();
     let created = run::<Tenant>(None, TenantEvent::Delete, &cx.as_cx()).expect("create");
     assert_eq!(created.to(), Some(&TenantState::Active));
-}
-
-#[test]
-fn tenant_purge_failure_refuses_and_keeps_state() {
-    let cx = cx(at(0));
-    let deleted = run::<Tenant>(None, TenantEvent::Delete, &cx.as_cx())
-        .and_then(|t| run::<Tenant>(t.to(), TenantEvent::Delete, &cx.as_cx()))
-        .expect("deleted");
-    let state = deleted.to().cloned();
-    let refused = run::<Tenant>(
-        state.as_ref(),
-        TenantEvent::Purge {
-            outcome: TenantPurgeOutcome::Failed,
-        },
-        &cx.as_cx(),
-    );
-    assert!(refused.is_err());
-    assert_eq!(state, Some(TenantState::Deleted { at: at(0) }));
 }
 
 #[test]

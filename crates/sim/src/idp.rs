@@ -11,18 +11,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_domain::{Clock, Entropy};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use serde_json::{Value, json};
 
-/// The issuer the server's provider names.
+/// The issuer of the tenants' own OIDC provider, `sso`.
 pub const ISSUER: &str = "https://sso.example.test";
-/// The host the default IdP's endpoints live on.
+/// The host the tenants' IdP's endpoints live on.
 pub const HOST: &str = "sso.example.test";
-/// The client ID the server's provider is configured with.
+/// The client ID the tenants' `sso` provider is configured with.
 pub const CLIENT_ID: &str = "mattrax";
+/// The ID of the tenants' own OIDC provider in every generated configuration.
+pub const PROVIDER_ID: &str = "sso";
+/// The `kid` of the IdP's ES256 key, which signs Mattrax SSO's ID tokens for
+/// `mttx` and Cloud Services' creation grants.
+const EC_KID: &str = "sim-ec-1";
+/// How long an ID token Cloud Services mints for `mttx` lives.
+const ACCOUNT_TOKEN_LIFETIME: i64 = 300;
+/// How long a creation grant from Cloud Services lives.
+const GRANT_LIFETIME: i64 = 600;
 /// How long an ID token is valid for, in the world's time.
 const ID_TOKEN_LIFETIME: i64 = 3600;
 
@@ -36,8 +47,14 @@ struct Grant {
 
 #[derive(Debug, Default)]
 struct State {
-    /// Claims added to every ID token for a subject, such as Mattrax SSO's
-    /// organisation claim.
+    /// The server keys the IdP issued each subject an ID token for, with when it
+    /// last did: as Cloud Services, the routes its dashboard follows.
+    routes: BTreeMap<(String, String), i64>,
+    /// Every subject and server key the IdP ever issued an ID token for.
+    issued: BTreeSet<(String, String)>,
+    /// The client secret of each server key, as Cloud Services derives it.
+    client_secrets: BTreeMap<String, String>,
+    /// Claims added to every ID token for a subject.
     extra: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
     down: bool,
@@ -49,27 +66,46 @@ struct State {
     refusals: u64,
 }
 
+/// Who the IdP issues ID tokens to.
+#[derive(Debug)]
+enum Clients {
+    /// One public client, the tenants' `sso` provider.
+    Public(String),
+    /// Mattrax SSO: each server key, authenticated at the token endpoint with the
+    /// secret Cloud Services gives it in its `hello` reply.
+    ServerKeys,
+}
+
 /// The fake IdP. Calls to any other host fail, because the world has no other network.
 pub struct SimIdp {
     issuer: String,
     host: String,
-    client_id: String,
+    clients: Clients,
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
     jwks: Value,
+    ec_key: p256::ecdsa::SigningKey,
     state: Mutex<State>,
 }
 
 impl SimIdp {
     pub fn new(clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>) -> Self {
-        Self::with_issuer(ISSUER, CLIENT_ID, clock, entropy)
+        Self::build(
+            ISSUER,
+            Clients::Public(CLIENT_ID.to_owned()),
+            clock,
+            entropy,
+        )
     }
 
-    /// An IdP answering as `issuer` for one client, such as Mattrax SSO on
-    /// Cloud Services' host.
-    pub fn with_issuer(
+    /// Mattrax SSO answering as `issuer`, on Cloud Services' host.
+    pub fn mattrax_sso(issuer: &str, clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>) -> Self {
+        Self::build(issuer, Clients::ServerKeys, clock, entropy)
+    }
+
+    fn build(
         issuer: &str,
-        client_id: &str,
+        clients: Clients,
         clock: Arc<dyn Clock>,
         entropy: Arc<dyn Entropy>,
     ) -> Self {
@@ -77,13 +113,29 @@ impl SimIdp {
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
+        let ec_key = p256::ecdsa::SigningKey::from_slice(&[0x5A; 32])
+            .unwrap_or_else(|_| unreachable!("0x5A.. is a valid P-256 scalar"));
+        let mut jwks = mttx_testkit::test_jwks();
+        let point = ec_key.verifying_key().to_sec1_point(false);
+        if let Some(keys) = jwks["keys"].as_array_mut() {
+            keys.push(json!({
+                "kty": "EC",
+                "use": "sig",
+                "alg": "ES256",
+                "crv": "P-256",
+                "kid": EC_KID,
+                "x": URL_SAFE_NO_PAD.encode(point.x().map(|x| x.to_vec()).unwrap_or_default()),
+                "y": URL_SAFE_NO_PAD.encode(point.y().map(|y| y.to_vec()).unwrap_or_default()),
+            }));
+        }
         Self {
             issuer: issuer.trim_end_matches('/').to_owned(),
             host,
-            client_id: client_id.to_owned(),
+            clients,
             clock,
             entropy,
-            jwks: mttx_testkit::test_jwks(),
+            jwks,
+            ec_key,
             state: Mutex::new(State::default()),
         }
     }
@@ -176,23 +228,73 @@ impl SimIdp {
         (state.refreshes, state.refusals)
     }
 
-    /// The issuer this IdP answers as.
-    pub fn issuer(&self) -> &str {
-        &self.issuer
+    fn sign_es256(&self, typ: &str, claims: &Value) -> String {
+        mttx_testkit::sign_es256(
+            &self.ec_key,
+            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
+            claims,
+        )
     }
 
-    /// Sets claims added to every ID token issued for `subject` from now on.
-    /// Each key replaces the claim of the same name.
-    pub fn set_extra_claims(&self, subject: &str, claims: Value) {
-        self.state().extra.insert(subject.to_owned(), claims);
+    /// The client secret of the server key `key`, as Cloud Services derives it.
+    pub fn client_secret(&self, key: &str) -> String {
+        let fresh = self.random("secret");
+        self.state()
+            .client_secrets
+            .entry(key.to_owned())
+            .or_insert(fresh)
+            .clone()
     }
 
-    fn id_token(&self, subject: &str, nonce: Option<&str>) -> String {
+    /// An ID token for `subject` whose audience is the server key ID `audience`,
+    /// bound to the key whose thumbprint is `jkt`, as Cloud Services mints it
+    /// for `mttx`.
+    pub fn account_token(&self, subject: &str, audience: &str, jkt: &str) -> String {
+        let now = self.now();
+        let mut claims = json!({
+            "iss": self.issuer,
+            "aud": audience,
+            "sub": subject,
+            "email": subject,
+            "email_verified": true,
+            "cnf": { "jkt": jkt },
+            "iat": now,
+            "exp": now + ACCOUNT_TOKEN_LIFETIME,
+        });
+        if let Some(Value::Object(extra)) = self.state().extra.get(subject).cloned() {
+            for (key, value) in extra {
+                claims[key] = value;
+            }
+        }
+        self.issue(subject, audience, now);
+        self.sign_es256("JWT", &claims)
+    }
+
+    /// A creation grant for `tenant` on the server whose key ID is `server_key`,
+    /// naming the Mattrax account `subject`, as Cloud Services signs it.
+    pub fn creation_grant(&self, subject: &str, server_key: &str, tenant: &str) -> String {
+        let now = self.now();
+        self.sign_es256(
+            mttx_testkit::GRANT_TYPE,
+            &json!({
+                "iss": self.issuer,
+                "aud": server_key,
+                "tenant_id": tenant,
+                "sub": subject,
+                "email": subject,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + GRANT_LIFETIME,
+            }),
+        )
+    }
+
+    fn id_token(&self, subject: &str, client_id: &str, nonce: Option<&str>) -> String {
         let now = self.now();
         let mut claims = json!({
             "iss": self.issuer,
             "sub": subject,
-            "aud": self.client_id,
+            "aud": client_id,
             "email": subject,
             "email_verified": true,
             "iat": now,
@@ -206,11 +308,93 @@ impl SimIdp {
                 claims[key] = value;
             }
         }
+        self.issue(subject, client_id, now);
         mttx_testkit::sign_test_token(&claims)
     }
 
-    fn token(&self, form: &BTreeMap<String, String>) -> (StatusCode, Value) {
+    /// Routes `subject` to the server key `audience`, as Cloud Services does each
+    /// time it issues Mattrax SSO an ID token for a key.
+    fn issue(&self, subject: &str, audience: &str, issued_at: i64) {
+        if !matches!(self.clients, Clients::ServerKeys) {
+            return;
+        }
+        let route = (subject.to_owned(), audience.to_owned());
+        let mut state = self.state();
+        state.issued.insert(route.clone());
+        state.routes.insert(route, issued_at);
+    }
+
+    /// The server keys `subject` is routed to.
+    pub fn routes_of(&self, subject: &str) -> Vec<String> {
+        self.state()
+            .routes
+            .keys()
+            .filter(|(routed, _)| routed == subject)
+            .map(|(_, key)| key.clone())
+            .collect()
+    }
+
+    /// Whether the IdP ever issued `subject` an ID token for the server key `key`.
+    pub fn issued(&self, subject: &str, key: &str) -> bool {
+        self.state()
+            .issued
+            .contains(&(subject.to_owned(), key.to_owned()))
+    }
+
+    /// Forgets `subject`'s route to `key`, as the dashboard does when its server
+    /// answers with no tenants.
+    pub fn unroute(&self, subject: &str, key: &str) {
+        self.state()
+            .routes
+            .remove(&(subject.to_owned(), key.to_owned()));
+    }
+
+    /// The client a token request authenticated as: the public client, or a server
+    /// key with its secret in HTTP Basic or the form.
+    fn client(&self, request: &Request, form: &BTreeMap<String, String>) -> Option<String> {
+        match &self.clients {
+            Clients::Public(client_id) => Some(client_id.clone()),
+            Clients::ServerKeys => {
+                let basic = request
+                    .headers
+                    .get(http::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Basic "))
+                    .and_then(|encoded| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(encoded)
+                            .ok()
+                    })
+                    .and_then(|decoded| String::from_utf8(decoded).ok());
+                let (id, secret) = match basic {
+                    Some(pair) => {
+                        let (id, secret) = pair.split_once(':')?;
+                        let decode = |part: &str| {
+                            url::form_urlencoded::parse(format!("v={part}").as_bytes())
+                                .next()
+                                .map(|(_, value)| value.into_owned())
+                        };
+                        (decode(id)?, decode(secret)?)
+                    }
+                    None => (
+                        form.get("client_id")?.clone(),
+                        form.get("client_secret")?.clone(),
+                    ),
+                };
+                let known = self.state().client_secrets.get(&id).cloned()?;
+                (known == secret).then_some(id)
+            }
+        }
+    }
+
+    fn token(&self, request: &Request, form: &BTreeMap<String, String>) -> (StatusCode, Value) {
         let refused = (StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+        let Some(client_id) = self.client(request, form) else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "invalid_client" }),
+            );
+        };
         match form.get("grant_type").map(String::as_str) {
             Some("refresh_token") => {
                 let Some(token) = form.get("refresh_token") else {
@@ -237,7 +421,7 @@ impl SimIdp {
                         "access_token": "access",
                         "token_type": "Bearer",
                         "expires_in": 3600,
-                        "id_token": self.id_token(&subject, None),
+                        "id_token": self.id_token(&subject, &client_id, None),
                         "refresh_token": token,
                     }),
                 )
@@ -258,7 +442,7 @@ impl SimIdp {
                         "access_token": "access",
                         "token_type": "Bearer",
                         "expires_in": 3600,
-                        "id_token": self.id_token(&subject, Some(&nonce)),
+                        "id_token": self.id_token(&subject, &client_id, Some(&nonce)),
                         "refresh_token": refresh,
                     }),
                 )
@@ -288,7 +472,7 @@ impl SimIdp {
                     "jwks_uri": format!("{}/jwks", self.issuer),
                     "response_types_supported": ["code"],
                     "subject_types_supported": ["public"],
-                    "id_token_signing_alg_values_supported": ["RS256"],
+                    "id_token_signing_alg_values_supported": ["RS256", "ES256"],
                 }),
             ),
             (&Method::GET, "/jwks") => (StatusCode::OK, self.jwks.clone()),
@@ -296,7 +480,7 @@ impl SimIdp {
                 let form = url::form_urlencoded::parse(&request.body)
                     .map(|(key, value)| (key.into_owned(), value.into_owned()))
                     .collect();
-                self.token(&form)
+                self.token(request, &form)
             }
             _ => (StatusCode::NOT_FOUND, json!({ "error": "not_found" })),
         })

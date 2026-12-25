@@ -10,13 +10,11 @@
     "preview": "vp preview",
     "typecheck": "tsc --noEmit",
     "deploy": "cf deploy",
-    "test": "vp test run",
-    "test:tear": "tear test test/services.tear.ts --runs 200"
+    "test": "vp test run"
   },
   "dependencies": {
     "@better-auth/oauth-provider": "catalog:",
     "@better-auth/passkey": "catalog:",
-    "@better-auth/stripe": "catalog:",
     "@fontsource-variable/geist": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@mattrax/ui": "workspace:*",
@@ -32,7 +30,6 @@
     "tailwindcss": "catalog:"
   },
   "devDependencies": {
-    "@anomaly/tear": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@fontsource/geist": "catalog:",
     "@fontsource/jetbrains-mono": "catalog:",

@@ -1,673 +1,855 @@
-//! Tenant links to Mattrax Cloud Services: the link flow, signed calls, the
-//! hourly heartbeat, synchronous APNs signing and unlinking.
-//!
-//! The server keeps no state for a link until Cloud Services completes it. An
-//! approval is a sealed `state` that carries the seed of the link's key, so the
-//! callback can derive the key again.
-
+use std::collections::BTreeMap;
+use std::future::Future as _;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use base64::Engine as _;
-use mttx_config_schema::ServerProviderKind;
-use mttx_depot::{TenantServiceLink, TenantServiceLinkStatus};
-use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
-use mttx_services_sdk::{ErrorCode, SignedClient, SignedError, SigningKey, Transport, types};
-use serde::{Deserialize, Serialize};
+use futures_util::{SinkExt as _, StreamExt as _};
+use mttx_depot::machines::DomainEntropy;
+use mttx_domain::TenantId;
+use mttx_egress::{Policy, WebSocket, WebSocketRequest};
+use mttx_machine::{Cx, Kind, Machine, Next, transitions};
+use mttx_services_sdk::{
+    AccessReply, AccessRequest, Allowance, ApnsSign, ApnsSignReply, CloudRequest, Hello,
+    HelloReply, Outcome, PING, Purged, RequestFrame, ResponseFrame, ServerInbound, ServerRequest,
+    SigningKey, Usage, decode_server_inbound, encode,
+};
+use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
-use crate::apple_push::active_record;
-use crate::handlers_tenants::{TenantCreated, create_genesis};
 use crate::lease;
 use crate::state::ApiState;
 
-/// The root path Cloud Services redirects the browser back to.
-pub const LINK_CALLBACK_PATH: &str = "/services/link/callback";
-/// How long an approval stays valid after the server starts the link.
-pub const APPROVAL_TTL_SECONDS: i64 = 30 * 60;
-/// How often the heartbeat runs. Its lease lasts as long, so another replica waits.
-pub const HEARTBEAT_INTERVAL_SECONDS: i64 = 3600;
-const HEARTBEAT_LEASE: &str = "services/heartbeat";
-/// Devices that checked in this recently count as active for billing.
-const ACTIVE_DEVICE_WINDOW_SECONDS: i64 = 30 * 24 * 3600;
-const STATE_PURPOSE: &str = "mattrax services link state";
+/// Where the server key lives in `pki_state`, encrypted with the server's secret key.
+pub const SERVER_KEY_STATE: &str = "services/server_key";
+const SERVER_KEY_PURPOSE: &str = "mattrax services server key";
+const USAGE_LEASE: &str = "services/usage";
+const USAGE_EVERY_SECONDS: i64 = 60 * 60;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const PONG_TIMEOUT_SECONDS: i64 = 45;
+const BACKOFF_MIN: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(300);
+const HELLO_ID: &str = "hello";
 
-/// Why a link is being made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    /// A new tenant, created when the approval completes.
-    Create,
-    /// An existing tenant that has no active link.
-    Link,
+/// What this replica last learnt from Cloud Services.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// The socket is open and Cloud Services answered `hello`.
+    pub connected: bool,
+    /// Cloud Services' last `hello` said this server is hosted on Mattrax Cloud.
+    pub hosted: bool,
 }
 
-/// What the approval's sealed `state` carries. Only this server can open it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LinkState {
-    /// The 32-byte ML-DSA-65 seed of the link's key, base64.
-    pub seed: String,
-    pub purpose: Purpose,
-    pub tenant_id: TenantId,
-    pub name: String,
-    pub requester: Actor,
-    pub return_to: String,
-    /// Unix seconds.
-    pub exp: i64,
+struct Call {
+    request: ServerRequest,
+    reply: oneshot::Sender<Outcome>,
 }
 
-/// A started approval.
-#[derive(Clone, Debug)]
-pub struct Approval {
-    pub approve_url: String,
-    pub expires_at: Timestamp,
-}
-
-/// What Cloud Services said about a link's billing.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Billing {
-    pub status: Option<String>,
-    pub url: Option<String>,
-}
-
-/// The last error recorded on a link, as stored in the depot.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct LastError {
-    pub code: String,
-    pub message: String,
-    pub at: Timestamp,
-}
-
-/// How a callback ended once Cloud Services completed the link.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Finish {
-    /// The link is stored and the tenant exists.
-    Linked,
-    /// The result was refused and the link was revoked. The code says why.
-    Refused(String),
-}
-
-pub(crate) fn server_version() -> Option<String> {
-    Some(mttx_version::version!().to_owned())
-}
-
-pub(crate) fn transport(state: &ApiState) -> Transport {
-    Transport {
-        clock: Arc::clone(&state.clock),
-        entropy: Arc::clone(&state.entropy),
-        egress: Arc::clone(&state.egress),
-    }
-}
-
-/// Encryption purpose for a link's private key.
-pub(crate) fn link_key_purpose(tenant: &TenantId, link_id: &str) -> String {
-    format!("mattrax tenant service link {tenant} {link_id}")
-}
-
-/// Whether `value` is a path on this server. Used for every `return_to`.
-pub fn same_origin_path(value: &str) -> bool {
-    value.starts_with('/')
-        && !value.starts_with("//")
-        && !value.contains('\\')
-        && value.chars().all(|character| !character.is_control())
-}
-
-fn seal(state: &ApiState, link: &LinkState) -> Result<String, String> {
-    let json = serde_json::to_vec(link).map_err(|error| error.to_string())?;
-    state
-        .crypto
-        .encrypt_bytes(STATE_PURPOSE, &json)
-        .map_err(|error| error.to_string())
-}
-
-fn open(state: &ApiState, sealed: &str) -> Result<LinkState, String> {
-    let json = state
-        .crypto
-        .decrypt_bytes(STATE_PURPOSE, sealed)
-        .map_err(|_| "this link approval is not valid".to_owned())?;
-    serde_json::from_slice(&json).map_err(|_| "this link approval is not valid".to_owned())
-}
-
-/// Starts a link. Nothing is stored: the approval is sealed into its URL.
-pub fn start(
-    state: &ApiState,
-    purpose: Purpose,
-    tenant: &TenantId,
-    name: &str,
-    requester: &Actor,
-    return_to: &str,
-) -> Result<Approval, String> {
-    let mut seed = [0u8; 32];
-    state.entropy.fill_bytes(&mut seed);
-    let key = SigningKey::from_seed(&seed).map_err(|error| error.to_string())?;
-    let public_key = key.public_key_raw();
-    let key_sha256 = Sha256::from_bytes(&public_key).as_hex().to_string();
-    let now = state.now();
-    let expires_at = now.add_seconds(APPROVAL_TTL_SECONDS);
-    let sealed = seal(
-        state,
-        &LinkState {
-            seed: base64::engine::general_purpose::STANDARD.encode(seed),
-            purpose,
-            tenant_id: tenant.clone(),
-            name: name.to_owned(),
-            requester: requester.clone(),
-            return_to: return_to.to_owned(),
-            exp: expires_at.unix_timestamp(),
-        },
-    )?;
-    let requested_by = requester
-        .email
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| requester.subject.clone());
-    let mut url = url::Url::parse(&format!("{}/services/link", state.services_url))
-        .map_err(|error| error.to_string())?;
-    url.query_pairs_mut()
-        .append_pair("origin", state.base_url())
-        .append_pair("tenant_id", tenant.as_str())
-        .append_pair("name", name)
-        .append_pair("key_sha256", &key_sha256)
-        .append_pair("requested_by", &requested_by)
-        .append_pair("state", &sealed);
-    Ok(Approval {
-        approve_url: url.to_string(),
-        expires_at,
-    })
-}
-
-/// The link client for a stored link, signed by its key as `tl_...`.
-pub(crate) fn link_client(
-    state: &ApiState,
-    link: &TenantServiceLink,
-) -> Result<SignedClient, String> {
-    let key = decrypt_key(state, link)?;
-    Ok(SignedClient::for_link(
-        &state.services_url,
-        key,
-        link.link_id.clone(),
-        server_version(),
-        transport(state),
-    ))
-}
-
-fn decrypt_key(state: &ApiState, link: &TenantServiceLink) -> Result<SigningKey, String> {
-    let encoded = std::str::from_utf8(&link.encrypted_private_key)
-        .map_err(|_| "the link private key is not UTF-8".to_owned())?;
-    let der = state
-        .crypto
-        .decrypt_bytes(&link_key_purpose(&link.tenant_id, &link.link_id), encoded)
-        .map_err(|error| format!("could not decrypt the link private key: {error}"))?;
-    SigningKey::from_pkcs8_der(&der).map_err(|error| error.to_string())
-}
-
-fn encrypt_key(
-    state: &ApiState,
-    tenant: &TenantId,
-    link_id: &str,
-    key: &SigningKey,
-) -> Result<Vec<u8>, String> {
-    let der = key.to_pkcs8_der().map_err(|error| error.to_string())?;
-    state
-        .crypto
-        .encrypt_bytes(&link_key_purpose(tenant, link_id), &der)
-        .map(String::into_bytes)
-        .map_err(|error| error.to_string())
-}
-
-/// Records what a signed call said about a link. This is the only place a
-/// signed result updates a link row: heartbeat, APNs signing and unlinking use it.
-pub(crate) async fn apply_signed_result(
-    state: &ApiState,
-    link: &mut TenantServiceLink,
-    result: Result<Billing, &SignedError>,
-) -> Result<(), String> {
-    match result {
-        Ok(billing) => {
-            if let Some(status) = billing.status {
-                link.billing_status = Some(status);
-            }
-            link.billing_url = billing.url;
-            link.last_error = None;
-        }
-        Err(error) => {
-            if error.is_payment_required() {
-                link.billing_status = Some("lapsed".to_owned());
-                link.billing_url = error.billing_url().map(str::to_owned);
-            }
-            if error.code() == Some(&ErrorCode::LinkRevoked) {
-                link.status = TenantServiceLinkStatus::Revoked;
-            }
-            let code = match error {
-                SignedError::Api { code, .. } => code.as_str().to_owned(),
-                SignedError::Transport(_) => "network_error".to_owned(),
-                SignedError::Decode(_) => "invalid_response".to_owned(),
-                SignedError::Signing(_) => "signing_error".to_owned(),
-            };
-            let last = LastError {
-                code,
-                message: error.to_string(),
-                at: state.now(),
-            };
-            link.last_error =
-                Some(serde_json::to_string(&last).map_err(|error| error.to_string())?);
-        }
-    }
-    state
-        .depot
-        .tenant_service_link_save(link)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Returns the code of a Services error, for the browser to show.
-fn services_error_code(error: &SignedError) -> String {
-    match error {
-        SignedError::Api { code, .. } => code.as_str().to_owned(),
-        SignedError::Transport(_) | SignedError::Decode(_) | SignedError::Signing(_) => {
-            "services_unavailable".to_owned()
-        }
-    }
-}
-
-/// Revokes the link that a refused result created, so it can't bill. Best effort.
-async fn refuse(state: &ApiState, key: SigningKey, link_id: &str, code: &str) -> Finish {
-    let client = SignedClient::for_link(
-        &state.services_url,
-        key,
-        link_id.to_owned(),
-        server_version(),
-        transport(state),
-    );
-    if let Err(error) = client.unlink().await {
-        tracing::error!(%error, link_id, "services: could not revoke a refused link");
-    }
-    Finish::Refused(code.to_owned())
-}
-
-/// The outcome of a callback, with the path the browser returns to.
-#[derive(Clone, Debug)]
-pub struct Completion {
-    pub return_to: String,
-    pub finish: Finish,
-}
-
-/// Completes an approval from the browser's callback. Idempotent: the same code
-/// and key return the same link, so a refresh or a retry is safe.
-pub async fn finish(state: &ApiState, code: &str, sealed: &str) -> Result<Completion, String> {
-    let link_state = open(state, sealed)?;
-    let return_to = link_state.return_to.clone();
-    let outcome = complete(state, code, link_state).await?;
-    Ok(Completion {
-        return_to,
-        finish: outcome,
-    })
-}
-
-async fn complete(state: &ApiState, code: &str, link_state: LinkState) -> Result<Finish, String> {
-    if link_state.exp <= state.now().unix_timestamp() {
-        return Err("this link approval has expired; start again from Mattrax".to_owned());
-    }
-    let seed = base64::engine::general_purpose::STANDARD
-        .decode(&link_state.seed)
-        .map_err(|_| "this link approval is not valid".to_owned())?;
-    let key = SigningKey::from_seed(&seed).map_err(|error| error.to_string())?;
-    let public_key = key.public_key_base64();
-    let tenant = link_state.tenant_id.clone();
-    let requester = link_state.requester.clone();
-
-    if link_state.purpose == Purpose::Create
-        && let Some(creator) = state
-            .depot
-            .tenant_created_by(&tenant)
-            .await
-            .map_err(|error| error.to_string())?
-        && (creator.provider != requester.provider || creator.subject != requester.subject)
-    {
-        return Ok(Finish::Refused("tenant_id_taken".to_owned()));
-    }
-
-    let attestation = match &state.cloud {
-        Some(cloud) => Some(cloud.attest(
-            code,
-            state.base_url(),
-            tenant.as_str(),
-            &public_key,
-            &*state.entropy,
-        )?),
-        None => None,
-    };
-    let body = types::CompleteBody {
-        attestation,
-        code: code.to_owned(),
-        origin: state.base_url().to_owned(),
-        public_key: public_key.clone(),
-        tenant_id: tenant.to_string(),
-    };
-    let client = SignedClient::for_new_key(
-        &state.services_url,
-        key.clone(),
-        server_version(),
-        transport(state),
-    );
-    let completed = match client.complete(&body).await {
-        Ok(completed) => completed,
-        Err(error) => return Ok(Finish::Refused(services_error_code(&error))),
-    };
-    let link_id = completed.link_id.clone();
-
-    if state.cloud.is_some() && !completed.hosted {
-        return Ok(refuse(state, key, &link_id, "not_hosted").await);
-    }
-    let mattrax_sso = matches!(
-        state.server_sign_in.kind,
-        ServerProviderKind::MattraxSso { .. }
-    );
-    let approved_by_requester = completed.approver.user_id == requester.subject;
-    if mattrax_sso && !approved_by_requester {
-        return Ok(refuse(state, key, &link_id, "approver_mismatch").await);
-    }
-    // Only Mattrax SSO carries organisation claims, so only it can grant them.
-    let organization =
-        (mattrax_sso && approved_by_requester).then_some(completed.organization_id.as_str());
-    let row = TenantServiceLink {
-        tenant_id: tenant.clone(),
-        link_id: link_id.clone(),
-        status: TenantServiceLinkStatus::Active,
-        encrypted_private_key: encrypt_key(state, &tenant, &link_id, &key)?,
-        billing_status: None,
-        billing_url: None,
-        last_heartbeat_at: None,
-        last_error: None,
-    };
-
-    match link_state.purpose {
-        Purpose::Create => {
-            if state
-                .depot
-                .tenant_get_any(&tenant)
-                .await
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                match create_genesis(
-                    state,
-                    &tenant,
-                    &link_state.name,
-                    &requester,
-                    organization,
-                    Some(&row),
-                )
-                .await?
-                {
-                    TenantCreated::Created(_) => {}
-                    TenantCreated::Exists { created_by } => {
-                        let same = created_by.provider == requester.provider
-                            && created_by.subject == requester.subject;
-                        if !same {
-                            return Ok(refuse(state, key, &link_id, "tenant_id_taken").await);
-                        }
-                    }
-                }
-            }
-        }
-        Purpose::Link => {
-            if state
-                .depot
-                .tenant_get_any(&tenant)
-                .await
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                return Ok(refuse(state, key, &link_id, "tenant_not_found").await);
-            }
-        }
-    }
-
-    let existing = state
-        .depot
-        .tenant_service_link_get(&tenant)
-        .await
-        .map_err(|error| error.to_string())?;
-    match existing {
-        Some(link) if link.status == TenantServiceLinkStatus::Active && link.link_id == link_id => {
-        }
-        Some(link) if link.status == TenantServiceLinkStatus::Active => {
-            return Ok(refuse(state, key, &link_id, "tenant_already_linked").await);
-        }
-        _ => {
-            state
-                .depot
-                .tenant_service_link_save(&row)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(Finish::Linked)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UnlinkOutcome {
-    NotLinked,
-    LinkRevoked,
-    Unlinked,
-}
-
-pub(crate) async fn unlink(state: &ApiState, tenant: &TenantId) -> Result<UnlinkOutcome, String> {
-    let Some(mut link) = state
-        .depot
-        .tenant_service_link_get(tenant)
-        .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(UnlinkOutcome::NotLinked);
-    };
-    let outcome = if link.status == TenantServiceLinkStatus::Active {
-        let client = link_client(state, &link)?;
-        match client.unlink().await {
-            Ok(()) => UnlinkOutcome::Unlinked,
-            Err(error)
-                if matches!(
-                    error.code(),
-                    Some(ErrorCode::LinkRevoked | ErrorCode::LinkNotFound)
-                ) =>
-            {
-                UnlinkOutcome::LinkRevoked
-            }
-            Err(error) => {
-                apply_signed_result(state, &mut link, Err(&error)).await?;
-                return Err(error.to_string());
-            }
-        }
-    } else {
-        UnlinkOutcome::LinkRevoked
-    };
-    state
-        .depot
-        .tenant_service_link_delete(tenant)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(outcome)
-}
-
-/// Signs an APNs CSR synchronously. Nothing is stored here unless it signs.
-pub(crate) async fn sign_apns(
-    state: &ApiState,
-    tenant: &TenantId,
-    csr_der: &[u8],
-) -> Result<(TenantServiceLink, Vec<u8>), SignError> {
-    let mut link = state
-        .depot
-        .tenant_service_link_get(tenant)
-        .await
-        .map_err(|error| SignError::Internal(error.to_string()))?
-        .filter(|link| link.status == TenantServiceLinkStatus::Active)
-        .ok_or(SignError::NotLinked)?;
-    let client = link_client(state, &link).map_err(SignError::Internal)?;
-    let body = types::SignApnsBody {
-        csr: base64::engine::general_purpose::STANDARD.encode(csr_der),
-    };
-    let result = client.sign_apns_csr(&body).await;
-    let outcome = match &result {
-        Ok(_) => Ok(Billing::default()),
-        Err(error) => Err(error),
-    };
-    apply_signed_result(state, &mut link, outcome)
-        .await
-        .map_err(SignError::Internal)?;
-    match result {
-        Ok(response) => Ok((link, response.plist.into_bytes())),
-        Err(error) if error.is_payment_required() => Err(SignError::BillingRequired(
-            error.billing_url().map(str::to_owned),
-        )),
-        Err(error)
-            if matches!(
-                error.code(),
-                Some(ErrorCode::LinkRevoked | ErrorCode::LinkNotFound)
-            ) =>
-        {
-            Err(SignError::Revoked)
-        }
-        Err(error) => Err(SignError::Unavailable(error.to_string())),
-    }
-}
-
-/// Why an APNs CSR wasn't signed.
+/// Why Cloud Services didn't answer a request.
 #[derive(Debug)]
-pub(crate) enum SignError {
-    NotLinked,
-    Revoked,
-    BillingRequired(Option<String>),
-    Unavailable(String),
+pub enum CallError {
+    /// This replica isn't connected to Cloud Services.
+    NotConnected,
+    /// Cloud Services refused, or didn't answer in time.
+    Refused {
+        code: String,
+        message: String,
+    },
     Internal(String),
 }
 
-/// Runs the heartbeat if this replica wins the hourly lease. A replica with
-/// Cloud Services off never takes the lease, so it can't starve the others.
-pub async fn run_once(state: &ApiState) {
+/// The handle handlers use to reach this replica's connection.
+pub struct Services {
+    status: watch::Sender<Status>,
+    calls: mpsc::UnboundedSender<Call>,
+    receiver: Mutex<Option<mpsc::UnboundedReceiver<Call>>>,
+    key: OnceCell<SigningKey>,
+    client_secret: watch::Sender<Option<String>>,
+}
+
+impl std::fmt::Debug for Services {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Services")
+            .field("status", &*self.status.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Services {
+    fn default() -> Self {
+        let (calls, receiver) = mpsc::unbounded_channel();
+        Self {
+            status: watch::Sender::new(Status::default()),
+            calls,
+            receiver: Mutex::new(Some(receiver)),
+            key: OnceCell::new(),
+            client_secret: watch::Sender::new(None),
+        }
+    }
+}
+
+impl Services {
+    pub fn status(&self) -> Status {
+        *self.status.borrow()
+    }
+
+    /// The secret this server authenticates with as its Mattrax SSO client, from
+    /// Cloud Services' last `hello` reply on this replica.
+    pub fn client_secret(&self) -> Option<String> {
+        self.client_secret.borrow().clone()
+    }
+
+    pub(crate) fn set_key(&self, key: SigningKey) {
+        let _ = self.key.set(key);
+    }
+
+    /// Keeps the Mattrax SSO client secret a `hello` reply carried.
+    pub fn set_client_secret(&self, secret: String) {
+        self.client_secret.send_replace(Some(secret));
+    }
+
+    /// Waits until the connection's status satisfies `ready`.
+    pub async fn wait_for(&self, ready: impl Fn(&Status) -> bool) {
+        let mut receiver = self.status.subscribe();
+        let _ = receiver.wait_for(ready).await;
+    }
+}
+
+/// The server key, generated and stored the first time any replica needs it.
+pub async fn server_key(state: &ApiState) -> Result<SigningKey, String> {
+    state
+        .services
+        .key
+        .get_or_try_init(|| load_or_create_key(state))
+        .await
+        .cloned()
+}
+
+async fn load_or_create_key(state: &ApiState) -> Result<SigningKey, String> {
+    load_key(&*state.depot, &state.crypto, &*state.entropy, state.now()).await
+}
+
+/// The server key, loaded or created before the state is built, so Mattrax SSO
+/// knows its client ID.
+pub async fn load_key(
+    depot: &dyn mttx_depot::Depot,
+    crypto: &crate::crypto::SecretCrypto,
+    entropy: &dyn mttx_domain::Entropy,
+    now: mttx_domain::Timestamp,
+) -> Result<SigningKey, String> {
+    let stored = match depot
+        .pki_state_get(SERVER_KEY_STATE)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        Some(record) => record.value,
+        None => {
+            let key = SigningKey::generate(entropy);
+            let der = key.to_pkcs8_der().map_err(|error| error.to_string())?;
+            let sealed = crypto
+                .encrypt_bytes(SERVER_KEY_PURPOSE, &der)
+                .map_err(|error| error.to_string())?;
+            depot
+                .pki_state_insert_if_absent(SERVER_KEY_STATE, &sealed, now)
+                .await
+                .map_err(|error| error.to_string())?
+        }
+    };
+    let der = crypto
+        .decrypt_bytes(SERVER_KEY_PURPOSE, &stored)
+        .map_err(|error| format!("could not decrypt the server key: {error}"))?;
+    SigningKey::from_pkcs8_der(&der).map_err(|error| error.to_string())
+}
+
+/// The server key's ID, when Cloud Services is on.
+pub async fn key_id(state: &ApiState) -> Result<Option<String>, String> {
     if !state.services_enabled() {
+        return Ok(None);
+    }
+    server_key(state).await.map(|key| Some(key.fingerprint()))
+}
+
+/// The API's view of this replica's connection.
+pub fn api_state(state: &ApiState) -> mttx_api::ServicesState {
+    if !state.services_enabled() {
+        mttx_api::ServicesState::Off
+    } else if state.services.status().connected {
+        mttx_api::ServicesState::Connected
+    } else {
+        mttx_api::ServicesState::Disconnected
+    }
+}
+
+/// Has Cloud Services sign an APNs CSR over this replica's connection.
+pub async fn sign_apns(
+    state: &ApiState,
+    tenant: &TenantId,
+    csr_der: &[u8],
+) -> Result<Vec<u8>, CallError> {
+    let request = ServerRequest::ApnsSign(ApnsSign {
+        tenant_id: tenant.clone(),
+        csr: base64::engine::general_purpose::STANDARD.encode(csr_der),
+    });
+    let body = call(state, request).await?;
+    let signed: ApnsSignReply =
+        serde_json::from_value(body).map_err(|error| CallError::Internal(error.to_string()))?;
+    Ok(signed.plist.into_bytes())
+}
+
+fn send(state: &ApiState, request: ServerRequest) -> Result<oneshot::Receiver<Outcome>, CallError> {
+    if !state.services.status().connected {
+        return Err(CallError::NotConnected);
+    }
+    let (reply, answer) = oneshot::channel();
+    state
+        .services
+        .calls
+        .send(Call { request, reply })
+        .map_err(|_| CallError::NotConnected)?;
+    Ok(answer)
+}
+
+async fn answer(answer: oneshot::Receiver<Outcome>) -> Result<serde_json::Value, CallError> {
+    match tokio::time::timeout(REQUEST_TIMEOUT, answer).await {
+        Ok(Ok(Outcome::Ok(body))) => Ok(body),
+        Ok(Ok(Outcome::Error(error))) => Err(CallError::Refused {
+            code: error.code,
+            message: error.message,
+        }),
+        Ok(Err(_)) => Err(CallError::NotConnected),
+        Err(_) => Err(CallError::Refused {
+            code: "timeout".to_owned(),
+            message: "Cloud Services didn't answer in time".to_owned(),
+        }),
+    }
+}
+
+async fn call(state: &ApiState, request: ServerRequest) -> Result<serde_json::Value, CallError> {
+    answer(send(state, request)?).await
+}
+
+/// Tells Cloud Services this server purged a tenant. Dropped when this replica isn't connected.
+pub fn purged(state: &ApiState, tenant: &TenantId) {
+    let Ok(waiting) = send(
+        state,
+        ServerRequest::Purged(Purged {
+            tenant_id: tenant.clone(),
+        }),
+    ) else {
+        return;
+    };
+    state.spawn(async move {
+        if let Err(CallError::Refused { code, message }) = answer(waiting).await {
+            tracing::warn!(%code, %message, "services: Cloud Services refused a purge notification");
+        }
+    });
+}
+
+/// The WebSocket URL of Cloud Services' connection endpoint, and the origin the upgrade
+/// is signed for.
+pub fn connect_url(services_url: &str) -> Result<(url::Url, String), String> {
+    let mut url = url::Url::parse(services_url).map_err(|error| error.to_string())?;
+    let audience = url.origin().ascii_serialization();
+    let scheme = match url.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        other => return Err(format!("Cloud Services URL has scheme {other}")),
+    };
+    url.set_scheme(scheme)
+        .map_err(|()| "could not build the Cloud Services WebSocket URL".to_owned())?;
+    url.set_path(mttx_services_sdk::CONNECT_PATH);
+    Ok((url, audience))
+}
+
+/// Answers Cloud Services' `access`: every non-deleted tenant whose access grants the
+/// account anything, with its permission names.
+pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessReply, String> {
+    let Some(identity) = state.mattrax_identity() else {
+        return Ok(AccessReply {
+            tenants: Vec::new(),
+        });
+    };
+    let tenants = state
+        .depot
+        .tenant_list_active()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut compiled = Vec::with_capacity(tenants.len());
+    for tenant in tenants {
+        let Some((config, _)) = state.active_config_and_version(&tenant.id).await? else {
+            continue;
+        };
+        match state.cached_access(&config).await {
+            Ok(access) => compiled.push((tenant.id, tenant.name, access)),
+            Err(_) => {
+                tracing::error!(tenant = %tenant.id, "services: could not compile a tenant's access")
+            }
+        }
+    }
+    Ok(AccessReply {
+        tenants: crate::access::account_access(
+            &identity,
+            &request.account,
+            compiled
+                .iter()
+                .map(|(id, name, access)| (id, name.as_str(), &**access)),
+        ),
+    })
+}
+
+/// The allowance Cloud Services last answered for `tenant`: `None` until it answers.
+pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<Allowance>, String> {
+    state
+        .depot
+        .tenant_services_allowance(tenant)
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|stored| serde_json::from_str(&stored).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+/// Tells Cloud Services how many devices `tenant` has over this replica's connection,
+/// and stores the allowance it answers.
+pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowance, CallError> {
+    let internal = |error: String| CallError::Internal(error);
+    let active_devices = state
+        .depot
+        .tenant_enrolled_device_count(tenant)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let request = ServerRequest::Usage(Usage {
+        tenant_id: tenant.clone(),
+        active_devices,
+    });
+    let body = call(state, request).await?;
+    let allowance: Allowance =
+        serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
+    let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
+    state
+        .depot
+        .tenant_services_allowance_set(tenant, &stored)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    Ok(allowance)
+}
+
+/// The most active devices `tenant` may have: the lower of its configuration's
+/// `max_devices` and its Cloud Services allowance. A stored allowance that is still
+/// valid and admits one more device is used as it is. Otherwise, and for a tenant
+/// without one on a server Cloud Services last called hosted, Cloud Services is asked
+/// first. When it can't answer, a valid allowance stays, an expired one falls back
+/// to its free devices, and a hosted tenant without one admits no new device.
+pub async fn device_limit(
+    state: &ApiState,
+    tenant: &TenantId,
+    max_devices: Option<u32>,
+) -> Result<Option<u32>, String> {
+    let now = state.now().unix_timestamp();
+    let stored = allowance(state, tenant).await?;
+    let active = state
+        .depot
+        .tenant_enrolled_device_count(tenant)
+        .await
+        .map_err(|error| error.to_string())?;
+    let limit = match stored {
+        Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(active) => {
+            hosted.allowed_devices
+        }
+        Some(Allowance::Unlimited) | None if !state.services.status().hosted => None,
+        _ => match report_usage(state, tenant).await {
+            Ok(Allowance::Unlimited) => None,
+            Ok(Allowance::Hosted(fresh)) => fresh.allowed_devices,
+            Err(error) => {
+                tracing::info!(%tenant, ?error, "services: enforced the stored allowance");
+                match stored {
+                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
+                        hosted.allowed_devices
+                    }
+                    Some(Allowance::Hosted(hosted)) => Some(hosted.free_devices),
+                    Some(Allowance::Unlimited) | None => Some(0),
+                }
+            }
+        },
+    };
+    Ok(match (max_devices, limit) {
+        (Some(max), Some(limit)) => Some(max.min(limit)),
+        (max, limit) => max.or(limit),
+    })
+}
+
+/// A device joined `tenant`: a hosted server reports its devices so Cloud Services
+/// meters them and answers a fresh allowance.
+pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
+    let status = state.services.status();
+    if !(status.connected && status.hosted) {
+        return;
+    }
+    if let Err(error) = report_usage(state, tenant).await {
+        tracing::warn!(%tenant, ?error, "services: could not report usage");
+    }
+}
+
+/// A hosted server reports every active tenant's devices, once an hour across replicas.
+pub async fn report_all(state: &ApiState) {
+    let status = state.services.status();
+    if !(status.connected && status.hosted) {
         return;
     }
     match lease::try_acquire(
         &*state.depot,
         &*state.clock,
         &*state.entropy,
-        "services",
-        HEARTBEAT_LEASE,
-        HEARTBEAT_INTERVAL_SECONDS,
+        "usage",
+        USAGE_LEASE,
+        USAGE_EVERY_SECONDS,
     )
     .await
     {
-        Ok(true) => heartbeat_all(state).await,
-        Ok(false) => {}
-        Err(error) => tracing::error!(%error, "services: could not take the heartbeat lease"),
-    }
-}
-
-/// Heartbeats every active link: the server's version, devices and APNs expiry.
-pub async fn heartbeat_all(state: &ApiState) {
-    let links = match state.depot.tenant_service_link_list_active().await {
-        Ok(links) => links,
+        Ok(true) => {}
+        Ok(false) => return,
         Err(error) => {
-            tracing::error!(%error, "services: could not list links for the heartbeat");
+            tracing::error!(%error, "services: could not take the usage lease");
+            return;
+        }
+    }
+    let tenants = match state.depot.tenant_list_active().await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::error!(%error, "services: could not list tenants for usage");
             return;
         }
     };
-    for link in links {
-        let tenant = link.tenant_id.clone();
-        if let Err(error) = heartbeat_link(state, link).await {
-            tracing::error!(%tenant, %error, "services: heartbeat failed");
+    for tenant in tenants {
+        if let Err(error) = report_usage(state, &tenant.id).await {
+            tracing::warn!(tenant = %tenant.id, ?error, "services: could not report usage");
         }
     }
 }
 
-async fn heartbeat_link(state: &ApiState, mut link: TenantServiceLink) -> Result<(), String> {
-    let client = link_client(state, &link)?;
-    let now = state.now();
-    let active_devices = state
-        .depot
-        .tenant_active_device_count(
-            &link.tenant_id,
-            now.add_seconds(-ACTIVE_DEVICE_WINDOW_SECONDS),
-            now.add_seconds(1),
-        )
-        .await
+async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
+    let result = match request {
+        CloudRequest::Access(request) => access(state, &request)
+            .await
+            .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
+    };
+    result.unwrap_or_else(|error| {
+        tracing::error!(%error, "services: could not answer a Cloud Services request");
+        Outcome::error("internal", "the server could not answer")
+    })
+}
+
+/// This replica's connection to Cloud Services.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
+pub enum Connection {
+    /// Opening the signed upgrade, after `attempt` connections in a row closed before
+    /// Cloud Services answered `hello`.
+    Connecting { attempt: u32 },
+    /// Open, waiting for Cloud Services to answer `hello`.
+    Greeting { attempt: u32 },
+    /// Cloud Services answered `hello`.
+    Serving,
+    /// Closed, waiting to reconnect.
+    Waiting { attempt: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
+pub enum ConnectionEvent {
+    Start,
+    Connected,
+    HelloReplied,
+    Closed,
+    TimerFired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionEffect {
+    Connect,
+    SendHello,
+    Wait(Duration),
+}
+
+/// An event the connection's state doesn't expect.
+#[derive(Debug)]
+pub struct Unexpected;
+
+pub struct Reconnect;
+
+transitions! {
+    Reconnect {
+        _ : Start => Connecting,
+        Connecting : Connected => Greeting,
+        Connecting : Closed => Waiting,
+        Greeting : HelloReplied => Serving,
+        Greeting : Closed => Waiting,
+        Serving : Closed => Waiting,
+        Waiting : TimerFired => Connecting,
+    }
+}
+
+impl Machine for Reconnect {
+    type State = Connection;
+    type Event = ConnectionEvent;
+    type Effect = ConnectionEffect;
+    type Error = Unexpected;
+
+    fn step(
+        state: Option<&Connection>,
+        event: ConnectionEvent,
+        cx: &Cx<'_>,
+    ) -> Result<Next<Self>, Unexpected> {
+        let wait = |attempt: u32| {
+            (
+                Connection::Waiting { attempt },
+                ConnectionEffect::Wait(backoff(attempt, cx)),
+            )
+        };
+        let (next, effect) = match (state, event) {
+            (None, ConnectionEvent::Start) => (
+                Connection::Connecting { attempt: 0 },
+                ConnectionEffect::Connect,
+            ),
+            (Some(&Connection::Connecting { attempt }), ConnectionEvent::Connected) => (
+                Connection::Greeting { attempt },
+                ConnectionEffect::SendHello,
+            ),
+            (Some(Connection::Greeting { .. }), ConnectionEvent::HelloReplied) => {
+                return Ok(Next::new(Some(Connection::Serving), Vec::new()));
+            }
+            (Some(Connection::Serving), ConnectionEvent::Closed) => wait(0),
+            (
+                Some(&(Connection::Connecting { attempt } | Connection::Greeting { attempt })),
+                ConnectionEvent::Closed,
+            ) => wait(attempt.saturating_add(1)),
+            (Some(&Connection::Waiting { attempt }), ConnectionEvent::TimerFired) => (
+                Connection::Connecting { attempt },
+                ConnectionEffect::Connect,
+            ),
+            _ => return Err(Unexpected),
+        };
+        Ok(Next::new(Some(next), vec![effect]))
+    }
+}
+
+/// How long to wait before reconnecting after `attempt` connections in a row closed
+/// before Cloud Services answered `hello`: doubling from 1 s to 5 min, with jitter.
+fn backoff(attempt: u32, cx: &Cx<'_>) -> Duration {
+    let base = BACKOFF_MIN
+        .saturating_mul(1 << attempt.min(16))
+        .min(BACKOFF_MAX);
+    let mut bytes = [0u8; 2];
+    cx.entropy.fill_bytes(&mut bytes);
+    let jitter = base / 2 * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX);
+    (base / 2 + jitter).clamp(BACKOFF_MIN, BACKOFF_MAX)
+}
+
+fn advance(
+    state: &ApiState,
+    connection: &mut Option<Connection>,
+    event: ConnectionEvent,
+) -> Option<ConnectionEffect> {
+    let entropy = DomainEntropy(&*state.entropy);
+    let cx = Cx {
+        now: state.now().to_offset_date_time(),
+        entropy: &entropy,
+    };
+    let (_, next) = mttx_machine::run::<Reconnect>(connection.as_ref(), event, &cx)
+        .ok()?
+        .into_parts();
+    *connection = next.state;
+    next.effects.into_iter().next()
+}
+
+fn closed(state: &ApiState, reason: &str) -> ConnectionEvent {
+    state
+        .services
+        .status
+        .send_modify(|status| status.connected = false);
+    tracing::warn!(%reason, "services: the connection to Cloud Services closed");
+    ConnectionEvent::Closed
+}
+
+async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<WebSocket, String> {
+    let key = server_key(state).await?;
+    let connect = key
+        .connect(audience, state.now().unix_timestamp(), &*state.entropy)
         .map_err(|error| error.to_string())?;
-    let records = state
-        .depot
-        .apple_apns_request_list(&link.tenant_id)
+    let mut request = WebSocketRequest::new(url.clone());
+    for (name, value) in connect.headers() {
+        request.headers.insert(
+            name,
+            http::HeaderValue::from_str(&value).map_err(|error| error.to_string())?,
+        );
+    }
+    state
+        .egress
+        .connect(Policy::Trusted, request)
         .await
-        .map_err(|error| error.to_string())?;
-    let apns_expires_at = active_record(&records)
-        .and_then(|record| record.not_after)
-        .map(|not_after| not_after.unix_timestamp() as f64);
-    let body = types::HeartbeatBody {
-        active_devices: types::HeartbeatBodyActiveDevices::Number(f64::from(active_devices)),
-        apns_expires_at: apns_expires_at.map(types::HeartbeatBodyApnsExpiresAt::Number),
+        .map_err(|error| match error.status() {
+            Some(http::StatusCode::UNAUTHORIZED) => format!(
+                "{error}: Cloud Services refuses an upgrade signed more than 5 minutes from its time, so check this server's clock is right and synchronised with NTP"
+            ),
+            _ => error.to_string(),
+        })
+}
+
+/// Says `hello` and serves requests both ways until the connection closes, and why.
+async fn serve(
+    state: &Arc<ApiState>,
+    mut socket: WebSocket,
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+    connection: &mut Option<Connection>,
+) -> String {
+    let hello = ServerRequest::Hello(Hello {
         origin: state.base_url().to_owned(),
         version: mttx_version::version!().to_owned(),
-        warnings: Vec::new(),
-    };
-    let result = client.heartbeat(&body).await.map(|response| Billing {
-        status: Some(billing_status_name(response.billing_status).to_owned()),
-        url: response.billing_url,
     });
-    if result.is_ok() {
-        link.last_heartbeat_at = Some(now);
+    let hello = encode(&RequestFrame {
+        id: HELLO_ID.to_owned(),
+        request: hello,
+    });
+    if let Err(error) = socket.sink.send(hello).await {
+        return error.to_string();
     }
-    apply_signed_result(state, &mut link, result.as_ref().map(Billing::clone)).await
-}
-
-fn billing_status_name(status: types::HeartbeatResponseBillingStatus) -> &'static str {
-    match status {
-        types::HeartbeatResponseBillingStatus::Free => "free",
-        types::HeartbeatResponseBillingStatus::Active => "active",
-        types::HeartbeatResponseBillingStatus::None => "none",
-        types::HeartbeatResponseBillingStatus::Lapsed => "lapsed",
-    }
-}
-
-/// The API's view of a link's status and billing.
-pub fn link_info(link: &TenantServiceLink) -> mttx_api::TenantLinkInfo {
-    let status = match link.status {
-        TenantServiceLinkStatus::Active => mttx_api::TenantLinkStatus::Active,
-        TenantServiceLinkStatus::Revoked => mttx_api::TenantLinkStatus::Revoked,
-    };
-    let last_error = link
-        .last_error
-        .as_deref()
-        .and_then(|json| serde_json::from_str::<LastError>(json).ok())
-        .map(|error| mttx_api::TenantLinkError {
-            code: error.code,
-            message: error.message,
-            at: error.at,
-        });
-    mttx_api::TenantLinkInfo {
-        id: link.link_id.clone(),
-        status,
-        billing_status: link.billing_status.as_deref().and_then(billing_from_str),
-        billing_url: link.billing_url.clone(),
-        last_heartbeat_at: link.last_heartbeat_at,
-        last_error,
-    }
-}
-
-fn billing_from_str(value: &str) -> Option<mttx_api::TenantBillingStatus> {
-    match value {
-        "free" => Some(mttx_api::TenantBillingStatus::Free),
-        "active" => Some(mttx_api::TenantBillingStatus::Active),
-        "none" => Some(mttx_api::TenantBillingStatus::None),
-        "lapsed" => Some(mttx_api::TenantBillingStatus::Lapsed),
-        _ => None,
-    }
-}
-
-/// The heartbeat loop: one pass each hour, gated by the lease in `run_once`.
-pub async fn run(state: Arc<ApiState>) {
+    let (responses, mut answered) = mpsc::unbounded_channel::<ResponseFrame>();
+    let mut waiting: BTreeMap<String, oneshot::Sender<Outcome>> = BTreeMap::new();
+    let mut next_id = 0_u64;
+    let mut unanswered: Option<i64> = None;
+    let mut hello_timeout = std::pin::pin!(tokio::time::sleep(REQUEST_TIMEOUT));
+    let mut ping =
+        tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     loop {
-        run_once(&state).await;
-        tokio::time::sleep(Duration::from_secs(
-            HEARTBEAT_INTERVAL_SECONDS.unsigned_abs(),
-        ))
+        let greeted = *connection == Some(Connection::Serving);
+        let wake = std::future::poll_fn(|cx| {
+            if let Poll::Ready(frame) = socket.stream.poll_next_unpin(cx) {
+                return Poll::Ready(Wake::Frame(frame));
+            }
+            if let Poll::Ready(Some(response)) = answered.poll_recv(cx) {
+                return Poll::Ready(Wake::Answered(response));
+            }
+            if greeted && let Poll::Ready(call) = calls.poll_recv(cx) {
+                return Poll::Ready(Wake::Call(call));
+            }
+            if !greeted && hello_timeout.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Wake::HelloTimeout);
+            }
+            if ping.poll_tick(cx).is_ready() {
+                return Poll::Ready(Wake::Ping);
+            }
+            Poll::Pending
+        })
         .await;
+        let write = match wake {
+            Wake::Frame(None) => return "Cloud Services closed the connection".to_owned(),
+            Wake::Frame(Some(Err(error))) => return error.to_string(),
+            Wake::Frame(Some(Ok(text))) => {
+                unanswered = None;
+                match decode_server_inbound(&text) {
+                    Err(error) => {
+                        return format!("Cloud Services sent an unreadable frame: {error}");
+                    }
+                    Ok(ServerInbound::Pong) => None,
+                    Ok(ServerInbound::Request(RequestFrame { id, request })) => {
+                        let task = Arc::clone(state);
+                        let responses = responses.clone();
+                        state.spawn(async move {
+                            let outcome = handle(&task, request).await;
+                            let _ = responses.send(ResponseFrame { id, outcome });
+                        });
+                        None
+                    }
+                    Ok(ServerInbound::Response(ResponseFrame { id, outcome }))
+                        if id == HELLO_ID =>
+                    {
+                        match hello_reply(outcome) {
+                            Ok(reply) => {
+                                advance(state, connection, ConnectionEvent::HelloReplied);
+                                state.services.set_client_secret(reply.client_secret);
+                                state.services.status.send_replace(Status {
+                                    connected: true,
+                                    hosted: reply.hosted,
+                                });
+                            }
+                            Err(reason) => return reason,
+                        }
+                        None
+                    }
+                    Ok(ServerInbound::Response(ResponseFrame { id, outcome })) => {
+                        if let Some(waiter) = waiting.remove(&id) {
+                            let _ = waiter.send(outcome);
+                        }
+                        None
+                    }
+                }
+            }
+            Wake::Answered(response) => Some(encode(&response)),
+            Wake::Call(None) => return "the server is shutting down".to_owned(),
+            Wake::Call(Some(Call { request, reply })) => {
+                next_id += 1;
+                let id = next_id.to_string();
+                waiting.insert(id.clone(), reply);
+                Some(encode(&RequestFrame { id, request }))
+            }
+            Wake::HelloTimeout => return "Cloud Services didn't answer hello".to_owned(),
+            Wake::Ping => {
+                let now = state.now().unix_timestamp();
+                if unanswered.is_some_and(|since| now - since >= PONG_TIMEOUT_SECONDS) {
+                    return "Cloud Services didn't answer a ping".to_owned();
+                }
+                unanswered.get_or_insert(now);
+                waiting.retain(|_, waiter| !waiter.is_closed());
+                Some(PING.to_owned())
+            }
+        };
+        if let Some(text) = write
+            && let Err(error) = socket.sink.send(text).await
+        {
+            return error.to_string();
+        }
+    }
+}
+
+enum Wake {
+    Frame(Option<Result<String, mttx_egress::Error>>),
+    Answered(ResponseFrame),
+    Call(Option<Call>),
+    HelloTimeout,
+    Ping,
+}
+
+fn hello_reply(outcome: Outcome) -> Result<HelloReply, String> {
+    match outcome {
+        Outcome::Ok(body) => serde_json::from_value(body)
+            .map_err(|error| format!("Cloud Services answered hello with {error}")),
+        Outcome::Error(error) => Err(format!("Cloud Services refused hello: {}", error.message)),
+    }
+}
+
+/// This replica's connection to Cloud Services: connects, says `hello`, serves requests
+/// both ways and reconnects with backoff when it closes. Returns at once when Cloud
+/// Services is off, or when another `run` already owns the connection.
+pub async fn run(state: Arc<ApiState>) {
+    let Some(services_url) = state.settings.services_url.clone() else {
+        return;
+    };
+    let (url, audience) = match connect_url(&services_url) {
+        Ok(url) => url,
+        Err(error) => {
+            tracing::error!(%error, "services: invalid Cloud Services URL");
+            return;
+        }
+    };
+    let Some(mut calls) = state.services.receiver.lock().await.take() else {
+        return;
+    };
+    let mut connection = None;
+    let mut socket = None;
+    let mut effect = advance(&state, &mut connection, ConnectionEvent::Start);
+    while let Some(next) = effect {
+        let event = match next {
+            ConnectionEffect::Connect => match connect(&state, &url, &audience).await {
+                Ok(opened) => {
+                    socket = Some(opened);
+                    ConnectionEvent::Connected
+                }
+                Err(reason) => closed(&state, &reason),
+            },
+            ConnectionEffect::SendHello => {
+                let reason = match socket.take() {
+                    Some(socket) => serve(&state, socket, &mut calls, &mut connection).await,
+                    None => "no socket to say hello on".to_owned(),
+                };
+                closed(&state, &reason)
+            }
+            ConnectionEffect::Wait(wait) => {
+                let mut wait = std::pin::pin!(tokio::time::sleep(wait));
+                let shutting_down = std::future::poll_fn(|cx| {
+                    loop {
+                        if wait.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(false);
+                        }
+                        match calls.poll_recv(cx) {
+                            Poll::Ready(Some(_)) => {}
+                            Poll::Ready(None) => return Poll::Ready(true),
+                            Poll::Pending => return Poll::Pending,
+                        }
+                    }
+                })
+                .await;
+                if shutting_down {
+                    return;
+                }
+                ConnectionEvent::TimerFired
+            }
+        };
+        effect = advance(&state, &mut connection, event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fill(u8);
+
+    impl mttx_machine::Entropy for Fill {
+        fn fill_bytes(&self, dst: &mut [u8]) {
+            dst.fill(self.0);
+        }
+    }
+
+    fn cx(entropy: &Fill) -> Cx<'_> {
+        Cx {
+            now: time::OffsetDateTime::UNIX_EPOCH,
+            entropy,
+        }
+    }
+
+    #[tear_pbt::test]
+    fn backoff_stays_between_one_second_and_five_minutes(attempt: u32, byte: u8) {
+        let wait = backoff(attempt, &cx(&Fill(byte)));
+        assert!((BACKOFF_MIN..=BACKOFF_MAX).contains(&wait));
+    }
+
+    #[tear_pbt::test]
+    fn every_close_waits_once_before_one_reconnect_and_a_greeting_resets_the_backoff(
+        events: Vec<(u8, u8)>,
+    ) {
+        let all = [
+            ConnectionEvent::Start,
+            ConnectionEvent::Connected,
+            ConnectionEvent::HelloReplied,
+            ConnectionEvent::Closed,
+            ConnectionEvent::TimerFired,
+        ];
+        let mut coverage = mttx_machine::Coverage::new::<Reconnect>();
+        let mut state = None;
+        let mut open = false;
+        for (event, byte) in events {
+            let event = all[usize::from(event) % all.len()];
+            let entropy = Fill(byte);
+            let Ok(transition) =
+                mttx_machine::run::<Reconnect>(state.as_ref(), event, &cx(&entropy))
+            else {
+                continue;
+            };
+            coverage.record(&transition).expect("a table row");
+            let greeted = state == Some(Connection::Serving);
+            let (_, next) = transition.into_parts();
+            match (event, next.effects.as_slice()) {
+                (ConnectionEvent::Closed, [ConnectionEffect::Wait(wait)]) => {
+                    assert!((BACKOFF_MIN..=BACKOFF_MAX).contains(wait));
+                    assert!(!greeted || *wait == BACKOFF_MIN);
+                    open = false;
+                }
+                (ConnectionEvent::Closed, effects) => panic!("closed without a wait: {effects:?}"),
+                (_, [ConnectionEffect::Connect]) => {
+                    assert!(!open, "connected twice without a close");
+                    open = true;
+                }
+                _ => {}
+            }
+            state = next.state;
+        }
     }
 }

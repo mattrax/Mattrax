@@ -22,11 +22,14 @@ hex = "0.4"
 plist = "1.11"
 scep = { path = "../scep" }
 bytes = "1"
+futures-channel = { version = "0.3", features = ["sink"] }
 futures-core = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 http = "1"
 mttx-api.workspace = true
 mttx-api-backend.workspace = true
 mttx-client.workspace = true
+mttx-config-schema.workspace = true
 mttx-depot.workspace = true
 mttx-depot-sqlite.workspace = true
 mttx-domain.workspace = true

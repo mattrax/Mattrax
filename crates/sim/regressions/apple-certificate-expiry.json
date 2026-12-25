@@ -113,7 +113,7 @@
     {
       "step": "offer",
       "label": "act",
-      "payload": "{\"op\":\"ci\",\"kind\":\"call\",\"tenant\":0,\"replica\":0,\"route\":\"read\",\"token\":{\"issuer\":\"server\",\"audience\":\"sign_in\",\"subject\":{\"person\":\"bob\"},\"claim\":true,\"expired\":false,\"tampered\":false}}"
+      "payload": "{\"op\":\"ci\",\"kind\":\"call\",\"tenant\":0,\"replica\":0,\"route\":\"read\",\"token\":{\"issuer\":\"unknown\",\"audience\":\"sign_in\",\"subject\":{\"person\":\"bob\"},\"claim\":true,\"expired\":false,\"tampered\":false}}"
     },
     {
       "step": "offer",

@@ -1,8 +1,9 @@
 import type { Effect } from "effect";
-import type { Entropy, Mailer, ServicesConfig, Vendor, VendorTrust, BurstLimit, KeyAudit } from "./platform";
-import type { LinkStore } from "./link-store";
+import type { Connections } from "./connections";
+import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { Database, VendorStore } from "./store";
 import type { StripeClient } from "./stripe";
+import type { TenantStore } from "./tenant-store";
 
 export type AppServices =
   | Database
@@ -10,7 +11,8 @@ export type AppServices =
   | Entropy
   | StripeClient
   | Mailer
-  | LinkStore
+  | TenantStore
+  | Connections
   | Vendor
   | VendorTrust
   | VendorStore

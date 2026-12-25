@@ -1183,7 +1183,7 @@ impl World {
             .map_err(|error| failure("setup", format!("APNs key: {error}")))?;
         let id = format!("aar_{}", self.jti());
         let actor = mttx_domain::Actor {
-            provider: "server".to_owned(),
+            provider: self.people_identity(),
             subject: owner.as_str().to_owned(),
             email: Some(owner),
         };
@@ -1529,6 +1529,8 @@ impl World {
             .count()
             + self.apple.counted(tenant);
         let full = !device.state.counted() && max_devices.is_some_and(|max| before >= max as usize);
+        let limited =
+            !device.state.counted() && !full && self.refused_by_allowance(tenant, replica).await?;
         let reply = self
             .apple_checkin(
                 replica,
@@ -1557,6 +1559,19 @@ impl World {
                 ));
             }
             self.coverage.insert("apple-max-devices-reached");
+            return Ok(false);
+        }
+        if limited {
+            if reply.status != 403 || reply.code().as_deref() != Some("device-limit-reached") {
+                return Err(failure(
+                    "free-devices",
+                    format!(
+                        "an Apple device authenticated past the Cloud Services allowance ({before} counted): {}",
+                        reply.describe()
+                    ),
+                ));
+            }
+            self.coverage.insert("enrollment-limit-reached");
             return Ok(false);
         }
         if reply.status != 200 {

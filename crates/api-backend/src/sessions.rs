@@ -1,5 +1,6 @@
 //! Sessions: creating them at sign-in, looking them up on each request, keeping
-//! their claims fresh, and checking bearer tokens from token providers (parts 02, 03).
+//! their claims fresh, and checking bearer tokens from token providers and
+//! Mattrax SSO ID tokens from `mttx` (parts 02, 03).
 
 use std::collections::BTreeMap;
 
@@ -9,7 +10,9 @@ use mttx_domain::{Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde_json::Value;
 
-use crate::access::{Identity, SERVER_KEY, SessionRef, Who};
+use mttx_config_schema::MATTRAX_PROVIDER;
+
+use crate::access::{Identity, SessionRef, Who};
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -28,7 +31,7 @@ pub const PURGE_AFTER_SECONDS: i64 = 90 * 24 * 3600;
 const SECRET_PURPOSE: &str = "idp-refresh-token";
 
 /// The identity a session record describes.
-pub fn identity_of(record: &SessionRecord, server_identity: &str) -> Identity {
+pub fn identity_of(record: &SessionRecord) -> Identity {
     let claims: BTreeMap<String, Value> = serde_json::from_str::<Value>(&record.claims)
         .ok()
         .and_then(|value| value.as_object().cloned())
@@ -39,18 +42,12 @@ pub fn identity_of(record: &SessionRecord, server_identity: &str) -> Identity {
         subject: record.subject.clone(),
         email: record.email.as_ref().map(|email| email.as_str().to_owned()),
         claims,
-        via_server: record.provider == server_identity,
     }
 }
 
 /// The identity from verified claims. Email counts only when the provider
 /// marks it verified, and the subject is `sub`.
-pub fn identity_from_claims(
-    provider: &str,
-    subject: &str,
-    claims: &Value,
-    via_server: bool,
-) -> Identity {
+pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Identity {
     let email = (claims.get("email_verified").and_then(Value::as_bool) == Some(true))
         .then(|| claims.get("email").and_then(Value::as_str))
         .flatten()
@@ -69,7 +66,6 @@ pub fn identity_from_claims(
         subject: subject.to_owned(),
         email,
         claims: claims_map,
-        via_server,
     }
 }
 
@@ -155,31 +151,26 @@ pub async fn authenticate(
         }
     }
     let record = check_origin(state, record).await?;
-    let identity = identity_of(&record, &state.server_provider.identity);
+    let identity = identity_of(&record);
     let session = SessionRef {
-        id: record.id.clone(),
-        origin: record.origin.clone(),
+        id: Some(record.id.clone()),
         claims_checked_at: record.claims_checked_at,
     };
     Ok(Who {
-        identity: Identity {
-            via_server: identity.provider == state.server_provider.identity,
-            ..identity
-        },
+        identity,
         session: Some(session),
     })
 }
 
-/// The provider a session's origin names: `server`, `server@<tenant>` or
-/// `<tenant>/<provider>`.
+/// The provider a session's origin names: `mattrax` or `<tenant>/<provider>`.
 pub async fn origin_provider(
     state: &ApiState,
     origin: &str,
 ) -> Result<ProviderRuntime, Errors<()>> {
-    if origin == SERVER_KEY || origin.starts_with("server@") {
-        return Ok(state.server_provider.clone());
-    }
     let unknown = || expired("this session's origin is unknown", None, None);
+    if origin == MATTRAX_PROVIDER {
+        return state.mattrax.clone().ok_or_else(unknown);
+    }
     let (tenant_raw, provider_id) = origin.split_once('/').ok_or_else(unknown)?;
     let tenant = mttx_domain::TenantId::parse(tenant_raw).map_err(|_| unknown())?;
     let context = state.tenant_context(&tenant, false).await?;
@@ -195,14 +186,8 @@ pub async fn origin_provider(
 /// The tenant and provider a session's origin signs in again through with
 /// `POST /auth/sso/start`.
 fn sign_in_again(origin: &str) -> (Option<mttx_domain::TenantId>, Option<String>) {
-    if origin == SERVER_KEY {
-        return (None, Some(SERVER_KEY.to_owned()));
-    }
-    if let Some(tenant) = origin.strip_prefix("server@") {
-        return (
-            mttx_domain::TenantId::parse(tenant).ok(),
-            Some(SERVER_KEY.to_owned()),
-        );
+    if origin == MATTRAX_PROVIDER {
+        return (None, Some(MATTRAX_PROVIDER.to_owned()));
     }
     match origin
         .split_once('/')
@@ -214,7 +199,8 @@ fn sign_in_again(origin: &str) -> (Option<mttx_domain::TenantId>, Option<String>
 }
 
 /// Checks a session against its origin provider: the same provider, within
-/// its `max_session_age`. Refreshes OIDC claims when they're stale.
+/// its `max_session_age`. OIDC claims are refreshed once stale, and an OIDC
+/// session with no refresh token ends then.
 async fn check_origin(
     state: &ApiState,
     record: SessionRecord,
@@ -233,8 +219,10 @@ async fn check_origin(
     if age < 0 || age > i64::try_from(provider.max_session_age).unwrap_or(i64::MAX) {
         return Err(session_expired(&record));
     }
-    if age > REFRESH_AFTER_SECONDS && record.idp_refresh_token.is_some() && provider.oidc.is_some()
-    {
+    if age > REFRESH_AFTER_SECONDS && provider.oidc.is_some() {
+        if record.idp_refresh_token.is_none() {
+            return Err(session_expired(&record));
+        }
         return refresh(state, &provider, record).await;
     }
     Ok(record)
@@ -296,10 +284,9 @@ async fn refresh(
         .map_err(internal)?;
     match sso::refresh_claims(state, provider, &record, &token).await {
         Ok(outcome) => {
-            let email =
-                identity_from_claims(&record.provider, &record.subject, &outcome.claims, false)
-                    .email
-                    .and_then(|email| Email::parse(&email).ok());
+            let email = identity_from_claims(&record.provider, &record.subject, &outcome.claims)
+                .email
+                .and_then(|email| Email::parse(&email).ok());
             let update = SessionClaimsUpdate {
                 claims: serde_json::to_string(&outcome.claims).map_err(internal)?,
                 email,
@@ -404,7 +391,7 @@ pub async fn bearer(
                     .and_then(Value::as_str)
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
-                let identity = identity_from_claims(&identity_key, &subject, &claims, false);
+                let identity = identity_from_claims(&identity_key, &subject, &claims);
                 return Ok(Who {
                     identity,
                     session: None,
@@ -423,6 +410,66 @@ pub async fn bearer(
     Err(match last {
         BearerError::Malformed => unauthorized("the bearer token is malformed"),
         _ => unauthorized("the bearer token isn't valid for this tenant"),
+    })
+}
+
+/// Checks a Mattrax SSO ID token `mttx` presents for its Mattrax account:
+/// issued by Cloud Services for this server, unexpired, and bound by `cnf.jkt`
+/// to the key that signed the request's DPoP proof. Its claims were checked
+/// when it was issued.
+pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Who, Errors<()>> {
+    let rejected = || {
+        expired(
+            "this Mattrax sign-in has expired or isn't for this server; sign in again",
+            None,
+            Some(MATTRAX_PROVIDER.to_owned()),
+        )
+    };
+    let mattrax = state.mattrax.as_ref().ok_or_else(rejected)?;
+    let oidc = mattrax.oidc.as_ref().ok_or_else(rejected)?;
+    let claims = oidc::verify_typed(
+        &state.issuers,
+        &*state.egress,
+        state.now(),
+        mttx_egress::Policy::Trusted,
+        (&oidc.issuer, &oidc.client_id),
+        token,
+        oidc::bearer_type_allowed,
+    )
+    .await
+    .map_err(|error| match error {
+        BearerError::Unreachable(message) => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "idp-unavailable",
+            format!("Mattrax Cloud Services is having an issue, try again: {message}"),
+        ),
+        _ => rejected(),
+    })?;
+    if claims.pointer("/cnf/jkt").and_then(Value::as_str) != Some(jkt) {
+        return Err(unauthorized(
+            "this token isn't for the key that signed the request",
+        ));
+    }
+    let subject = claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|subject| !subject.is_empty())
+        .ok_or_else(rejected)?;
+    let time = |name: &str| {
+        claims
+            .get(name)
+            .and_then(Value::as_i64)
+            .and_then(|seconds| Timestamp::from_unix_timestamp(seconds).ok())
+            .ok_or_else(rejected)
+    };
+    let issued = time("iat")?;
+    let now = state.now();
+    Ok(Who {
+        identity: identity_from_claims(&mattrax.identity, subject, &claims),
+        session: Some(SessionRef {
+            id: None,
+            claims_checked_at: issued.min(now),
+        }),
     })
 }
 

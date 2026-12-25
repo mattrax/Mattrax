@@ -57,7 +57,7 @@ pub struct Issuers {
 
 fn cache_key(issuer: &str, policy: Policy) -> (String, bool) {
     (
-        issuer.trim_end_matches('/').to_owned(),
+        mttx_config_schema::normalise_issuer(issuer).to_owned(),
         policy == Policy::Trusted,
     )
 }
@@ -136,8 +136,8 @@ impl Issuers {
         let named = discovery
             .get("issuer")
             .and_then(Value::as_str)
-            .map(|named| named.trim_end_matches('/'));
-        if named != Some(issuer.trim_end_matches('/')) {
+            .map(mttx_config_schema::normalise_issuer);
+        if named != Some(mttx_config_schema::normalise_issuer(issuer)) {
             return Err(BearerError::Invalid);
         }
         let jwks_uri = discovery
@@ -200,7 +200,7 @@ impl Issuers {
 fn discovery_url(issuer: &str) -> String {
     format!(
         "{}/.well-known/openid-configuration",
-        issuer.trim_end_matches('/')
+        mttx_config_schema::normalise_issuer(issuer)
     )
 }
 
@@ -230,6 +230,28 @@ pub async fn verify_bearer(
     audience: &str,
     token: &str,
 ) -> Result<Value, BearerError> {
+    verify_typed(
+        issuers,
+        egress,
+        now,
+        policy,
+        (issuer, audience),
+        token,
+        bearer_type_allowed,
+    )
+    .await
+}
+
+/// Verifies a token like `verify_bearer`, accepting only the `typ` headers `allowed` admits.
+pub async fn verify_typed(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    (issuer, audience): (&str, &str),
+    token: &str,
+    allowed: fn(Option<&str>) -> bool,
+) -> Result<Value, BearerError> {
     let header = jsonwebtoken::decode_header(token).map_err(|_| BearerError::Malformed)?;
     if !matches!(
         header.alg,
@@ -237,18 +259,23 @@ pub async fn verify_bearer(
     ) {
         return Err(BearerError::Malformed);
     }
-    let documents = issuers.documents(egress, now, issuer, policy).await?;
-    let mut key = find_key(&documents.jwks, header.kid.as_deref(), header.alg);
-    if key.is_none()
-        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
-    {
-        key = find_key(&refreshed, header.kid.as_deref(), header.alg);
+    if !allowed(header.typ.as_deref()) {
+        return Err(BearerError::Invalid);
     }
-    let jwk = key.ok_or(BearerError::NoKey)?;
+    let jwk = issuer_key(
+        issuers,
+        egress,
+        now,
+        policy,
+        issuer,
+        header.kid.as_deref(),
+        header.alg,
+    )
+    .await?;
     let decoding = DecodingKey::from_jwk(&jwk).map_err(|_| BearerError::NoKey)?;
 
     let mut validation = Validation::new(header.alg);
-    validation.set_issuer(&[issuer.trim_end_matches('/')]);
+    validation.set_issuer(&[mttx_config_schema::normalise_issuer(issuer)]);
     validation.set_audience(&[audience]);
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.leeway = 0;
@@ -264,6 +291,33 @@ pub async fn verify_bearer(
         return Err(BearerError::Invalid);
     }
     Ok(claims)
+}
+
+/// Whether a bearer or ID token's `typ` header is one this server accepts:
+/// absent or `JWT`, so a creation grant is never taken for an ID token.
+pub fn bearer_type_allowed(typ: Option<&str>) -> bool {
+    typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT"))
+}
+
+/// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
+/// refetches the JWKS, at most once a minute.
+pub async fn issuer_key(
+    issuers: &Issuers,
+    egress: &dyn Egress,
+    now: Timestamp,
+    policy: Policy,
+    issuer: &str,
+    kid: Option<&str>,
+    alg: Algorithm,
+) -> Result<jsonwebtoken::jwk::Jwk, BearerError> {
+    let documents = issuers.documents(egress, now, issuer, policy).await?;
+    let mut key = find_key(&documents.jwks, kid, alg);
+    if key.is_none()
+        && let Some(refreshed) = issuers.refresh_jwks(egress, now, issuer, policy).await?
+    {
+        key = find_key(&refreshed, kid, alg);
+    }
+    key.ok_or(BearerError::NoKey)
 }
 
 /// The key a token names, if the JWKS has one of the algorithm's type.
@@ -406,6 +460,15 @@ mod tests {
         assert!(find_key(&jwks, Some("p256"), Algorithm::ES256).is_some());
         assert!(find_key(&jwks, Some("p256"), Algorithm::ES384).is_none());
         assert!(find_key(&jwks, Some("missing"), Algorithm::RS256).is_none());
+    }
+
+    #[tear_pbt::test]
+    fn only_an_absent_or_jwt_type_is_accepted_as_a_bearer_token(typ: Option<String>) {
+        let accepted = bearer_type_allowed(typ.as_deref());
+        let upper = typ.as_deref().map(str::to_ascii_uppercase);
+        assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
+        assert!(!bearer_type_allowed(Some(crate::creation::GRANT_TYPE)));
+        assert!(bearer_type_allowed(Some("jwt")));
     }
 
     #[test]

@@ -13,6 +13,7 @@ CREATE TABLE tenants (
   created_at       VARCHAR(40) NOT NULL,
   deleted_at       VARCHAR(40) NULL,
   purge_started_at VARCHAR(40) NULL,
+  services_allowance TEXT NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_tenants_enrollment_token UNIQUE (enrollment_token),
   CONSTRAINT uq_tenants_domain UNIQUE (domain)
@@ -334,21 +335,6 @@ CREATE TABLE apple_commands (
   CONSTRAINT chk_apple_commands_state CHECK (state IN ('queued','delivered','done')),
   INDEX idx_apple_commands_device_state (tenant_id, device_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE tenant_service_links (
-  tenant_id               VARCHAR(64) NOT NULL,
-  link_id                 VARCHAR(128) NOT NULL,
-  status                  VARCHAR(32) NOT NULL,
-  encrypted_private_key   LONGBLOB NOT NULL,
-  billing_status          VARCHAR(64) NULL,
-  billing_url             TEXT NULL,
-  last_heartbeat_at       VARCHAR(40) NULL,
-  last_error              TEXT NULL,
-  PRIMARY KEY (tenant_id),
-  CONSTRAINT uq_tenant_service_links_link_id UNIQUE (link_id),
-  CONSTRAINT fk_tenant_service_links_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
 
 CREATE TABLE ephemeral_values (
   kind       VARCHAR(64) NOT NULL,

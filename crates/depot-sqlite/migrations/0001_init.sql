@@ -12,7 +12,8 @@ CREATE TABLE tenants (
   active_version   INTEGER NULL,
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
-  purge_started_at TEXT NULL
+  purge_started_at TEXT NULL,
+  services_allowance TEXT NULL
 );
 
 -- Sessions and the tenant access index
@@ -306,18 +307,6 @@ CREATE TABLE apple_commands (
 );
 CREATE INDEX idx_apple_commands_device_state
   ON apple_commands(tenant_id, device_id, state);
-
--- Tenant links to Mattrax Services. One row per tenant, keyed by the link ID.
-CREATE TABLE tenant_service_links (
-  tenant_id             TEXT PRIMARY KEY REFERENCES tenants(id),
-  link_id               TEXT NOT NULL UNIQUE,
-  status                TEXT NOT NULL CHECK (status IN ('active','revoked')),
-  encrypted_private_key BLOB NOT NULL,
-  billing_status        TEXT NULL,
-  billing_url           TEXT NULL,
-  last_heartbeat_at     TEXT NULL,
-  last_error            TEXT NULL
-);
 
 CREATE TABLE ephemeral_values (
   kind       TEXT NOT NULL,

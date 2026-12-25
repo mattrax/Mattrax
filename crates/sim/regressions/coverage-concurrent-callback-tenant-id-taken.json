@@ -1,0 +1,33 @@
+{
+  "seed": 1004,
+  "property": null,
+  "actions": [
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 4
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1,
+      "creator": "services"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 [package]
 name = "mttx-services-sdk"
-description = "Typed client for the hosted Mattrax services API, generated from its OpenAPI document"
+description = "The connection between a Mattrax server and Mattrax Cloud Services: messages, the server key and its signed connect"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -10,19 +10,13 @@ workspace = true
 
 [dependencies]
 base64 = "0.23"
-bytes = "1"
 hex = "0.4"
-http = "1"
 ml-dsa = "0.1.3"
 mttx-domain = { workspace = true }
-mttx-egress = { workspace = true }
-progenitor-client = "0.17.1"
-reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-url = "2"
 
 [dev-dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tokio = { version = "1", features = ["macros", "net", "rt"] }
+base64 = "0.23"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }

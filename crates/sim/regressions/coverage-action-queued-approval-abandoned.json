@@ -9,11 +9,6 @@
       "tenant": 0
     },
     {
-      "op": "services",
-      "kind": "heartbeat",
-      "replica": 1
-    },
-    {
       "op": "deploy",
       "actor": "mallory",
       "replica": 0,
@@ -22,17 +17,10 @@
       "max_devices": 2
     },
     {
-      "op": "services",
-      "kind": "create",
+      "op": "create_tenant",
       "actor": "mallory",
       "replica": 2,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "abandon"
-      }
+      "tenant": 1
     },
     {
       "op": "deploy",
@@ -67,17 +55,10 @@
       "twist": "none"
     },
     {
-      "op": "services",
-      "kind": "create",
+      "op": "create_tenant",
       "actor": "bob",
       "replica": 2,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "wrong_code"
-      }
+      "tenant": 1
     },
     {
       "op": "queue_device_action",

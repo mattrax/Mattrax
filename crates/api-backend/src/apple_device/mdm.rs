@@ -107,6 +107,16 @@ pub(super) async fn handle_checkin(
                 Ok(config) => config,
                 Err(response) => return response,
             };
+            let device_limit = match crate::services::device_limit(
+                &state,
+                &tenant,
+                tenant_max_devices(&config.config),
+            )
+            .await
+            {
+                Ok(limit) => limit,
+                Err(error) => return internal_error(error),
+            };
             let new_device_id = format!(
                 "apd_{}",
                 mttx_domain::new_ulid(&*state.clock, &*state.entropy)
@@ -118,7 +128,7 @@ pub(super) async fn handle_checkin(
                     new_device_id,
                     udid: udid.clone(),
                     certificate_id: verified.certificate.id.clone(),
-                    tenant_max_devices: tenant_max_devices(&config.config),
+                    tenant_max_devices: device_limit,
                     device_name: message.device_name.clone(),
                     model: message.model.clone().or(message.model_name.clone()),
                     model_identifier: message.model.clone(),
@@ -130,7 +140,10 @@ pub(super) async fn handle_checkin(
                 })
                 .await
             {
-                Ok(AppleAuthenticateOutcome::Authenticated(device)) => *device,
+                Ok(AppleAuthenticateOutcome::Authenticated(device)) => {
+                    crate::services::enrolled(&state, &tenant).await;
+                    *device
+                }
                 Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
                     return problem(
                         StatusCode::FORBIDDEN,

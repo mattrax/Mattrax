@@ -1,0 +1,101 @@
+{
+  "seed": 14132791311309730880,
+  "steps": [
+    {
+      "step": "offer",
+      "label": "partition replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "advance"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-2"
+    },
+    {
+      "step": "offer",
+      "label": "fire sweep"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "fire apple check-in"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-2"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "advance"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "fire worker"
+    },
+    {
+      "step": "offer",
+      "label": "restart replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "fire sweep"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "partition replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "fire apple check-in"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-0"
+    },
+    {
+      "step": "offer",
+      "label": "reconnect replica-1"
+    },
+    {
+      "step": "offer",
+      "label": "advance"
+    },
+    {
+      "step": "offer",
+      "label": "heal"
+    }
+  ]
+}

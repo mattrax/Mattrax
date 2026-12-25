@@ -14,9 +14,10 @@ use mttx_egress::Egress;
 use mttx_storage::Storage;
 use std::collections::BTreeMap;
 
-use crate::access::{CompiledAccess, Identity, ServerSignIn, Who};
+use crate::access::CompiledAccess;
 use crate::apple_pki::ApplePki;
 use crate::config_cache::{CachedConfig, ConfigCache};
+use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
@@ -77,10 +78,10 @@ pub struct ApiState {
     spawner: Arc<dyn Spawner>,
     pub crypto: SecretCrypto,
     public_url: String,
-    /// The server's sign-in provider, ready to start sign-ins.
-    pub server_provider: ProviderRuntime,
-    /// The server's sign-in provider as access rules see it.
-    pub server_sign_in: ServerSignIn,
+    /// Mattrax SSO, the built-in `mattrax` provider. `None` when Cloud Services is off.
+    pub mattrax: Option<ProviderRuntime>,
+    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`.
+    pub tenant_creators: TenantCreators,
     /// Discovery and JWKS documents, per issuer.
     pub issuers: Issuers,
     /// SAML metadata fetched from `metadata_url`s.
@@ -88,11 +89,10 @@ pub struct ApiState {
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
-    pub services_url: String,
     pub apns_url: String,
     pub mdm: MdmConfig,
-    /// Mattrax Cloud mode, enabled by `MATTRAX_CLOUD_PLATFORM_KEY`.
-    pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// This replica's connection to Mattrax Cloud Services.
+    pub services: crate::services::Services,
 }
 
 /// Device-management timings.
@@ -115,33 +115,32 @@ impl Default for MdmConfig {
 }
 
 impl ApiState {
-    /// Builds the state from settings, storage, the depot and the seams.
-    pub fn new(
+    /// Builds the state from settings, storage, the depot and the seams. With Cloud
+    /// Services on, it loads the server key first (creating it the first time), whose
+    /// ID is Mattrax SSO's client ID.
+    pub async fn new(
         settings: &Settings,
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
         crypto: SecretCrypto,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
-        let cloud =
-            crate::cloud::Cloud::from_key(settings.cloud_platform_key.as_deref())?.map(Arc::new);
-        if cloud.is_some() && settings.services_url == "off" {
-            return Err(
-                "MATTRAX_CLOUD_PLATFORM_KEY needs Cloud Services: unset MATTRAX_SERVICES_URL=off"
-                    .to_owned(),
-            );
-        }
-        if cloud.is_some()
-            && (settings.sso_oidc_issuer.is_some()
-                || settings.sso_saml_metadata_url.is_some()
-                || settings.sso_saml_metadata.is_some())
-        {
-            return Err(
-                "cloud mode uses Mattrax SSO and refuses MATTRAX_SSO_* settings".to_owned(),
-            );
-        }
-        let now = sso::system_time(seams.clock.now());
-        let (server_provider, server_sign_in) = sso::server_runtime(settings, now)?;
+        let tenant_creators = TenantCreators::resolve(
+            settings.tenant_creators.as_deref(),
+            settings.services_url.is_some(),
+        )?;
+        let services = crate::services::Services::default();
+        let mattrax = match &settings.services_url {
+            Some(services_url) => {
+                let key =
+                    crate::services::load_key(&*depot, &crypto, &*seams.entropy, seams.clock.now())
+                        .await?;
+                let runtime = sso::mattrax_runtime(services_url, &key.fingerprint());
+                services.set_key(key);
+                Some(runtime)
+            }
+            None => None,
+        };
         let management_key = ManagementKey::new(
             Arc::clone(&depot),
             crypto.clone(),
@@ -165,17 +164,16 @@ impl ApiState {
             spawner: seams.spawner,
             crypto,
             public_url: settings.public_url.clone(),
-            server_provider,
-            server_sign_in,
+            mattrax,
+            tenant_creators,
             issuers: Issuers::default(),
             saml_metadata: SamlMetadataCache::default(),
             management_key,
             apple_pki,
             configs: ConfigCache::new(),
-            services_url: settings.services_url.clone(),
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
-            cloud,
+            services,
         }))
     }
 
@@ -215,7 +213,7 @@ impl ApiState {
         &self.public_url
     }
 
-    /// Compiles a tenant's access rules against this server's provider.
+    /// Compiles a tenant's access rules for this server.
     pub fn compile_access(
         &self,
         config: &ResolvedConfig,
@@ -223,20 +221,20 @@ impl ApiState {
     ) -> Result<CompiledAccess, Vec<ConfigIssue>> {
         let public_url = self.public_url.clone();
         let now = sso::system_time(self.now());
-        CompiledAccess::compile(config, &self.server_sign_in, |provider| {
+        CompiledAccess::compile(config, &self.server_context(), |provider| {
             sso::tenant_identity(provider, &public_url, secrets, now)
         })
     }
 
     /// A cached configuration's access rules, compiled once per configuration
-    /// and server provider (part 01 §4).
+    /// and `mattrax` identity (part 01 §4).
     pub async fn cached_access(
         &self,
         cached: &CachedConfig,
     ) -> Result<Arc<CompiledAccess>, Vec<ConfigIssue>> {
         let now = self.now();
         cached
-            .access(&self.server_sign_in.identity, now, || {
+            .access(&self.mattrax_identity().unwrap_or_default(), now, || {
                 self.compile_access_until(&cached.config, &cached.secrets)
             })
             .await
@@ -252,7 +250,7 @@ impl ApiState {
         let public_url = self.public_url.clone();
         let now = sso::system_time(self.now());
         let until = std::cell::Cell::new(None::<Timestamp>);
-        let access = CompiledAccess::compile(config, &self.server_sign_in, |provider| {
+        let access = CompiledAccess::compile(config, &self.server_context(), |provider| {
             let (identity, valid_until) =
                 sso::tenant_identity_until(provider, &public_url, secrets, now)?;
             if let Some(valid_until) = valid_until.and_then(sso::timestamp) {
@@ -267,47 +265,40 @@ impl ApiState {
     }
 
     /// The server as configuration validation sees it.
-    pub fn server_validation(&self) -> mttx_config_schema::ServerProvider {
-        mttx_config_schema::ServerProvider::Known {
-            kind: self.server_sign_in.kind.clone(),
+    pub fn server_context(&self) -> mttx_config_schema::ServerContext {
+        mttx_config_schema::ServerContext::Known {
             public_url: self.public_url.clone(),
+            mattrax: self
+                .mattrax
+                .as_ref()
+                .and_then(|runtime| runtime.oidc.as_ref())
+                .map(|oidc| mttx_config_schema::MattraxSso {
+                    services_url: oidc.issuer.clone(),
+                    key_id: oidc.client_id.clone(),
+                }),
         }
+    }
+
+    /// The identity key of the `mattrax` provider, when Cloud Services is on.
+    pub fn mattrax_identity(&self) -> Option<String> {
+        self.mattrax
+            .as_ref()
+            .map(|runtime| runtime.identity.clone())
     }
 
     /// The access rules of a tenant with no active deployment: nobody has access.
     pub fn no_access(&self) -> CompiledAccess {
-        CompiledAccess::empty(&self.server_sign_in)
+        CompiledAccess::empty()
     }
 
-    /// Whether an identity satisfies `MATTRAX_LOGIN_CLAIM`. Cloud mode has no
-    /// claim: Cloud Services gates tenant creation.
-    pub fn login_allows(&self, identity: &Identity) -> bool {
-        identity.via_server
-            && match &self.server_sign_in.login_claim {
-                Some(claim) => claim.matches(identity),
-                None => true,
-            }
-    }
-
-    /// Whether a session may create tenants (part 02, `TenantCreator`).
-    pub fn can_create_tenants(&self, who: &Who) -> bool {
-        who.session.is_some() && self.login_allows(&who.identity)
-    }
-
-    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES_URL` is not `off`).
+    /// Whether this server uses Mattrax Cloud Services (`MATTRAX_SERVICES` is not `off`).
     pub fn services_enabled(&self) -> bool {
-        self.services_url != "off"
+        self.settings.services_url.is_some()
     }
 
-    /// How this server uses Mattrax Cloud Services: off, self-hosted, or as Mattrax Cloud.
-    pub fn services_mode(&self) -> mttx_api::ServicesMode {
-        if !self.services_enabled() {
-            mttx_api::ServicesMode::Off
-        } else if self.cloud.is_some() {
-            mttx_api::ServicesMode::Cloud
-        } else {
-            mttx_api::ServicesMode::SelfHosted
-        }
+    /// Mattrax Cloud Services' URL, when it is on.
+    pub fn services_url(&self) -> Option<&str> {
+        self.settings.services_url.as_deref()
     }
 
     /// The configuration a deployment version resolves to, with its secrets.

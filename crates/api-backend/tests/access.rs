@@ -41,7 +41,7 @@ async fn session_through(
 ) -> Credential {
     let key = DpopKey::generate();
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(provider, subject, &claims, false);
+    let identity = sessions::identity_from_claims(provider, subject, &claims);
     let secret = sessions::create(
         &server.state,
         &identity,
@@ -74,7 +74,7 @@ async fn entries_grant_the_permissions_of_the_entries_that_match() {
         json!([{ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }]),
         json!({ "helpdesk": ["devices:read"], "auditor": ["deployments:read"] }),
         json!([
-            { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+            { "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" },
             { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
             { "provider": "entra", "subject": bob.as_str(), "role": "auditor" },
         ]),
@@ -152,7 +152,7 @@ async fn a_session_whose_origin_provider_changed_is_refused() {
         json!([{ "id": "entra", "name": "Acme Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }]),
         json!({ "helpdesk": ["devices:read"] }),
         json!([
-            { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+            { "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" },
             { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
         ]),
     );
@@ -179,22 +179,15 @@ async fn required_narrowing_is_checked_when_access_compiles() {
     let server = TestServer::builder().build().await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner");
-    let admin = json!({ "provider": "server", "email": owner.as_str(), "role": "administrator" });
+    let admin = json!({ "provider": "mattrax", "email": owner.as_str(), "role": "administrator" });
     let github = json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": "https://token.actions.githubusercontent.com" } }]);
     let cases = [
         (
-            "a server entry that narrows by nothing",
+            "a mattrax entry that narrows by nothing",
             json!([]),
             json!({ "viewer": ["devices:read"] }),
-            json!([admin.clone(), { "provider": "server", "role": "viewer" }]),
-            "server-entry-not-narrowed",
-        ),
-        (
-            "a server entry on a claim other than Mattrax's organisations",
-            json!([]),
-            json!({ "viewer": ["devices:read"] }),
-            json!([admin.clone(), { "provider": "server", "claims": { "email_verified": true }, "role": "viewer" }]),
-            "server-claim-not-allowed",
+            json!([admin.clone(), { "provider": "mattrax", "role": "viewer" }]),
+            "access-not-narrowed",
         ),
         (
             "a token provider entry without a subject",
@@ -204,11 +197,11 @@ async fn required_narrowing_is_checked_when_access_compiles() {
             "token-provider-needs-subject",
         ),
         (
-            "no administrator granted through the server",
+            "no administrator granted through a sign-in provider",
             json!([]),
             json!({ "viewer": ["devices:read"] }),
-            json!([{ "provider": "server", "email": owner.as_str(), "role": "self-enrollment" }]),
-            "server-admin-required",
+            json!([{ "provider": "mattrax", "email": owner.as_str(), "role": "self-enrollment" }]),
+            "sign-in-admin-required",
         ),
     ];
     for (name, providers, roles, access, code) in cases {
@@ -223,6 +216,7 @@ async fn required_narrowing_is_checked_when_access_compiles() {
         json!({ "ci": ["deployments:write", "secrets:read"], "spare": ["apns:read"] }),
         json!([
             admin,
+            { "provider": "mattrax", "email_domain": "acme.test", "claims": { "email_verified": true }, "role": "spare" },
             { "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" },
         ]),
     );
@@ -240,8 +234,8 @@ async fn the_tenant_list_shows_exactly_the_tenants_whose_rules_grant_access() {
         json!([]),
         json!({ "viewer": ["devices:read"] }),
         json!([
-            { "provider": "server", "email": third.owner.as_str(), "role": "administrator" },
-            { "provider": "server", "email": first.owner.as_str(), "role": "viewer" },
+            { "provider": "mattrax", "email": third.owner.as_str(), "role": "administrator" },
+            { "provider": "mattrax", "email": first.owner.as_str(), "role": "viewer" },
         ]),
     );
     server.activate_config(&third.id, &config).await;

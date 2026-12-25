@@ -15,6 +15,7 @@ futures-util = "0.3"
 http = "1"
 mttx-api.workspace = true
 mttx-config.workspace = true
+mttx-config-schema.workspace = true
 mttx-domain.workspace = true
 mttx-egress.workspace = true
 mttx-hardware-key.workspace = true
@@ -30,4 +31,6 @@ ulid = "3"
 url = "2"
 
 [dev-dependencies]
+mttx-api-backend.workspace = true
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "test-util"] }

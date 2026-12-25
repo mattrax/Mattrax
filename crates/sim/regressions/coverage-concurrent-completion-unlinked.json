@@ -41,13 +41,6 @@
       "actor": "mallory",
       "replica": 0,
       "tenant": 1
-    },
-    {
-      "op": "services",
-      "kind": "unlink",
-      "actor": "mallory",
-      "replica": 2,
-      "tenant": 1
     }
   ]
 }

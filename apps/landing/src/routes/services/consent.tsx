@@ -4,7 +4,7 @@ import { For, Show } from "solid-js";
 import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN } from "~/lib/server-origin";
+import { hostOf, isServerOrigin, MATTRAX_CLOUD_ORIGIN, originOf, shortKey } from "~/lib/server-origin";
 import { authClient, authError } from "~/services/auth-client";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
@@ -17,15 +17,17 @@ const scopeLabels: Record<string, string> = {
 };
 
 /**
- * Mattrax SSO consent: a server asks to sign its administrators in with the
- * Mattrax Services account. Names of tenants or organisations from the server
+ * Mattrax SSO consent: a server, identified by its key and labelled by the
+ * origin its redirect URI is on, asks to sign its administrators in with the
+ * Mattrax Services account. Names of tenants from the server
  * are never shown, because a self-hosted origin is unverified. Rendered on
  * demand, never prerendered.
  */
 export default function ConsentPage() {
   const [search] = useSearchParams();
-  const origin = () => text(search.client_id);
-  const valid = () => isServerOrigin(origin());
+  const serverKey = () => text(search.client_id);
+  const origin = () => originOf(text(search.redirect_uri));
+  const valid = () => isServerOrigin(origin()) && /^sha256:[0-9a-f]{64}$/.test(serverKey());
   const cloud = () => origin() === MATTRAX_CLOUD_ORIGIN;
   const scopes = () => text(search.scope).split(" ").filter(Boolean);
   const { busy, error, run } = createAction();
@@ -60,6 +62,7 @@ export default function ConsentPage() {
                 <p class="text-xs text-subtle-foreground">{cloud() ? "Mattrax Cloud" : "Mattrax server"}</p>
                 <p class="mt-1 text-base font-semibold tracking-tight break-all">{hostOf(origin())}</p>
                 <p class="mt-1 text-xs break-all text-muted-foreground">{origin()}</p>
+                <p class="mt-1 font-mono text-xs text-subtle-foreground">Key {shortKey(serverKey())}</p>
               </div>
               <Show when={scopes().length > 0}>
                 <div>

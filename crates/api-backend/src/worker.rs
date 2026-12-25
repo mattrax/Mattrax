@@ -1,4 +1,4 @@
-//! Background maintenance worker for Android device management.
+//! Background maintenance worker: Android device management and usage for Mattrax Cloud.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +16,9 @@ pub async fn run(state: Arc<ApiState>) {
     }
 }
 
-/// Ensure the management key exists and clean expired enrollment material.
+/// Ensure the management key exists, clean expired enrollment material and report usage.
 pub async fn run_once(state: &ApiState) {
+    crate::services::report_all(state).await;
     if let Err(error) = state.management_key.info().await {
         tracing::error!(%error, "android management key: could not ensure key");
     }

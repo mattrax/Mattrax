@@ -1,8 +1,9 @@
 //! Terminal side of sign-in: shows the code and link, opens the browser and
-//! stores the session. The protocol lives in `mttx_client::signin`.
+//! stores the session or account. The protocols live in `mttx_client::signin`
+//! and `mttx_client::account`.
 
 use mttx_client::signin::Notice;
-use mttx_client::{KeyStore, Stored, StoredCredential};
+use mttx_client::{KeyProtection, KeyStore, Stored, StoredAccount, StoredCredential};
 use mttx_domain::TenantId;
 
 use crate::error::Error;
@@ -34,7 +35,7 @@ pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
         eprintln!("warning: could not end the earlier session on the server: {error}");
     }
     let replaced = if stored.replaced {
-        " (replacing the earlier sign-in)"
+        " (replacing the earlier sign-in through this provider)"
     } else {
         ""
     };
@@ -43,12 +44,18 @@ pub fn report_stored(credential: &StoredCredential, stored: &Stored) {
         stored.server,
         credential.display_name()
     );
-    let protection = credential.key.protection();
-    if protection.hardware_backed() {
-        println!("Key: {} (hardware-backed)", protection.name());
+    println!("Provider: {}", credential.provider);
+    println!("Key: {}", key_label(credential.key.protection()));
+}
+
+/// Where a key is held, for showing.
+pub fn key_label(protection: KeyProtection) -> String {
+    let backed = if protection.hardware_backed() {
+        "hardware-backed"
     } else {
-        println!("Key: {} (not hardware-backed)", protection.name());
-    }
+        "not hardware-backed"
+    };
+    format!("{}, {backed}", protection.name())
 }
 
 /// Warns that the sign-in's key is software because the hardware couldn't
@@ -57,8 +64,9 @@ pub fn warn_software_key(reason: &str) {
     eprintln!("warning: using a software key: {reason}");
 }
 
-/// Signs in to `server` and stores the session in place of any earlier one.
-/// With `tenant`, the approval offers that tenant's sign-in options.
+/// Signs in to `server` and stores the session in place of any earlier one
+/// through the same provider. With `tenant`, the approval offers that
+/// tenant's sign-in options.
 pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Result<(), Error> {
     let context = crate::host::context()?;
     let (credential, stored) = mttx_client::signin::sign_in_stored(
@@ -78,4 +86,22 @@ pub async fn sign_in_and_store(server: &str, tenant: Option<&TenantId>) -> Resul
     .map_err(crate::error::client)?;
     report_stored(&credential, &stored);
     Ok(())
+}
+
+/// Signs in to the Mattrax account and stores it.
+pub async fn sign_in_account() -> Result<StoredAccount, Error> {
+    let context = crate::host::context()?;
+    let account = mttx_client::account::sign_in_account(&context, announce)
+        .await
+        .map_err(crate::error::client)?;
+    println!(
+        "Signed in to your Mattrax account{} at {}",
+        account
+            .email
+            .as_deref()
+            .map(|email| format!(" as {email}"))
+            .unwrap_or_default(),
+        account.services_url
+    );
+    Ok(account)
 }

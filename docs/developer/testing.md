@@ -17,9 +17,8 @@ exactly.
 | Layer | What it checks | Tool | Runs |
 | --- | --- | --- | --- |
 | Unit and example tests | One function or one scenario, and pinned regressions, including replayed choice traces. | `cargo test` | Every PR |
-| Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `@anomaly/tear/pbt` under `vp test`. | Every PR |
+| Property tests | A rule over every generated input to one function or type, with no history. | `tear-pbt` (`#[tear_pbt::test]`) under `cargo test`. The landing site uses `fast-check` under `vp test`. | Every PR |
 | System model tests | System rules after every step of generated action sequences across replicas, CLIs, browsers, devices, identity providers and Cloud Services, including concurrent steps, network faults and crashes. | `crates/sim`, served by `tear`. Recorded traces replay under `cargo test` without `tear`. | Every PR (bounded), nightly (deep) |
-| Services model tests | The Cloud Services Worker's state: drafts, links, billing, webhooks and cron, out of order. | `apps/landing/test/services.tear.ts` | Every PR (bounded), nightly |
 | Journeys | Real-process flows: the `mattrax` binary, the landing Worker under `wrangler dev`, `mttx`, and the two web UIs in Playwright. They catch wiring, not logic. | `cargo test --test journeys`, Playwright | Nightly, and before release |
 | Mutation testing | Whether the suites above notice when logic changes. A surviving mutant is a missing property. | `cargo-mutants` | Nightly |
 
@@ -156,12 +155,13 @@ A property nobody has seen fail proves nothing. Two checks keep the suites
 honest:
 
 - **Mutation testing.** `cargo-mutants` runs nightly over access matching,
-  session acceptance and refresh, approvals, activation, the link callback, and
+  session acceptance and refresh, approvals, activation, and
   the depot's ephemeral-value and activation SQL. A mutant that survives points to
   a missing property, or to dead code.
 - **Adversarial fakes.** The identity-provider and Cloud Services fakes have
-  modes the generator switches on: a replayed assertion, a duplicate webhook, a
-  link returned for a new draft. These test that the server copes.
+  modes the generator switches on: a replayed assertion, a dropped or refused
+  socket, another server key announcing the world's origin, and creation grants
+  for accounts the server doesn't allow. These test that the server copes.
 
 ## Running the tests
 
@@ -170,11 +170,11 @@ honest:
 | `cargo test` | Unit, example, property and choice-trace tests. Every PR. |
 | `tear test crates/sim --test mattrax --runs 100`, then its last trial replayed with `--twice` (both from `sim/tests/bounded.rs` when `tear` is on `PATH`; `MTTX_SIM_TEAR_RUNS` deepens it, `MTTX_SIM_HOST` selects an optimised host binary) | Every PR. |
 | `tear test crates/sim --host target/release/mattrax-sim --test mattrax --runs 5000 --concurrency 3` | Nightly (`.github/workflows/sim.yaml`). |
-| `vp test` (in `apps/landing`), and `tear test apps/landing/test/services.tear.ts --runs 200` | Every PR. |
+| `vp test` (in `apps/landing`) | Every PR. |
 | `cargo mutants` (on the modules listed above) | Nightly. |
 | Journeys and Playwright | Nightly and before release. |
 
 MySQL isn't run inside the simulator. Its behaviour is covered by the depot
 property tests, which run the same conformance properties against SQLite and
-MySQL. The real Cloud Services Worker is covered by its own model test and the
+MySQL. The real Cloud Services Worker is covered by its unit tests and the
 journeys.

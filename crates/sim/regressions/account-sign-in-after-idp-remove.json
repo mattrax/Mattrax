@@ -1,0 +1,113 @@
+{
+  "seed": 46,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "bob",
+      "replica": 2,
+      "wrong_code": true,
+      "account": true
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "enroll_by_domain",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "csrf",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "target": "approve"
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": false,
+      "twist": "complete_early"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": 1,
+      "extras": {
+        "apple": false,
+        "domain": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "version": 2,
+      "force": false
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        },
+        {
+          "actor": "mallory",
+          "role": "administrator"
+        }
+      ],
+      "max_devices": null,
+      "extras": {
+        "apple": false,
+        "domain": true
+      }
+    },
+    {
+      "op": "idp_remove",
+      "actor": "alice"
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "alice",
+      "replica": 2,
+      "wrong_code": false,
+      "account": true
+    }
+  ]
+}

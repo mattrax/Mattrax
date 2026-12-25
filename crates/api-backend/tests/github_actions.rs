@@ -22,7 +22,7 @@ fn compile_codes(server: &TestServer, config: &ResolvedConfig) -> Result<(), Vec
 
 fn ci_config(tenant: &TenantId, owner: &str, providers: Value, access: Value) -> ResolvedConfig {
     let mut entries =
-        vec![json!({ "provider": "server", "email": owner, "role": "administrator" })];
+        vec![json!({ "provider": "mattrax", "email": owner, "role": "administrator" })];
     entries.extend(access.as_array().cloned().unwrap_or_default());
     serde_json::from_value(json!({
         "tenant": {
@@ -115,7 +115,7 @@ async fn an_id_token_from_a_sign_in_provider_is_not_a_bearer_credential() {
             "providers": [{ "id": "entra", "name": "Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }],
             "roles": { "helpdesk": ["devices:read"] },
             "access": [
-                { "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" },
+                { "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" },
                 { "provider": "entra", "email": alice, "role": "helpdesk" },
             ],
         },
@@ -162,15 +162,16 @@ async fn a_token_provider_on_a_private_address_is_never_fetched() {
 #[tokio::test]
 async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
     let server = TestServer::builder()
-        .server_oidc("https://idp.test", PUBLIC_URL)
+        .services_url("https://idp.test")
         .build()
         .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
     let config = ci_config(
         &tenant,
         &owner,
-        github_provider("https://idp.test"),
+        services_audience_provider("https://idp.test", &key_id),
         json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
     );
     let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
@@ -178,4 +179,102 @@ async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
         issues.contains(&"token-provider-overlaps-sign-in"),
         "{issues:?}"
     );
+    let origin = ci_config(
+        &tenant,
+        &owner,
+        github_provider("https://idp.test"),
+        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
+    );
+    assert!(compile_codes(&server, &origin).is_ok());
+}
+
+fn services_audience_provider(issuer: &str, audience: &str) -> Value {
+    json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": issuer, "audience": audience } }])
+}
+
+#[tokio::test]
+async fn a_token_provider_on_the_services_issuer_with_a_trailing_slash_is_refused() {
+    let server = TestServer::builder()
+        .services_url("https://idp.test")
+        .build()
+        .await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
+    for issuer in ["https://idp.test/", " https://idp.test// "] {
+        let config = ci_config(
+            &tenant,
+            &owner,
+            services_audience_provider(issuer, &key_id),
+            json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
+        );
+        let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
+        assert!(
+            issues.contains(&"token-provider-overlaps-sign-in"),
+            "{issues:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_provider_with_a_secret_audience_on_the_services_issuer_is_refused() {
+    let server = TestServer::builder()
+        .services_url("https://idp.test")
+        .build()
+        .await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner").to_string();
+    let config = ci_config(
+        &tenant,
+        &owner,
+        json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": "https://idp.test", "audience": { "$secret": "audience", "version": 1 } } }]),
+        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
+    );
+    let issues = compile_codes(&server, &config).expect_err("audience could be the server");
+    assert!(
+        issues.contains(&"token-provider-overlaps-sign-in"),
+        "{issues:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_creation_grant_is_never_a_bearer_credential() {
+    let server = TestServer::builder().fake_oidc().build().await;
+    let tenant = server.tenant().await;
+    let issuer = OidcIssuer::start().await;
+    let config = ci_config(
+        &tenant.id,
+        tenant.owner.as_str(),
+        github_provider(issuer.issuer()),
+        json!([{ "provider": "github", "subject": "user-1", "role": "ci" }]),
+    );
+    server.activate_config(&tenant.id, &config).await;
+    let grants = [
+        server.mattrax_idp().services_grant(
+            &server.server_key_id().await,
+            &tenant.id,
+            "user-1",
+            "user@example.test",
+        ),
+        issuer.sign_es256(
+            mttx_testkit::GRANT_TYPE,
+            &json!({
+                "iss": issuer.issuer(),
+                "aud": PUBLIC_URL,
+                "sub": "user-1",
+                "tenant_id": tenant.id.as_str(),
+                "iat": mttx_testkit::now().unix_timestamp(),
+                "exp": mttx_testkit::now().unix_timestamp() + 300,
+            }),
+        ),
+    ];
+    for grant in grants {
+        server
+            .get(format!("/api/v1/tenants/{}/devices", tenant.id))
+            .bearer(&grant)
+            .send()
+            .await
+            .assert_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    assert_eq!(issuer.requests_to("/.well-known/openid-configuration"), 0);
 }

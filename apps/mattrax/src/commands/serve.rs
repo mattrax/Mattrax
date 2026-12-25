@@ -125,9 +125,9 @@ struct UiDocument {
 
 /// Builds the SPA document with the runtime configuration embedded.
 ///
-/// `analytics` is true only in Mattrax Cloud mode, where the server proxies
-/// PostHog. The web UI loads PostHog only when it is set.
-async fn ui_document(assets: &StaticAssets, cloud: bool) -> Result<UiDocument, Error> {
+/// `analytics` is `MATTRAX_ANALYTICS=on`, where the server proxies PostHog. The
+/// web UI loads PostHog only when it is set.
+async fn ui_document(assets: &StaticAssets, analytics: bool) -> Result<UiDocument, Error> {
     let request = http::Request::get("/")
         .body(Body::empty())
         .expect("a GET request for / is valid");
@@ -141,7 +141,7 @@ async fn ui_document(assets: &StaticAssets, cloud: bool) -> Result<UiDocument, E
         .await
         .map_err(|error| format!("could not read the web UI's index.html: {error}"))?;
     let html = std::str::from_utf8(&bytes).map_err(|_| "the web UI's index.html is not UTF-8")?;
-    let config = serde_json::json!({ "analytics": cloud });
+    let config = serde_json::json!({ "analytics": analytics });
     let script =
         format!(r#"<script type="application/json" id="mattrax-config">{config}</script>"#);
     let Some((head, rest)) = html.split_once("</head>") else {
@@ -316,7 +316,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             };
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
-            let state = ApiState::new(&settings, storage, depot, crypto, seams)?;
+            let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));
@@ -419,9 +419,6 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
     for endpoint in apple_device::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
-    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(&state)) {
-        router = router.with(endpoint);
-    }
     let android_state = Arc::clone(&state);
     let android = Router::new().fallback(move |req: http::Request<Body>| {
         let state = Arc::clone(&android_state);
@@ -444,14 +441,14 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         }
     });
     router = router.nest("/mdm/v1", android);
-    if state.cloud.is_some() {
+    if state.settings.analytics {
         router = router.nest(
             mttx_api_backend::analytics::PROXY_PREFIX,
             mttx_api_backend::analytics::proxy(Arc::clone(&state)),
         );
     }
     let assets = static_assets();
-    let document = ui_document(&assets, state.cloud.is_some()).await?;
+    let document = ui_document(&assets, state.settings.analytics).await?;
     let router = router.fallback(move |request| {
         let mut response = assets.serve(&request);
         if is_ui_document(&response) {

@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use http::{Method, StatusCode};
 use mttx_api_backend::sessions;
 use mttx_domain::{Clock, TenantId, Timestamp};
-use mttx_testkit::{PUBLIC_URL, TestResponseExt, TestServer, new_id, unique_email};
+use mttx_testkit::{
+    PUBLIC_URL, TestResponseExt, TestServer, TestSetupSecret, minimal_config, new_id, unique_email,
+};
 use serde_json::{Value, json};
 
 struct TestClock(Mutex<i64>);
@@ -34,13 +36,8 @@ impl Clock for TestClock {
 
 async fn cookie_session(server: &TestServer, email: &str) -> String {
     let claims = json!({ "sub": email, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(
-        &server.state.server_provider.identity,
-        email,
-        &claims,
-        true,
-    );
-    sessions::create(&server.state, &identity, "server", None, None)
+    let identity = sessions::identity_from_claims(&server.mattrax_identity(), email, &claims);
+    sessions::create(&server.state, &identity, "mattrax", None, None)
         .await
         .expect("session")
 }
@@ -91,7 +88,7 @@ async fn every_non_public_route_refuses_requests_without_a_credential() {
         .filter(|endpoint| !endpoint.middleware().any(|name| name.ends_with("::Public")))
         .collect();
     assert!(
-        protected.len() > 30,
+        protected.len() >= 25,
         "found {} protected routes",
         protected.len()
     );
@@ -146,10 +143,9 @@ async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_an
 #[tokio::test]
 async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
     let clock = TestClock::start();
+    let creator = TestSetupSecret::generate();
     let server = TestServer::builder()
-        .services_url("off")
-        .server_oidc("https://sso.example.test", "mattrax")
-        .login_claim("email_domain=example.test")
+        .tenant_creators(creator.creators_value())
         .clock(clock.clone())
         .build()
         .await;
@@ -160,9 +156,15 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
 
     let mut tenants = Vec::new();
     for index in 0..5 {
+        let tenant_id = new_id::<TenantId>();
         let created = server
-            .post_as("/api/v1/tenants", &alice_session)
-            .json(json!({ "tenant_id": new_id::<TenantId>(), "name": format!("Tenant {index}") }))
+            .post("/api/v1/tenants")
+            .json(json!({
+                "tenant_id": tenant_id,
+                "name": format!("Tenant {index}"),
+                "setup_secret": creator.secret(),
+                "config": minimal_config(&tenant_id, &alice),
+            }))
             .send()
             .await
             .assert_status(StatusCode::CREATED)

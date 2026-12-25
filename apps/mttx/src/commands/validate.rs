@@ -5,7 +5,6 @@
 //! APNs status need the server, and are skipped when there is no sign-in.
 
 use lexopt::prelude::*;
-use mttx_client::Client;
 use mttx_client::deployment;
 use mttx_config::{Resolved, ResolvedConfig};
 
@@ -70,25 +69,28 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
         return Ok(());
     };
     let server = server_url(resolved);
-    let outcome = block_on(async {
-        let mut client =
-            Client::new(&server, crate::host::context()?).map_err(crate::error::client)?;
-        let diagnostics = deployment::check_secrets(&mut client, &tenant_id, resolved)
-            .await
-            .map_err(crate::error::client)?;
-        let warnings = if super::apple::uses_apple(&resolved.config) {
-            match client.get_apple_apns(&tenant_id).await {
+    let outcome = block_on(super::signed_in(
+        &server,
+        &tenant_id,
+        false,
+        async |client| {
+            let diagnostics = deployment::check_secrets(client, &tenant_id, resolved)
+                .await
+                .map_err(crate::error::client)?;
+            let warnings = if super::apple::uses_apple(&resolved.config) {
+                match client.get_apple_apns(&tenant_id).await {
                 Ok(status) if status.active.is_none() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                 ],
                 Ok(status) => status.warnings,
                 Err(error) => vec![format!("could not check APNs status: {error}")],
             }
-        } else {
-            Vec::new()
-        };
-        Ok::<_, Error>((diagnostics, warnings))
-    });
+            } else {
+                Vec::new()
+            };
+            Ok::<_, Error>((diagnostics, warnings))
+        },
+    ));
     let (diagnostics, warnings) = match outcome {
         Ok(outcome) => outcome,
         Err(error) if is_not_signed_in(&error) => {
@@ -109,7 +111,13 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
 fn is_not_signed_in(error: &Error) -> bool {
     error
         .downcast_ref::<mttx_client::Error>()
-        .is_some_and(|error| matches!(error, mttx_client::Error::NotSignedIn { .. }))
+        .is_some_and(|error| {
+            matches!(
+                error,
+                mttx_client::Error::NotSignedIn { .. }
+                    | mttx_client::Error::TenantSignInNeeded { .. }
+            )
+        })
 }
 
 /// Setup steps the configuration implies but can't check: DNS records and the

@@ -1,0 +1,126 @@
+{
+  "seed": 8,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "grants": []
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "bob",
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "alice",
+      "tenant": 0
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "services",
+      "kind": "lapse",
+      "tenant": 0
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "services",
+      "kind": "usage",
+      "replica": 0
+    },
+    {
+      "op": "services",
+      "kind": "sign_apns",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "disconnect",
+      "replica": 0,
+      "block": true
+    },
+    {
+      "op": "services",
+      "kind": "sign_apns",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "disconnect",
+      "replica": 1,
+      "block": true
+    },
+    {
+      "op": "services",
+      "kind": "disconnect",
+      "replica": 2,
+      "block": true
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "bob",
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "alice",
+      "tenant": 0
+    }
+  ]
+}

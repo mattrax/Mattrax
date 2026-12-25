@@ -75,9 +75,16 @@ export function Field(props: { label: string; children: JSX.Element; hint?: stri
   );
 }
 
+const PROBLEM_MESSAGES: Record<string, string> = {
+  "device-limit-reached":
+    "This tenant has reached its device limit, so new devices can't enroll. On Mattrax Cloud, subscribing on Mattrax lets it enroll more than its free devices.",
+  "services-unavailable": "Mattrax Cloud Services is having an issue, try again.",
+};
+
 /** The message for a failed request. Problems carry a code the user can act on. */
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError)
+    return (error.code && PROBLEM_MESSAGES[error.code]) || error.message;
   if (error instanceof Error) return error.message;
   return "Something went wrong. Try again.";
 }

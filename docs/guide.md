@@ -43,29 +43,36 @@ mttx init --server https://mdm.example.com
 
 It then does the following:
 
-1. Opens your browser so you can sign in. Mattrax Cloud signs you in with a Mattrax account. A self-hosted server signs you in with its own identity provider.
-2. Asks for the tenant's name.
-3. Creates the tenant. Your sign-in becomes its first administrator.
+1. Chooses how to create the tenant. With a setup secret (`--secret` or `MATTRAX_SETUP_SECRET`), it presents the secret. Otherwise it asks Mattrax Cloud Services for a creation grant, signing you in to your Mattrax account. On a server that only accepts its setup secret, it asks for the secret.
+2. Asks for the tenant's name. With a setup secret, it also asks for the tenant's sign-in provider and first administrator.
+3. Creates the tenant, then signs you in to it. Through Cloud Services, your Mattrax account becomes its first administrator.
 
-On a self-hosted server only the people allowed by the server's `MATTRAX_LOGIN_CLAIM` can create tenants. If you can't, ask your server's operator. Mattrax Cloud gates tenant creation itself.
+On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds its setup secret, any Mattrax account when it lists `services`, or the Mattrax accounts it names (`mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…`). If the server refuses your Mattrax account, ask its operator to add `mattrax:email=<your email>` to `MATTRAX_TENANT_CREATORS`. Mattrax Cloud lets any Mattrax account create tenants. See [Creating tenants](./self-hosting.md#creating-tenants).
 
 `mttx init` writes two files:
 
-- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry that grants you access by your sign-in subject.
+- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a setup secret, the provider and email you gave.
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
-If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) turned on, your browser also opens a page on mattrax.app to link the tenant to an organisation. You need that link to manage Apple devices. You can skip it now and run `mttx services link` later. If `mttx init` is interrupted, run it again in the same directory to resume. It doesn't create a second tenant.
+If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) on, there's nothing else to set up: the tenant appears under your Mattrax account on mattrax.app, and Cloud Services can sign its Apple push certificate.
 
 ### Signing in later
 
-The CLI remembers your sign-in for each server. On another computer, or after it's been signed out, run this from the repository:
+The CLI keeps your Mattrax account and your sign-ins to each server. On another computer, or after signing out, sign in to your Mattrax account:
 
 ```bash
 mttx auth login
 ```
 
-It opens your browser and shows a code to confirm the sign-in. On a machine without a browser, it prints the URL to open elsewhere. `mttx auth status` shows who you're signed in as and, inside a repository, which permissions you have in the tenant.
+It opens your browser and shows a code to confirm the sign-in. On a machine without a browser, it prints the URL to open elsewhere. Your Mattrax account then works for every tenant that lets Mattrax accounts in, on any server, without signing in again.
 
+If your tenant signs in through its own identity provider, sign in to it instead:
+
+```bash
+mttx auth login --server https://mdm.example.com --tenant tnt_...
+```
+
+That sign-in works for every tenant on the server that uses the same provider, and it doesn't replace your sign-ins through other providers. `mttx auth status` shows your account, each server's sign-ins and, inside a repository, which permissions you have in the tenant. `mttx auth logout` signs out of your Mattrax account, and `mttx auth logout --server <url>` out of a server.
 ## Make your first deployment
 
 Nothing reaches devices until a deployment is approved. Make the first one now so your tenant has an active configuration:
@@ -248,7 +255,7 @@ tenant:
     viewer: [deployments:read, devices:read, secrets:read, apns:read]
   access:
     - role: administrator
-      provider: server
+      provider: mattrax
       subject: 4f1c…
     - role: administrator
       provider: entra
@@ -261,7 +268,7 @@ tenant:
       provider: entra
 ```
 
-`provider` is one of your providers' `id`s, or `server`, which means the server's own sign-in. Narrow every `server` entry. For example, use a `subject`, a `claims` match on your Mattrax organisation, or an email. Mattrax refuses a broad `server` entry because it would match every account on the server.
+`provider` is one of your providers' `id`s, or `mattrax`, which means Mattrax accounts (available when the server has Cloud Services on). Every entry must narrow by at least one of `subject`, `claims`, `email` or `email_domain`; Mattrax refuses a broad entry because it would match everyone the provider signs in.
 
 These permissions can be granted:
 
@@ -277,7 +284,8 @@ These permissions can be granted:
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |
-| `tenants:write` | Delete and restore the tenant, and link and unlink Cloud Services. |
+| `tenants:write` | Delete and restore the tenant. |
+| `billing:manage` | Manage the tenant's Mattrax Cloud billing on mattrax.app. The server never checks it; it reports it when Cloud Services asks. |
 
 Some rules keep access safe:
 
@@ -518,22 +526,22 @@ Mattrax always requests `openid`, `email`, `profile` and `offline_access`. `auth
 
 ### Mattrax SSO
 
-Mattrax SSO is the built-in provider of Mattrax Cloud. It signs in any Mattrax account. Self-hosted servers can use it too, once they're linked to an organisation with [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services). Mattrax SSO has no tenant provider entry. Use `provider: server` in access entries, and narrow every one. The claim `https://mattrax.app/orgs` lists `<organisation>/<role>` for each organisation that's linked to the server:
+Mattrax SSO is the built-in provider of Mattrax Cloud. It signs in any Mattrax account. Self-hosted servers can use it too when [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) is on. Mattrax SSO has no tenant provider entry. Use `provider: mattrax` in access entries, and narrow each one like any other entry, for example by `subject` (the Mattrax account ID), `email` or `email_domain`:
 
 ```yaml
 tenant:
   access:
     - role: administrator
-      provider: server
-      claims:
-        "https://mattrax.app/orgs": org_123/admin
+      provider: mattrax
+      subject: <account id>
     - role: viewer
-      provider: server
-      claims:
-        "https://mattrax.app/orgs": org_123/member
+      provider: mattrax
+      email_domain: acme.example
 ```
 
-Someone removed from the organisation loses these permissions within 5 minutes. Revoking a link stops signing and billing, but doesn't remove access that a tenant granted through the claim.
+A Mattrax account's claims are `sub`, `email`, `email_verified` and `name`.
+
+When Cloud Services asks, the server reports what its `mattrax` entries grant, so mattrax.app shows each account the tenants it has access to. Cloud Services never decides access: the server checks every request against the tenant's access.
 
 ## Getting help
 

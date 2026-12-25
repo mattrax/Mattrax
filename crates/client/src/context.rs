@@ -23,6 +23,9 @@ pub struct Context {
     pub oidc_token: Option<String>,
     /// GitHub Actions' OIDC request, when the job has one.
     pub github_oidc: Option<GithubOidc>,
+    /// Mattrax Cloud Services, where the Mattrax account signs in. `None`
+    /// when it is turned off.
+    pub services_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

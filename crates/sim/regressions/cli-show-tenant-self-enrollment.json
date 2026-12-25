@@ -1,0 +1,149 @@
+{
+  "seed": 549,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "apple",
+      "kind": "enable_apple",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": 1
+    },
+    {
+      "op": "idp_outage",
+      "down": false
+    },
+    {
+      "op": "saml",
+      "kind": "sign_in",
+      "actor": "alice",
+      "tenant": 0,
+      "replica": 1,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": 1
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "version": 4,
+      "force": true
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 0,
+      "first": 4,
+      "second": 2,
+      "replicas": [
+        2,
+        0
+      ]
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "alice",
+      "replica": 0,
+      "wrong_code": false
+    },
+    {
+      "op": "enroll_android",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "shared": true,
+      "twist": "concurrent_complete"
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "bob",
+      "replica": 1,
+      "wrong_code": false
+    },
+    {
+      "op": "cross_site_write",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "index": 2
+    },
+    {
+      "op": "refresh_race",
+      "actor": "mallory",
+      "index": 3,
+      "replicas": [
+        2,
+        0
+      ],
+      "wait": 0
+    },
+    {
+      "op": "apple",
+      "kind": "enroll",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "shared": false,
+      "device": null,
+      "scep": "wrong_challenge",
+      "stage": "enrolled"
+    },
+    {
+      "op": "advance",
+      "seconds": 3600
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 2,
+      "wrong_code": false
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0
+    }
+  ]
+}

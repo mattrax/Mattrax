@@ -41,12 +41,7 @@ async fn cookie_session_through(
     email: &str,
 ) -> String {
     let claims = json!({ "sub": subject, "email": email, "email_verified": true });
-    let identity = sessions::identity_from_claims(
-        provider,
-        subject,
-        &claims,
-        provider == server.state.server_provider.identity,
-    );
+    let identity = sessions::identity_from_claims(provider, subject, &claims);
     sessions::create(&server.state, &identity, origin, None, None)
         .await
         .expect("session")
@@ -73,7 +68,7 @@ fn entra_config(
             "providers": [provider],
             "roles": { "helpdesk": ["devices:read"] },
             "access": [
-                { "provider": "server", "email": owner.as_str(), "role": "administrator" },
+                { "provider": "mattrax", "email": owner.as_str(), "role": "administrator" },
                 { "provider": "entra", "email": alice.as_str(), "role": "helpdesk" },
             ],
         },
@@ -88,13 +83,9 @@ fn entra_identity(config: &ResolvedConfig) -> String {
 }
 
 #[tokio::test]
-async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
-    let server = TestServer::builder()
-        .login_claim("email_domain=example.test")
-        .build()
-        .await;
+async fn session_reports_its_identity() {
+    let server = TestServer::new().await;
     let alice = unique_email("alice");
-    let outsider = Email::parse("outsider@elsewhere.test").expect("email");
 
     let session = server.session_for(&alice).await;
     let body = server
@@ -103,30 +94,9 @@ async fn session_reports_its_identity_and_whether_it_may_create_tenants() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(
-        body["provider"],
-        json!(server.state.server_provider.identity)
-    );
+    assert_eq!(body["provider"], json!(server.mattrax_identity()));
     assert_eq!(body["subject"], json!(alice.as_str()));
     assert_eq!(body["email"], json!(alice.as_str()));
-    assert_eq!(body["via_server"], json!(true));
-    assert_eq!(body["server_provider"], json!("mattrax-sso"));
-    assert_eq!(body["can_create_tenants"], json!(true));
-
-    let stale = server.session_for(&outsider).await;
-    let body = server
-        .get_as("/auth/session", &stale)
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(body["can_create_tenants"], json!(false));
-    server
-        .post_as("/api/v1/tenants", &stale)
-        .json(json!({ "name": "Nope", "owner_email": null }))
-        .send()
-        .await
-        .assert_error(StatusCode::FORBIDDEN, "tenant-creation-denied");
 }
 
 #[tokio::test]
@@ -185,8 +155,8 @@ async fn dpop_sessions_need_a_proof_for_this_request_made_with_their_key() {
 
     let browser_secret = cookie_session_through(
         &server,
-        &server.state.server_provider.identity,
-        "server",
+        &server.mattrax_identity(),
+        "mattrax",
         alice.as_str(),
         alice.as_str(),
     )
@@ -239,24 +209,20 @@ async fn signing_out_revokes_the_session_for_every_later_request() {
 }
 
 #[tokio::test]
-async fn a_server_session_lasts_exactly_the_server_max_session_age() {
+async fn an_oidc_session_without_a_refresh_token_ends_at_its_claims_recheck() {
     let clock = TestClock::start();
-    let server = TestServer::builder()
-        .max_session_age("1h")
-        .clock(clock.clone())
-        .build()
-        .await;
+    let server = TestServer::builder().clock(clock.clone()).build().await;
     let alice = unique_email("alice");
     let secret = cookie_session_through(
         &server,
-        &server.state.server_provider.identity,
-        "server",
+        &server.mattrax_identity(),
+        "mattrax",
         alice.as_str(),
         alice.as_str(),
     )
     .await;
 
-    clock.advance(3600);
+    clock.advance(sessions::REFRESH_AFTER_SECONDS);
     server
         .get("/auth/session")
         .header("cookie", cookie(&secret))
@@ -271,7 +237,7 @@ async fn a_server_session_lasts_exactly_the_server_max_session_age() {
         .await
         .assert_error(StatusCode::UNAUTHORIZED, "session-expired")
         .json_value();
-    assert_eq!(expired.get("provider"), Some(&json!("server")));
+    assert_eq!(expired.get("provider"), Some(&json!("mattrax")));
     assert_eq!(expired.get("tenant"), None);
 }
 
@@ -281,7 +247,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     let server = TestServer::builder().clock(clock.clone()).build().await;
     let tenant = server.tenant().await;
     let alice = unique_email("alice");
-    let config = entra_config(&tenant.id, &tenant.owner, &alice, Some("1h"));
+    let config = entra_config(&tenant.id, &tenant.owner, &alice, Some("4m"));
     server.activate_config(&tenant.id, &config).await;
     let origin = format!("{}/entra", tenant.id);
     let entra = cookie_session_through(
@@ -294,7 +260,7 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
     .await;
     let devices = format!("/api/v1/tenants/{}/devices", tenant.id);
 
-    clock.advance(3600);
+    clock.advance(240);
     server
         .get(devices.clone())
         .header("cookie", cookie(&entra))
@@ -314,8 +280,8 @@ async fn each_tenant_enforces_its_own_provider_session_age() {
 
     let owner = cookie_session_through(
         &server,
-        &server.state.server_provider.identity,
-        "server",
+        &server.mattrax_identity(),
+        "mattrax",
         tenant.owner.as_str(),
         tenant.owner.as_str(),
     )
@@ -337,7 +303,7 @@ async fn a_tenant_names_its_own_matching_provider_when_its_session_age_runs_out(
     let alice = unique_email("alice");
     let home_config = entra_config(&home.id, &home.owner, &alice, None);
     server.activate_config(&home.id, &home_config).await;
-    let other_config = entra_config(&other.id, &other.owner, &alice, Some("1h"));
+    let other_config = entra_config(&other.id, &other.owner, &alice, Some("4m"));
     server.activate_config(&other.id, &other_config).await;
     let entra = cookie_session_through(
         &server,
@@ -348,7 +314,7 @@ async fn a_tenant_names_its_own_matching_provider_when_its_session_age_runs_out(
     )
     .await;
 
-    clock.advance(3601);
+    clock.advance(241);
     server
         .get(format!("/api/v1/tenants/{}/devices", home.id))
         .header("cookie", cookie(&entra))
@@ -397,7 +363,7 @@ async fn removing_a_provider_ends_the_sessions_through_it() {
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
     }))
     .expect("configuration");

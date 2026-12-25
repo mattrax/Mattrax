@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use mttx_api::{GET_HEALTH, Health, HealthStatus, HealthUnavailable, System, Version};
+use mttx_api::{
+    GET_HEALTH, Health, HealthStatus, HealthUnavailable, ServicesHealth, System, TenantCreation,
+    Version,
+};
 use ruse::{Errors, Group, Handled, Responses};
 use ruse_openapi::OpenAPI;
 
@@ -34,11 +37,26 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                     HealthStatus::Unavailable
                 }
             };
+            let key_id = match crate::services::key_id(&state).await {
+                Ok(key_id) => key_id,
+                Err(error) => {
+                    tracing::error!(%error, "health: could not read the server key");
+                    None
+                }
+            };
             let health = Health {
                 version,
                 storage,
                 depot,
-                services: state.services_mode(),
+                services: ServicesHealth {
+                    state: crate::services::api_state(&state),
+                    key_id,
+                },
+                tenant_creation: TenantCreation {
+                    services: state.tenant_creators.accepts_services_grants(),
+                    any_account: state.tenant_creators.services,
+                    secret: !state.tenant_creators.secrets.is_empty(),
+                },
             };
             if storage == HealthStatus::Ok && depot == HealthStatus::Ok {
                 Ok(Responses::new(health))

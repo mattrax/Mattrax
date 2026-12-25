@@ -83,19 +83,15 @@ on every `/services/*` request (`runWorkerFirst`), so it is never prerendered
 or cached. `src/services/worker.ts` composes the handler and the daily cron,
 and `src/entry.ts` wires the cron into the Solid Start handler.
 
-### Accounts and organisations
+### Accounts
 
 - **Auth** (`src/services/auth.ts`, `auth-instance.ts`) is Better Auth, mounted
   at `/services/auth/*`. It signs people in with an 8-digit emailed code (valid
   5 minutes, 3 attempts, with a per-address limit) or a passkey. Sign-in is at
   `/services/login` and returns to a `/services/` page only.
-- Every new user gets a personal organisation. An organisation has owners,
-  admins and members, who are invited by email. An organisation cannot be
-  deleted while it has active tenant links.
 - Mattrax SSO (`sso.ts`) is an OIDC provider with issuer `https://mattrax.app`
   and ES256 tokens. Its discovery document is at
-  `/.well-known/openid-configuration`, consent is at `/services/consent`, and
-  the `https://mattrax.app/orgs` claim lists each member's organisation roles.
+  `/.well-known/openid-configuration` and consent is at `/services/consent`.
   Token and userinfo IP limits are off, since Mattrax Cloud refreshes from a
   few egress addresses.
 - Rate limits are Cloudflare bindings. `AUTH_STRICT` covers codes and passkeys,
@@ -105,88 +101,98 @@ and `src/entry.ts` wires the cron into the Solid Start handler.
 
 Under `src/routes/services`:
 
-- `/services` opens the active organisation's page, or redirects to the one the person belongs to.
+- `/services` lists the servers the account signed in to, each with its
+  connection state and the tenants it reports the account has access to right
+  now. Offline servers are listed without tenants.
+- `/services/t/:server/:tenant` shows one tenant, and its billing when the
+  tenant is hosted and the account has `billing:manage`.
 - `/services/account` manages the person's profile, passkeys, sessions and theme.
-- `/services/link` approves a server's link request. Its query carries the
-  server origin, tenant ID and name, the key's SHA-256, the requester and an
-  opaque state. `/services/link/finish?approval=<id>` is Stripe Checkout's
-  return page.
-- `/services/invitations/:id` accepts an organisation invitation.
-- `/services/o/:org` has `servers`, `servers/:link`, `members`, `billing` and
-  `settings`. Owners and admins can revoke self-hosted links from the server page.
 - `/services/vendor` is the operator's Apple vendor certificate renewal page.
 
-### Tenant links
+### Server connection
 
-A tenant link connects a Mattrax server (`src/services/links.ts`,
-`link-store.ts`) to its organisation. Links are unique by public key.
+Each Mattrax server keeps one WebSocket to `/services/connect`. The upgrade
+carries the server's ML-DSA-65 public key, a timestamp, a nonce and a signature
+over them and Cloud Services' origin (`x-mattrax-key`, `x-mattrax-timestamp`,
+`x-mattrax-nonce`, `x-mattrax-signature`; `signing.ts`). The Worker routes it
+to that key's `ServerConnection` Durable Object (`server-connection.ts`, logic in
+`connection.ts`), which accepts only a verified upgrade within 5 minutes whose
+nonce it hasn't seen. Requests go to the socket that opened or pinged last, as
+JSON frames correlated by ID with a 10-second timeout (`protocol.ts`); a socket
+silent for 75 seconds is closed when found. The shapes are the fixtures in
+`crates/services-sdk/fixtures/`, which `protocol.test.ts` parses and produces
+exactly.
 
-1. The server's admin opens `/services/link` from the server. An owner or admin
-   of the organisation, signed in, starts a request through
-   `POST /services/api/v1/link-approvals`. The response is either a
-   `redirect` (the organisation already has a live subscription) or a
-   `checkout_url` for self-hosted links without one.
-2. After Checkout, `POST /services/api/v1/link-approvals/:id/finish` issues a
-   one-time code and redirects to `{origin}/services/link/callback?code=&state=`.
-3. The server calls `POST /services/api/v1/tenant-links/complete` with the code,
-   its raw ML-DSA-65 public key, its origin and its tenant ID. It must be signed
-   by that key. The server checks `sha256(public_key)` against the approval, the
-   origin and tenant match, and a retry of the same request returns the same
-   link. For platform origins (`PLATFORM_KEYS`), the request also needs an
-   attestation over `MATTRAX-PLATFORM-ATTEST-V1`, the code, the origin, the
-   tenant ID and the public key, one per line (`attestation.ts`).
-4. The server then calls `POST /services/api/v1/tenant-links/me/heartbeat`
-   (version, active devices, APNs expiry, warnings). The response is
-   `billing_status`: `free`, `active`, `none` or `lapsed`, and a `billing_url`
-   when billing needs attention. A heartbeat never calls Stripe and always
-   succeeds for an active link.
-5. `POST /services/api/v1/tenant-links/me/apns/sign` signs Apple push CSRs
-   synchronously, capped at 50 signings per link per day (audit event
-   `apns_signed`). A lapsed self-hosted link gets `402 payment_required` with a
-   `billing_url`. Hosted links are never refused.
-6. `DELETE /services/api/v1/tenant-links/me` revokes the calling link. It is
-   idempotent. Every revocation goes through `setLinkStatus`, which also syncs
-   the self-hosted subscription quantity.
+Prerendering imports the built Worker in Node, which has no
+`cloudflare:workers`, so `vite.config.ts` registers
+`scripts/cloudflare-workers-hooks.mjs` to resolve it to a stand-in. Pages never
+use it; the Durable Object only runs on Workers.
 
-Server requests are signed (`src/services/signing.ts` builds the canonical
-string and `signed.ts` verifies it). `crates/services-sdk/tests/fixtures/request_signature.json`
-holds the vectors the Rust signer must match.
+The server sends `hello` (origin and version; the reply says whether the key is
+hosted and gives its Mattrax SSO client secret), `usage` (a tenant's active devices; the reply is its device
+allowance), `purged` (a tenant it purged) and `apns_sign` (20 per key per day).
+Cloud Services sends `access` (`server-messages.ts`, `connections.ts`).
+
+### Dashboard routing
+
+Cloud Services never evaluates or caches `tenant.access`, and identifies servers
+only by server key, never by origin. Every server key is an OIDC client
+discovered on first use (`sso.ts`, stored in `oauthClient` for foreign keys):
+its client ID is the key ID, its secret is an HMAC of `BETTER_AUTH_SECRET` and
+the key ID, handed to the server in `hello` and checked with
+`client_secret_basic`, and its only redirect URI is under the origin the key's
+live connection announced (none while it is offline). Whenever Cloud Services
+issues a Mattrax SSO ID token (audience: the key ID) to an authenticated key,
+through the OIDC token endpoint or `POST /services/api/id-token` (for `mttx`,
+DPoP-bound), it records `(account, server_key)` in `account_servers`
+(`tenants.ts`, `tenant-store.ts`).
+
+`GET /services/api/me/tenants` asks each of the account's keys over its own
+connection, sending `access` with the account's subject, email,
+`email_verified` and name, 3 seconds each. The origin the key announced is
+shown only as a label, with a short key fingerprint. A key that isn't connected,
+times out or errs is listed offline; one that answers with no tenants loses its
+route. Routes unused for 90 days are deleted.
+
+Tenant grants (`POST /services/api/tenant-grants`, and the browser flow at
+`/services/tenant-grant`) go to any account with a verified email, for any
+connected server key, with that key as audience (`aud`); the reply carries the
+key's announced origin for the redirect. The server decides whether it accepts them
+(`MATTRAX_TENANT_CREATORS`).
 
 ### Billing
 
-Billing mirrors Stripe through Better Auth's Stripe plugin (`billing.ts`,
-`stripe.ts`). Two plans are configured, both with a 30-day free trial per
-organisation:
+Stripe is the only billing record (`billing.ts`, `stripe.ts`). Each hosted
+tenant is its own Stripe customer, found by metadata `server_key` and
+`tenant_id` and created on its first Checkout; no account is ever a Stripe
+customer. A live subscription is `active`, `trialing` or `past_due`.
 
-- `services-self-hosted`: the $10 per tenant per month licensed price
-  (lookup key `mattrax_self_hosted_monthly`). Its quantity is kept equal to the number of
-  active self-hosted links, on a best-effort basis; the daily cron repairs drift.
-- `services`: hosted Mattrax Cloud devices, on the flat $3 per unit metered
-  price (lookup key `mattrax_cloud_device_monthly`). Usage goes to the
-  `mattrax_cloud_active_devices` meter with identifier `{org}:{date}`. The
-  billable quantity is, per hosted tenant, the maximum of zero and its active
-  devices minus 5, over a 35-day window.
+`usage` from a hosted server answers the tenant's allowance:
+`{allowed_devices, free_devices, valid_until}`. Without a live subscription it
+allows `FREE_DEVICES` devices for an hour; with one, `allowed_devices` is `null`
+until the subscription's current period ends, and the active devices above
+`FREE_DEVICES` go to the `mattrax_cloud_active_devices` meter on the flat $3 per
+unit price (lookup key `mattrax_cloud_device_monthly`). The server stores and
+enforces the allowance. Self-hosted servers get `{}`. A Stripe failure answers
+an error, and the server keeps what it has.
 
-The Worker finds both price IDs at runtime by their lookup keys, once per
-isolate, with its own `STRIPE_API_KEY` (`stripePriceIds` in `stripe.ts`), so
-the build needs no price IDs. It recognises a subscription's self-hosted item
-by the price's product, so items still on a retired price are updated rather
-than duplicated.
+`POST /services/api/tenants/:server/:tenant/billing` returns a Checkout session
+(no live subscription; a 30-day trial on the tenant's first) or a billing portal
+session (live subscription), for hosted tenants only. Before any Stripe call,
+Cloud Services sends `access` to the server and requires `billing:manage` on
+that tenant in the answer; it refuses with 503 when the server is not connected,
+times out or errs. A `purged` message cancels the tenant's subscriptions.
 
-Stripe webhooks arrive at `/services/auth/stripe/webhook`. The plugin keeps
-the `subscription` rows in D1 up to date from them. Webhook bodies can arrive
-late or out of order, so the daily cron also sets each row's status from
-Stripe.
+The Worker finds the price ID at runtime by its lookup key, once per isolate,
+with its own `STRIPE_API_KEY` (`stripePriceIds` in `stripe.ts`), so the build
+needs no price IDs.
 
 ### Cron
 
 `cron.ts` runs daily at 08:17 UTC. It renews the vendor certificate when it is
 within 30 days of expiry and emails the operator a renewal link, checks
-CloudTrail for unexpected vendor key activity (`alerts.ts`), re-syncs every
-subscription, reports hosted device meters, sends device-limit notices and APNs
-expiry notices (30 and 7 days before), revokes self-hosted links that have not
-sent a heartbeat for 72 hours, and deletes expired approvals and vendor upload
-tokens, and audit events older than 730 days.
+CloudTrail for unexpected vendor key activity (`alerts.ts`), deletes routes and
+announcements unused for 90 days, and deletes expired vendor upload tokens.
 
 ### Vendor certificate
 
@@ -197,27 +203,26 @@ Apple issues, using a 3-day upload token in the renewal email's URL fragment.
 `GET /services/api/v1/health` returns 503 when there is no live certificate or
 it expires within 7 days, so uptime monitoring catches a missed renewal.
 
-### API and OpenAPI
+### API
 
-The API is built with Effect's `HttpApi` under `/services/api/v1`
-(`api.ts`, `server.ts`). The OpenAPI document is `/services/api/v1/openapi.json`,
-and `/services/api/docs` renders it with Scalar, loaded from jsDelivr with a
-pinned version and SRI hash. `crates/services-sdk` is the Rust client generated
-from that document; see `crates/services-sdk/README.md`.
+The routes are plain Effect `HttpRouter` routes under `/services/api`
+(`server.ts`, errors in `api.ts`). `GET /services/api/v1/health` answers
+`{"ok": true}`.
 
 ### Bindings, secrets and configuration
 
 Bindings are declared in `cloudflare.config.ts`:
 
-- `DB`: the D1 database. Its schema is `migrations/0001_init.sql`, which holds
-  the Better Auth tables, `tenant_links`, `link_approvals`, `audit_events` and
+- `DB`: the D1 database, which enforces foreign keys. Its schema is
+  `migrations/0001_init.sql`: the Better Auth tables, `account_servers` and
   the vendor certificate tables.
+- `ServerConnection`: the Durable Object, one per server key.
 - `AWS` and `VENDOR_KEY_ARN`: the KMS vendor key, signed outside the Worker
   (set up in `infra/`, see `infra/README.md`).
 - `PUBLIC_URL`: the site origin.
-- `PLATFORM_KEYS`: a JSON map keyed by platform origin, each holding a `keyId`
-  and a standard base64 raw ML-DSA-65 public key. The Cloud server holds the
-  private half.
+- `HOSTED_SERVER_KEYS`: a JSON array of the key IDs of the servers Mattrax
+  hosts. Their tenants are billed and limited.
+- `FREE_DEVICES`: the devices a hosted tenant without a subscription may have.
 - `BURST_LIMIT`, `AUTH_STRICT` and `AUTH_LIMIT`: rate limiters.
 
 Secrets are set as Worker secrets, or in `.dev.vars` for development:
@@ -227,7 +232,6 @@ Secrets are set as Worker secrets, or in `.dev.vars` for development:
 - `STRIPE_API_KEY`: the runtime restricted key. It needs Customers, Checkout
   Sessions, Subscriptions, Billing Meter Events and Customer Portal write, and
   Prices read.
-- `STRIPE_WEBHOOK_SECRET`: the webhook signing secret.
 
 The sender address, operator address and Apple Team ID are constants in
 `src/services/constants.ts`. All outgoing email goes through `sendEmail` in
@@ -235,23 +239,14 @@ The sender address, operator address and Apple Team ID are constants in
 
 ### Stripe setup in CI
 
-`scripts/stripe-sync.mjs` runs in the deploy workflow with the GitHub Actions
-secret `STRIPE_API_KEY`, a setup restricted key that needs Products, Prices,
-Billing Meters and Webhook Endpoints write access. It runs in two modes:
-
-- `price` ensures the self-hosted product and $10 per month price, the Cloud
-  device product, the `mattrax_cloud_active_devices` meter and the flat $3
-  metered price, each with its lookup key. When a price changes, it creates the
-  new price with `transfer_lookup_key`, so a lookup never finds none, then
-  archives the old one. The deploy that follows restarts the Worker, which then
-  resolves the new ID.
-- `webhook` ensures the endpoint at `https://mattrax.app/services/auth/stripe/webhook`
-  exists, subscribed to `checkout.session.completed` and
-  `customer.subscription.created`, `customer.subscription.updated` and
-  `customer.subscription.deleted`. When it creates the endpoint, the deploy
-  workflow stores the signing secret on the Worker. An endpoint at an old URL is
-  not changed; delete any left at `/services/api/v1/stripe/webhook` in the Stripe
-  dashboard.
+`scripts/stripe-sync.mjs price` runs in the deploy workflow with the GitHub
+Actions secret `STRIPE_API_KEY`, a setup restricted key that needs Products,
+Prices and Billing Meters write access. It ensures the Cloud device product, the
+`mattrax_cloud_active_devices` meter and the flat $3 metered price with its
+lookup key. When a price changes, it creates the new price with
+`transfer_lookup_key`, so a lookup never finds none, then archives the old one.
+The deploy that follows restarts the Worker, which then resolves the new ID.
+Cloud Services takes no Stripe webhooks; it reads Stripe live.
 
 Checkout accepts promotion codes created in the Stripe Dashboard.
 
@@ -264,25 +259,19 @@ run the tests:
 ```sh
 pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id> --local
 pnpm --filter @mattrax/landing test
-pnpm --filter @mattrax/landing test:tear
 ```
 
-The tests run against a migrated in-memory SQLite database (`test-d1.ts`) and
-drive the real Effect programs and HTTP routes: the link flow, signature and
-origin gates, attestation, and the OpenAPI paths. Rules that hold for every
-input are property tests (`fast-check`).
-
-The Services model test (`test/services-world.ts`) runs the whole Worker app
-(`app.ts`) with the trial's clock and randomness, Stripe stood in at its HTTP
-boundary (`test/fake-stripe.ts`) and SES at its `fetch`. Seeded sequences of
-approvals, Checkouts, completions, heartbeats, webhooks out of order, Stripe
-outages, price changes and daily crons check drafts, links, billing, metering
-and notices after every step. `test` runs it with `fast-check`; `test:tear`
-runs the same world under `tear`. Shrunk failures are kept as named steps in
-`test/services.regressions.test.ts`.
+The tests run against a migrated in-memory SQLite database with foreign keys on,
+as D1 has them (`test-d1.ts`), and drive the real Effect programs and HTTP
+routes: the signed upgrade and correlation, the wire fixtures, route recording,
+the `/me/tenants` fan-out, grants and billing against a Stripe stand-in at its
+HTTP boundary. Rules that hold for every input are property tests
+(`fast-check`). The server side of the protocol is checked by the system model
+in `crates/sim`.
 
 Apply migrations to production before deploying code that needs them:
 `pnpm --filter @mattrax/landing exec cf d1 migrations apply <database-id>`.
+
 ## Links
 
 Every destination used on the landing page lives in `src/lib/links.ts`

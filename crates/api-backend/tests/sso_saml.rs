@@ -82,7 +82,7 @@ fn tenant_config(
     access: serde_json::Value,
 ) -> ResolvedConfig {
     let mut entries =
-        vec![json!({ "provider": "server", "email": owner.as_str(), "role": "administrator" })];
+        vec![json!({ "provider": "mattrax", "email": owner.as_str(), "role": "administrator" })];
     entries.extend(access.as_array().cloned().unwrap_or_default());
     serde_json::from_value(json!({
         "tenant": {

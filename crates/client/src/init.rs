@@ -1,77 +1,82 @@
-//! The state `mttx init` keeps between runs.
-//!
-//! The tenant ID is chosen and recorded in `<config>.pending` before the server
-//! is asked to create it. A run that stops part way resumes from this file, so a
-//! retry can't create a second tenant. Only `mttx init --abandon` removes it.
+//! The genesis configuration `mttx init` creates a tenant with, and the
+//! configuration it writes from the server's export.
 
-use std::path::{Path, PathBuf};
+use mttx_config::ResolvedConfig;
+use mttx_domain::{Email, TenantId};
+use serde_json::json;
 
-use mttx_domain::{TenantId, Timestamp};
-use serde::{Deserialize, Serialize};
-
-use crate::context::Context;
 use crate::error::Error;
-use crate::files::Mode;
+use crate::select::MATTRAX_PROVIDER;
 
-/// A tenant `mttx init` has started creating.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingInit {
-    /// The normalised server URL the tenant is created on.
-    pub server: String,
-    pub name: String,
-    pub tenant_id: TenantId,
-    /// The identity that asked for the tenant. Its approval, when Cloud
-    /// Services is on, must come from this identity.
-    pub requester_provider: String,
-    pub requester_subject: String,
-    /// Where the requester approves the link, once the server has said so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approve_url: Option<String>,
-    /// When that approval stops working.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<Timestamp>,
+/// What a setup secret's genesis configuration grants: the first administrator,
+/// by email or subject, through one sign-in provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Genesis {
+    pub provider: GenesisProvider,
+    pub administrator: GenesisAdministrator,
 }
 
-/// The pending file beside the configuration: `mattrax.yaml` gives
-/// `mattrax.yaml.pending`.
-pub fn pending_path(config: &Path) -> PathBuf {
-    let mut name = config
-        .file_name()
-        .map(ToOwned::to_owned)
-        .unwrap_or_default();
-    name.push(".pending");
-    config.with_file_name(name)
+/// How the genesis `administrator` entry narrows to the first administrator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenesisAdministrator {
+    /// A verified email address. An OpenID Connect provider must send
+    /// `email_verified: true` for it to match.
+    Email { email: Email },
+    /// The provider's subject (`sub`).
+    Subject { subject: String },
 }
 
-pub fn read_pending(context: &Context, path: &Path) -> Result<Option<PendingInit>, Error> {
-    match context.files.read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
-            Error::Other(format!(
-                "could not read '{}': {error}; delete it and run `mttx init` again, or use --abandon",
-                path.display()
-            ))
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Error::Other(format!(
-            "could not read '{}': {error}",
-            path.display()
-        ))),
-    }
+/// Which the person chose to narrow the first administrator by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdministratorBy {
+    Email,
+    Subject,
 }
 
-pub fn write_pending(context: &Context, path: &Path, pending: &PendingInit) -> Result<(), Error> {
-    let bytes = serde_json::to_vec_pretty(pending)?;
-    context
-        .files
-        .write(path, &bytes, Mode::Private)
-        .map_err(|error| Error::Other(format!("could not write '{}': {error}", path.display())))
+/// The sign-in provider of a genesis configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenesisProvider {
+    /// Mattrax SSO, when Cloud Services is on.
+    Mattrax,
+    /// An OpenID Connect provider.
+    Oidc { issuer: String, client_id: String },
 }
 
-pub fn remove_pending(context: &Context, path: &Path) -> Result<(), Error> {
-    context
-        .files
-        .remove(path)
-        .map_err(|error| Error::Other(format!("could not remove '{}': {error}", path.display())))
+/// The ID the genesis configuration gives an OpenID Connect provider.
+pub const GENESIS_OIDC_PROVIDER: &str = "sso";
+
+/// The genesis configuration for a setup secret: the provider, and an
+/// `administrator` access entry through it narrowed to the administrator's
+/// email or subject.
+pub fn genesis_config(
+    tenant: &TenantId,
+    name: &str,
+    genesis: &Genesis,
+) -> Result<ResolvedConfig, Error> {
+    let (providers, provider) = match &genesis.provider {
+        GenesisProvider::Mattrax => (json!([]), MATTRAX_PROVIDER),
+        GenesisProvider::Oidc { issuer, client_id } => (
+            json!([{
+                "id": GENESIS_OIDC_PROVIDER,
+                "oidc": { "issuer": issuer, "client_id": client_id },
+            }]),
+            GENESIS_OIDC_PROVIDER,
+        ),
+    };
+    let (field, value) = match &genesis.administrator {
+        GenesisAdministrator::Email { email } => ("email", email.as_str()),
+        GenesisAdministrator::Subject { subject } => ("subject", subject.as_str()),
+    };
+    let mut entry = json!({ "role": "administrator", "provider": provider });
+    entry[field] = json!(value);
+    Ok(serde_json::from_value(json!({
+        "tenant": {
+            "id": tenant.as_str(),
+            "name": name,
+            "providers": providers,
+            "access": [entry],
+        },
+    }))?)
 }
 
 /// Adds the client-side `tenant.id` and `tenant.server` to a configuration the
@@ -116,4 +121,93 @@ pub fn render_config(
         out.push('\n');
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use mttx_config::ServerContext;
+
+    use super::*;
+
+    const TENANT: &str = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    #[tear_pbt::test]
+    fn a_genesis_configuration_validates_and_grants_its_administrator(
+        local: String,
+        oidc: bool,
+        client: String,
+        subject: Option<String>,
+    ) {
+        let local: String = local
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(20)
+            .collect();
+        let local = if local.is_empty() {
+            "admin".to_owned()
+        } else {
+            local
+        };
+        let administrator = Email::parse(format!("{local}@example.com"))
+            .unwrap_or_else(|_| unreachable!("the address is well formed"));
+        let client_id: String = client.chars().filter(char::is_ascii_alphanumeric).collect();
+        let client_id = if client_id.is_empty() {
+            "mdm".to_owned()
+        } else {
+            client_id
+        };
+        let provider = if oidc {
+            GenesisProvider::Oidc {
+                issuer: "https://idp.example.com".to_owned(),
+                client_id,
+            }
+        } else {
+            GenesisProvider::Mattrax
+        };
+        let tenant = TenantId::parse(TENANT).unwrap_or_else(|_| unreachable!("valid ID"));
+        let subject = subject
+            .map(|subject| subject.trim().to_owned())
+            .filter(|subject| !subject.is_empty() && !subject.chars().any(char::is_control));
+        let narrowing = match &subject {
+            Some(subject) => GenesisAdministrator::Subject {
+                subject: subject.clone(),
+            },
+            None => GenesisAdministrator::Email {
+                email: administrator.clone(),
+            },
+        };
+        let genesis = Genesis {
+            provider,
+            administrator: narrowing,
+        };
+        let config = genesis_config(&tenant, "Acme", &genesis)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let server = ServerContext::Known {
+            public_url: "https://mdm.example.com".to_owned(),
+            mattrax: (!oidc).then(|| mttx_config_schema::MattraxSso {
+                services_url: "https://mattrax.app".to_owned(),
+                key_id: "sha256:aa".to_owned(),
+            }),
+        };
+        let errors: Vec<_> = config
+            .validate(&server)
+            .into_iter()
+            .filter(|issue| !issue.warning)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let [entry] = config.tenant.access.as_slice() else {
+            unreachable!("one access entry")
+        };
+        assert_eq!(entry.role.as_deref(), Some("administrator"));
+        match &subject {
+            Some(subject) => {
+                assert_eq!(entry.subject.as_deref(), Some(subject.as_str()));
+                assert_eq!(entry.email, None);
+            }
+            None => {
+                assert_eq!(entry.email.as_deref(), Some(administrator.as_str()));
+                assert_eq!(entry.subject, None);
+            }
+        }
+    }
 }

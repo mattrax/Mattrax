@@ -23,23 +23,19 @@ use crate::actions::{Action, DeviceActionKind, Job};
 use crate::trial::{Prng, REPLICAS};
 use crate::world::{ActionModel, ActionState, Failure, TenantModel, World};
 
-/// How long healing runs: past the 72-hour heartbeat grace and a daily cron.
+/// How long healing runs.
 pub const HEAL_HORIZON_HOURS: i64 = 97;
 
 /// The world's periodic work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tick {
-    /// Every hour: heartbeats for linked tenants.
-    Heartbeat,
     /// Every hour: purge tenants past their restore window.
     Purge,
     /// Every 15 minutes: re-run lost post-commit effects.
     Sweep,
     /// Every 30 minutes: the background worker.
     Worker,
-    /// Once a day: Cloud Services' cron.
-    ServicesCron,
     /// Every hour: each enrolled Android device syncs.
     AndroidCheckIn,
     /// Every 15 minutes: each enrolled Apple device checks in.
@@ -47,32 +43,27 @@ pub enum Tick {
 }
 
 impl Tick {
-    const ALL: [Tick; 7] = [
-        Tick::Heartbeat,
+    const ALL: [Tick; 5] = [
         Tick::Purge,
         Tick::Sweep,
         Tick::Worker,
-        Tick::ServicesCron,
         Tick::AndroidCheckIn,
         Tick::AppleCheckIn,
     ];
 
     fn every(self) -> Duration {
         match self {
-            Tick::Heartbeat | Tick::Purge | Tick::AndroidCheckIn => Duration::hours(1),
+            Tick::Purge | Tick::AndroidCheckIn => Duration::hours(1),
             Tick::Sweep | Tick::AppleCheckIn => Duration::minutes(15),
             Tick::Worker => Duration::minutes(30),
-            Tick::ServicesCron => Duration::days(1),
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Tick::Heartbeat => "heartbeat",
             Tick::Purge => "purge",
             Tick::Sweep => "sweep",
             Tick::Worker => "worker",
-            Tick::ServicesCron => "services cron",
             Tick::AndroidCheckIn => "android check-in",
             Tick::AppleCheckIn => "apple check-in",
         }
@@ -284,6 +275,9 @@ impl World {
         .map_err(fail)?;
         let now = self.now_unix();
         for (id, active, deleted_at, domain) in rows {
+            if self.home.as_deref() == Some(id.as_str()) {
+                continue;
+            }
             let index = match self
                 .tenants
                 .iter()
@@ -291,10 +285,24 @@ impl World {
             {
                 Some(index) => index,
                 None => {
-                    let Action::CreateTenant { actor, .. } = action else {
+                    let Action::CreateTenant {
+                        actor,
+                        replica,
+                        creator,
+                        ..
+                    } = action
+                    else {
                         continue;
                     };
-                    let mut model = TenantModel::genesis(id.clone(), *actor);
+                    let Some(created_by) = self.trusted_creator(*actor, *replica, *creator) else {
+                        return Err(Failure::new(
+                            "tenant-creators",
+                            format!(
+                                "tenant {id} exists after a creation with a grant the server mustn't trust"
+                            ),
+                        ));
+                    };
+                    let mut model = TenantModel::genesis(id.clone(), *actor, created_by);
                     model.deployments.clear();
                     match self.tenants.iter().position(|tenant| tenant.id == id) {
                         Some(index) => self.tenants[index] = model,
@@ -331,7 +339,8 @@ impl World {
                     },
                     _ => {
                         let creator = self.tenants[index].creator;
-                        let mut genesis = TenantModel::genesis(id.clone(), creator);
+                        let created_by = self.tenants[index].created_by;
+                        let mut genesis = TenantModel::genesis(id.clone(), creator, created_by);
                         genesis.deployments.remove(0)
                     }
                 };
@@ -391,11 +400,6 @@ impl World {
     /// Runs one periodic job.
     pub(crate) async fn tick(&mut self, tick: Tick) -> Result<(), Failure> {
         match tick {
-            Tick::Heartbeat => {
-                for replica in 0..self.replicas.len() {
-                    self.run_job(replica, Job::Heartbeat).await?;
-                }
-            }
             Tick::Purge => {
                 self.run_job(0, Job::Purge).await?;
             }
@@ -405,7 +409,6 @@ impl World {
             Tick::Worker => {
                 self.run_job(0, Job::Worker).await?;
             }
-            Tick::ServicesCron => self.services_daily_cron(),
             Tick::AndroidCheckIn => {
                 for tenant in 0..self.tenants.len() {
                     for device in 0..self.tenants[tenant].devices.len() {
@@ -561,7 +564,7 @@ impl sim::Model for SimModel {
     fn heal(&mut self, env: &mut Env<'_, Self>) {
         self.step(env, async |world: &mut World| {
             world.shared.idp.set_down(false);
-            world.services.fake.set_down(false);
+            world.heal_services();
             world.outage = false;
             Ok(())
         });
@@ -621,7 +624,9 @@ impl SimModel {
             world.outage = false;
             if report.crashed {
                 world.coverage.insert("crash-after-commit");
-                world.restart_replica(destination(&msg).unwrap_or(0))?;
+                world
+                    .restart_replica(destination(&msg).unwrap_or(0))
+                    .await?;
                 world.resync(&msg).await?;
                 world.load_refresh_claims().await?;
                 return Ok(true);

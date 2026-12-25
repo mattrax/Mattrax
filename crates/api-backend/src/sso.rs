@@ -1,4 +1,4 @@
-//! Sign-in with identity providers (part 02): the server's provider and each
+//! Sign-in with identity providers (part 02): Mattrax SSO (`mattrax`) and each
 //! tenant's, over OpenID Connect (`openidconnect`) and SAML (`saml`).
 //!
 //! The sign-in state is stateless: a signed envelope carries the provider, the
@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
 use mttx_api::{SignInProtocol, SignInProvider, SignInProvidersResponse};
 use mttx_config_schema::{
-    OidcConfig, Provider, ServerProviderKind, Text, oidc_identity, parse_max_session_age,
+    MATTRAX_PROVIDER, OidcConfig, Provider, Text, mattrax_identity, parse_max_session_age,
 };
 use mttx_depot::SessionRecord;
 use mttx_domain::{SecretRef, TenantId, Timestamp};
@@ -36,12 +36,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::access::{CompiledAccess, Identity, LoginClaim, ServerSignIn, Who};
+use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Who};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::oidc::{self, BearerError};
 use crate::sessions::identity_from_claims;
-use crate::settings::Settings;
 use crate::state::ApiState;
 
 /// How long a sign-in may take from start to callback.
@@ -78,16 +77,16 @@ pub enum SamlRuntime {
 /// A sign-in provider, ready to start or finish a sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderRuntime {
-    /// `server` for the server's provider, or the tenant provider's `id`.
+    /// `mattrax` for Mattrax SSO, or the tenant provider's `id`.
     pub id: String,
     pub name: String,
     /// The identity key.
     pub identity: String,
     pub max_session_age: u64,
-    /// Fetch policy: `Trusted` for the server's own provider, `Safe` for tenants.
+    /// Fetch policy: `Trusted` for Mattrax SSO, `Safe` for tenants.
     pub policy: Policy,
     pub protocol: Protocol,
-    /// The tenant whose start URL signs in through this provider. `None` for the server.
+    /// The tenant whose provider this is. `None` for Mattrax SSO.
     pub tenant: Option<TenantId>,
     /// The OIDC settings, for refresh.
     pub oidc: Option<OidcRuntime>,
@@ -102,128 +101,26 @@ impl ProviderRuntime {
     }
 }
 
-/// The server's provider, from the environment (part 02, "Server provider").
-pub fn server_runtime(
-    settings: &Settings,
-    now: SystemTime,
-) -> Result<(ProviderRuntime, ServerSignIn), String> {
-    let public_url = settings.public_url.trim_end_matches('/').to_owned();
-    let max_session_age = match settings.sso_max_session_age.as_deref() {
-        Some(value) => parse_max_session_age(value)
-            .ok_or_else(|| format!("MATTRAX_SSO_MAX_SESSION_AGE '{value}' must look like 12h"))?,
-        None => 12 * 3600,
+/// Mattrax SSO, the built-in `mattrax` provider: issuer Cloud Services' URL,
+/// client ID the server key's ID. Its client secret comes from Cloud Services'
+/// `hello` reply, so it isn't part of the runtime.
+pub fn mattrax_runtime(services_url: &str, key_id: &str) -> ProviderRuntime {
+    let runtime = OidcRuntime {
+        issuer: services_url.to_owned(),
+        client_id: key_id.to_owned(),
+        client_secret: None,
+        authorization_params: BTreeMap::new(),
     };
-    let login_claim = settings
-        .login_claim
-        .as_deref()
-        .map(LoginClaim::parse)
-        .transpose()?;
-    let cloud = settings.cloud_platform_key.is_some();
-    let (kind, protocol, oidc_runtime, name) = if let Some(url) =
-        settings.sso_saml_metadata_url.clone()
-    {
-        (
-            ServerProviderKind::Saml {
-                metadata_url: Some(url.clone()),
-            },
-            Protocol::Saml(SamlRuntime::MetadataUrl(url.clone())),
-            None,
-            settings
-                .sso_name
-                .clone()
-                .unwrap_or_else(|| "SAML".to_owned()),
-        )
-    } else if let Some(xml) = settings.sso_saml_metadata.clone() {
-        (
-            ServerProviderKind::Saml { metadata_url: None },
-            Protocol::Saml(SamlRuntime::Inline(xml)),
-            None,
-            settings
-                .sso_name
-                .clone()
-                .unwrap_or_else(|| "SAML".to_owned()),
-        )
-    } else if let Some(issuer) = settings.sso_oidc_issuer.clone() {
-        let client_id = settings
-            .sso_oidc_client_id
-            .clone()
-            .ok_or_else(|| "MATTRAX_SSO_OIDC_ISSUER needs MATTRAX_SSO_OIDC_CLIENT_ID".to_owned())?;
-        let authorization_params = parse_params(settings.sso_oidc_authorization_params.as_deref());
-        let runtime = OidcRuntime {
-            issuer: issuer.clone(),
-            client_id: client_id.clone(),
-            client_secret: settings.sso_oidc_client_secret.clone(),
-            authorization_params,
-        };
-        (
-            ServerProviderKind::Oidc { issuer, client_id },
-            Protocol::Oidc(runtime.clone()),
-            Some(runtime),
-            settings
-                .sso_name
-                .clone()
-                .unwrap_or_else(|| "Sign in".to_owned()),
-        )
-    } else if settings.services_url != "off" {
-        let issuer = settings.services_url.clone();
-        let runtime = OidcRuntime {
-            issuer: issuer.clone(),
-            client_id: public_url.clone(),
-            client_secret: None,
-            authorization_params: BTreeMap::new(),
-        };
-        (
-            ServerProviderKind::MattraxSso {
-                issuer,
-                client_id: public_url.clone(),
-            },
-            Protocol::Oidc(runtime.clone()),
-            Some(runtime),
-            "Mattrax SSO".to_owned(),
-        )
-    } else {
-        return Err(
-            "MATTRAX_SERVICES_URL is off, so MATTRAX_SSO_* must name a sign-in provider".to_owned(),
-        );
-    };
-    if login_claim.is_none() && !cloud {
-        return Err(
-            "MATTRAX_LOGIN_CLAIM is required unless the server runs in cloud mode".to_owned(),
-        );
-    }
-    let identity = match &protocol {
-        Protocol::Oidc(runtime) => oidc_identity(&runtime.issuer, &runtime.client_id),
-        Protocol::Saml(SamlRuntime::MetadataUrl(url)) => format!("saml:{url}"),
-        Protocol::Saml(SamlRuntime::Inline(xml)) => saml_inline(xml, now)?.identity,
-    };
-    let runtime = ProviderRuntime {
-        id: "server".to_owned(),
-        name,
-        identity: identity.clone(),
-        max_session_age,
+    ProviderRuntime {
+        id: MATTRAX_PROVIDER.to_owned(),
+        name: "Mattrax SSO".to_owned(),
+        identity: mattrax_identity(services_url, key_id),
+        max_session_age: DEFAULT_MAX_SESSION_AGE,
         policy: Policy::Trusted,
-        protocol,
+        protocol: Protocol::Oidc(runtime.clone()),
         tenant: None,
-        oidc: oidc_runtime,
-    };
-    let server = ServerSignIn {
-        kind,
-        identity,
-        public_url,
-        max_session_age,
-        login_claim,
-    };
-    Ok((runtime, server))
-}
-
-fn parse_params(query: Option<&str>) -> BTreeMap<String, String> {
-    query
-        .map(|query| {
-            url::form_urlencoded::parse(query.as_bytes())
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect()
-        })
-        .unwrap_or_default()
+        oidc: Some(runtime),
+    }
 }
 
 /// The parsed metadata of inline SAML XML and its identity key:
@@ -436,12 +333,11 @@ pub fn tenant_provider(
     else {
         return Ok(None);
     };
-    let max = state.server_provider.max_session_age;
     tenant_runtime(
         provider,
         context,
         &state.settings.public_url,
-        max,
+        DEFAULT_MAX_SESSION_AGE,
         system_time(state.now()),
     )
     .map_err(internal)
@@ -464,7 +360,9 @@ pub fn token_providers(
         }
         let Some(oidc) = &provider.oidc else { continue };
         let provider_issuer = oidc.issuer.as_plain().unwrap_or_default();
-        if provider_issuer.trim_end_matches('/') != issuer.trim_end_matches('/') {
+        if mttx_config_schema::normalise_issuer(provider_issuer)
+            != mttx_config_schema::normalise_issuer(issuer)
+        {
             continue;
         }
         let audience = match &oidc.audience {
@@ -479,14 +377,15 @@ pub fn token_providers(
     Ok(found)
 }
 
-/// The sign-in options for the server (`tenant` is `None`) or one tenant.
+/// The sign-in options without a tenant (`mattrax`, when Cloud Services is
+/// on) or for one tenant.
 pub fn sign_in_providers(
     state: &ApiState,
     tenant: Option<&TenantContext>,
 ) -> Result<SignInProvidersResponse, Errors<()>> {
     let mut providers = Vec::new();
     match tenant {
-        None => providers.push(state.server_provider_option()),
+        None => providers.extend(state.mattrax.as_ref().map(sign_in_option)),
         Some(context) => {
             if let Some(config) = &context.config {
                 for provider in &config.config.tenant.providers {
@@ -494,34 +393,31 @@ pub fn sign_in_providers(
                         provider,
                         context,
                         &state.settings.public_url,
-                        state.server_provider.max_session_age,
+                        DEFAULT_MAX_SESSION_AGE,
                         system_time(state.now()),
                     )
                     .map_err(internal)?
                     {
-                        providers.push(SignInProvider {
-                            id: runtime.id.clone(),
-                            name: runtime.name.clone(),
-                            protocol: runtime.sign_in_protocol(),
-                        });
+                        providers.push(sign_in_option(&runtime));
                     }
                 }
             }
-            if context.access.uses_server() {
-                providers.push(state.server_provider_option());
+            if context.access.offers_mattrax()
+                && let Some(mattrax) = &state.mattrax
+            {
+                providers.push(sign_in_option(mattrax));
             }
         }
     }
     Ok(SignInProvidersResponse { providers })
 }
 
-impl ApiState {
-    fn server_provider_option(&self) -> SignInProvider {
-        SignInProvider {
-            id: "server".to_owned(),
-            name: self.server_provider.name.clone(),
-            protocol: self.server_provider.sign_in_protocol(),
-        }
+fn sign_in_option(runtime: &ProviderRuntime) -> SignInProvider {
+    SignInProvider {
+        id: runtime.id.clone(),
+        name: runtime.name.clone(),
+        protocol: runtime.sign_in_protocol(),
+        identity: runtime.identity.clone(),
     }
 }
 
@@ -529,7 +425,7 @@ impl ApiState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignInState {
     pub id: String,
-    /// `server` or `<tenant>/<provider>`.
+    /// `mattrax` or `<tenant>/<provider>`.
     pub provider: String,
     /// The tenant whose start URL began the sign-in, if any.
     pub tenant: Option<String>,
@@ -649,7 +545,7 @@ pub async fn start(
                 provider.id
             )
         } else {
-            "server".to_owned()
+            MATTRAX_PROVIDER.to_owned()
         },
         tenant: tenant.map(ToString::to_string),
         return_to,
@@ -661,6 +557,8 @@ pub async fn start(
     };
     let redirect = match &provider.protocol {
         Protocol::Oidc(runtime) => {
+            let runtime =
+                &client_credentials(state, provider, runtime).map_err(services_unavailable)?;
             let metadata = oidc_metadata(state, provider, runtime)
                 .await
                 .map_err(|error| {
@@ -1054,8 +952,7 @@ pub async fn acs(
         claims.insert("email_verified".to_owned(), Value::Bool(true));
     }
     let subject = assertion.name_id().value.clone();
-    let identity =
-        identity_from_claims(&provider.identity, &subject, &Value::Object(claims), false);
+    let identity = identity_from_claims(&provider.identity, &subject, &Value::Object(claims));
     Ok(SignedIn {
         identity,
         provider,
@@ -1116,8 +1013,17 @@ async fn resolve_sign_in(
     state: &ApiState,
     sign_in: &SignInState,
 ) -> Result<(ProviderRuntime, Option<TenantId>), Errors<()>> {
-    if sign_in.provider == "server" {
-        return Ok((state.server_provider.clone(), None));
+    if sign_in.provider == MATTRAX_PROVIDER {
+        let provider = state.mattrax.clone().ok_or_else(|| {
+            unauthorized_code("provider-removed", "Mattrax SSO is off on this server")
+        })?;
+        let tenant = sign_in
+            .tenant
+            .as_deref()
+            .map(TenantId::parse)
+            .transpose()
+            .map_err(|_| bad_request("invalid-state", "the sign-in state names no tenant"))?;
+        return Ok((provider, tenant));
     }
     let (tenant_raw, provider_id) = sign_in
         .provider
@@ -1149,6 +1055,7 @@ pub async fn callback(
             "this provider doesn't use OpenID Connect",
         ));
     };
+    let runtime = &client_credentials(state, &provider, runtime).map_err(services_unavailable)?;
     let metadata = oidc_metadata(state, &provider, runtime)
         .await
         .map_err(|error| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error)))?;
@@ -1203,7 +1110,7 @@ pub async fn callback(
         .and_then(Value::as_str)
         .ok_or_else(|| unauthorized_code("idp-rejected", "the ID token has no subject"))?
         .to_owned();
-    let identity = identity_from_claims(&provider.identity, &subject, &claims, false);
+    let identity = identity_from_claims(&provider.identity, &subject, &claims);
     let refresh = exchange.refresh_token().map(|token| token.secret().clone());
     Ok(SignedIn {
         identity,
@@ -1246,6 +1153,34 @@ fn describe(error: BearerError) -> String {
             "the identity provider's discovery document is invalid".to_owned()
         }
     }
+}
+
+/// The OIDC client `provider` signs in and refreshes with. Mattrax SSO's secret is
+/// the one Cloud Services' last `hello` reply gave this replica; until one has,
+/// Mattrax SSO can't redeem codes or refresh.
+fn client_credentials(
+    state: &ApiState,
+    provider: &ProviderRuntime,
+    runtime: &OidcRuntime,
+) -> Result<OidcRuntime, String> {
+    if provider.tenant.is_some() {
+        return Ok(runtime.clone());
+    }
+    let secret = state.services.client_secret().ok_or_else(|| {
+        "Mattrax Cloud Services is having an issue, try again: this server hasn't connected to it yet".to_owned()
+    })?;
+    Ok(OidcRuntime {
+        client_secret: Some(secret),
+        ..runtime.clone()
+    })
+}
+
+fn services_unavailable(message: String) -> Errors<()> {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "services-unavailable",
+        message,
+    )
 }
 
 fn id_token_verifier(
@@ -1385,6 +1320,8 @@ pub async fn refresh_claims(
     let Some(runtime) = &provider.oidc else {
         return Err(RefreshError::Refused);
     };
+    let runtime =
+        &client_credentials(state, provider, runtime).map_err(RefreshError::Unreachable)?;
     let metadata = oidc_metadata(state, provider, runtime)
         .await
         .map_err(|error| RefreshError::Unreachable(describe(error)))?;
@@ -1454,7 +1391,10 @@ pub async fn refresh_claims(
         || claims
             .get("iss")
             .and_then(Value::as_str)
-            .is_some_and(|iss| iss.trim_end_matches('/') != runtime.issuer.trim_end_matches('/'))
+            .is_some_and(|iss| {
+                mttx_config_schema::normalise_issuer(iss)
+                    != mttx_config_schema::normalise_issuer(&runtime.issuer)
+            })
     {
         return Err(RefreshError::Refused);
     }

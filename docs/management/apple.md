@@ -22,14 +22,14 @@ The push certificate lets your server send notifications to your devices through
 
 ### Create the certificate
 
-On Mattrax Cloud, or a self-hosted tenant linked to [Mattrax Cloud Services](../self-hosting.md#set-up-with-mattrax-cloud-services), run:
+On Mattrax Cloud, or a self-hosted server with [Mattrax Cloud Services](../self-hosting.md#set-up-with-mattrax-cloud-services) on, run:
 
 ```bash
 mttx apple apns setup --apple-id apple-mdm@acme.example
 ```
 
 1. The server creates a private key and a certificate request. The key never leaves your server.
-2. Mattrax Cloud Services signs the request as your MDM vendor, which Apple requires. The CLI saves the signed request as `apple-apns-csr.plist`.
+2. Mattrax Cloud Services signs the request as your MDM vendor, which Apple requires, over the server's connection to it. The CLI saves the signed request as `apple-apns-csr.plist`. If the server isn't connected to Cloud Services at that moment, the command fails with `services-unavailable`; try again.
 3. Go to the [Apple Push Certificates Portal](https://identity.apple.com/pushcert), sign in with the Apple Account you gave, choose **Create a Certificate** and upload the file.
 4. Download the certificate Apple gives you and import it:
 
@@ -39,7 +39,7 @@ mttx apple apns setup --apple-id apple-mdm@acme.example
 
 Mattrax checks that the certificate matches the pending request, records the Apple Account and makes the certificate active.
 
-Without Mattrax Cloud Services, you sign the request with your own MDM vendor certificate. See [Self-hosting without Mattrax Cloud Services](../self-hosting.md#apple-push-certificate).
+Without Mattrax Cloud Services (`MATTRAX_SERVICES=off`), you sign the request with your own MDM vendor certificate and import it with `mttx apple apns import`. See [Self-hosting without Mattrax Cloud Services](../self-hosting.md#apple-push-certificate).
 
 ### Check the certificate
 

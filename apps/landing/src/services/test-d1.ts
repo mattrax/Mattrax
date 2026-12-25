@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import Stripe from "stripe";
 import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
-import { LinkStore } from "./link-store";
+import { Connections } from "./connections";
+import { TenantStore } from "./tenant-store";
 import { StripeClient } from "./stripe";
 import { Database, VendorStore } from "./store";
 
@@ -94,21 +95,37 @@ export const testConfig = {
   appleTeamId: "TEAM123456",
   operatorEmail: "ops@mattrax.app",
   vendorKeyArn: "in-memory",
-  platformKeys: {},
+  hostedServerKeys: [] as readonly string[],
+  freeDevices: 5,
 };
 
-export const testServices = (db: DatabaseSync) =>
-  Layer.mergeAll(LinkStore.layer, VendorStore.layer).pipe(
+export const notConnected = Connections.layer(() => ({
+  request: async () => ({ error: { code: "not_connected", message: "The server is not connected." } }),
+  origin: async () => null,
+}));
+
+export const testServices = (
+  db: DatabaseSync,
+  options: {
+    readonly hostedServerKeys?: readonly string[];
+    readonly connections?: Layer.Layer<Connections>;
+    readonly stripe?: Stripe;
+    readonly burst?: (key: string) => boolean;
+    readonly roundTrip?: () => Promise<void>;
+  } = {},
+) =>
+  Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        Layer.succeed(Database, sqliteD1(db)),
-        Layer.succeed(ServicesConfig, testConfig),
+        Layer.succeed(Database, sqliteD1(db, options.roundTrip === undefined ? {} : { roundTrip: options.roundTrip })),
+        Layer.succeed(ServicesConfig, { ...testConfig, hostedServerKeys: options.hostedServerKeys ?? [] }),
+        options.connections ?? notConnected,
         Layer.succeed(Entropy, {
           bytes: (length: number) => Uint8Array.from({ length }, () => (counter++ * 73 + 11) & 255),
         }),
-        Layer.succeed(StripeClient, new Stripe("sk_test_unused")),
+        Layer.succeed(StripeClient, options.stripe ?? new Stripe("sk_test_unused")),
         Layer.succeed(Mailer, { send: () => Effect.succeed("message") }),
-        Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
+        Layer.succeed(BurstLimit, { allow: (key: string) => Effect.sync(() => options.burst?.(key) ?? true) }),
         KeyAudit.layerNone,
         VendorTrust.layerApple,
         Vendor.layerGenerated,

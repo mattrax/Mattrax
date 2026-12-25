@@ -3,82 +3,15 @@
     reason = "tests fail loudly when their setup is wrong"
 )]
 
-//! The state \`mttx init\` keeps on disk: the pending file's place and contents,
-//! and the configuration rendered from the server's export.
+//! The configuration `mttx init` renders from the server's export.
 
-mod support;
-
-use std::path::Path;
-use std::sync::Arc;
-
-use mttx_client::Context;
-use mttx_client::init::{self, PendingInit};
-use mttx_domain::{Clock, TenantId, Timestamp};
-use support::{FixedEntropy, MemoryFiles, clock_at};
+use mttx_client::init;
+use mttx_domain::TenantId;
 
 const EXPORT: &str = "tenant:\n  name: Acme\npolicies:\n  - kind: apple\n";
 
 fn tenant() -> TenantId {
     TenantId::parse("tnt_01J0000000000000000000000Z").unwrap()
-}
-
-fn context(clock: Arc<dyn Clock>) -> (Context, Arc<MemoryFiles>) {
-    let files = Arc::new(MemoryFiles::new(clock.clone()));
-    let context = Context {
-        clock,
-        entropy: Arc::new(FixedEntropy(3)),
-        egress: Arc::new(NoEgress),
-        files: files.clone(),
-        credentials_path: "/virtual/credentials.json".into(),
-        oidc_token: None,
-        github_oidc: None,
-    };
-    (context, files)
-}
-
-struct NoEgress;
-
-impl mttx_egress::Egress for NoEgress {
-    fn send(
-        &self,
-        _policy: mttx_egress::Policy,
-        _request: mttx_egress::Request,
-    ) -> mttx_egress::SendFuture<'_> {
-        Box::pin(async { Err(mttx_egress::Error::new("no network in this test")) })
-    }
-}
-
-#[test]
-fn the_pending_file_sits_beside_the_configuration() {
-    assert_eq!(
-        init::pending_path(Path::new("/repo/mattrax.yaml")),
-        Path::new("/repo/mattrax.yaml.pending")
-    );
-    assert_eq!(
-        init::pending_path(Path::new("staging.yaml")),
-        Path::new("staging.yaml.pending")
-    );
-}
-
-#[test]
-fn a_pending_tenant_survives_a_round_trip_through_the_file() {
-    let (context, _) = context(clock_at(1_000_000));
-    let path = Path::new("/repo/mattrax.yaml.pending");
-    let pending = PendingInit {
-        server: "https://mdm.example".to_owned(),
-        name: "Acme".to_owned(),
-        tenant_id: tenant(),
-        requester_provider: "oidc:https://idp.example#mdm".to_owned(),
-        requester_subject: "subject-1".to_owned(),
-        approve_url: Some("https://mdm.example/approve".to_owned()),
-        expires_at: Some(Timestamp::from_unix_timestamp(1_000_600).unwrap()),
-    };
-
-    init::write_pending(&context, path, &pending).unwrap();
-
-    assert_eq!(init::read_pending(&context, path).unwrap(), Some(pending));
-    init::remove_pending(&context, path).unwrap();
-    assert_eq!(init::read_pending(&context, path).unwrap(), None);
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 use http::{HeaderMap, Method, StatusCode};
 use url::Url;
 
@@ -77,13 +78,28 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
+    status: Option<StatusCode>,
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            status: None,
         }
+    }
+
+    /// The peer answered a WebSocket upgrade with `status` instead of switching protocols.
+    pub fn refused(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: Some(status),
+        }
+    }
+
+    /// The status a refused WebSocket upgrade was answered with.
+    pub fn status(&self) -> Option<StatusCode> {
+        self.status
     }
 }
 
@@ -97,9 +113,50 @@ impl std::error::Error for Error {}
 
 pub type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<Response, Error>> + Send + 'a>>;
 
-/// Sends one HTTP request and returns the whole response.
+/// An outbound WebSocket upgrade request.
+#[derive(Clone, Debug)]
+pub struct WebSocketRequest {
+    pub url: Url,
+    pub headers: HeaderMap,
+}
+
+impl WebSocketRequest {
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
+/// An open WebSocket that carries text messages. The stream ends when the peer closes it.
+pub struct WebSocket {
+    pub sink: Pin<Box<dyn Sink<String, Error = Error> + Send>>,
+    pub stream: Pin<Box<dyn Stream<Item = Result<String, Error>> + Send>>,
+}
+
+impl fmt::Debug for WebSocket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebSocket").finish_non_exhaustive()
+    }
+}
+
+pub type ConnectFuture<'a> = Pin<Box<dyn Future<Output = Result<WebSocket, Error>> + Send + 'a>>;
+
+/// Sends one HTTP request and returns the whole response, or opens a WebSocket.
 pub trait Egress: Send + Sync + 'static {
     fn send(&self, policy: Policy, request: Request) -> SendFuture<'_>;
+
+    /// Opens a WebSocket. An egress that knows no WebSocket host refuses every one.
+    fn connect(&self, policy: Policy, request: WebSocketRequest) -> ConnectFuture<'_> {
+        let _ = policy;
+        Box::pin(async move {
+            Err(Error::new(format!(
+                "{} can't be reached over a WebSocket",
+                request.url
+            )))
+        })
+    }
 }
 
 /// Whether `ip` is a public address that a `Safe` request may reach.
@@ -172,6 +229,24 @@ pub fn check_safe_url(url: &Url) -> Result<(), Error> {
     if url.scheme() != "https" {
         return Err(Error::new(format!("{url} must use https")));
     }
+    check_literal_host(url)
+}
+
+/// Refuses a WebSocket URL that isn't `wss`, or `ws` for a `Trusted` one, and a `Safe`
+/// one whose host is an IP literal that isn't public.
+pub fn check_websocket_url(policy: Policy, url: &Url) -> Result<(), Error> {
+    match (policy, url.scheme()) {
+        (_, "wss") | (Policy::Trusted, "ws") => {}
+        (Policy::Safe, _) => return Err(Error::new(format!("{url} must use wss"))),
+        (Policy::Trusted, _) => return Err(Error::new(format!("{url} must use ws or wss"))),
+    }
+    match policy {
+        Policy::Safe => check_literal_host(url),
+        Policy::Trusted => Ok(()),
+    }
+}
+
+fn check_literal_host(url: &Url) -> Result<(), Error> {
     let literal = match url.host() {
         Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
         Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
@@ -234,6 +309,10 @@ fn identity_client(identity: &ClientIdentity) -> Result<reqwest::Client, Error> 
 }
 
 impl Egress for ReqwestEgress {
+    fn connect(&self, policy: Policy, request: WebSocketRequest) -> ConnectFuture<'_> {
+        Box::pin(connect_websocket(policy, request))
+    }
+
     fn send(&self, policy: Policy, request: Request) -> SendFuture<'_> {
         let client = match &request.client_identity {
             Some(identity) => identity_client(identity),
@@ -265,3 +344,85 @@ impl Egress for ReqwestEgress {
         })
     }
 }
+
+async fn connect_websocket(policy: Policy, request: WebSocketRequest) -> Result<WebSocket, Error> {
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+    check_websocket_url(policy, &request.url)?;
+    let url = request.url;
+    let host = url
+        .host_str()
+        .ok_or_else(|| Error::new(format!("{url} has no host")))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| Error::new(format!("{url} has no port")))?;
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|error| Error::new(format!("could not resolve {host}: {error}")))?
+        .filter(|address| policy == Policy::Trusted || is_public_ip(address.ip()))
+        .collect();
+    if addresses.is_empty() {
+        return Err(Error::new(format!(
+            "{host} resolves only to addresses that are not public"
+        )));
+    }
+    let stream = tokio::time::timeout(
+        WEBSOCKET_TIMEOUT,
+        tokio::net::TcpStream::connect(addresses.as_slice()),
+    )
+    .await
+    .map_err(|_| Error::new(format!("connecting to {host} timed out")))?
+    .map_err(|error| Error::new(format!("could not connect to {host}: {error}")))?;
+    let mut upgrade = url
+        .as_str()
+        .into_client_request()
+        .map_err(|error| Error::new(error.to_string()))?;
+    upgrade.headers_mut().extend(request.headers);
+    let connector = if url.scheme() == "wss" {
+        use rustls_platform_verifier::ConfigVerifierExt as _;
+        let config = rustls::ClientConfig::with_platform_verifier()
+            .map_err(|error| Error::new(format!("could not build TLS settings: {error}")))?;
+        tokio_tungstenite::Connector::Rustls(Arc::new(config))
+    } else {
+        tokio_tungstenite::Connector::Plain
+    };
+    let (socket, _) = tokio::time::timeout(
+        WEBSOCKET_TIMEOUT,
+        tokio_tungstenite::client_async_tls_with_config(upgrade, stream, None, Some(connector)),
+    )
+    .await
+    .map_err(|_| Error::new(format!("the WebSocket upgrade to {host} timed out")))?
+    .map_err(|error| match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => Error::refused(
+            response.status(),
+            format!(
+                "{host} refused the WebSocket upgrade with {}",
+                response.status()
+            ),
+        ),
+        error => Error::new(error.to_string()),
+    })?;
+    let (sink, stream) = socket.split();
+    let sink = sink
+        .sink_map_err(|error| Error::new(error.to_string()))
+        .with(|text: String| async move { Ok::<_, Error>(Message::text(text)) });
+    let stream = stream
+        .take_while(|message| std::future::ready(!matches!(message, Ok(Message::Close(_)))))
+        .filter_map(|message| {
+            std::future::ready(match message {
+                Ok(Message::Text(text)) => Some(Ok(text.as_str().to_owned())),
+                Ok(_) => None,
+                Err(error) => Some(Err(Error::new(error.to_string()))),
+            })
+        });
+    Ok(WebSocket {
+        sink: Box::pin(sink),
+        stream: Box::pin(stream),
+    })
+}
+
+const WEBSOCKET_TIMEOUT: Duration = Duration::from_secs(10);

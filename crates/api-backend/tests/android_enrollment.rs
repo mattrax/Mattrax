@@ -385,7 +385,9 @@ async fn only_device_managers_can_enroll_a_shared_device() {
     config["tenant"]["access"]
         .as_array_mut()
         .expect("access")
-        .push(json!({ "provider": "server", "email": member.as_str(), "role": "self-enrollment" }));
+        .push(
+            json!({ "provider": "mattrax", "email": member.as_str(), "role": "self-enrollment" }),
+        );
     server.deploy(&tenant, &config).await;
 
     let token = server.enrollment_token(&tenant.id).await;

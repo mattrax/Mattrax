@@ -50,7 +50,7 @@ export default function AccountPage() {
                   </div>
                   <div>
                     <dt class="text-xs text-muted-foreground">Sign-in provider</dt>
-                    <dd>{signInLabel(current().session)}</dd>
+                    <dd>{signInLabel(current().session, current().mattrax)}</dd>
                     <dd class="break-all font-mono text-xs text-muted-foreground">
                       {current().session.provider}
                     </dd>
@@ -66,19 +66,20 @@ export default function AccountPage() {
                 </dl>
                 <Show
                   when={
-                    current().session.via_server &&
-                    current().session.server_provider === "mattrax-sso" &&
-                    current().services !== "off"
+                    current().session.provider === current().mattrax?.identity &&
+                    current().servicesUrl
                   }
                 >
-                  <a
-                    class="mt-4 inline-block text-xs underline underline-offset-2"
-                    href="https://mattrax.app/services"
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    Manage your Mattrax account
-                  </a>
+                  {(services) => (
+                    <a
+                      class="mt-4 inline-block text-xs underline underline-offset-2"
+                      href={`${services()}/services`}
+                      target="_blank"
+                      rel="noopener"
+                    >
+                      Manage your Mattrax account
+                    </a>
+                  )}
                 </Show>
               </Panel>
 

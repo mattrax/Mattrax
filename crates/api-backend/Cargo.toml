@@ -68,6 +68,7 @@ saml = { version = "0.1.0-alpha.6", default-features = false, features = [
 url = "2"
 
 [dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 pkcs1 = "0.8"
 spki = "0.8"
 mttx-depot-sqlite = { path = "../depot-sqlite" }

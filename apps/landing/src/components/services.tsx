@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Check, cn, Copy, TriangleAlert } from "@mattrax/ui";
+import { Alert, Button, Check, cn, Copy, TriangleAlert } from "@mattrax/ui";
 import { Meta, Title } from "@solidjs/meta";
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show } from "solid-js";
@@ -149,35 +149,6 @@ export function CommandBlock(props: { command: string }) {
       <CopyButton value={props.command} label="Copy command" />
     </div>
   );
-}
-
-const linkStatus = {
-  active: { variant: "success", dot: "success", label: "Active" },
-  pending: { variant: "warning", dot: "warning", label: "Pending" },
-  revoked: { variant: "subtle", dot: "neutral", label: "Revoked" },
-} as const;
-
-export function LinkStatusBadge(props: { status: "pending" | "active" | "revoked" }) {
-  const style = () => linkStatus[props.status];
-  return (
-    <Badge variant={style().variant} dot={style().dot}>
-      {style().label}
-    </Badge>
-  );
-}
-
-const billingStyles: Record<string, { variant: "success" | "warning" | "destructive" | "subtle"; label: string }> = {
-  trialing: { variant: "success", label: "Free period" },
-  active: { variant: "success", label: "Paid" },
-  past_due: { variant: "warning", label: "Payment failed" },
-  unpaid: { variant: "destructive", label: "Unpaid" },
-  incomplete: { variant: "warning", label: "Incomplete" },
-  canceled: { variant: "subtle", label: "Cancelled" },
-};
-
-export function BillingBadge(props: { status: string }) {
-  const style = () => billingStyles[props.status] ?? { variant: "subtle" as const, label: "No subscription" };
-  return <Badge variant={style().variant}>{style().label}</Badge>;
 }
 
 export function ErrorAlert(props: { title: string; message: string | null }) {

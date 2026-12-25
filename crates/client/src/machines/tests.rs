@@ -1,19 +1,16 @@
-use crate::client::DeviceGrant;
-use crate::error::{ApiFailure, CallError};
-use crate::init::PendingInit;
+use crate::init::{AdministratorBy, GenesisProvider};
+use crate::machines::CreationCredential;
 use crate::machines::{
-    GoneReason, Init, InitContext, InitEffect, InitError, InitEvent, InitState, Link, LinkEffect,
-    LinkEvent, LinkReport, LinkState, SignIn, SignInEffect, SignInError, SignInEvent, SignInState,
+    Approval, Authorization, GenesisAnswer, GoneReason, Identity, Init, InitContext, InitEffect,
+    InitError, InitEvent, InitState, Poll, Save, SignIn, SignInEffect, SignInEvent, SignInState,
+    Target,
 };
+use crate::setup_secret::SetupSecret;
 use mttx_api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, GetSessionError, GetTenantError, Health,
-    HealthStatus, Issue, PostOAuthDeviceAuthorizationError, PostOAuthTokenError, Problem,
-    ServerProviderKind, ServicesMode, SessionInfo, StartTenantLinkResponse, TenantLinkInfo,
-    TenantLinkStatus, TenantView, Version,
+    Health, HealthStatus, ServicesHealth, ServicesState, SessionInfo, TenantCreation, Version,
 };
-use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
-use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, run};
-use std::collections::BTreeMap;
+use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, drive, run};
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
 
@@ -42,9 +39,8 @@ fn step<M>(
 ) -> (Option<M::State>, Vec<M::Effect>)
 where
     M: Table + Machine,
-    M::State: Clone,
+    M::State: Clone + Kind,
     M::Event: Kind,
-    M::State: Kind,
     M::Error: std::fmt::Debug,
 {
     let transition = run::<M>(state, event, cx).expect("transition is legal");
@@ -63,90 +59,16 @@ fn tenant_id() -> TenantId {
     TenantId::parse("tnt_01J0000000000000000000000Z").expect("tenant id")
 }
 
-fn session(provider: &str, subject: &str) -> SessionInfo {
-    SessionInfo {
-        provider: provider.to_owned(),
-        subject: subject.to_owned(),
-        email: None,
-        claims_checked_at: timestamp(1),
-        via_server: true,
-        server_provider: ServerProviderKind::Oidc,
-        can_create_tenants: true,
-    }
-}
-
-fn tenant_view(active: bool) -> TenantView {
-    let tenant = Tenant {
-        id: tenant_id(),
-        name: "Acme".to_owned(),
-        domain: None,
-        created_at: timestamp(1),
-        active_deployment: None,
-        deleted_at: None,
-        restore_by: None,
-    };
-    TenantView {
-        tenant,
-        actor: Actor {
-            provider: "server".to_owned(),
-            subject: "subject-1".to_owned(),
-            email: None,
+fn authorization(expires_in: u64) -> SignInEvent {
+    SignInEvent::Authorized(Ok(Authorization {
+        device_code: "secret-device-code".to_owned(),
+        approval: Approval {
+            user_code: "ABCD-1234".to_owned(),
+            verification_uri_complete: "https://mdm.example/approve".to_owned(),
         },
-        permissions: vec!["tenants:write".to_owned()],
-        warnings: Vec::new(),
-        enrollment_url: None,
-        link: Some(TenantLinkInfo {
-            id: "tl_1".to_owned(),
-            status: if active {
-                TenantLinkStatus::Active
-            } else {
-                TenantLinkStatus::Revoked
-            },
-            billing_status: None,
-            billing_url: None,
-            last_heartbeat_at: None,
-            last_error: None,
-        }),
-    }
-}
-
-fn pending() -> PendingInit {
-    PendingInit {
-        server: "https://mdm.example".to_owned(),
-        name: "Acme".to_owned(),
-        tenant_id: tenant_id(),
-        requester_provider: "server".to_owned(),
-        requester_subject: "subject-1".to_owned(),
-        approve_url: None,
-        expires_at: None,
-    }
-}
-
-fn init_context(name: Option<&str>) -> InitContext {
-    InitContext {
-        config_path: PathBuf::from("/repo/mattrax.yaml"),
-        pending_path: PathBuf::from("/repo/mattrax.yaml.pending"),
-        server: "https://mdm.example".to_owned(),
-        name: name.map(str::to_owned),
-    }
-}
-
-fn api_failure<E>(error: E) -> CallError<E> {
-    CallError::Api(Box::new(ApiFailure {
-        status: http::StatusCode::BAD_REQUEST,
-        problem: Problem::new(http::StatusCode::BAD_REQUEST, "test", "test"),
-        error,
-    }))
-}
-
-fn authorization() -> DeviceAuthorization {
-    DeviceAuthorization {
-        device_code: "dc-1".to_owned(),
-        user_code: "ABCD-1234".to_owned(),
-        verification_uri_complete: "https://mdm.example/approve".to_owned(),
-        expires_in: 600,
+        expires_in,
         interval: 1,
-    }
+    }))
 }
 
 fn key_created() -> SignInEvent {
@@ -156,232 +78,169 @@ fn key_created() -> SignInEvent {
     .expect("key")))
 }
 
-fn start_signin(cx: &Cx<'_>, coverage: &mut Coverage) -> SignInState {
-    let (state, effects) = step::<SignIn>(None, SignInEvent::Begin { tenant: None }, cx, coverage);
-    assert!(matches!(effects.as_slice(), [SignInEffect::CreateKey]));
-    assert!(matches!(
-        state,
-        Some(SignInState::CreatingKey { tenant: None })
-    ));
-    let (state, effects) = step::<SignIn>(state.as_ref(), key_created(), cx, coverage);
-    assert!(matches!(
-        effects.as_slice(),
-        [SignInEffect::RequestAuthorization { tenant: None }]
-    ));
-    assert!(matches!(state, Some(SignInState::Starting { .. })));
-    let (state, _) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Authorized(Ok(authorization())),
-        cx,
-        coverage,
-    );
-    state.expect("awaiting approval")
-}
-
-#[test]
-fn sign_in_polls_grants_and_saves() {
-    let mut coverage = Coverage::new::<SignIn>();
-    let cx = cx_at(0);
-    let state = start_signin(&cx, &mut coverage);
-    assert!(matches!(state, SignInState::AwaitingApproval { .. }));
-
-    let (state, effects) = step::<SignIn>(
-        Some(&state),
-        SignInEvent::Polled(Err(api_failure(PostOAuthTokenError::AuthorizationPending))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(effects.as_slice(), [SignInEffect::Sleep(_)]));
-    let (state, effects) =
-        step::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(1), &mut coverage);
-    assert!(matches!(
-        effects.as_slice(),
-        [SignInEffect::PollToken { .. }]
-    ));
-    assert!(!format!("{effects:?}").contains(&authorization().device_code));
-
-    let (state, effects) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Polled(Ok(DeviceGrant {
-            access_token: "secret-access-token".to_owned(),
-            token_type: "DPoP".to_owned(),
-        })),
-        &cx_at(1),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [SignInEffect::CheckSession { .. }]
-    ));
-    assert!(!format!("{effects:?}").contains("secret-access-token"));
-    assert!(matches!(
-        state,
-        Some(SignInState::Granted { ref token, session: None, .. }) if token == "secret-access-token"
-    ));
-
-    let (state, effects) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Session(Ok(session("server", "subject-1"))),
-        &cx_at(1),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [SignInEffect::SaveCredential(credential)] if credential.token == "secret-access-token"
-    ));
-    assert!(!format!("{effects:?}").contains("secret-access-token"));
-    let (state, effects) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Saved(Ok(())),
-        &cx_at(1),
-        &mut coverage,
-    );
-    assert!(effects.is_empty());
-    assert!(matches!(state, Some(SignInState::Saved)));
-}
-
-#[test]
-fn sign_in_denial_expiry_and_timeout_end_gone() {
-    for (event, expected) in [
-        (
-            SignInEvent::Polled(Err(api_failure(PostOAuthTokenError::AccessDenied))),
-            GoneReason::Denied,
-        ),
-        (
-            SignInEvent::Polled(Err(api_failure(PostOAuthTokenError::ExpiredToken))),
-            GoneReason::Expired,
-        ),
-    ] {
-        let mut coverage = Coverage::new::<SignIn>();
-        let cx = cx_at(0);
-        let state = start_signin(&cx, &mut coverage);
-        let (state, effects) = step::<SignIn>(Some(&state), event, &cx, &mut coverage);
-        assert!(matches!(state, Some(SignInState::Gone)));
-        assert!(matches!(effects.as_slice(), [SignInEffect::Abort(reason)] if *reason == expected));
+fn identity(target: &Target) -> Identity {
+    match target {
+        Target::Server { .. } => Identity::Session(SessionInfo {
+            provider: "server".to_owned(),
+            subject: "subject-1".to_owned(),
+            email: None,
+            claims_checked_at: timestamp(1),
+        }),
+        Target::Account => Identity::Account {
+            email: Some("ada@example.com".to_owned()),
+        },
     }
+}
 
+const TARGETS: [Target; 2] = [Target::Server { tenant: None }, Target::Account];
+
+fn start_signin(target: Target, expires_in: u64, coverage: &mut Coverage) -> Option<SignInState> {
+    let cx = cx_at(0);
+    let server = matches!(target, Target::Server { .. });
+    let (mut state, _) = step::<SignIn>(None, SignInEvent::Begin(target), &cx, coverage);
+    if server {
+        state = step::<SignIn>(state.as_ref(), key_created(), &cx, coverage).0;
+    }
+    let (state, effects) = step::<SignIn>(state.as_ref(), authorization(expires_in), &cx, coverage);
+    assert!(matches!(
+        effects.as_slice(),
+        [SignInEffect::Announce(_), SignInEffect::PollToken { key, .. }] if key.is_some() == server
+    ));
+    assert!(!format!("{effects:?}").contains("secret-device-code"));
+    state
+}
+
+#[test]
+fn sign_in_polls_slows_down_and_saves_what_each_target_grants() {
+    for target in TARGETS {
+        let mut coverage = Coverage::new::<SignIn>();
+        let state = start_signin(target.clone(), 600, &mut coverage);
+        let (state, effects) = step::<SignIn>(
+            state.as_ref(),
+            SignInEvent::Polled(Err(Poll::Pending)),
+            &cx_at(0),
+            &mut coverage,
+        );
+        assert!(matches!(effects.as_slice(), [SignInEffect::Sleep(_)]));
+        let (state, _) = step::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(1), &mut coverage);
+        let (state, effects) = step::<SignIn>(
+            state.as_ref(),
+            SignInEvent::Polled(Err(Poll::SlowDown)),
+            &cx_at(1),
+            &mut coverage,
+        );
+        assert!(
+            matches!(effects.as_slice(), [SignInEffect::Sleep(slept)] if *slept == Duration::seconds(6))
+        );
+        assert!(run::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(2)).is_err());
+        let (state, _) = step::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(7), &mut coverage);
+        let (state, effects) = step::<SignIn>(
+            state.as_ref(),
+            SignInEvent::Polled(Ok("secret-token".to_owned())),
+            &cx_at(7),
+            &mut coverage,
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [SignInEffect::Identify { token, .. }] if token == "secret-token"
+        ));
+        assert!(!format!("{effects:?}").contains("secret-token"));
+        let (state, effects) = step::<SignIn>(
+            state.as_ref(),
+            SignInEvent::Identified(Ok(identity(&target))),
+            &cx_at(7),
+            &mut coverage,
+        );
+        match (&target, effects.as_slice()) {
+            (Target::Server { .. }, [SignInEffect::Save(Save::Session(credential))]) => {
+                assert_eq!(credential.token, "secret-token");
+            }
+            (Target::Account, [SignInEffect::Save(Save::Account { token, email })]) => {
+                assert_eq!(token, "secret-token");
+                assert!(email.is_some());
+            }
+            (_, effects) => panic!("unexpected {effects:?}"),
+        }
+        assert!(!format!("{effects:?}").contains("secret-token"));
+        let (state, _) = step::<SignIn>(
+            state.as_ref(),
+            SignInEvent::Saved(Ok(())),
+            &cx_at(7),
+            &mut coverage,
+        );
+        assert!(matches!(state, Some(SignInState::Saved)));
+    }
+}
+
+#[test]
+fn sign_in_ends_on_denial_expiry_and_its_deadline() {
+    for target in TARGETS {
+        for (expires_in, poll, reason) in [
+            (600, Poll::Denied, GoneReason::Denied),
+            (600, Poll::Expired, GoneReason::Expired),
+            (0, Poll::Pending, GoneReason::TimedOut),
+            (3, Poll::SlowDown, GoneReason::TimedOut),
+        ] {
+            let mut coverage = Coverage::new::<SignIn>();
+            let state = start_signin(target.clone(), expires_in, &mut coverage);
+            let (state, effects) = step::<SignIn>(
+                state.as_ref(),
+                SignInEvent::Polled(Err(poll)),
+                &cx_at(0),
+                &mut coverage,
+            );
+            assert!(matches!(state, Some(SignInState::Gone)));
+            assert!(matches!(effects.as_slice(), [SignInEffect::Abort(gone)] if *gone == reason));
+        }
+    }
+}
+
+fn sign_in_event(byte: u8) -> SignInEvent {
+    match byte % 9 {
+        0 => SignInEvent::Begin(TARGETS[usize::from(byte >> 7)].clone()),
+        1 => key_created(),
+        2 => authorization(u64::from(byte >> 4)),
+        3 => SignInEvent::Polled(Ok("token".to_owned())),
+        4 => SignInEvent::Polled(Err(match byte >> 6 {
+            0 => Poll::Pending,
+            1 => Poll::SlowDown,
+            2 => Poll::Denied,
+            _ => Poll::Expired,
+        })),
+        5 => SignInEvent::Due,
+        6 => SignInEvent::Identified(Ok(identity(&TARGETS[usize::from(byte >> 7)]))),
+        7 => SignInEvent::Saved(Ok(())),
+        _ => SignInEvent::Identified(Err("down".to_owned())),
+    }
+}
+
+#[tear_pbt::test]
+fn every_accepted_sign_in_transition_is_a_table_row(bytes: Vec<u8>, seconds: Vec<u8>) {
     let mut coverage = Coverage::new::<SignIn>();
-    let cx = cx_at(0);
-    let (state, _) = step::<SignIn>(
-        None,
-        SignInEvent::Begin { tenant: None },
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<SignIn>(state.as_ref(), key_created(), &cx, &mut coverage);
-    let mut auth = authorization();
-    auth.expires_in = 0;
-    let (state, _) = step::<SignIn>(
-        state.as_ref(),
-        SignInEvent::Authorized(Ok(auth)),
-        &cx,
-        &mut coverage,
-    );
-    let state = state.expect("awaiting approval");
-    let (state, effects) = step::<SignIn>(
-        Some(&state),
-        SignInEvent::Polled(Err(api_failure(PostOAuthTokenError::AuthorizationPending))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(state, Some(SignInState::Gone)));
-    assert!(matches!(
-        effects.as_slice(),
-        [SignInEffect::Abort(GoneReason::TimedOut)]
-    ));
+    let mut state = None;
+    for (index, byte) in bytes.into_iter().enumerate() {
+        let elapsed = seconds.get(index).copied().map_or(0, i64::from);
+        if let Ok(transition) = run::<SignIn>(state.as_ref(), sign_in_event(byte), &cx_at(elapsed))
+        {
+            coverage
+                .record::<SignIn>(&transition)
+                .expect("every accepted transition is a row");
+            state = transition.into_parts().1.state;
+        }
+    }
 }
 
-#[test]
-fn link_treats_an_active_link_as_success() {
-    let mut coverage = Coverage::new::<Link>();
-    let cx = cx_at(0);
-    let (state, effects) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    assert!(matches!(effects.as_slice(), [LinkEffect::CheckTenant]));
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(true))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [LinkEffect::Report(LinkReport::AlreadyLinked)]
-    ));
-    assert!(matches!(state, Some(LinkState::Linked)));
+fn init_context(name: Option<&str>, secret: Option<&str>, interactive: bool) -> InitContext {
+    InitContext {
+        config_path: PathBuf::from("/repo/mattrax.yaml"),
+        server: "https://mdm.example".to_owned(),
+        name: name.map(str::to_owned),
+        secret: secret.and_then(SetupSecret::new),
+        interactive,
+    }
 }
 
-#[test]
-fn link_polls_until_active_and_times_out() {
-    let mut coverage = Coverage::new::<Link>();
-    let cx = cx_at(0);
-    let (state, _) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Started(Ok(StartTenantLinkResponse {
-            approve_url: "https://mdm.example/link".to_owned(),
-            expires_at: timestamp(60),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, LinkEffect::PollTenant))
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(2), &mut coverage);
-    let (state, effects) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(true))),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [LinkEffect::Report(LinkReport::Linked)]
-    ));
-    assert!(matches!(state, Some(LinkState::Linked)));
-
-    let mut coverage = Coverage::new::<Link>();
-    let (state, _) = step::<Link>(None, LinkEvent::Begin, &cx, &mut coverage);
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::TenantChecked(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Started(Ok(StartTenantLinkResponse {
-            approve_url: "https://mdm.example/link".to_owned(),
-            expires_at: timestamp(60),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(
-        state.as_ref(),
-        LinkEvent::Polled(Ok(tenant_view(false))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Link>(state.as_ref(), LinkEvent::Due, &cx_at(60), &mut coverage);
-    assert!(matches!(state, Some(LinkState::TimedOut)));
-}
-
-fn health() -> Health {
+fn health(services: bool, secret: bool) -> Health {
     Health {
         version: Version {
             major: 1,
@@ -390,389 +249,213 @@ fn health() -> Health {
         },
         storage: HealthStatus::Ok,
         depot: HealthStatus::Ok,
-        services: ServicesMode::Off,
+        services: ServicesHealth {
+            state: if services {
+                ServicesState::Connected
+            } else {
+                ServicesState::Off
+            },
+            key_id: services.then(|| "sha256:00".to_owned()),
+        },
+        tenant_creation: TenantCreation {
+            services,
+            any_account: services,
+            secret,
+        },
     }
 }
 
-#[test]
-fn sign_in_fails_when_no_key_can_be_made() {
-    let cx = cx_at(0);
-    let mut coverage = Coverage::new::<SignIn>();
-    let (state, _) = step::<SignIn>(
-        None,
-        SignInEvent::Begin { tenant: None },
-        &cx,
-        &mut coverage,
-    );
-    let result = run::<SignIn>(
-        state.as_ref(),
-        SignInEvent::KeyCreated(Err("no entropy".to_owned())),
-        &cx,
-    );
-    assert!(matches!(result, Err(SignInError::Key(message)) if message == "no entropy"));
+fn inspected(account: bool) -> InitEvent {
+    InitEvent::Inspected {
+        config_exists: false,
+        account,
+    }
 }
 
-fn grant() -> SignInEvent {
-    SignInEvent::Polled(Ok(DeviceGrant {
-        access_token: "tok".to_owned(),
-        token_type: "DPoP".to_owned(),
+fn created() -> InitEvent {
+    InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse {
+        tenant: Tenant {
+            id: tenant_id(),
+            name: "Acme".to_owned(),
+            domain: None,
+            created_at: timestamp(1),
+            active_deployment: None,
+            deleted_at: None,
+            restore_by: None,
+        },
     }))
 }
 
-fn finish_signin(
-    state: InitState,
-    coverage: &mut Coverage,
-    cx: &Cx<'_>,
-) -> (Option<InitState>, Vec<InitEffect>) {
-    let (state, _) = step::<Init>(Some(&state), InitEvent::SignIn(key_created()), cx, coverage);
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SignIn(SignInEvent::Authorized(Ok(authorization()))),
-        cx,
-        coverage,
-    );
-    let (state, _) = step::<Init>(state.as_ref(), InitEvent::SignIn(grant()), cx, coverage);
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SignIn(SignInEvent::Session(Ok(session("server", "subject-1")))),
-        cx,
-        coverage,
-    );
-    step::<Init>(
-        state.as_ref(),
-        InitEvent::SignIn(SignInEvent::Saved(Ok(()))),
-        cx,
-        coverage,
-    )
+fn genesis(provider: GenesisProvider, by: AdministratorBy, administrator: &str) -> InitEvent {
+    InitEvent::GenesisEntered(GenesisAnswer {
+        provider,
+        by,
+        administrator: administrator.to_owned(),
+    })
 }
 
-#[test]
-fn init_fresh_run_creates_waits_and_writes() {
-    let mut coverage = Coverage::new::<Init>();
+fn oidc() -> GenesisProvider {
+    GenesisProvider::Oidc {
+        issuer: "https://idp.example".to_owned(),
+        client_id: "mdm".to_owned(),
+    }
+}
+
+fn init_after_health(
+    context: InitContext,
+    inspected: InitEvent,
+    health: Health,
+    coverage: &mut Coverage,
+) -> Result<(Option<InitState>, Vec<InitEffect>), InitError> {
     let cx = cx_at(0);
-    let context = init_context(Some("Acme"));
-    let (state, effects) = step::<Init>(None, InitEvent::Begin { context }, &cx, &mut coverage);
-    assert!(matches!(effects.as_slice(), [InitEffect::CheckPath { .. }]));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: None,
-        },
-        &cx,
-        &mut coverage,
-    );
+    let (state, _) = step::<Init>(None, InitEvent::Begin { context }, &cx, coverage);
+    let (state, _) = step::<Init>(state.as_ref(), inspected, &cx, coverage);
+    let transition = run::<Init>(state.as_ref(), InitEvent::HealthChecked(Ok(health)), &cx)?;
+    coverage
+        .record::<Init>(&transition)
+        .expect("transition is a table row");
+    let (_, next) = transition.into_parts();
+    Ok((next.state, next.effects))
+}
+
+fn finish_init(state: Option<InitState>, coverage: &mut Coverage) {
+    let cx = cx_at(0);
+    let (state, effects) = step::<Init>(state.as_ref(), created(), &cx, coverage);
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::CheckHealth { .. }]
+        [InitEffect::SignInToTenant { .. }]
     ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::HealthChecked(Ok(health())),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CheckSession { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(None)),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::SignIn(SignInEffect::CreateKey)]
-    ));
-    let (state, effects) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::WritePending { .. }]
-    ));
-    assert!(matches!(state, Some(InitState::Reserving { .. })));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PendingWritten(Ok(())),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CreateTenant { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse::AwaitingApproval {
-            tenant_id: tenant_id(),
-            approve_url: "https://mdm.example/approve".to_owned(),
-            expires_at: timestamp(30),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, InitEffect::PollTenant { .. }))
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Err(api_failure(GetTenantError::TenantNotFound {
-            detail: "not yet".to_owned(),
-        }))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(2), &mut coverage);
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Ok(tenant_view(false))),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::ExportConfig { .. }]
-    ));
+    let (state, _) = step::<Init>(state.as_ref(), InitEvent::SignedIn(Ok(())), &cx, coverage);
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
-        &cx_at(2),
-        &mut coverage,
+        &cx,
+        coverage,
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::WriteConfig { .. }]
+        [InitEffect::WriteConfig { contents, .. }] if contents.contains("server: \"https://mdm.example\"")
     ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Written(Ok(())),
-        &cx_at(2),
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::RemovePending { .. }]
-    ));
+    let (state, _) = step::<Init>(state.as_ref(), InitEvent::Written(Ok(())), &cx, coverage);
     assert!(matches!(state, Some(InitState::Done)));
 }
 
 #[test]
-fn init_waits_recreate_after_expiry_and_resume_reuses_the_tenant_id() {
+fn init_with_a_setup_secret_creates_the_genesis_it_is_given() {
     let mut coverage = Coverage::new::<Init>();
     let cx = cx_at(0);
     let (state, _) = step::<Init>(
         None,
         InitEvent::Begin {
-            context: init_context(Some("Acme")),
+            context: init_context(None, None, true),
         },
         &cx,
         &mut coverage,
     );
-    let (state, _) = step::<Init>(
+    let exists = run::<Init>(
         state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: None,
-        },
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::HealthChecked(Ok(health())),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(None)),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PendingWritten(Ok(())),
-        &cx,
-        &mut coverage,
-    );
-    let state = state.expect("creating");
-    let pending_id = match &state {
-        InitState::Creating { pending, .. } => pending.tenant_id.clone(),
-        _ => panic!("expected creating"),
-    };
-    let (state, _) = step::<Init>(
-        Some(&state),
-        InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse::AwaitingApproval {
-            tenant_id: pending_id.clone(),
-            approve_url: "https://mdm.example/approve".to_owned(),
-            expires_at: timestamp(10),
-        })),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::Polled(Err(api_failure(GetTenantError::TenantNotFound {
-            detail: "not yet".to_owned(),
-        }))),
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Due, &cx_at(10), &mut coverage);
-    assert!(
-        matches!(effects.as_slice(), [InitEffect::CreateTenant { tenant_id, .. }] if *tenant_id == pending_id)
-    );
-    assert!(matches!(state, Some(InitState::Creating { .. })));
-
-    let mut coverage = Coverage::new::<Init>();
-    let mut p = pending();
-    p.tenant_id = pending_id.clone();
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(None),
-        },
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: Some(p.clone()),
-        },
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CheckSession { .. }]
-    ));
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(Some(session("server", "subject-1")))),
-        &cx,
-        &mut coverage,
-    );
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::CreateTenant { tenant_id, name, .. }] if *tenant_id == pending_id && name == "Acme"
-    ));
-    assert!(matches!(state, Some(InitState::Creating { .. })));
-}
-
-#[test]
-fn init_reports_config_already_done_and_wrong_identity() {
-    let mut coverage = Coverage::new::<Init>();
-    let cx = cx_at(0);
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(None),
-        },
-        &cx,
-        &mut coverage,
-    );
-    let p = pending();
-    let (state, effects) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
+        InitEvent::Inspected {
             config_exists: true,
-            config_tenant: Some(p.tenant_id.clone()),
-            pending: Some(p.clone()),
+            account: false,
         },
         &cx,
-        &mut coverage,
     );
     assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, InitEffect::RemovePending { .. }))
+        matches!(exists, Err(InitError::Failed(message)) if message.contains("already exists"))
     );
-    assert!(matches!(state, Some(InitState::Done)));
 
-    let mut coverage = Coverage::new::<Init>();
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(None),
-        },
-        &cx,
+    let (state, effects) = init_after_health(
+        init_context(Some("Acme"), None, true),
+        inspected(false),
+        health(false, true),
         &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: Some(p.clone()),
-        },
-        &cx,
-        &mut coverage,
-    );
+    )
+    .expect("the setup secret is asked for");
+    assert!(matches!(effects.as_slice(), [InitEffect::PromptSecret]));
     let (state, effects) = step::<Init>(
         state.as_ref(),
-        InitEvent::SessionChecked(Ok(Some(session("server", "someone-else")))),
+        InitEvent::SecretEntered("  ".to_owned()),
+        &cx,
+        &mut coverage,
+    );
+    assert!(matches!(effects.as_slice(), [InitEffect::PromptSecret]));
+    let (mut state, effects) = step::<Init>(
+        state.as_ref(),
+        InitEvent::SecretEntered(" s3cret ".to_owned()),
         &cx,
         &mut coverage,
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::ReportWrongIdentity { .. }]
+        [InitEffect::PromptGenesis {
+            mattrax: false,
+            problem: None
+        }]
     ));
-    assert!(matches!(state, Some(InitState::WrongIdentity { .. })));
-    let (state, effects) = step::<Init>(state.as_ref(), InitEvent::Continue, &cx, &mut coverage);
-    assert!(matches!(
-        effects.as_slice(),
-        [InitEffect::SignIn(SignInEffect::CreateKey)]
-    ));
-    assert!(matches!(state, Some(InitState::SigningIn { .. })));
+    for refused in [
+        genesis(
+            GenesisProvider::Mattrax,
+            AdministratorBy::Email,
+            "ada@example.com",
+        ),
+        genesis(oidc(), AdministratorBy::Email, "not an email"),
+        genesis(oidc(), AdministratorBy::Subject, "  "),
+    ] {
+        let (next, effects) = step::<Init>(state.as_ref(), refused, &cx, &mut coverage);
+        assert!(matches!(
+            effects.as_slice(),
+            [InitEffect::PromptGenesis {
+                problem: Some(_),
+                ..
+            }]
+        ));
+        state = next;
+    }
+    let (state, effects) = step::<Init>(
+        state.as_ref(),
+        genesis(oidc(), AdministratorBy::Email, "ada@example.com"),
+        &cx,
+        &mut coverage,
+    );
+    let [
+        InitEffect::CreateTenant {
+            credential, config, ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected CreateTenant, got {effects:?}");
+    };
+    assert_eq!(
+        credential,
+        &CreationCredential::Secret(SetupSecret::new("s3cret").expect("not empty"))
+    );
+    let config = config.as_ref().expect("a setup secret carries its genesis");
+    assert_eq!(
+        config.tenant.access[0].email.as_deref(),
+        Some("ada@example.com")
+    );
+    finish_init(state, &mut coverage);
 }
 
 #[test]
-fn init_asks_for_a_name_when_not_given() {
+fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
     let mut coverage = Coverage::new::<Init>();
     let cx = cx_at(0);
-    let (state, _) = step::<Init>(
-        None,
-        InitEvent::Begin {
-            context: init_context(None),
-        },
-        &cx,
+    let (state, effects) = init_after_health(
+        init_context(None, None, false),
+        inspected(false),
+        health(true, false),
         &mut coverage,
-    );
-    let (state, _) = step::<Init>(
+    )
+    .expect("services creates");
+    assert!(matches!(effects.as_slice(), [InitEffect::SignInAccount]));
+    let (state, effects) = step::<Init>(
         state.as_ref(),
-        InitEvent::PathsChecked {
-            config_exists: false,
-            config_tenant: None,
-            pending: None,
-        },
+        InitEvent::AccountSignedIn(Ok(())),
         &cx,
         &mut coverage,
     );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::HealthChecked(Ok(health())),
-        &cx,
-        &mut coverage,
-    );
-    let (state, _) = step::<Init>(
-        state.as_ref(),
-        InitEvent::SessionChecked(Ok(None)),
-        &cx,
-        &mut coverage,
-    );
-    let (state, effects) = finish_signin(state.expect("signing in"), &mut coverage, &cx);
     assert!(matches!(effects.as_slice(), [InitEffect::PromptName]));
-    assert!(matches!(state, Some(InitState::AskingName { .. })));
     let (state, effects) = step::<Init>(
         state.as_ref(),
         InitEvent::NameEntered("  ".to_owned()),
@@ -788,9 +471,116 @@ fn init_asks_for_a_name_when_not_given() {
     );
     assert!(matches!(
         effects.as_slice(),
-        [InitEffect::WritePending { .. }]
+        [InitEffect::RequestServicesGrant { .. }]
     ));
-    assert!(matches!(state, Some(InitState::Reserving { .. })));
+    let (state, effects) = step::<Init>(
+        state.as_ref(),
+        InitEvent::Granted(Ok("grant".to_owned())),
+        &cx,
+        &mut coverage,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [InitEffect::CreateTenant {
+            credential: CreationCredential::Grant(_),
+            config: None,
+            ..
+        }]
+    ));
+    finish_init(state, &mut coverage);
+}
+
+#[tear_pbt::test]
+fn init_uses_the_given_secret_or_else_services_or_else_asks_for_a_secret(
+    given: bool,
+    services: bool,
+    secret_allowed: bool,
+    interactive: bool,
+) {
+    let mut coverage = Coverage::new::<Init>();
+    let result = init_after_health(
+        init_context(Some("Acme"), given.then_some("s3cret"), interactive),
+        inspected(true),
+        health(services, secret_allowed),
+        &mut coverage,
+    );
+    match result.map(|(_, effects)| effects) {
+        Ok(effects) if given && secret_allowed => {
+            assert!(matches!(
+                effects.as_slice(),
+                [InitEffect::PromptGenesis { .. }]
+            ));
+        }
+        Ok(effects) if !given && services => {
+            assert!(matches!(
+                effects.as_slice(),
+                [InitEffect::RequestServicesGrant { server_key, .. }] if server_key == "sha256:00"
+            ));
+        }
+        Ok(effects) if !given && secret_allowed && interactive => {
+            assert!(matches!(effects.as_slice(), [InitEffect::PromptSecret]));
+        }
+        Err(InitError::Failed(message))
+            if (given && !secret_allowed) || (!given && !services && !secret_allowed) =>
+        {
+            assert!(message.contains("MATTRAX_TENANT_CREATORS"), "{message}");
+        }
+        Err(InitError::Failed(message)) if !given && !services && !interactive => {
+            assert!(message.contains("--secret"), "{message}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn init_event(byte: u8) -> InitEvent {
+    match byte % 13 {
+        0 => InitEvent::Begin {
+            context: init_context(
+                (byte & 0x10 != 0).then_some("Acme"),
+                (byte & 0x20 != 0).then_some("s3cret"),
+                byte & 0x40 != 0,
+            ),
+        },
+        1 => InitEvent::Inspected {
+            config_exists: byte & 0x80 != 0,
+            account: byte & 0x40 != 0,
+        },
+        2 => InitEvent::HealthChecked(Ok(health(byte & 0x10 != 0, byte & 0x20 != 0))),
+        3 => InitEvent::AccountSignedIn(Ok(())),
+        4 => InitEvent::NameEntered(if byte & 0x10 == 0 { " " } else { "Acme" }.to_owned()),
+        5 => genesis(
+            if byte & 0x20 == 0 {
+                GenesisProvider::Mattrax
+            } else {
+                oidc()
+            },
+            AdministratorBy::Email,
+            if byte & 0x10 == 0 {
+                "nope"
+            } else {
+                "ada@example.com"
+            },
+        ),
+        6 => InitEvent::Granted(Ok("grant".to_owned())),
+        7 => created(),
+        8 => InitEvent::SignedIn(Ok(())),
+        9 => InitEvent::ConfigExported(Ok("tenant:\n  name: Acme\n".to_owned())),
+        10 => InitEvent::Written(Ok(())),
+        11 => InitEvent::SecretEntered(if byte & 0x10 == 0 { " " } else { "s3cret" }.to_owned()),
+        _ => InitEvent::Granted(Err("no".to_owned())),
+    }
+}
+
+#[tear_pbt::test]
+fn every_accepted_init_transition_is_a_table_row(bytes: Vec<u8>) {
+    let mut coverage = Coverage::new::<Init>();
+    drive::<Init>(
+        bytes.into_iter().map(init_event),
+        &cx_at(0),
+        &mut coverage,
+        |_| {},
+    )
+    .expect("every accepted transition is a row");
 }
 
 #[test]
@@ -837,17 +627,4 @@ fn unknown_codes_decode_as_unrecognised() {
         assert_eq!(error.issues().len(), 1, "{code}");
         assert_eq!(error.issues()[0].code, code);
     }
-    let _: BTreeMap<String, String> = BTreeMap::new();
-    let _ = (
-        Issue {
-            code: String::new(),
-            pointer: String::new(),
-            message: String::new(),
-        },
-        SignInError::Invalid("x"),
-        InitError::Invalid("x"),
-        DeviceAuthorizationRequest { tenant: None },
-        GetSessionError::Unrecognised,
-        PostOAuthDeviceAuthorizationError::Unrecognised,
-    );
 }

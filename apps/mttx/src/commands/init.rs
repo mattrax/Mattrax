@@ -1,26 +1,25 @@
 //! `mttx init`: create a tenant and write its configuration.
 //!
-//! The tenant ID is chosen and recorded in `<config>.pending` before the server
-//! is asked to create the tenant. An interrupted run resumes from that file, and
-//! a retry can't create a second tenant. The configuration and `AGENTS.md` are
-//! written before the pending file is removed, so a finished init always leaves
-//! a configuration behind.
+//! The tenant is created with the server's setup secret (`--secret` or
+//! `MATTRAX_SETUP_SECRET`), or with a creation grant Mattrax Cloud Services
+//! issues for the signed-in Mattrax account.
+//! After creating, `mttx init` signs in to the tenant, which proves its
+//! genesis configuration lets someone in.
 
 use std::path::Path;
 use std::str::FromStr as _;
 
 use lexopt::prelude::*;
 use mttx_api::CreateTenantResponse;
-use mttx_client::init;
-use mttx_client::machines::{
-    Init, InitContext, InitEffect, InitError, InitEvent, InitState, SignInEffect, SignInEvent,
-};
-use mttx_client::signin::Performed;
-use mttx_client::{CLOUD_URL, Client, Context, KeyStore, normalise_server};
-use mttx_domain::{DeploymentVersion, Tenant};
+use mttx_client::init::{AdministratorBy, GenesisProvider};
+use mttx_client::machines::{GenesisAnswer, Init, InitContext, InitEffect, InitEvent, InitState};
+use mttx_client::services::Services;
+use mttx_client::setup_secret::SetupSecret;
+use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
+use mttx_domain::{DeploymentVersion, TenantId};
 use mttx_machine::{Cx, run as run_machine};
 
-use super::{Action, Command, print_action_help};
+use super::{Action, Command, print_action_help, tenant_client};
 use crate::error::{Error, Usage};
 use crate::prompt;
 use crate::signin;
@@ -38,7 +37,7 @@ pub const COMMAND: Command = Command {
 pub const ACTION: Action = Action {
     name: "init",
     about: "Create a tenant and write its configuration at --config (default ./mattrax.yaml)",
-    usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--abandon]",
+    usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--secret <setup secret>]",
     run: run_action,
 };
 
@@ -49,7 +48,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut server = None;
     let mut name = None;
-    let mut abandon = false;
+    let mut secret = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -58,194 +57,110 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
             }
             Long("server") => server = Some(parser.value()?.string()?),
             Long("name") => name = Some(parser.value()?.string()?),
-            Long("abandon") => abandon = true,
+            Long("secret") => secret = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
 
     let config_path = crate::host::init_config_path()?;
-    let pending_path = init::pending_path(&config_path);
-    let context = crate::host::context()?;
-
-    if abandon {
-        let pending = init::read_pending(&context, &pending_path).map_err(crate::error::client)?;
-        init::remove_pending(&context, &pending_path).map_err(crate::error::client)?;
-        match pending {
-            Some(pending) => println!(
-                "Abandoned the tenant {} that was being created. It stays on the server; delete it there if you don't need it.",
-                pending.tenant_id
-            ),
-            None => println!("Nothing to abandon."),
-        }
-        return Ok(());
-    }
-
-    super::block_on(init(server, name, &config_path, &pending_path))
-}
-
-fn map_error(error: InitError) -> Error {
-    crate::error::msg(error.to_string())
-}
-
-async fn init(
-    server: Option<String>,
-    name: Option<String>,
-    config_path: &Path,
-    pending_path: &Path,
-) -> Result<(), Error> {
-    let context = crate::host::context()?;
-    let server = server
-        .map(|server| normalise_server(&server))
-        .unwrap_or_else(|| CLOUD_URL.to_owned());
-    let init_context = InitContext {
-        config_path: config_path.to_path_buf(),
-        pending_path: pending_path.to_path_buf(),
-        server,
+    super::block_on(init(InitContext {
+        server: server
+            .map(|server| normalise_server(&server))
+            .unwrap_or_else(|| CLOUD_URL.to_owned()),
+        config_path,
         name,
-    };
+        secret: secret
+            .or(crate::host::setup_secret()?)
+            .as_deref()
+            .and_then(SetupSecret::new),
+        interactive: prompt::stdin_is_terminal(),
+    }))
+}
+
+async fn init(init_context: InitContext) -> Result<(), Error> {
+    let context = crate::host::context()?;
+    let config_path = init_context.config_path.clone();
     let mut state: Option<InitState> = None;
     let mut event = InitEvent::Begin {
-        context: init_context.clone(),
+        context: init_context,
     };
-    let mut created_tenant: Option<Tenant> = None;
-    let mut already_done = false;
-    let mut relogged_in = false;
     loop {
         let cx = Cx {
             now: context.clock.now().to_offset_date_time(),
             entropy: &context,
         };
-        let transition = match run_machine::<Init>(state.as_ref(), event, &cx) {
-            Ok(transition) => transition,
-            Err(InitError::SessionExpired) if !relogged_in => {
-                relogged_in = true;
-                signin::sign_in_and_store(&init_context.server, None).await?;
-                state = None;
-                event = InitEvent::Begin {
-                    context: init_context.clone(),
-                };
-                continue;
-            }
-            Err(InitError::ConfigExists) => {
-                return Err(crate::error::msg(format!(
-                    "a configuration already exists at '{}'; run `mttx validate` to check it",
-                    config_path.display()
-                )));
-            }
-            Err(other) => return Err(map_error(other)),
-        };
-        let (_, next) = transition.into_parts();
+        let (_, next) = run_machine::<Init>(state.as_ref(), event, &cx)
+            .map_err(|error| crate::error::msg(error.to_string()))?
+            .into_parts();
         state = next.state;
         let mut next_event = None;
         for effect in next.effects {
-            match effect {
-                InitEffect::CheckPath {
-                    config_path,
-                    pending_path,
-                } => {
-                    let pending = init::read_pending(&context, &pending_path)
-                        .map_err(crate::error::client)?;
-                    let config_exists = crate::host::is_file(&config_path)?;
-                    let config_tenant = if config_exists && pending.is_some() {
-                        match super::resolve_config(&config_path) {
-                            Ok(resolved) => resolved.config.tenant.id.clone(),
-                            Err(error) => return Err(error),
-                        }
-                    } else {
-                        None
-                    };
-                    if !config_exists && let Some(pending) = &pending {
-                        println!(
-                            "Resuming the tenant {} from {}.",
-                            pending.tenant_id,
-                            pending_path.display()
-                        );
+            next_event = Some(match effect {
+                InitEffect::Inspect { config_path } => {
+                    let credentials = Credentials::load(&context).map_err(crate::error::msg)?;
+                    InitEvent::Inspected {
+                        config_exists: crate::host::is_file(&config_path)?,
+                        account: credentials.account.is_some(),
                     }
-                    next_event = Some(InitEvent::PathsChecked {
-                        config_exists,
-                        config_tenant,
-                        pending,
-                    });
                 }
                 InitEffect::CheckHealth { server } => {
-                    let probe =
-                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let result = probe.health().await;
-                    next_event = Some(InitEvent::HealthChecked(result));
+                    InitEvent::HealthChecked(Client::new(&server, context.clone()).health().await)
                 }
-                InitEffect::CheckSession { server } => {
-                    let client =
-                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let result = if client.stored().is_some() {
-                        match client.session_typed().await {
-                            Ok(session) => Ok(Some(session)),
-                            Err(error) => Err(error),
-                        }
-                    } else {
-                        Ok(None)
-                    };
-                    next_event = Some(InitEvent::SessionChecked(result));
+                InitEffect::SignInAccount => {
+                    println!("Sign in to your Mattrax account to create the tenant.");
+                    InitEvent::AccountSignedIn(
+                        signin::sign_in_account()
+                            .await
+                            .map(drop)
+                            .map_err(|error| error.to_string()),
+                    )
                 }
-                InitEffect::SignIn(effect) => {
-                    if let Some(event) =
-                        run_signin_effect(&context, &init_context.server, effect).await?
-                    {
-                        next_event = Some(InitEvent::SignIn(event));
+                InitEffect::PromptSecret => InitEvent::SecretEntered(prompt::ask_hidden(
+                    "Setup secret (from `mttx setup-secret`): ",
+                )?),
+                InitEffect::PromptName => InitEvent::NameEntered(prompt::ask("Tenant name: ")?),
+                InitEffect::PromptGenesis { mattrax, problem } => {
+                    if let Some(problem) = problem {
+                        eprintln!("{problem}");
                     }
+                    InitEvent::GenesisEntered(prompt_genesis(mattrax)?)
                 }
-                InitEffect::PromptName => {
-                    let name = prompt::ask("Tenant name: ")?;
-                    next_event = Some(InitEvent::NameEntered(name));
-                }
-                InitEffect::WritePending { path, pending } => {
-                    let result = init::write_pending(&context, &path, &pending);
-                    if matches!(state, Some(InitState::Reserving { .. })) {
-                        next_event = Some(InitEvent::PendingWritten(
-                            result.map_err(|error| error.to_string()),
-                        ));
-                    } else {
-                        result.map_err(crate::error::client)?;
-                    }
-                }
-                InitEffect::RemovePending { path } => {
-                    init::remove_pending(&context, &path).map_err(crate::error::client)?;
-                }
+                InitEffect::RequestServicesGrant {
+                    server_key,
+                    tenant_id,
+                } => InitEvent::Granted(services_grant(&context, &server_key, &tenant_id).await),
                 InitEffect::CreateTenant {
                     server,
                     tenant_id,
                     name,
+                    credential,
+                    config,
                 } => {
-                    let client =
-                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let result = client.create_tenant_typed(&tenant_id, &name).await;
-                    if let Ok(CreateTenantResponse::Created { tenant }) = &result {
-                        created_tenant = Some(tenant.clone());
-                    }
-                    next_event = Some(InitEvent::TenantCreated(result));
-                }
-                InitEffect::OpenBrowser { approve_url } => {
-                    println!("Open this URL to approve the tenant:");
-                    println!("  {approve_url}");
-                    signin::open_browser(&approve_url);
-                    println!("Waiting for approval...");
-                }
-                InitEffect::PollTenant { server, tenant_id } => {
-                    let client =
-                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let result = client.get_tenant_typed(&tenant_id).await;
-                    if let Ok(view) = &result {
-                        created_tenant = Some(view.tenant.clone());
-                    }
-                    next_event = Some(InitEvent::Polled(result));
-                }
-                InitEffect::ExportConfig { server, tenant_id } => {
-                    let client =
-                        Client::new(&server, context.clone()).map_err(crate::error::client)?;
-                    let version = first_version()?;
-                    let result = client
-                        .get_deployment_config_yaml_typed(&tenant_id, version)
+                    let result = Client::new(&server, context.clone())
+                        .create_tenant_typed(
+                            &tenant_id,
+                            &name,
+                            &credential,
+                            config.map(|config| *config),
+                        )
                         .await;
-                    next_event = Some(InitEvent::ConfigExported(result));
+                    if let Ok(CreateTenantResponse { tenant }) = &result {
+                        println!("Created tenant {} ({})", tenant.id, tenant.name);
+                    }
+                    InitEvent::TenantCreated(result)
+                }
+                InitEffect::SignInToTenant { server, tenant_id } => InitEvent::SignedIn(
+                    sign_in_to_tenant(&server, &tenant_id)
+                        .await
+                        .map_err(|error| error.to_string()),
+                ),
+                InitEffect::ExportConfig { server, tenant_id } => {
+                    let client = tenant_client(&server, &tenant_id).await?;
+                    InitEvent::ConfigExported(
+                        client
+                            .get_deployment_config_yaml_typed(&tenant_id, first_version()?)
+                            .await,
+                    )
                 }
                 InitEffect::WriteConfig {
                     config_path,
@@ -254,63 +169,19 @@ async fn init(
                     crate::host::write_file(&config_path, contents.as_bytes())?;
                     if let Err(error) = super::resolve_config(&config_path) {
                         let _ = context.files.remove(&config_path);
-                        next_event = Some(InitEvent::Written(Err(error.to_string())));
+                        InitEvent::Written(Err(error.to_string()))
                     } else {
-                        let directory = config_path.parent().unwrap_or_else(|| Path::new("."));
-                        let agents_path = directory.join("AGENTS.md");
-                        if crate::host::is_file(&agents_path)? {
-                            println!(
-                                "Skipped {} because it already exists",
-                                agents_path.display()
-                            );
-                        } else {
-                            crate::host::write_file(&agents_path, AGENTS_MD.as_bytes())?;
-                            println!("Wrote {}", agents_path.display());
-                        }
-                        next_event = Some(InitEvent::Written(Ok(())));
+                        write_agents_md(&config_path)?;
+                        InitEvent::Written(Ok(()))
                     }
                 }
-                InitEffect::Sleep(duration) => {
-                    let duration = std::time::Duration::try_from(duration)
-                        .map_err(|error| crate::error::msg(format!("invalid sleep: {error}")))?;
-                    tokio::time::sleep(duration).await;
-                    next_event = Some(InitEvent::Due);
-                }
-                InitEffect::ReportAlreadyDone {
-                    config_path,
-                    tenant_id,
-                } => {
-                    already_done = true;
-                    println!(
-                        "{} already has tenant {}; nothing to do.",
-                        config_path.display(),
-                        tenant_id
-                    );
-                }
-                InitEffect::ReportWrongIdentity {
-                    expected_provider,
-                    expected_subject,
-                } => {
-                    println!(
-                        "This tenant was started by another account ({expected_provider}/{expected_subject}). Sign in as that account to continue."
-                    );
-                    next_event = Some(InitEvent::Continue);
-                }
-            }
+            });
         }
-        if let Some(next_event) = next_event {
-            event = next_event;
-        } else if matches!(state, Some(InitState::Done)) {
-            break;
-        } else {
-            return Err(crate::error::msg("init ended unexpectedly".to_owned()));
+        match next_event {
+            Some(next) => event = next,
+            None if matches!(state, Some(InitState::Done)) => break,
+            None => return Err(crate::error::msg("init ended unexpectedly".to_owned())),
         }
-    }
-    if already_done {
-        return Ok(());
-    }
-    if let Some(tenant) = created_tenant {
-        println!("Created tenant {} ({})", tenant.id, tenant.name);
     }
     println!("Wrote {}", config_path.display());
     println!();
@@ -320,38 +191,119 @@ async fn init(
     Ok(())
 }
 
-async fn run_signin_effect(
-    context: &Context,
-    server: &str,
-    effect: SignInEffect,
-) -> Result<Option<SignInEvent>, Error> {
-    match mttx_client::signin::perform(context, server, KeyStore::Hardware, effect)
-        .await
-        .map_err(crate::error::client)?
-    {
-        Performed::Event(event) => Ok(Some(event)),
-        Performed::KeyCreated {
-            key,
-            hardware_unavailable,
-        } => {
-            if let Some(reason) = &hardware_unavailable {
-                signin::warn_software_key(reason);
-            }
-            Ok(Some(SignInEvent::KeyCreated(Ok(key))))
+/// Asks for the genesis configuration's sign-in provider and first administrator.
+fn prompt_genesis(mattrax: bool) -> Result<GenesisAnswer, Error> {
+    println!("The tenant needs a sign-in provider and its first administrator.");
+    let use_mattrax = if mattrax {
+        let answer = prompt::ask(
+            "Sign in through Mattrax SSO or your own OpenID Connect provider? [mattrax/oidc] (mattrax): ",
+        )?;
+        !answer.eq_ignore_ascii_case("oidc")
+    } else {
+        println!("Cloud Services is off on this server, so use your own OpenID Connect provider.");
+        false
+    };
+    let provider = if use_mattrax {
+        GenesisProvider::Mattrax
+    } else {
+        println!(
+            "The provider must be a public client with no client secret, because the first configuration can't hold secrets. Add a secret in a later deployment if your provider needs one."
+        );
+        GenesisProvider::Oidc {
+            issuer: prompt::ask("Issuer URL: ")?,
+            client_id: prompt::ask("Client ID: ")?,
         }
-        Performed::Announce {
-            user_code,
-            approve_url,
-        } => {
-            signin::announce(&user_code, &approve_url);
-            Ok(None)
-        }
-        Performed::Saved { credential, stored } => {
-            signin::report_stored(&credential, &stored);
-            Ok(Some(SignInEvent::Saved(Ok(()))))
-        }
+    };
+    let mut choices = [
+        ("email", AdministratorBy::Email),
+        ("subject", AdministratorBy::Subject),
+    ];
+    if !use_mattrax {
+        println!(
+            "The subject (sub) is recommended. Email only matches when your provider sends email_verified: true."
+        );
+        choices.reverse();
     }
+    let [(default, _), (other, by_other)] = choices;
+    let answer = prompt::ask(&format!(
+        "Narrow the first administrator by {default} or {other}? [{default}/{other}] ({default}): "
+    ))?;
+    let (label, by) = if answer.eq_ignore_ascii_case(other) {
+        (other, by_other)
+    } else {
+        choices[0]
+    };
+    let administrator = prompt::ask(&format!("First administrator's {label}: "))?;
+    Ok(GenesisAnswer {
+        provider,
+        by,
+        administrator,
+    })
 }
+
+async fn services_grant(
+    context: &Context,
+    server_key: &str,
+    tenant: &TenantId,
+) -> Result<String, String> {
+    let account = Credentials::load(context)?
+        .account
+        .ok_or_else(|| mttx_client::Error::AccountSignedOut.to_string())?;
+    Services::new(&account.services_url, context.clone())
+        .tenant_grant(&account.token, server_key, tenant)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Signs in to the new tenant, with a credential already held when one works,
+/// and checks the sign-in has permissions there.
+async fn sign_in_to_tenant(server: &str, tenant: &TenantId) -> Result<(), Error> {
+    let client = match tenant_client(server, tenant).await {
+        Ok(client) => client,
+        Err(error)
+            if matches!(
+                error.downcast_ref::<mttx_client::Error>(),
+                Some(mttx_client::Error::TenantSignInNeeded { .. })
+            ) =>
+        {
+            println!("Sign in to the new tenant to check that its configuration lets you in.");
+            signin::sign_in_and_store(server, Some(tenant)).await?;
+            tenant_client(server, tenant).await?
+        }
+        Err(error) => return Err(error),
+    };
+    let view = client
+        .get_tenant(tenant)
+        .await
+        .map_err(crate::error::client)?;
+    if view.permissions.is_empty() {
+        return Err(crate::error::msg(format!(
+            "signed in as {}, who has no permissions in the tenant",
+            view.actor
+                .email
+                .as_ref()
+                .map_or(view.actor.subject.clone(), ToString::to_string)
+        )));
+    }
+    println!("Signed in to the tenant: {}", view.permissions.join(", "));
+    Ok(())
+}
+
+fn write_agents_md(config_path: &Path) -> Result<(), Error> {
+    let directory = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let agents_path = directory.join("AGENTS.md");
+    if crate::host::is_file(&agents_path)? {
+        println!(
+            "Skipped {} because it already exists",
+            agents_path.display()
+        );
+    } else {
+        crate::host::write_file(&agents_path, AGENTS_MD.as_bytes())?;
+        println!("Wrote {}", agents_path.display());
+    }
+    Ok(())
+}
+
 fn first_version() -> Result<DeploymentVersion, Error> {
     DeploymentVersion::from_str("1").map_err(|error| crate::error::msg(error.to_string()))
 }

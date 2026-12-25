@@ -2,11 +2,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { oauthProviderOpenIdConfigMetadata } from "@better-auth/oauth-provider";
 import { Clock, Context, Effect, Layer, References } from "effect";
 import { HttpRouter } from "effect/http";
-import type Stripe from "stripe";
 import { createAuth } from "./auth";
 import { AuthInstance } from "./auth-instance";
 import { dailyCron } from "./cron";
-import { LinkStore } from "./link-store";
+import type { Connections } from "./connections";
+import type { Handled, SocketContext } from "./connection";
+import { handleServerRequest } from "./server-messages";
+import { serverClientSecret } from "./sso";
+import { TenantStore } from "./tenant-store";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
@@ -14,15 +17,13 @@ import type { StripeClient } from "./stripe";
 import { VendorStore } from "./store";
 import type { Database } from "./store";
 
-export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit;
+export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections;
 
 export interface ServicesAppOptions {
   readonly infrastructure: Layer.Layer<Infrastructure>;
   readonly authDatabase: D1Database | DatabaseSync;
-  readonly stripe: Stripe;
   readonly publicUrl: string;
   readonly secret: string;
-  readonly stripeWebhookSecret: string;
   readonly rateLimit: (key: string, strict: boolean) => Promise<boolean>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
   readonly clock?: Clock.Clock;
@@ -31,7 +32,7 @@ export interface ServicesAppOptions {
 }
 
 export function createServicesApp(options: ServicesAppOptions) {
-  const services = Layer.mergeAll(LinkStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
+  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
   const clock = options.clock;
   const withClock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     const timed = clock ? Effect.provideService(effect, Clock.Clock, clock) : effect;
@@ -44,8 +45,6 @@ export function createServicesApp(options: ServicesAppOptions) {
     db: options.authDatabase,
     publicUrl: options.publicUrl,
     secret: options.secret,
-    stripe: options.stripe,
-    stripeWebhookSecret: options.stripeWebhookSecret,
     run,
     rateLimit: options.rateLimit,
     waitUntil: options.waitUntil,
@@ -65,10 +64,21 @@ export function createServicesApp(options: ServicesAppOptions) {
     if (pathname === "/.well-known/openid-configuration") return oauthProviderOpenIdConfigMetadata(auth)(request);
     const tooLarge = bodyTooLarge(request);
     if (tooLarge) return tooLarge;
-    return finishApiResponse(await handler(request, requestContext as never));
+    return finishApiResponse(await handler(request, requestContext));
   };
 
-  return { auth, run, handle, dailyCron: () => run(dailyCron()) };
+  const server = {
+    handle: (keyId: string, type: string, body: unknown, context: SocketContext & { readonly reserveApns: () => Promise<boolean> }): Promise<Handled> =>
+      run(
+        handleServerRequest(keyId, type, body, {
+          ...context,
+          reserveApns: Effect.promise(context.reserveApns),
+          clientSecret: Effect.promise(() => serverClientSecret(options.secret, keyId)),
+        }),
+      ),
+  };
+
+  return { auth, run, handle, server, dailyCron: () => run(dailyCron()) };
 }
 
 export type ServicesApp = ReturnType<typeof createServicesApp>;

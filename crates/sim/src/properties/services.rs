@@ -1,0 +1,207 @@
+//! Cloud Services and the server's connection to it. Checked at every dashboard:
+//! it asks a server key about an account only if Cloud Services issued that
+//! account an ID token for that key, so a key announcing the world's origin is
+//! never asked about accounts that only signed in to the world's server. Checked
+//! after every step: a delivered purge leaves its
+//! tenant with no live subscription; a hosted tenant never has more active devices
+//! than the allowance in force when they were admitted, so it passes its free
+//! devices only while an unlimited (subscribed) allowance is valid, and when Cloud
+//! Services is unreachable after its allowance expired it is held to its free
+//! devices. Checked after healing: a connected server answers every account's
+//! access as its active configurations say, and every tenant's allowance is Cloud
+//! Services'.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mttx_domain::TenantId;
+use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as CloudOutcome};
+
+use crate::actions::Actor;
+use crate::cloud::FREE_DEVICES;
+use crate::services::{DashboardEntry, account};
+use crate::world::{Failure, ServicesMode, World};
+
+/// A check of the Cloud Services allowance.
+pub(crate) struct AllowanceCheck {
+    at: i64,
+    /// Each live tenant's devices, and whether Cloud Services had answered it as hosted.
+    tenants: BTreeMap<String, (u32, bool)>,
+}
+
+impl World {
+    /// The properties checked after every step.
+    pub(crate) async fn check_services(&mut self) -> Result<(), Failure> {
+        if self.config().services == ServicesMode::Off {
+            return Ok(());
+        }
+        self.check_allowance().await?;
+        self.check_purge_ends_billing()?;
+        let connected = self.services.fake.cloud().connected_replicas();
+        let replicas: BTreeSet<usize> = (0..self.replicas.len())
+            .filter(|replica| self.replicas[*replica].state.services_enabled())
+            .collect();
+        if !replicas.is_empty() && connected.is_superset(&replicas) {
+            self.coverage.insert("services-connected");
+        } else if !connected.is_empty() {
+            self.coverage.insert("services-partly-connected");
+        }
+        Ok(())
+    }
+
+    /// The dashboard asks only the key each entry lists, and only a key Cloud Services
+    /// issued the account an ID token for: never a key that merely announced the
+    /// origin of a server the account signed in to.
+    pub(crate) fn check_dashboard_routing(
+        &self,
+        actor: Actor,
+        entries: &[DashboardEntry],
+    ) -> Result<(), Failure> {
+        let subject = actor.email();
+        for entry in entries {
+            if let Some(asked) = entry.asked.iter().find(|asked| {
+                **asked != entry.key || !self.services.fake.mattrax.issued(&subject, asked)
+            }) {
+                return Err(Failure::new(
+                    "dashboard-routing",
+                    format!(
+                        "the dashboard asked {asked} about {actor:?} while listing {}, but Cloud Services issued {actor:?} ID tokens only for {:?}",
+                        entry.key,
+                        self.services.fake.mattrax.routes_of(&subject)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A hosted tenant Cloud Services has answered never gains devices past its free
+    /// ones, except while an unlimited allowance Cloud Services answered it is still
+    /// valid: an unsubscribed tenant is held to its free devices, a lapsed subscription
+    /// stops counting once its period ends, and a server that can't reach Cloud
+    /// Services after its allowance expired falls back to the free devices.
+    async fn check_allowance(&mut self) -> Result<(), Failure> {
+        let Some(key) = self.services.server_key() else {
+            return Ok(());
+        };
+        let fail = |error: String| Failure::new("setup", error);
+        let now = self.shared.clock.now().unix_timestamp();
+        let previous = self.allowance_checked.take();
+        let mut checked = BTreeMap::new();
+        for model in self.tenants.iter().filter(|tenant| tenant.live()) {
+            let id = TenantId::parse(&model.id).map_err(|error| fail(format!("{error:?}")))?;
+            let counted = self
+                .shared
+                .depot
+                .tenant_enrolled_device_count(&id)
+                .await
+                .map_err(|error| fail(error.to_string()))?;
+            let cloud = self.services.fake.cloud();
+            let tenant = (key.clone(), model.id.clone());
+            let hosted = cloud.hosted(&key);
+            let answered = hosted && cloud.answered.contains(&tenant);
+            let unlimited_until = cloud.unlimited_until.get(&tenant).copied();
+            let offline = cloud.connected_replicas().is_empty();
+            let subscribed = cloud.subscribed(&key, &model.id);
+            drop(cloud);
+            checked.insert(model.id.clone(), (counted, answered));
+            if answered && !subscribed && counted >= FREE_DEVICES {
+                self.coverage.insert("free-devices-used");
+            }
+            let Some((since, before)) = previous
+                .as_ref()
+                .and_then(|check| Some((check.at, *check.tenants.get(&model.id)?)))
+            else {
+                continue;
+            };
+            let (before, was_answered) = before;
+            let unlimited = unlimited_until.is_some_and(|until| since < until);
+            if hosted && was_answered && counted > before && counted > FREE_DEVICES && !unlimited {
+                return Err(Failure::new(
+                    if offline {
+                        "free-devices-offline"
+                    } else {
+                        "allowance"
+                    },
+                    format!(
+                        "hosted tenant {} went from {before} to {counted} devices, past its {FREE_DEVICES} free devices, with no unlimited allowance valid at {since} (last valid until {unlimited_until:?})",
+                        model.id
+                    ),
+                ));
+            }
+        }
+        self.allowance_checked = Some(AllowanceCheck {
+            at: now,
+            tenants: checked,
+        });
+        Ok(())
+    }
+
+    /// A purge Cloud Services received cancels its tenant's subscription.
+    fn check_purge_ends_billing(&self) -> Result<(), Failure> {
+        let cloud = self.services.fake.cloud();
+        if let Some((key, tenant)) = cloud
+            .purges
+            .iter()
+            .find(|(key, tenant)| cloud.subscribed(key, tenant))
+        {
+            return Err(Failure::new(
+                "purge-ends-billing",
+                format!("purged tenant {tenant} on {key} still has a live subscription"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Liveness: once every replica is connected again, the server answers
+    /// each account's access as its active configurations give it, and every
+    /// tenant's allowance, once reported, is Cloud Services'.
+    pub(crate) async fn converged_services(&mut self) -> Result<(), Failure> {
+        if self.config().services == ServicesMode::Off {
+            return Ok(());
+        }
+        let fail = |detail: String| Failure::new("services-liveness", detail);
+        if self.services.server_key().is_none() {
+            return Err(fail(
+                "no replica ever authenticated to Cloud Services".to_owned(),
+            ));
+        }
+        let connected = self.services.fake.cloud().connected_replicas();
+        for (index, replica) in self.replicas.iter().enumerate() {
+            if !replica.state.services_enabled() {
+                continue;
+            }
+            if !replica.state.services.status().connected || !connected.contains(&index) {
+                return Err(fail(format!(
+                    "replica {index} isn't connected to Cloud Services after healing (Cloud Services sees {connected:?})"
+                )));
+            }
+        }
+        let enabled = self
+            .replicas
+            .iter()
+            .any(|replica| replica.state.services_enabled());
+        for actor in Actor::ALL.into_iter().filter(|_| enabled) {
+            let request = CloudRequest::Access(AccessRequest {
+                account: account(&actor.email()),
+            });
+            match self.cloud_request(request).await? {
+                Some((_, CloudOutcome::Ok(body))) => {
+                    let reply: AccessReply = serde_json::from_value(body.clone())
+                        .map_err(|error| fail(format!("access answered {body}: {error}")))?;
+                    self.judge_access(actor, &reply.tenants)
+                        .map_err(|failure| fail(failure.to_string()))?;
+                }
+                other => {
+                    return Err(fail(format!(
+                        "the connected server couldn't answer access for {actor:?}: {other:?}"
+                    )));
+                }
+            }
+        }
+        self.usage(0)
+            .await
+            .map_err(|failure| fail(failure.to_string()))?;
+        self.coverage.insert("services-converged");
+        Ok(())
+    }
+}

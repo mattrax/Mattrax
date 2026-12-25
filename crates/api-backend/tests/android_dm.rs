@@ -24,7 +24,7 @@ fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<Value
         "tenant": {
             "id": tenant.id.as_str(),
             "name": "Acme",
-            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" }],
             "android": { "enrollment": { "mode": mode.as_str() } },
         },
         "policies": policies,
@@ -44,11 +44,7 @@ async fn tenant_in_mode(server: &TestServer, mode: ManagementMode) -> TestTenant
 }
 
 async fn new_server() -> TestServer {
-    TestServer::builder()
-        .fake_oidc()
-        .login_claim("groups=mattrax-admins")
-        .build()
-        .await
+    TestServer::builder().fake_oidc().build().await
 }
 
 async fn members(
@@ -67,7 +63,7 @@ async fn members(
         config["tenant"]["access"]
             .as_array_mut()
             .unwrap()
-            .push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+            .push(json!({ "provider": "mattrax", "email": email.as_str(), "role": role }));
     }
     let config: ResolvedConfig = serde_json::from_value(config).unwrap();
     server.activate_config(&tenant.id, &config).await;

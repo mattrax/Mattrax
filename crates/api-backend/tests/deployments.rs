@@ -35,7 +35,7 @@ async fn deploy_with_roles(
     config["tenant"]["roles"] = roles;
     let access = config["tenant"]["access"].as_array_mut().unwrap();
     for (email, role) in grants {
-        access.push(json!({ "provider": "server", "email": email.as_str(), "role": role }));
+        access.push(json!({ "provider": "mattrax", "email": email.as_str(), "role": role }));
     }
     server.deploy(tenant, &config).await;
     config
@@ -185,7 +185,7 @@ async fn access_entries_must_narrow_the_people_they_grant() {
     config["tenant"]["access"]
         .as_array_mut()
         .unwrap()
-        .push(json!({ "provider": "server", "role": "administrator" }));
+        .push(json!({ "provider": "mattrax", "role": "administrator" }));
 
     let problem = try_create(&server, &tenant, &config)
         .await
@@ -195,7 +195,7 @@ async fn access_entries_must_narrow_the_people_they_grant() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|issue| issue["code"] == "server-entry-not-narrowed")
+        .filter(|issue| issue["code"] == "access-not-narrowed")
         .map(|issue| issue["pointer"].as_str().unwrap())
         .collect();
     assert_eq!(pointers, ["/tenant/access/1"]);
@@ -358,7 +358,7 @@ async fn access_entries_in_the_active_deployment_control_access() {
     granted["tenant"]["access"]
         .as_array_mut()
         .unwrap()
-        .push(json!({ "provider": "server", "email": admin.as_str(), "role": "administrator" }));
+        .push(json!({ "provider": "mattrax", "email": admin.as_str(), "role": "administrator" }));
     let granted = server.deploy(&tenant, &granted).await;
     server
         .get_as(&tenant_path, &admin_token)
@@ -397,7 +397,7 @@ async fn pending_deployments_do_not_change_access() {
     pending["tenant"]["access"]
         .as_array_mut()
         .unwrap()
-        .push(json!({ "provider": "server", "email": admin.as_str(), "role": "administrator" }));
+        .push(json!({ "provider": "mattrax", "email": admin.as_str(), "role": "administrator" }));
     server.create_deployment(&tenant, &pending).await;
 
     server
@@ -648,7 +648,7 @@ async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
     let other = unique_email("other");
     let mut config = base_config(&tenant);
     config["tenant"]["access"] =
-        json!([{ "provider": "server", "email": other.as_str(), "role": "administrator" }]);
+        json!([{ "provider": "mattrax", "email": other.as_str(), "role": "administrator" }]);
     let created = server.create_deployment(&tenant, &config).await;
 
     try_approve(&server, &tenant, created.version.get(), true)

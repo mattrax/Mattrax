@@ -6,13 +6,16 @@
 mod access;
 mod apple;
 mod ci;
+mod creators;
 mod devices;
-mod links;
 mod liveness;
 mod quiet;
 mod saml;
+mod services;
 mod sessions;
 mod stored;
+
+pub(crate) use services::AllowanceCheck;
 
 use crate::world::{Failure, World};
 
@@ -29,11 +32,12 @@ impl World {
         }
         self.load_refresh_claims().await?;
         self.check_sessions().await?;
-        self.check_services().await?;
         self.check_apple().await?;
         self.check_ci().await?;
         self.check_saml().await?;
         self.check_core().await?;
+        self.check_creators().await?;
+        self.check_services().await?;
         self.check_devices(self.steps % self.replicas.len()).await?;
         self.check_access().await?;
         self.check_signed_out().await

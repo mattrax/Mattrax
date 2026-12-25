@@ -6,16 +6,85 @@ import { EmptyState, ErrorText, Page, PageHeader, Panel } from "~/components/lay
 import ConfirmDialog from "~/components/ui/confirm-dialog";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isStatus } from "~/lib/api";
-import type { TenantDetail, TenantLink } from "~/lib/api";
+import type { ServicesState, TenantDetail, TenantServices } from "~/lib/api";
+import { servicesTenantUrl } from "~/lib/creation";
 import { shell } from "~/lib/shell";
 
 function has(detail: TenantDetail, permission: string) {
   return detail.permissions.includes(permission);
 }
 
-function linkStatus(link: TenantLink | null) {
-  if (!link) return "Not linked";
-  return link.status === "active" ? "Linked" : "Revoked";
+const SERVICES_STATE: Record<ServicesState, string> = {
+  connected: "Connected",
+  disconnected: "Disconnected",
+  off: "Off",
+};
+
+function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
+  const health = () => shell()?.services;
+  const manageUrl = () => {
+    const url = shell()?.servicesUrl;
+    const keyId = health()?.key_id;
+    return url && keyId ? servicesTenantUrl(url, keyId, props.tenantId) : null;
+  };
+  const free = () => {
+    const allowed = props.services.allowance?.allowed_devices;
+    return allowed === null || allowed === undefined ? undefined : { allowed };
+  };
+  return (
+    <Panel
+      title="Mattrax Cloud Services"
+      description="This server's connection to Mattrax Cloud Services, which signs Apple push certificates and holds billing."
+      actions={
+        <Show when={manageUrl()}>
+          {(url) => (
+            <Button as="a" size="sm" variant="outline" href={url()} target="_blank" rel="noopener">
+              Manage on Mattrax
+            </Button>
+          )}
+        </Show>
+      }
+    >
+      <div class="space-y-3">
+        <Show when={free()}>
+          {(free) => (
+            <Alert tone={props.services.active_devices >= free().allowed ? "warning" : "info"}>
+              {Math.min(props.services.active_devices, free().allowed)} of {free().allowed} free devices on Mattrax Cloud.{" "}
+              <Show when={manageUrl()} fallback="Subscribe on Mattrax to enroll more.">
+                {(url) => (
+                  <a class="underline" href={url()} target="_blank" rel="noopener">
+                    Subscribe on Mattrax
+                  </a>
+                )}
+              </Show>
+            </Alert>
+          )}
+        </Show>
+        <dl class="grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <dt class="text-xs text-muted-foreground">Status</dt>
+            <dd>{SERVICES_STATE[health()?.state ?? "off"]}</dd>
+          </div>
+          <Show when={health()?.key_id}>
+            {(keyId) => (
+              <div>
+                <dt class="text-xs text-muted-foreground">Server key</dt>
+                <dd>
+                  <CopyValue value={keyId()} label="server key ID" />
+                </dd>
+              </div>
+            )}
+          </Show>
+          <Show when={health()?.state !== "off"}>
+            <div>
+              <dt class="text-xs text-muted-foreground">Active devices</dt>
+              <dd>{props.services.active_devices}</dd>
+            </div>
+          </Show>
+        </dl>
+      </div>
+    </Panel>
+  );
 }
 
 export default function TenantOverviewPage() {
@@ -23,7 +92,6 @@ export default function TenantOverviewPage() {
   const navigate = useNavigate();
   const [detail, setDetail] = createSignal<TenantDetail | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
-  const [linking, setLinking] = createSignal(false);
   const [rotateOpen, setRotateOpen] = createSignal(false);
   const [rotating, setRotating] = createSignal(false);
   const [actionError, setActionError] = createSignal<unknown>(null);
@@ -43,18 +111,6 @@ export default function TenantOverviewPage() {
       if (id) load(id);
     },
   );
-
-  const linkToServices = async () => {
-    setActionError(null);
-    setLinking(true);
-    try {
-      const response = await api.startServiceLink(params.tenant);
-      window.location.href = response.approve_url;
-    } catch (error_) {
-      setActionError(error_);
-      setLinking(false);
-    }
-  };
 
   const rotate = async () => {
     setActionError(null);
@@ -129,62 +185,7 @@ export default function TenantOverviewPage() {
                   </dl>
                 </Panel>
 
-                <Show
-                  when={
-                    current().link ||
-                    (has(current(), "tenants:write") && shell()?.services === "self-hosted")
-                  }
-                >
-                  <Panel
-                    title="Mattrax Cloud Services"
-                    description="The link that signs this tenant's Apple requests and reports its billing."
-                    actions={
-                      <Show
-                        when={
-                          has(current(), "tenants:write") &&
-                          current().link?.status !== "active" &&
-                          shell()?.services === "self-hosted"
-                        }
-                      >
-                        <Button
-                          size="sm"
-                          disabled={linking()}
-                          onClick={() => void linkToServices()}
-                        >
-                          {linking() ? "Opening…" : "Link to Cloud Services"}
-                        </Button>
-                      </Show>
-                    }
-                  >
-                    <p class="text-sm">
-                      {linkStatus(current().link)}
-                      <Show when={current().link?.billing_status}>
-                        {(status) => (
-                          <span class="text-muted-foreground"> · billing {status()}</span>
-                        )}
-                      </Show>
-                    </p>
-                    <Show when={current().link?.last_error}>
-                      {(error_) => (
-                        <p class="mt-1 text-xs text-muted-foreground">
-                          Last call failed: {error_().message}
-                        </p>
-                      )}
-                    </Show>
-                    <Show when={current().link?.billing_url}>
-                      {(url) => (
-                        <a
-                          class="mt-2 inline-block text-xs underline underline-offset-2"
-                          href={url()}
-                          target="_blank"
-                          rel="noopener"
-                        >
-                          Manage billing
-                        </a>
-                      )}
-                    </Show>
-                  </Panel>
-                </Show>
+                <ServicesPanel tenantId={current().tenant.id} services={current().services} />
 
                 <Show when={has(current(), "devices:manage") && current().enrollment_url}>
                   {(url) => (

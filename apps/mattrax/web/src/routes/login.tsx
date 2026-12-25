@@ -1,10 +1,11 @@
 import { Button } from "@mattrax/ui";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import AuthCard from "~/components/auth-card";
 import { ErrorText } from "~/components/layout";
 import { api, signInForm } from "~/lib/api";
 import type { ProviderOption, Session } from "~/lib/api";
+import { MATTRAX_PROVIDER } from "~/lib/creation";
 import { setShell } from "~/lib/shell";
 
 export default function LoginPage() {
@@ -13,6 +14,7 @@ export default function LoginPage() {
   const [session, setSession] = createSignal<Session | null | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(null);
   const [busy, setBusy] = createSignal(false);
+  const mattrax = () => providers()?.find((provider) => provider.id === MATTRAX_PROVIDER);
 
   onSettled(() => {
     document.title = "Sign in · Mattrax";
@@ -43,19 +45,9 @@ export default function LoginPage() {
               You are signed in as{" "}
               <strong class="text-foreground">{session()?.email ?? session()?.subject}</strong>.
             </p>
-            <Show
-              when={session()?.can_create_tenants}
-              fallback={
-                <p class="text-sm text-muted-foreground">
-                  This server only lets its administrators create tenants here. Use your
-                  organisation's sign-in link to manage a tenant.
-                </p>
-              }
-            >
-              <Button size="lg" class="w-full" onClick={() => navigate("/")}>
-                Continue
-              </Button>
-            </Show>
+            <Button size="lg" class="w-full" onClick={() => navigate("/")}>
+              Continue
+            </Button>
             <Button
               size="lg"
               variant="outline"
@@ -70,22 +62,28 @@ export default function LoginPage() {
       >
         <div class="space-y-3">
           <ErrorText error={error()} />
-          <Show when={providers()?.length === 0}>
-            <p class="text-sm text-muted-foreground">
-              No sign-in provider is set up on this server.
-            </p>
-          </Show>
-          <For each={providers() ?? []}>
-            {(provider) => (
+          <Show when={providers()}>
+            <Show
+              when={mattrax()}
+              fallback={
+                <p class="text-sm text-muted-foreground">
+                  Sign in starts at your organisation's sign-in link, which looks like{" "}
+                  <code class="font-mono text-xs">
+                    {window.location.origin}/login/&lt;tenant&gt;
+                  </code>
+                  . Ask an administrator of your organisation for it.
+                </p>
+              }
+            >
               <Button
                 size="lg"
                 class="w-full"
-                onClick={() => signInForm({ provider: provider.id, return_to: "/" })}
+                onClick={() => signInForm({ provider: MATTRAX_PROVIDER, return_to: "/" })}
               >
-                Sign in with {provider.name}
+                Sign in with Mattrax
               </Button>
-            )}
-          </For>
+            </Show>
+          </Show>
         </div>
       </Show>
     </AuthCard>

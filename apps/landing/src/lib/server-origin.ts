@@ -27,3 +27,14 @@ export const hostOf = (origin: string) => {
     return origin;
   }
 };
+
+export const originOf = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+};
+
+/** A server key ID shortened for display: `sha256:` and its first 12 hex digits. */
+export const shortKey = (keyId: string) => keyId.slice(0, "sha256:".length + 12);

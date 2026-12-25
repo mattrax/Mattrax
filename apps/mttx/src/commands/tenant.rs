@@ -1,7 +1,6 @@
 //! `mttx tenant ...`: show, delete and restore the configuration's tenant.
 
 use lexopt::prelude::*;
-use mttx_api::{TenantLinkInfo, TenantLinkStatus};
 use mttx_client::Client;
 use mttx_domain::TenantId;
 
@@ -78,7 +77,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         if let Some(url) = &view.enrollment_url {
             println!("Enrollment URL: {url}");
         }
-        print_link(view.link.as_ref());
+        super::services::print_tenant_services(&view.services);
         let warnings = view
             .warnings
             .iter()
@@ -94,31 +93,6 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         }
         Ok::<(), Error>(())
     })
-}
-
-fn print_link(link: Option<&TenantLinkInfo>) {
-    match link {
-        Some(link) => {
-            let status = match link.status {
-                TenantLinkStatus::Active => "active",
-                TenantLinkStatus::Revoked => "revoked",
-            };
-            println!("Cloud Services link: {} ({status})", link.id);
-            if let Some(billing) = link.billing_status {
-                println!("Billing: {billing:?}");
-            }
-            if let Some(url) = &link.billing_url {
-                println!("Billing URL: {url}");
-            }
-            if let Some(error) = &link.last_error {
-                println!(
-                    "Last Cloud Services error: {} ({})",
-                    error.message, error.code
-                );
-            }
-        }
-        None => println!("Cloud Services link: not linked"),
-    }
 }
 
 fn delete(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {

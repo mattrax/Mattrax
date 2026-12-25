@@ -1,5 +1,5 @@
 //! CI workloads: bearer tokens from GitHub Actions, AWS, a configured custom
-//! issuer, the server's own IdP and an issuer no configuration names. Each
+//! issuer and an issuer no configuration names. Each
 //! issuer is an in-process fake served through `Net`, with discovery, a JWKS
 //! and its own signing key (RS256, ES384 or ES256).
 //!
@@ -28,9 +28,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
 use crate::trial::Prng;
-use crate::world::{
-    Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, Reply, ServerProvider, World,
-};
+use crate::world::{Ctx, DeploymentModel, Failure, Outcome, PUBLIC_URL, Reply, World};
 
 /// The audience a token provider names when it isn't the default.
 const CUSTOM_AUDIENCE: &str = "https://ci.mattrax.test";
@@ -57,9 +55,6 @@ pub enum CiIssuer {
     Aws,
     /// Any other OIDC issuer, ES256.
     Custom,
-    /// The server's own sign-in IdP, as a token issuer. Only with the world's
-    /// own OIDC IdP: on Mattrax SSO its default audience overlaps sign-in.
-    Server,
     /// An issuer the network knows and no configuration names.
     Unknown,
 }
@@ -70,7 +65,6 @@ impl CiIssuer {
             Self::Github => "token.actions.githubusercontent.com",
             Self::Aws => "a1b2c3d4-0000-4000-8000-000000000000.tokens.sts.global.api.aws",
             Self::Custom => "ci.example.test",
-            Self::Server => crate::idp::HOST,
             Self::Unknown => "rogue.example.test",
         }
     }
@@ -80,26 +74,16 @@ impl CiIssuer {
             Self::Github => "github",
             Self::Aws => "aws",
             Self::Custom => "custom",
-            Self::Server => "server-idp",
             Self::Unknown => "unknown",
         }
     }
 
-    fn url(self, world: &World) -> String {
-        match self {
-            Self::Server => world.shared.idp.issuer().to_owned(),
-            _ => format!("https://{}", self.host()),
-        }
+    fn url(self) -> String {
+        format!("https://{}", self.host())
     }
 
-    /// The issuers a configuration may name in this world.
-    fn configurable(world: &World) -> Vec<Self> {
-        let mut issuers = vec![Self::Github, Self::Aws, Self::Custom];
-        if world.config().provider == ServerProvider::Oidc {
-            issuers.push(Self::Server);
-        }
-        issuers
-    }
+    /// The issuers a configuration may name.
+    const CONFIGURABLE: [Self; 3] = [Self::Github, Self::Aws, Self::Custom];
 }
 
 /// The audience of a token, or of a token provider.
@@ -113,20 +97,17 @@ pub enum CiAudience {
     Custom,
     /// An audience no provider names.
     Wrong,
-    /// The server provider's client ID: an ID token issued for sign-in.
+    /// The tenants' `sso` client ID: an ID token issued for sign-in.
     SignIn,
 }
 
 impl CiAudience {
-    fn value(self, world: &World) -> String {
+    fn value(self) -> String {
         match self {
             Self::Default => PUBLIC_URL.to_owned(),
             Self::Custom => CUSTOM_AUDIENCE.to_owned(),
             Self::Wrong => WRONG_AUDIENCE.to_owned(),
-            Self::SignIn => match world.config().provider {
-                ServerProvider::Oidc => crate::idp::CLIENT_ID.to_owned(),
-                ServerProvider::MattraxSso => PUBLIC_URL.to_owned(),
-            },
+            Self::SignIn => crate::idp::CLIENT_ID.to_owned(),
         }
     }
 }
@@ -164,7 +145,7 @@ impl CiSubject {
             CiIssuer::Github => vec![Self::Main, Self::Branch],
             CiIssuer::Aws => vec![Self::Deploy, Self::Other],
             CiIssuer::Custom => [&[Self::Main][..], &people].concat(),
-            CiIssuer::Server | CiIssuer::Unknown => people.to_vec(),
+            CiIssuer::Unknown => people.to_vec(),
         }
     }
 }
@@ -437,8 +418,7 @@ impl Egress for FakeIssuer {
     }
 }
 
-/// This module's part of a world: the fake issuers, by kind. The server's own
-/// IdP is the world's, so it isn't here.
+/// This module's part of a world: the fake issuers, by kind.
 pub(crate) struct CiWorld {
     issuers: BTreeMap<CiIssuer, Arc<FakeIssuer>>,
 }
@@ -527,7 +507,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         prng.below(tenants)
     };
     let grants = active_grants(world, tenant);
-    let issuers = CiIssuer::configurable(world);
+    let issuers = CiIssuer::CONFIGURABLE;
     let mut token = if !grants.is_empty() && prng.chance(75) {
         let grant = &grants[prng.below(grants.len())];
         CiToken {
@@ -592,14 +572,17 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
 }
 
 /// Draws the CI part of a generated configuration for `tenant`.
-pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, extras: &mut Extras) {
+pub(crate) fn generate_extras(
+    prng: &mut Prng,
+    _world: &World,
+    _tenant: usize,
+    extras: &mut Extras,
+) {
     if !prng.chance(25) {
         return;
     }
-    let issuers = CiIssuer::configurable(world);
     for _ in 0..1 + prng.below(2) {
-        let issuer = prng.pick(&issuers);
-        let has_claim = !matches!(issuer, CiIssuer::Server);
+        let issuer = prng.pick(&CiIssuer::CONFIGURABLE);
         extras.ci.push(CiGrant {
             issuer,
             audience: if prng.chance(75) {
@@ -608,7 +591,7 @@ pub(crate) fn generate_extras(prng: &mut Prng, world: &World, _tenant: usize, ex
                 CiAudience::Custom
             },
             subject: prng.pick(&CiSubject::pool(issuer)),
-            claim: has_claim && prng.chance(40),
+            claim: prng.chance(40),
             role: prng.pick(&CiRole::ALL),
         });
     }
@@ -620,13 +603,13 @@ fn entry_claims(issuer: CiIssuer) -> Option<Value> {
         CiIssuer::Github => Some(json!({ "repository_id": REPOSITORY_ID })),
         CiIssuer::Aws => Some(json!({ AWS_NAMESPACE: { "aws_account": AWS_ACCOUNT } })),
         CiIssuer::Custom => Some(json!({ "groups": CI_GROUP })),
-        CiIssuer::Server | CiIssuer::Unknown => None,
+        CiIssuer::Unknown => None,
     }
 }
 
 /// Adds this module's part of a generated configuration: one token provider
 /// per issuer and audience, the custom roles the entries use, and the entries.
-pub(crate) fn extend_config(world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
+pub(crate) fn extend_config(_world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
     if extras.ci.is_empty() {
         return;
     }
@@ -652,7 +635,7 @@ pub(crate) fn extend_config(world: &World, _tenant: &str, extras: &Extras, confi
             .iter()
             .any(|provider| provider.get("id").and_then(Value::as_str) == Some(id.as_str()))
         {
-            let mut oidc = json!({ "issuer": grant.issuer.url(world) });
+            let mut oidc = json!({ "issuer": grant.issuer.url() });
             if grant.audience == CiAudience::Custom {
                 oidc["audience"] = json!(CUSTOM_AUDIENCE);
             }
@@ -744,8 +727,8 @@ impl World {
         };
         let subject = token.subject.value();
         let mut claims = json!({
-            "iss": token.issuer.url(self),
-            "aud": token.audience.value(self),
+            "iss": token.issuer.url(),
+            "aud": token.audience.value(),
             "sub": subject,
             "iat": now - 1,
             "nbf": now - 1,
@@ -777,7 +760,6 @@ impl World {
                     json!(["staff"])
                 };
             }
-            CiIssuer::Server => {}
         }
         let sign = |claims: &Value| match self.ci.issuers.get(&token.issuer) {
             Some(issuer) => issuer.sign(claims),
@@ -838,9 +820,6 @@ impl World {
         let Some(tenant) = self.tenant(*tenant) else {
             return Ok(Outcome::Skipped);
         };
-        if token.issuer == CiIssuer::Server && self.config().provider != ServerProvider::Oidc {
-            return Ok(Outcome::Skipped);
-        }
         let deleted = self.tenant_deleted(tenant).await?;
         let model = self.tenants[tenant].clone();
         let active = model
@@ -914,14 +893,6 @@ impl World {
                 return fail("the tenant is deleted".to_owned());
             }
             self.coverage.insert("ci-deleted-tenant");
-            return Ok(Outcome::Applied);
-        }
-        if reply.status == 503
-            && code(&reply) == Some("idp-unavailable")
-            && token.issuer == CiIssuer::Server
-            && self.shared.idp.is_down()
-        {
-            self.coverage.insert("ci-issuer-unavailable");
             return Ok(Outcome::Applied);
         }
         let Some(permissions) = token_permissions(&grants, token) else {

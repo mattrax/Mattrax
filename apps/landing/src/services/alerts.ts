@@ -4,10 +4,9 @@ import { AWS_REGION, VENDOR_ROLE_NAME } from "./constants";
 import { sendWorkerEmail } from "./email";
 import { KeyAudit, ServicesConfig } from "./platform";
 import type { KeyAuditEvent } from "./platform";
-import { LinkStore } from "./link-store";
-import { randomId } from "./common";
 
 const DAY = 24 * 60 * 60;
+const CHECK_WINDOW = DAY + 60 * 60;
 const KEY_MANAGEMENT_EVENTS = new Set(["PutKeyPolicy", "ReplicateKey", "CreateGrant", "ScheduleKeyDeletion", "DisableKey"]);
 
 const nowSeconds = Effect.map(Clock.currentTimeMillis, (millis) => Math.floor(millis / 1000));
@@ -29,23 +28,21 @@ export function suspiciousKeyEvents(events: readonly KeyAuditEvent[], keyArn: st
 }
 
 /**
- * Polls CloudTrail since the last check and emails the operator about any
- * unexpected signer or key-management change. The check time is an audit
- * event, so a failed check is retried with the same window next day.
+ * Polls CloudTrail over the last 25 hours, so consecutive daily checks
+ * overlap, and emails the operator about any unexpected signer or
+ * key-management change.
  */
 export const checkVendorKeyActivity = Effect.fn("alerts.checkVendorKey")(function* () {
-  const links = yield* LinkStore;
   const keyAudit = yield* KeyAudit;
   const config = yield* ServicesConfig;
   const now = yield* nowSeconds;
-  const last = yield* links.latestAuditAt("vendor_key_checked");
-  const since = last ?? now - DAY;
+  const since = now - CHECK_WINDOW;
 
   const events = yield* keyAudit.lookup(since);
   const suspicious = suspiciousKeyEvents(events, config.vendorKeyArn);
   if (suspicious.length > 0) {
     const lines = suspicious.map((event) => `- ${event.name} by ${event.actorArn} (event ${event.id})`);
-    const sent = yield* sendWorkerEmail("vendor_key_alert", {
+    yield* sendWorkerEmail("vendor_key_alert", {
       to: config.operatorEmail,
       subject: "Mattrax Services vendor key alert",
       text: [
@@ -56,25 +53,6 @@ export const checkVendorKeyActivity = Effect.fn("alerts.checkVendorKey")(functio
         "Check CloudTrail in " + AWS_REGION + ". If you did not expect this, treat the key as misused and replace it.",
         "",
       ].join("\n"),
-    }).pipe(
-      Effect.as(true),
-      Effect.catchTag("MailError", (error) =>
-        Effect.logError("Sending the vendor key alert failed", error.cause).pipe(Effect.as(false)),
-      ),
-    );
-    if (!sent) return;
+    }).pipe(Effect.catchTag("MailError", (error) => Effect.logError("Sending the vendor key alert failed", error.cause)));
   }
-
-  yield* links.audit({
-    id: yield* randomId("ae"),
-    at: now,
-    actor: "system",
-    event: "vendor_key_checked",
-    metadata: {
-      since,
-      events: events.length,
-      suspicious: suspicious.length,
-      suspicious_events: suspicious.map((event) => `${event.name} ${event.actorArn} ${event.id}`).join("; "),
-    },
-  });
 });

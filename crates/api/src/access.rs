@@ -1,7 +1,7 @@
 //! Access declarations: the middleware each endpoint names, and the callers they provide.
 //!
 //! Every `/api/v1` endpoint names exactly one of [`Public`], [`Session`],
-//! [`TenantCreator`], [`TenantAdmin`], [`TenantPermission`] or
+//! [`TenantAdmin`], [`TenantPermission`] or
 //! [`TenantPermissionIncludingDeleted`]. The [`V1`] API's policy makes the
 //! compiler reject an endpoint without one.
 
@@ -45,6 +45,7 @@ define_permissions! {
     ApnsRead => ApnsRead;
     ApnsWrite => ApnsWrite;
     TenantsWrite => TenantsWrite;
+    BillingManage => BillingManage;
 }
 
 /// The browser's session cookie.
@@ -68,7 +69,7 @@ pub struct DpopToken;
 impl Name for DpopToken {
     const NAME: &'static str = "dpopToken";
     const DESCRIPTION: Option<&'static str> = Some(
-        "A DPoP-bound token from the device flow: `Authorization: DPoP <token>` with a `DPoP` proof",
+        "A DPoP-bound token from the device flow, or a Mattrax SSO ID token for this server whose `cnf.jkt` names the proof's key: `Authorization: DPoP <token>` with a `DPoP` proof",
     );
 }
 
@@ -102,17 +103,15 @@ pub type TenantSecurity = (
 pub struct Caller {
     actor: Actor,
     session: Option<SessionId>,
-    via_server: bool,
 }
 
 impl Caller {
     /// A caller from a browser cookie or DPoP session.
     #[doc(hidden)]
-    pub fn __from_session(actor: Actor, session: SessionId, via_server: bool) -> Self {
+    pub fn __from_session(actor: Actor, session: SessionId) -> Self {
         Self {
             actor,
             session: Some(session),
-            via_server,
         }
     }
 
@@ -122,7 +121,6 @@ impl Caller {
         Self {
             actor,
             session: None,
-            via_server: false,
         }
     }
 
@@ -139,11 +137,6 @@ impl Caller {
     /// The session the request used. Absent for bearer tokens.
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref()
-    }
-
-    /// Whether the identity came through the server's sign-in provider.
-    pub fn via_server(&self) -> bool {
-        self.via_server
     }
 }
 
@@ -210,17 +203,6 @@ impl Middleware for Session {
     type Security = SessionSecurity;
 }
 
-/// Creating a tenant: a session that came through the server's provider and matches `MATTRAX_LOGIN_CLAIM`.
-#[derive(Clone, Copy, Debug)]
-pub struct TenantCreator;
-
-impl Middleware for TenantCreator {
-    type Provides = (Caller,);
-    type Requires = ();
-    type Errors = ();
-    type Security = SessionSecurity;
-}
-
 /// Any permission in the tenant except `devices:self-enroll` alone.
 #[derive(Clone, Copy, Debug)]
 pub struct TenantAdmin;
@@ -268,7 +250,6 @@ pub struct AccessPolicy;
 
 impl ruse::Admits<Cons<Public, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<Session, Nil>> for AccessPolicy {}
-impl ruse::Admits<Cons<TenantCreator, Nil>> for AccessPolicy {}
 impl ruse::Admits<Cons<TenantAdmin, Nil>> for AccessPolicy {}
 impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermission<P>, Nil>> for AccessPolicy {}
 impl<P: PermissionMarker> ruse::Admits<Cons<TenantPermissionIncludingDeleted<P>, Nil>>

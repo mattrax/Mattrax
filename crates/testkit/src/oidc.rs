@@ -3,14 +3,19 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
+use p256::elliptic_curve::Generate as _;
 use pkcs1::der::Decode as _;
 use serde_json::{Value, json};
 
+use mttx_domain::{Clock, SystemClock};
+
 use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-use crate::now;
 use crate::server::PUBLIC_URL;
 
 const KID: &str = "test-key";
+/// The client secret a test server with the fake issuer as Mattrax SSO authenticates with.
+pub const CLIENT_SECRET: &str = "test-client-secret";
+const EC_KID: &str = "test-ec-key";
 
 const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDKeIPCo0R1Vjqb
@@ -52,6 +57,8 @@ struct Responses {
     token_disconnects: usize,
     /// Bodies of the token requests the issuer received.
     token_forms: Vec<String>,
+    /// The `Authorization` header of each token request.
+    token_authorizations: Vec<Option<String>>,
     /// Whether refresh-token grants are answered with an ID token.
     refresh_id_token: bool,
     /// The UserInfo response body and status.
@@ -62,21 +69,44 @@ struct Responses {
 /// A fake OpenID Connect issuer. It serves discovery and a JWKS, answers the
 /// token endpoint with an ID token built from [`OidcIssuer::set_claims`] (and a
 /// refresh token when one is set), and signs any claims with
-/// [`OidcIssuer::sign`], for CI tokens and other callers.
+/// [`OidcIssuer::sign`], for CI tokens and other callers. Tokens it issues are
+/// stamped with its clock: the wall clock, or the one given to
+/// [`OidcIssuer::start_with_clock`].
 ///
 /// The issuer is the server's base URL. Point a provider at
 /// [`OidcIssuer::issuer`] and its JWKS at [`OidcIssuer::jwks_url`].
 pub struct OidcIssuer {
     http: FakeHttp,
     key: Arc<apple_certs::PrivateKey>,
+    ec_key: p256::ecdsa::SigningKey,
     responses: Arc<Mutex<Responses>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl OidcIssuer {
     pub async fn start() -> Self {
+        Self::start_with_clock(Arc::new(SystemClock)).await
+    }
+
+    pub async fn start_with_clock(clock: Arc<dyn Clock>) -> Self {
         let key =
             Arc::new(apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key"));
-        let jwks = jwks(&key);
+        let ec_key = p256::ecdsa::SigningKey::generate_from_rng(&mut mttx_domain::EntropyRng::new(
+            &mttx_domain::SystemEntropy,
+        ));
+        let mut jwks = jwks(&key);
+        let point = ec_key.verifying_key().to_sec1_point(false);
+        if let Some(keys) = jwks["keys"].as_array_mut() {
+            keys.push(json!({
+                "kty": "EC",
+                "use": "sig",
+                "alg": "ES256",
+                "crv": "P-256",
+                "kid": EC_KID,
+                "x": URL_SAFE_NO_PAD.encode(point.x().expect("uncompressed point")),
+                "y": URL_SAFE_NO_PAD.encode(point.y().expect("uncompressed point")),
+            }));
+        }
         let http = FakeHttp::start().await;
         let base = http.url().to_owned();
         let responses = Arc::new(Mutex::new(Responses {
@@ -90,12 +120,14 @@ impl OidcIssuer {
             token_status: 200,
             token_disconnects: 0,
             token_forms: Vec::new(),
+            token_authorizations: Vec::new(),
             refresh_id_token: true,
             userinfo: json!({}),
             userinfo_status: 200,
         }));
         let shared = Arc::clone(&responses);
         let signer = Arc::clone(&key);
+        let issued = Arc::clone(&clock);
         http.route(move |request: &RecordedRequest| {
             let mut responses = shared.lock().expect("issuer lock");
             match (request.method.as_str(), request.path.as_str()) {
@@ -131,6 +163,9 @@ impl OidcIssuer {
                     let form = String::from_utf8_lossy(&request.body).into_owned();
                     let refreshing = form.contains("grant_type=refresh_token");
                     responses.token_forms.push(form);
+                    responses
+                        .token_authorizations
+                        .push(request.header("authorization").map(str::to_owned));
                     if responses.token_disconnects > 0 {
                         responses.token_disconnects -= 1;
                         return FakeResponse::disconnect();
@@ -142,7 +177,7 @@ impl OidcIssuer {
                         );
                     }
                     let mut claims = responses.claims.clone();
-                    let now = now().unix_timestamp();
+                    let now = issued.now().unix_timestamp();
                     let object = claims.as_object_mut().expect("claims are an object");
                     object.insert("iss".to_owned(), json!(base));
                     object.insert("iat".to_owned(), json!(now));
@@ -169,8 +204,64 @@ impl OidcIssuer {
         Self {
             http,
             key,
+            ec_key,
             responses,
+            clock,
         }
+    }
+
+    /// Signs `claims` as an ES256 JWT with `typ`, exactly as given, as Cloud
+    /// Services signs ID tokens and creation grants.
+    pub fn sign_es256(&self, typ: &str, claims: &Value) -> String {
+        crate::creator::sign_es256(
+            &self.ec_key,
+            &json!({ "alg": "ES256", "typ": typ, "kid": EC_KID }),
+            claims,
+        )
+    }
+
+    /// A services grant for `tenant` on the server whose key ID is `server_key`,
+    /// naming the Mattrax account `subject` with a verified `email`.
+    pub fn services_grant(
+        &self,
+        server_key: &str,
+        tenant: &mttx_domain::TenantId,
+        subject: &str,
+        email: &str,
+    ) -> String {
+        let now = self.clock.now().unix_timestamp();
+        self.sign_es256(
+            crate::creator::GRANT_TYPE,
+            &json!({
+                "iss": self.issuer(),
+                "aud": server_key,
+                "tenant_id": tenant.as_str(),
+                "sub": subject,
+                "email": email,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + 300,
+            }),
+        )
+    }
+
+    /// A Mattrax SSO ID token for the server whose key ID is `audience`, bound to the key
+    /// whose thumbprint is `jkt`, as Cloud Services mints it for `mttx`.
+    pub fn id_token(&self, audience: &str, subject: &str, email: &str, jkt: &str) -> String {
+        let now = self.clock.now().unix_timestamp();
+        self.sign_es256(
+            "JWT",
+            &json!({
+                "iss": self.issuer(),
+                "aud": audience,
+                "sub": subject,
+                "email": email,
+                "email_verified": true,
+                "cnf": { "jkt": jkt },
+                "iat": now,
+                "exp": now + 300,
+            }),
+        )
     }
 
     /// The issuer identifier, which is also the base URL.
@@ -249,6 +340,15 @@ impl OidcIssuer {
 
     pub fn set_discovery_status(&self, status: u16) {
         self.responses.lock().expect("issuer lock").discovery_status = status;
+    }
+
+    /// The `Authorization` header of every token request received so far.
+    pub fn token_authorizations(&self) -> Vec<Option<String>> {
+        self.responses
+            .lock()
+            .expect("issuer lock")
+            .token_authorizations
+            .clone()
     }
 
     /// The bodies of every token request received so far.
@@ -350,7 +450,7 @@ impl GithubActions {
 
     /// A signed OIDC token for `job`, as `mttx` requests it inside a workflow.
     pub fn token(&self, job: &GithubJob) -> String {
-        let now = now().unix_timestamp();
+        let now = self.issuer.clock.now().unix_timestamp();
         self.issuer.sign(&json!({
             "iss": "https://token.actions.githubusercontent.com",
             "aud": PUBLIC_URL,

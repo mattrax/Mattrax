@@ -1,0 +1,81 @@
+{
+  "seed": 2,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "administrator"
+        }
+      ]
+    },
+    {
+      "op": "approve",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "version": 2,
+      "force": true
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 1,
+      "creator": "services"
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "alice",
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "disconnect",
+      "replica": 1,
+      "block": true
+    },
+    {
+      "op": "delete_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "services",
+      "kind": "reconnect",
+      "replica": 1
+    },
+    {
+      "op": "advance",
+      "seconds": 400
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2,
+      "creator": "services"
+    }
+  ]
+}

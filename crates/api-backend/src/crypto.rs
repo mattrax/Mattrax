@@ -307,7 +307,6 @@ pub fn generate_login_code(entropy: &dyn Entropy) -> String {
     format!("{value:06}")
 }
 
-#[cfg(test)]
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = a.len() ^ b.len();
     for index in 0..a.len().max(b.len()) {

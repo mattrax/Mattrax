@@ -1,7 +1,7 @@
 //! Healing and liveness: after the faults stop and the timers run, every
 //! "eventually" holds.
 
-use crate::world::{ActionState, Failure, ServicesMode, World};
+use crate::world::{ActionState, Failure, World};
 
 impl World {
     /// Liveness after healing.
@@ -25,25 +25,23 @@ impl World {
                 }
             }
         }
-        if self.config().services == ServicesMode::Off {
-            let now = self.now_unix();
-            if let Some(tenant) = self.tenants.iter().find(|tenant| {
-                !tenant.purged
-                    && tenant
-                        .deleted_at
-                        .is_some_and(|at| now - at > crate::lifecycle::RESTORE_WINDOW + 3600)
-            }) {
-                return Err(Failure::new(
-                    "no-convergence",
-                    format!(
-                        "tenant {} is past its restore window but not purged",
-                        tenant.id
-                    ),
-                ));
-            }
+        let now = self.now_unix();
+        if let Some(tenant) = self.tenants.iter().find(|tenant| {
+            !tenant.purged
+                && tenant
+                    .deleted_at
+                    .is_some_and(|at| now - at > crate::lifecycle::RESTORE_WINDOW + 3600)
+        }) {
+            return Err(Failure::new(
+                "no-convergence",
+                format!(
+                    "tenant {} is past its restore window but not purged",
+                    tenant.id
+                ),
+            ));
         }
-        self.converged_services().await?;
         self.converged_apple().await?;
+        self.converged_services().await?;
         self.coverage.insert("healed");
         Ok(())
     }

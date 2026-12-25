@@ -1,11 +1,8 @@
-/**
- * Builds the Cloud Services handler and the daily cron from the Worker's
- * bindings. Imported lazily, so prerendered pages never load it.
- */
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { Layer } from "effect";
 import Stripe from "stripe";
 import { createServicesApp } from "./app";
+import { Connections } from "./connections";
 import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "./constants";
 import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { StripeClient } from "./stripe";
@@ -18,12 +15,18 @@ const inMemoryVendor = env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY;
 const vendor = inMemoryVendor ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
 const keyAudit = inMemoryVendor ? KeyAudit.layerNone : KeyAudit.layerCloudTrail(env.AWS, env.VENDOR_KEY_ARN);
 
+const freeDevices = (value: string | undefined) => {
+  const parsed = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 5;
+};
+
 const config = {
   publicUrl: env.PUBLIC_URL,
   appleTeamId: APPLE_TEAM_ID,
   operatorEmail: OPERATOR_EMAIL,
   vendorKeyArn: env.VENDOR_KEY_ARN,
-  platformKeys: JSON.parse(env.PLATFORM_KEYS) as ServicesConfig["Service"]["platformKeys"],
+  hostedServerKeys: JSON.parse(env.HOSTED_SERVER_KEYS) as ServicesConfig["Service"]["hostedServerKeys"],
+  freeDevices: freeDevices(env.FREE_DEVICES),
 };
 
 const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });
@@ -41,12 +44,11 @@ const app = createServicesApp({
     keyAudit,
     VendorTrust.layerApple,
     BurstLimit.layerCloudflare(env.BURST_LIMIT),
+    Connections.layer((keyId) => exports.ServerConnection.getByName(keyId)),
   ),
   authDatabase: env.DB,
-  stripe,
   publicUrl: env.PUBLIC_URL,
   secret: env.BETTER_AUTH_SECRET,
-  stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
   rateLimit: async (key, strict) => {
     const binding = strict ? env.AUTH_STRICT : env.AUTH_LIMIT;
     const outcome = await binding.limit({ key }).catch(() => ({ success: false }));
@@ -54,6 +56,8 @@ const app = createServicesApp({
   },
   waitUntil: (promise) => currentContext?.waitUntil(promise),
 });
+
+export const servicesApp = () => app;
 
 export function handleServicesApi(request: Request, ctx?: ExecutionContext): Promise<Response> {
   currentContext = ctx;

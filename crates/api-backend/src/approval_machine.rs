@@ -319,11 +319,11 @@ mod tests {
         Event::SignIn {
             binding: "binding".to_owned(),
             identity: StoredIdentity {
-                provider: "server".to_owned(),
+                provider: "mattrax".to_owned(),
                 subject: "ada".to_owned(),
                 email: None,
                 claims: serde_json::json!({}),
-                origin: "server".to_owned(),
+                origin: "mattrax".to_owned(),
                 refresh_token: None,
             },
         }

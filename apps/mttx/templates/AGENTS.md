@@ -45,7 +45,7 @@ tenant:
     helpdesk: [devices:read, devices:manage]
   access:                # Who gets which role. See "Access" below.
     - role: administrator
-      provider: server
+      provider: mattrax
       subject: ...
     - role: helpdesk
       provider: entra
@@ -71,15 +71,15 @@ Paths are relative to the file that contains them.
 
 Permissions decide what a person or CI run can do. They're set here, never on the server.
 
-- **Permissions** include `deployments:read`, `deployments:write`, `deployments:approve`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `devices:self-enroll`, `apns:read`, `apns:write` and `tenants:write`.
+- **Permissions** include `deployments:read`, `deployments:write`, `deployments:approve`, `secrets:read`, `secrets:write`, `devices:read`, `devices:manage`, `devices:self-enroll`, `apns:read`, `apns:write`, `tenants:write` and `billing:manage`.
 - **Roles** are named sets of permissions. `administrator` has all of them, and `self-enrollment` has `devices:self-enroll`. Define your own in `tenant.roles`.
-- **Access entries** in `tenant.access` give a role to someone. `provider` is a provider's `id` in `tenant.providers`, or `server` for the server's sign-in. An entry can narrow the match with `subject`, `claims`, `email` or `email_domain`.
+- **Access entries** in `tenant.access` give a role to someone. `provider` is a provider's `id` in `tenant.providers`, or `mattrax` for Mattrax SSO when the server has Cloud Services on. An entry can narrow the match with `subject`, `claims`, `email` or `email_domain`.
 - A person's permissions are the union of every entry that matches them.
 
 Rules that `mttx validate` checks:
 
-- Every tenant keeps at least one `administrator` entry on `provider: server`, so an identity provider outage can't lock everyone out.
-- Every `provider: server` entry must narrow the match. On Mattrax SSO, use the organisation claim `https://mattrax.app/orgs`.
+- Every tenant keeps at least one narrowed `administrator` entry on `mattrax` or on a sign-in provider (not a token provider), so someone can always sign in and administer it.
+- Every `provider: mattrax` entry must narrow the match with exactly one of `subject`, `email` or `email_domain`. It may not use `claims`.
 - Entries for a token provider (such as CI) must set `subject`, the exact subject of the token.
 - Each role an entry grants must be built in or defined in `tenant.roles`, and each permission must exist.
 
@@ -131,9 +131,10 @@ A deployment can only reference the latest version of each secret. Secrets work 
 | `mttx deployment approve <version>` | Approve and activate a deployment. Person only. |
 | `mttx secret list` | List secrets and their latest versions. |
 | `mttx devices list` / `get <id>` | Show devices and what they report. |
-| `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services link and warnings. |
+| `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services state, active devices and warnings. |
+| `mttx services status` | Show the server's Cloud Services connection, server key ID, and the tenant's device allowance on Mattrax Cloud. |
 | `mttx apple apns status` | Show the Apple push certificate and its expiry. |
-| `mttx auth status` | Show who is signed in and what they can do in this tenant. |
+| `mttx auth status` | Show your Mattrax account, your sessions on each server, and what you can do in this tenant. |
 
 Device actions such as `mttx devices wipe` or `mttx devices unenroll` affect real devices. Only run them when the person has asked for that exact action on those exact devices.
 

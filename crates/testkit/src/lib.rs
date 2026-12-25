@@ -30,6 +30,8 @@ mod admin;
 mod android;
 mod apple;
 mod auth;
+mod cloud;
+mod creator;
 mod dpop;
 mod fake_http;
 mod oidc;
@@ -49,9 +51,11 @@ pub use apple::{
     ScepClient, ScepReply, fake_apple_device_ca, mdm_signature, plist_xml, pstr,
 };
 pub use auth::{Browser, Credential};
+pub use cloud::{CloudSocket, FakeCloud};
+pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-pub use oidc::{GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};
+pub use oidc::{CLIENT_SECRET, GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};
 pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};

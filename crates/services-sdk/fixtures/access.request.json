@@ -1,0 +1,12 @@
+{
+  "id": "c3",
+  "type": "access",
+  "body": {
+    "account": {
+      "sub": "usr_8f2k1m",
+      "email": "it@acme.com",
+      "email_verified": true,
+      "name": "Acme IT"
+    }
+  }
+}

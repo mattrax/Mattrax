@@ -83,7 +83,7 @@ pub fn android_config(tenant: &TestTenant, mode: ManagementMode, policies: Vec<V
             "id": tenant.id.as_str(),
             "name": "Acme",
             "android": { "enrollment": { "mode": mode.as_str() } },
-            "access": [{ "provider": "server", "email": tenant.owner.as_str(), "role": "administrator" }],
+            "access": [{ "provider": "mattrax", "email": tenant.owner.as_str(), "role": "administrator" }],
         },
         "policies": policies,
     })
@@ -465,7 +465,7 @@ impl TestServer {
         let start = self
             .post("/auth/sso/start")
             .header("origin", PUBLIC_URL)
-            .json(json!({ "provider": "server", "return_to": "/", "approval": approval }))
+            .json(json!({ "provider": "mattrax", "return_to": "/", "approval": approval }))
             .send()
             .await
             .assert_status(StatusCode::SEE_OTHER);
@@ -474,7 +474,9 @@ impl TestServer {
             .expect("sign-in binding cookie");
         let nonce = location_query(&start, "nonce");
         let state = location_query(&start, "state");
-        fake.set_claims(json!({ "aud": "client-123", "sub": email.as_str(), "name": "Person" }));
+        fake.set_claims(
+            json!({ "aud": self.server_key_id().await, "sub": email.as_str(), "name": "Person" }),
+        );
         fake.set_identity(Some(&nonce), email.as_str(), true);
         let callback = self
             .get(format!("/auth/sso/callback?code=code-1&state={state}"))

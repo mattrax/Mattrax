@@ -4,10 +4,8 @@ packages:
   - packages/*
 
 catalog:
-  "@anomaly/tear": 0.4.0
   "@better-auth/oauth-provider": 1.7.31
   "@better-auth/passkey": 1.7.31
-  "@better-auth/stripe": 1.7.31
   "@cloudflare/oxlint-config": 0.3.0
   "@cloudflare/vite-plugin": ^2.2.2
   "@fontsource-variable/geist": ^5.3.1

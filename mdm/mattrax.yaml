@@ -23,9 +23,9 @@ tenant:
     ci: ["deployments:write", "secrets:read"]
 
   access:
-    # Replace with your own subject (see `mttx auth status`). Keep at least one administrator entry on the server provider.
+    # Replace with your own subject (see `mttx auth status`). Keep at least one administrator entry on a sign-in provider.
     - role: administrator
-      provider: server
+      provider: mattrax
       subject: replace-with-your-subject
     - role: ci
       provider: github

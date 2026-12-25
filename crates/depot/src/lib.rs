@@ -15,12 +15,12 @@ use mttx_domain::{
 };
 
 pub mod actions;
+mod admission;
 pub mod android;
 pub mod apple;
 pub mod conformance;
 pub mod lifecycle;
 pub mod machines;
-pub mod services;
 pub use lifecycle::CommandState;
 pub mod sql;
 mod sql_impl;
@@ -29,6 +29,7 @@ pub use actions::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
+pub use admission::admit;
 pub use android::{
     CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
     DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
@@ -45,8 +46,6 @@ pub use apple::{
     NewAppleCommand, NewAppleDevice, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use machines::apple_command::AppleCommandStatus;
-pub use machines::tenant::TenantPurgeOutcome;
-pub use services::{TenantServiceLink, TenantServiceLinkStatus};
 
 /// A storage backend for Mattrax metadata.
 ///
@@ -59,16 +58,14 @@ pub trait Depot: Send + Sync {
     /// Check that the backend is reachable and usable.
     async fn health(&self) -> Result<(), Error>;
 
-    /// Create a tenant with its genesis deployment, activated, its access index
-    /// and, for a tenant created through Cloud Services, its link, in one
-    /// transaction. Returns `Exists` when the ID is already taken.
+    /// Create a tenant with its genesis deployment, activated, and its access
+    /// index in one transaction. Returns `Exists` when the ID is already taken.
     async fn tenant_create(
         &self,
         tenant: NewTenant,
         genesis: NewDeployment,
         created_by: &Actor,
         grants: &[[u8; 32]],
-        link: Option<&TenantServiceLink>,
     ) -> Result<TenantCreate, Error>;
     /// Active tenant by id. A soft-deleted tenant returns `None`.
     async fn tenant_get(&self, id: &TenantId) -> Result<Option<Tenant>, Error>;
@@ -82,7 +79,28 @@ pub trait Depot: Send + Sync {
     async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list active"))
     }
-    /// Soft-delete a tenant. Its grants and link are kept until purge.
+    /// Devices that count against the tenant's limits: Android devices that are
+    /// enrolled or unenrolling, and Apple devices that are enrolling or enrolled.
+    async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {
+        let _ = id;
+        Err(unsupported("tenant enrolled device count"))
+    }
+    /// The device allowance Cloud Services last answered for a tenant, as JSON. `None`
+    /// until Cloud Services answers, or for a tenant that doesn't exist.
+    async fn tenant_services_allowance(&self, id: &TenantId) -> Result<Option<String>, Error> {
+        let _ = id;
+        Err(unsupported("tenant services allowance"))
+    }
+    /// Replaces a tenant's Cloud Services allowance. Returns false if the tenant doesn't exist.
+    async fn tenant_services_allowance_set(
+        &self,
+        id: &TenantId,
+        allowance: &str,
+    ) -> Result<bool, Error> {
+        let _ = (id, allowance);
+        Err(unsupported("tenant services allowance set"))
+    }
+    /// Soft-delete a tenant. Its grants are kept until purge.
     async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error>;
     /// Restore a soft-deleted tenant within its 30-day window.
     async fn tenant_restore(&self, id: &TenantId) -> Result<TenantRestore, Error>;
@@ -90,16 +108,6 @@ pub trait Depot: Send + Sync {
     async fn tenant_claim_purge(&self, now: Timestamp, limit: u32) -> Result<Vec<TenantId>, Error>;
     /// Deletes every depot row for a claimed tenant in one transaction.
     async fn tenant_purge_finish(&self, id: &TenantId) -> Result<bool, Error>;
-    /// Applies the purge transition with the link outcome. A failed link keeps the tenant.
-    async fn tenant_purge_finish_with_outcome(
-        &self,
-        id: &TenantId,
-        outcome: TenantPurgeOutcome,
-    ) -> Result<bool, Error> {
-        let _ = outcome;
-        self.tenant_purge_finish(id).await
-    }
-
     /// Create a session. Its `secret_sha256` is unique.
     async fn session_create(&self, session: NewSession) -> Result<(), Error>;
     /// The session whose secret hashes to `secret_sha256`, revoked or not.
@@ -364,18 +372,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("device sync"))
     }
 
-    /// Distinct devices in `devices` and `apple_devices` that checked in during
-    /// `[start, end)`. Unenrolled devices still count if they checked in then.
-    async fn tenant_active_device_count(
-        &self,
-        tenant: &TenantId,
-        start: Timestamp,
-        end: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, start, end);
-        Err(unsupported("count active tenant devices"))
-    }
-
     async fn device_action_create(
         &self,
         action: NewDeviceAction,
@@ -522,6 +518,31 @@ pub trait Depot: Send + Sync {
     async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
         let _ = (key, value, now);
         Err(unsupported("pki state put"))
+    }
+
+    /// Replaces the value under `key` with `value` only while it is still `expected`.
+    /// Returns whether it was replaced.
+    async fn pki_state_replace(
+        &self,
+        key: &str,
+        expected: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (key, expected, value, now);
+        Err(unsupported("pki state replace"))
+    }
+
+    /// Stores `value` under `key` unless a value is already there, and returns the
+    /// stored value. Racing replicas all get the first value written.
+    async fn pki_state_insert_if_absent(
+        &self,
+        key: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<String, Error> {
+        let _ = (key, value, now);
+        Err(unsupported("pki state insert if absent"))
     }
 
     async fn lease_acquire(
@@ -911,32 +932,6 @@ pub trait Depot: Send + Sync {
         Err(unsupported("apple command list"))
     }
 
-    /// The tenant's link to Mattrax Services, if it has one.
-    async fn tenant_service_link_get(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Option<TenantServiceLink>, Error> {
-        let _ = tenant;
-        Err(unsupported("get tenant service link"))
-    }
-
-    /// Every active link, for the hourly heartbeat.
-    async fn tenant_service_link_list_active(&self) -> Result<Vec<TenantServiceLink>, Error> {
-        Err(unsupported("list active tenant service links"))
-    }
-
-    /// Insert or replace the tenant's link row.
-    async fn tenant_service_link_save(&self, link: &TenantServiceLink) -> Result<(), Error> {
-        let _ = link;
-        Err(unsupported("save tenant service link"))
-    }
-
-    /// Delete the tenant's link row. Returns whether one existed.
-    async fn tenant_service_link_delete(&self, tenant: &TenantId) -> Result<bool, Error> {
-        let _ = tenant;
-        Err(unsupported("delete tenant service link"))
-    }
-
     async fn apple_apns_request_create(
         &self,
         request: NewAppleApnsRequest,
@@ -1048,7 +1043,7 @@ pub struct NewSession {
     pub jkt: Option<String>,
     /// The identity key of the provider the session came through.
     pub provider: String,
-    /// `server`, `server@<tenant_id>` or `<tenant_id>/<provider_id>`.
+    /// `mattrax` or `<tenant_id>/<provider_id>`.
     pub origin: String,
     pub subject: String,
     pub email: Option<Email>,

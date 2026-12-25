@@ -1,0 +1,282 @@
+{
+  "seed": 31,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1,
+      "creator": "services"
+    },
+    {
+      "op": "enroll_android",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "idp_outage",
+      "down": false
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "bob",
+      "replica": 1,
+      "wrong_code": false,
+      "account": true
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 2,
+      "creator": "wrong_secret"
+    },
+    {
+      "op": "sign_out",
+      "actor": "alice",
+      "replica": 1,
+      "index": 2
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2,
+      "creator": "services"
+    },
+    {
+      "op": "refresh_race",
+      "actor": "alice",
+      "index": 1,
+      "replicas": [
+        1,
+        2
+      ],
+      "wait": 400
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 1,
+      "grants": [],
+      "max_devices": 1,
+      "extras": {
+        "apple": false,
+        "domain": true,
+        "saml": {
+          "key": 0,
+          "max_age": "half_hour",
+          "entries": [
+            {
+              "matches": {
+                "group": "staff"
+              },
+              "role": "self_enrollment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "version": 2,
+      "force": false
+    },
+    {
+      "op": "cli_list_tenants",
+      "actor": "bob",
+      "replica": 2
+    },
+    {
+      "op": "advance",
+      "seconds": 3600
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 2,
+      "tenant": 2,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": null
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "rotate_enrollment_token",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2
+    },
+    {
+      "op": "restore_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 2,
+      "replica": 1,
+      "route": "write",
+      "token": {
+        "issuer": "aws",
+        "audience": "sign_in",
+        "subject": "other",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "refresh_race",
+      "actor": "alice",
+      "index": 0,
+      "replicas": [
+        2,
+        0
+      ],
+      "wait": 0
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 0
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 1,
+      "wrong_code": false,
+      "account": true
+    },
+    {
+      "op": "advance",
+      "seconds": 86400
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 1,
+      "first": 2,
+      "second": 1,
+      "replicas": [
+        0,
+        2
+      ]
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "grants": [
+        {
+          "actor": "bob",
+          "role": "self_enrollment"
+        }
+      ],
+      "max_devices": 2,
+      "extras": {
+        "apple": false,
+        "domain": true,
+        "ci": [
+          {
+            "issuer": "custom",
+            "audience": "custom",
+            "subject": {
+              "person": "mallory"
+            },
+            "claim": true,
+            "role": "administrator"
+          },
+          {
+            "issuer": "custom",
+            "audience": "default",
+            "subject": {
+              "person": "alice"
+            },
+            "claim": false,
+            "role": "reader"
+          }
+        ]
+      }
+    },
+    {
+      "op": "apple",
+      "kind": "enable_apple",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "cli_show_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 1
+    },
+    {
+      "op": "cli_list_tenants",
+      "actor": "mallory",
+      "replica": 1
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [
+        {
+          "actor": "mallory",
+          "role": "administrator"
+        }
+      ],
+      "max_devices": null
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    }
+  ]
+}

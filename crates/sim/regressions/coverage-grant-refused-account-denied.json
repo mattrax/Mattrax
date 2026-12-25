@@ -1,0 +1,318 @@
+{
+  "seed": 40,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "wrong_secret"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 0
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 0,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "aws",
+        "audience": "default",
+        "subject": "deploy",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "idp_outage",
+      "down": false
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 1,
+      "creator": "services"
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "apple": false,
+        "domain": false,
+        "saml": {
+          "key": 0,
+          "max_age": "hour",
+          "entries": [
+            {
+              "matches": {
+                "email": "bob"
+              },
+              "role": "administrator"
+            },
+            {
+              "matches": {
+                "email": "mallory"
+              },
+              "role": "self_enrollment"
+            },
+            {
+              "matches": "domain",
+              "role": "administrator"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "idp_outage",
+      "down": true
+    },
+    {
+      "op": "enroll_android",
+      "actor": "bob",
+      "replica": 2,
+      "tenant": 0,
+      "shared": false,
+      "twist": "complete_twice"
+    },
+    {
+      "op": "cross_site_write",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 0,
+      "index": 1
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 2,
+      "tenant": 1,
+      "version": 1,
+      "force": true
+    },
+    {
+      "op": "ci",
+      "kind": "call",
+      "tenant": 1,
+      "replica": 2,
+      "route": "read",
+      "token": {
+        "issuer": "github",
+        "audience": "default",
+        "subject": "branch",
+        "claim": false,
+        "expired": false,
+        "tampered": false
+      }
+    },
+    {
+      "op": "enroll_android",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1,
+      "shared": false,
+      "twist": "none"
+    },
+    {
+      "op": "restore_tenant",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1
+    },
+    {
+      "op": "sign_out",
+      "actor": "mallory",
+      "replica": 0,
+      "index": 1
+    },
+    {
+      "op": "deploy",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "apple": false,
+        "domain": true
+      }
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 0,
+      "version": 3,
+      "force": true
+    },
+    {
+      "op": "create_tenant",
+      "actor": "bob",
+      "replica": 1,
+      "tenant": 2
+    },
+    {
+      "op": "advance",
+      "seconds": 86400
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "enroll_android",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1,
+      "shared": true,
+      "twist": "none"
+    },
+    {
+      "op": "deploy",
+      "actor": "alice",
+      "replica": 1,
+      "tenant": 1,
+      "grants": [],
+      "max_devices": null,
+      "extras": {
+        "apple": false,
+        "domain": false,
+        "ci": [
+          {
+            "issuer": "github",
+            "audience": "default",
+            "subject": "main",
+            "claim": true,
+            "role": "self_enrollment"
+          },
+          {
+            "issuer": "custom",
+            "audience": "custom",
+            "subject": "main",
+            "claim": true,
+            "role": "self_enrollment"
+          }
+        ],
+        "saml": {
+          "key": 0,
+          "max_age": "default",
+          "entries": [
+            {
+              "matches": {
+                "group": "admins"
+              },
+              "role": "self_enrollment"
+            },
+            {
+              "matches": "domain",
+              "role": "administrator"
+            },
+            {
+              "matches": {
+                "group": "admins"
+              },
+              "role": "self_enrollment"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "bob"
+    },
+    {
+      "op": "cli_sign_in",
+      "actor": "mallory",
+      "replica": 0,
+      "wrong_code": true,
+      "account": true
+    },
+    {
+      "op": "concurrent_approve",
+      "tenant": 0,
+      "first": 2,
+      "second": 3,
+      "replicas": [
+        0,
+        1
+      ]
+    },
+    {
+      "op": "sign_in",
+      "actor": "alice"
+    },
+    {
+      "op": "sign_in",
+      "actor": "mallory"
+    },
+    {
+      "op": "approve",
+      "actor": "mallory",
+      "replica": 0,
+      "tenant": 0,
+      "version": 3,
+      "force": false
+    }
+  ]
+}

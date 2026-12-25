@@ -1,14 +1,22 @@
-import { Button, Input, cn } from "@mattrax/ui";
-import { createSignal, onSettled, Show } from "solid-js";
+import { Alert, Button, Input, cn } from "@mattrax/ui";
+import { createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
-import { api, isStatus } from "~/lib/api";
+import { api, isCode } from "~/lib/api";
+import type { ProviderOption, ServicesHealth, Session } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 import { renderGenesisConfig } from "~/lib/genesis";
 import { loadShell, shell } from "~/lib/shell";
-import { newUlid } from "~/lib/ulid";
+import {
+  accountGenesis,
+  canCreateTenants,
+  newTenantId,
+  readTenantGrant,
+  tenantGrantUrl,
+} from "~/lib/creation";
+import type { TenantGrant } from "~/lib/creation";
 import { rememberTenant } from "~/lib/tenants";
 
 function GenesisConfig(props: { tenantId: string }) {
@@ -62,6 +70,9 @@ function GenesisConfig(props: { tenantId: string }) {
             <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               Tenant ID <CopyValue value={props.tenantId} label="tenant ID" />
             </div>
+            <Button as="a" size="sm" href={`/t/${props.tenantId}`}>
+              Open tenant
+            </Button>
             <p class="text-xs leading-5 text-muted-foreground">
               Then sign in with <code class="font-mono">mttx auth login</code> and check the file
               with <code class="font-mono">mttx validate</code>.
@@ -73,14 +84,75 @@ function GenesisConfig(props: { tenantId: string }) {
   );
 }
 
-function CreateTenantForm() {
+const PENDING_KEY = "mattrax.pending-tenant";
+
+function creationError(error: unknown): Error {
+  if (isCode(error, "invalid-grant"))
+    return new Error("Mattrax Cloud Services' approval was not accepted. Start again.");
+  if (isCode(error, "tenant-id-taken"))
+    return new Error("That tenant ID belongs to someone else. Start again.");
+  if (isCode(error, "tenant-creation-off"))
+    return new Error("This server no longer lets you create tenants.");
+  if (isCode(error, "creator-not-allowed"))
+    return new Error(
+      "Your Mattrax account isn't allowed to create tenants on this server. Ask the server's operator to add mattrax:email=<your email> to MATTRAX_TENANT_CREATORS.",
+    );
+  return error instanceof Error ? error : new Error("Something went wrong. Try again.");
+}
+
+function ServicesNotice(props: { health: ServicesHealth }) {
+  return (
+    <Show when={props.health.state === "disconnected"}>
+      <Alert tone="warning">
+        This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't approve a
+        new tenant until it reconnects.
+      </Alert>
+    </Show>
+  );
+}
+
+function ContinueWithMattrax(props: {
+  services: string | null;
+  health: ServicesHealth;
+  open: boolean;
+}) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
-  const [tenantId, setTenantId] = createSignal(newUlid());
   const [error, setError] = createSignal<unknown>(null);
   const [busy, setBusy] = createSignal(false);
 
-  const submit = async (event: SubmitEvent) => {
+  const create = async (grant: TenantGrant) => {
+    const pending = sessionStorage.getItem(PENDING_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
+    setName(grant.name);
+    if (pending !== grant.tenantId) {
+      setError(new Error("This approval wasn't started from this browser tab. Start again."));
+      return;
+    }
+    setBusy(true);
+    try {
+      const { tenant } = await api.createTenant({
+        tenant_id: grant.tenantId,
+        name: grant.name,
+        grant: grant.grant,
+      });
+      rememberTenant(tenant.id);
+      await loadShell();
+      navigate(`/new?tenant=${tenant.id}`, { replace: true });
+    } catch (error_) {
+      setError(creationError(error_));
+      setBusy(false);
+    }
+  };
+
+  onSettled(() => {
+    const grant = readTenantGrant(window.location.hash);
+    if (!grant) return;
+    history.replaceState(history.state, "", window.location.pathname + window.location.search);
+    void create(grant);
+  });
+
+  const submit = (event: SubmitEvent) => {
     event.preventDefault();
     setError(null);
     const trimmed = name().trim();
@@ -88,43 +160,37 @@ function CreateTenantForm() {
       setError(new Error("Enter a tenant name."));
       return;
     }
-    setBusy(true);
-    try {
-      const id = tenantId();
-      const result = await api.createTenant({
-        tenant_id: id,
-        name: trimmed,
-        return_to: `/new?tenant=${id}`,
-      });
-      if (result.status === "awaiting_approval") {
-        window.location.href = result.approve_url;
-        return;
-      }
-      rememberTenant(result.tenant.id);
-      await loadShell();
-      navigate(`/new?tenant=${result.tenant.id}`);
-    } catch (error_) {
-      if (isStatus(error_, 409, "tenant-id-taken")) {
-        setTenantId(newUlid());
-        setError(
-          new Error(
-            "That tenant ID was just taken. Submit again to create the tenant with a new ID.",
-          ),
-        );
-      } else {
-        setError(error_);
-      }
-    } finally {
-      setBusy(false);
+    const serverKey = props.health.key_id;
+    if (!props.services || !serverKey) {
+      setError(new Error("Mattrax Cloud Services isn't available on this server."));
+      return;
     }
+    const tenantId = newTenantId();
+    sessionStorage.setItem(PENDING_KEY, tenantId);
+    setBusy(true);
+    window.location.assign(
+      tenantGrantUrl({
+        services: props.services,
+        serverKey,
+        tenantId,
+        name: trimmed,
+      }),
+    );
   };
 
   return (
     <Panel
       title="Create a tenant"
-      description="A tenant is one organisation's devices, configuration and deployments."
+      description="A tenant is one organisation's devices, configuration and deployments. Mattrax asks you to confirm, then makes you its first administrator."
     >
-      <form class="space-y-4" novalidate onSubmit={(event) => void submit(event)}>
+      <form class="space-y-4" novalidate onSubmit={submit}>
+        <ServicesNotice health={props.health} />
+        <Show when={!props.open}>
+          <Alert tone="warning">
+            This works only if the server's operator named your Mattrax account in
+            MATTRAX_TENANT_CREATORS.
+          </Alert>
+        </Show>
         <Field label="Tenant name">
           <Input
             class="h-9"
@@ -137,11 +203,107 @@ function CreateTenantForm() {
         <ErrorText error={error()} />
         <div class="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           <Button type="submit" disabled={busy()}>
-            {busy() ? "Creating…" : "Create tenant"}
+            {busy() ? "Creating…" : "Continue with Mattrax"}
           </Button>
         </div>
       </form>
     </Panel>
+  );
+}
+
+function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | null }) {
+  const navigate = useNavigate();
+  const [name, setName] = createSignal("");
+  const [secret, setSecret] = createSignal("");
+  const [error, setError] = createSignal<unknown>(null);
+  const [busy, setBusy] = createSignal(false);
+  const mattraxAccount = () => props.mattrax?.identity === props.session.provider;
+
+  const create = async (trimmed: string) => {
+    const tenantId = newTenantId();
+    setBusy(true);
+    try {
+      const { tenant } = await api.createTenant({
+        tenant_id: tenantId,
+        name: trimmed,
+        setup_secret: secret().trim(),
+        config: accountGenesis(tenantId, trimmed, props.session.subject),
+      });
+      rememberTenant(tenant.id);
+      await loadShell();
+      navigate(`/new?tenant=${tenant.id}`, { replace: true });
+    } catch (error_) {
+      setError(
+        isCode(error_, "invalid-grant")
+          ? new Error("That isn't this server's setup secret.")
+          : creationError(error_),
+      );
+      setBusy(false);
+    }
+  };
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    setError(null);
+    const trimmed = name().trim();
+    if (!trimmed || !secret().trim()) {
+      setError(new Error("Enter a tenant name and the setup secret."));
+      return;
+    }
+    void create(trimmed);
+  };
+
+  return (
+    <Show
+      when={mattraxAccount()}
+      fallback={
+        <Panel
+          title="Create a tenant with mttx"
+          description="This server creates tenants with its setup secret."
+        >
+          <p class="text-sm text-muted-foreground">
+            In a new Git repository, run{" "}
+            <code class="font-mono text-xs">
+              mttx init --server {window.location.origin} --secret &lt;setup secret&gt;
+            </code>
+            . It writes <code class="font-mono text-xs">mattrax.yaml</code>, creates the tenant and
+            signs you in.
+          </p>
+        </Panel>
+      }
+    >
+      <Panel
+        title="Create a tenant with the setup secret"
+        description="Enter the setup secret from the server's operator. Your Mattrax account becomes the tenant's first administrator."
+      >
+        <form class="space-y-4" novalidate onSubmit={submit}>
+          <Field label="Tenant name">
+            <Input
+              class="h-9"
+              value={name()}
+              placeholder="Acme Operations"
+              autocomplete="organization"
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+          </Field>
+          <Field label="Setup secret">
+            <Input
+              class="h-9"
+              type="password"
+              value={secret()}
+              autocomplete="off"
+              onInput={(event) => setSecret(event.currentTarget.value)}
+            />
+          </Field>
+          <ErrorText error={error()} />
+          <div class="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+            <Button type="submit" disabled={busy()}>
+              {busy() ? "Creating…" : "Create tenant"}
+            </Button>
+          </div>
+        </form>
+      </Panel>
+    </Show>
   );
 }
 
@@ -161,17 +323,37 @@ export default function NewTenantPage() {
           }
         />
         <Show
-          when={shell()?.session.can_create_tenants !== false}
+          when={created()}
           fallback={
-            <EmptyState
-              title="You can't create tenants"
-              description="Only administrators of this server can create tenants. Ask one to create a tenant for you."
-            />
+            <Show when={shell()}>
+              {(current) => (
+                <Switch>
+                  <Match when={canCreateTenants(current().tenantCreation)}>
+                    <div class="grid gap-6">
+                      <Show when={current().tenantCreation.services}>
+                        <ContinueWithMattrax
+                          services={current().servicesUrl}
+                          health={current().services}
+                          open={current().tenantCreation.any_account}
+                        />
+                      </Show>
+                      <Show when={current().tenantCreation.secret}>
+                        <CreateWithSecret session={current().session} mattrax={current().mattrax} />
+                      </Show>
+                    </div>
+                  </Match>
+                  <Match when={true}>
+                    <EmptyState
+                      title="This server doesn't create tenants"
+                      description="Tenant creation is off because MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by setting it to a setup secret (secret:…, from mttx setup-secret), to services, or to mattrax:email=<address>."
+                    />
+                  </Match>
+                </Switch>
+              )}
+            </Show>
           }
         >
-          <Show when={created()} fallback={<CreateTenantForm />}>
-            {(id) => <GenesisConfig tenantId={id()} />}
-          </Show>
+          {(id) => <GenesisConfig tenantId={id()} />}
         </Show>
       </Page>
     </DashboardShell>

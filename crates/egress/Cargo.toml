@@ -12,5 +12,9 @@ workspace = true
 bytes = "1"
 http = "1"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider", "http2"] }
-tokio = { version = "1", features = ["net"] }
+futures-util = { version = "0.3", features = ["sink"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-platform-verifier = "0.7"
+tokio = { version = "1", features = ["net", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "__rustls-tls"] }
 url = "2"

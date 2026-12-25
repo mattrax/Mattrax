@@ -172,7 +172,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         }
         60..=71 => Action::RunJob {
             replica,
-            job: prng.pick(&[Job::Purge, Job::Heartbeat, Job::Sweep, Job::Worker]),
+            job: prng.pick(&[Job::Purge, Job::Sweep, Job::Worker]),
         },
         72..=75 if world.config().services != ServicesMode::Off => Action::RestartWithEnv {
             replica,
@@ -840,10 +840,6 @@ impl World {
                 self.coverage.insert("job-purge");
                 self.resync_purged(true).await?;
             }
-            Job::Heartbeat => {
-                mttx_api_backend::services::run_once(&state).await;
-                self.coverage.insert("job-heartbeat");
-            }
             Job::Sweep => {
                 mttx_api_backend::sweep::run_once(&state).await;
                 self.coverage.insert("job-sweep");
@@ -857,11 +853,9 @@ impl World {
     }
 
     /// Marks the tenants a purge removed. A tenant may only go once its restore
-    /// window has passed; with `complete`, every such tenant must have gone
-    /// unless something outside the server could stop it.
+    /// window has passed; with `complete`, every such tenant must have gone.
     pub(crate) async fn resync_purged(&mut self, complete: bool) -> Result<(), Failure> {
         let now = self.now_unix();
-        let services_off = self.config().services == ServicesMode::Off;
         for tenant in 0..self.tenants.len() {
             let Some(deleted_at) = self.tenants[tenant].deleted_at else {
                 continue;
@@ -889,7 +883,7 @@ impl World {
                 self.tenants[tenant].purged = true;
                 self.tenants[tenant].domain = false;
                 self.coverage.insert("tenant-purged");
-            } else if complete && services_off && age > RESTORE_WINDOW + 1 {
+            } else if complete && age > RESTORE_WINDOW + 1 {
                 return Err(Failure::new(
                     "purge-window",
                     format!("tenant {id}, deleted {age}s ago, survived a purge"),
@@ -899,7 +893,7 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn restart_with_env(
+    pub(crate) async fn restart_with_env(
         &mut self,
         replica: usize,
         services: bool,
@@ -908,7 +902,7 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let index = self.replica(replica);
-        let state = self.shared.state(services)?;
+        let state = self.shared.state(index, services).await?;
         let services = state.services_enabled();
         self.replicas[index] = Replica::new(state, services);
         self.routers
@@ -1021,7 +1015,7 @@ impl World {
             Method::POST,
             "/auth/sso/start",
             &[("origin", PUBLIC_URL.to_owned())],
-            Some(json!({ "provider": "server", "return_to": "/" })),
+            Some(self.sso_start_body(None, None)),
         )
         .await
     }
@@ -1038,7 +1032,7 @@ impl World {
         let theirs = self.sso_start(replica).await?;
         let ours = self.sso_start(replica).await?;
         if theirs.status != 303 || ours.status != 303 {
-            if self.shared.idp.is_down() {
+            if self.idp_down_for(replica) {
                 return Ok(Outcome::Skipped);
             }
             return Err(Failure::new(

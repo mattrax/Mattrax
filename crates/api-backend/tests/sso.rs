@@ -28,7 +28,7 @@ fn tenant_config(tenant: &TenantId, providers: Value, owner: &str) -> ResolvedCo
             "providers": providers,
             "roles": { "helpdesk": ["devices:read"] },
             "access": [
-                { "provider": "server", "email": owner, "role": "administrator" },
+                { "provider": "mattrax", "email": owner, "role": "administrator" },
             ],
         },
     }))
@@ -81,7 +81,7 @@ async fn sign_in_return_paths_must_stay_on_this_server() {
         let response = server
             .post("/auth/sso/start")
             .header("origin", PUBLIC_URL)
-            .json(json!({ "provider": "server", "tenant": tenant.id, "return_to": return_to }))
+            .json(json!({ "provider": "mattrax", "tenant": tenant.id, "return_to": return_to }))
             .send()
             .await;
         response.assert_error(StatusCode::BAD_REQUEST, "invalid-return-to");
@@ -108,7 +108,7 @@ async fn form_posted_sign_ins_are_checked_like_json_ones() {
                 .await
         }
     };
-    form("server".into(), "https://evil.example/")
+    form("mattrax".into(), "https://evil.example/")
         .await
         .assert_error(StatusCode::BAD_REQUEST, "invalid-return-to");
     form(format!("{}/undeclared", tenant.id), "/")
@@ -155,21 +155,22 @@ async fn identity_providers_on_private_addresses_are_refused_without_a_request()
 }
 
 #[tokio::test]
-async fn provider_identities_must_be_distinct_and_not_the_servers_own() {
+async fn provider_identities_must_be_distinct_and_not_mattrax_sso() {
     let server = TestServer::builder()
-        .server_oidc("https://idp.test", "client-x")
+        .services_url("https://idp.test")
         .build()
         .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
 
     let copy = tenant_config(
         &tenant,
-        json!([{ "id": "copy", "name": "Copy", "oidc": { "issuer": "https://idp.test", "client_id": "client-x" } }]),
+        json!([{ "id": "copy", "name": "Copy", "oidc": { "issuer": "https://idp.test", "client_id": key_id } }]),
         &owner,
     );
-    let issues = compile_codes(&server, &copy).expect_err("the server's own provider");
-    assert!(issues.contains(&"provider-is-server"), "{issues:?}");
+    let issues = compile_codes(&server, &copy).expect_err("Mattrax SSO");
+    assert!(issues.contains(&"provider-is-mattrax"), "{issues:?}");
 
     let duplicated = tenant_config(
         &tenant,
@@ -183,4 +184,68 @@ async fn provider_identities_must_be_distinct_and_not_the_servers_own() {
         compile_codes(&server, &duplicated).is_err(),
         "two providers with one identity were accepted"
     );
+}
+
+#[tokio::test]
+async fn a_tenant_offers_mattrax_only_when_an_access_entry_names_it() {
+    let fake = mttx_testkit::OidcIssuer::start().await;
+    let server = TestServer::builder()
+        .services_url(fake.issuer())
+        .build()
+        .await;
+    let start = |tenant: TenantId| {
+        let server = &server;
+        async move {
+            server
+                .post("/auth/sso/start")
+                .header("origin", PUBLIC_URL)
+                .json(json!({ "provider": "mattrax", "tenant": tenant, "return_to": "/" }))
+                .send()
+                .await
+        }
+    };
+
+    let offering = server.tenant().await;
+    start(offering.id.clone())
+        .await
+        .assert_status(StatusCode::SEE_OTHER);
+
+    let entra_only = server.tenant().await;
+    let owner = unique_email("owner");
+    let config: ResolvedConfig = serde_json::from_value(json!({
+        "tenant": {
+            "id": entra_only.id.as_str(),
+            "name": "Acme",
+            "providers": [{ "id": "entra", "name": "Entra", "oidc": { "issuer": "https://login.acme.test", "client_id": "acme-app" } }],
+            "access": [{ "provider": "entra", "email": owner.as_str(), "role": "administrator" }],
+        },
+    }))
+    .unwrap();
+    server.activate_config(&entra_only.id, &config).await;
+    start(entra_only.id.clone())
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "provider-not-offered");
+    let offered = server
+        .get(format!("/auth/providers?tenant={}", entra_only.id))
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    let ids: Vec<&str> = offered["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| provider["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["entra"]);
+}
+
+#[tokio::test]
+async fn provider_mattrax_needs_cloud_services() {
+    let server = TestServer::builder().services_off().build().await;
+    let tenant = new_id::<TenantId>();
+    let owner = unique_email("owner").to_string();
+    let issues = compile_codes(&server, &tenant_config(&tenant, json!([]), &owner))
+        .expect_err("mattrax with services off");
+    assert!(issues.contains(&"mattrax-unavailable"), "{issues:?}");
 }

@@ -1,17 +1,27 @@
 import { renewFields } from "~/lib/reauth";
 import type { SignInAgain } from "~/lib/reauth";
 
-export type ServicesMode = "off" | "self-hosted" | "cloud";
-
-export type ServerProvider = "mattrax-sso" | "saml" | "oidc";
-
 export type HealthStatus = "ok" | "unavailable";
 
 export type Health = {
   version: string;
   storage: HealthStatus;
   depot: HealthStatus;
-  services: ServicesMode;
+  services: ServicesHealth;
+  tenant_creation: TenantCreation;
+};
+
+export type ServicesState = "off" | "connected" | "disconnected";
+
+export type ServicesHealth = {
+  state: ServicesState;
+  key_id: string | null;
+};
+
+export type TenantCreation = {
+  services: boolean;
+  any_account: boolean;
+  secret: boolean;
 };
 
 export type Identity = {
@@ -22,15 +32,13 @@ export type Identity = {
 
 export type Session = Identity & {
   claims_checked_at: string;
-  via_server: boolean;
-  server_provider: ServerProvider;
-  can_create_tenants: boolean;
 };
 
 export type ProviderOption = {
   id: string;
   name: string;
   protocol: "saml" | "oidc";
+  identity: string;
 };
 
 export type Tenant = {
@@ -53,13 +61,15 @@ type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
 
 export type Issue = { code: string; pointer: string; message: string };
 
-export type TenantLink = {
-  id: string;
-  status: "active" | "revoked";
-  billing_status?: "free" | "active" | "none" | "lapsed";
-  billing_url?: string;
-  last_heartbeat_at?: string;
-  last_error?: { code: string; message: string; at: string };
+export type DeviceAllowance = {
+  allowed_devices: number | null;
+  free_devices: number;
+  valid_until: string;
+};
+
+export type TenantServices = {
+  active_devices: number;
+  allowance: DeviceAllowance | null;
 };
 
 export type TenantDetail = {
@@ -68,12 +78,8 @@ export type TenantDetail = {
   permissions: string[];
   warnings: Issue[];
   enrollment_url: string | null;
-  link: TenantLink | null;
+  services: TenantServices;
 };
-
-export type CreateTenantResult =
-  | { status: "created"; tenant: Tenant }
-  | { status: "awaiting_approval"; tenant_id: string; approve_url: string; expires_at: string };
 
 export type ApprovalKind = "cli" | "android";
 
@@ -111,7 +117,6 @@ type ProblemBody = {
   title?: string;
   detail?: string;
   issues?: Issue[];
-  billing_url?: string;
   tenant?: string;
   provider?: string;
 };
@@ -120,7 +125,6 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
   readonly issues: Issue[];
-  readonly billingUrl: string | undefined;
   /** On `401 session-expired`, where to sign in again. */
   readonly signIn: SignInAgain | undefined;
 
@@ -129,7 +133,6 @@ export class ApiError extends Error {
     this.status = status;
     this.code = problem.code;
     this.issues = problem.issues ?? [];
-    this.billingUrl = problem.billing_url;
     this.signIn = problem.provider
       ? { provider: problem.provider, tenant: problem.tenant ?? undefined }
       : undefined;
@@ -244,15 +247,15 @@ export const api = {
     }));
   },
   tenant: (id: string) => request<TenantDetail>(tenantPath(id)),
-  createTenant: (body: { tenant_id: string; name: string; return_to: string }) =>
-    request<CreateTenantResult>("/api/v1/tenants", { method: "POST", body }),
+  createTenant: (body: {
+    tenant_id: string;
+    name: string;
+    grant?: string;
+    setup_secret?: string;
+    config?: unknown;
+  }) => request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
-  startServiceLink: (id: string) =>
-    request<{ approve_url: string; expires_at: string }>(`${tenantPath(id)}/services/link`, {
-      method: "POST",
-      body: { return_to: `/t/${id}` },
-    }),
   rotateEnrollmentToken: (id: string) =>
     request<{ url: string }>(`${tenantPath(id)}/enrollment-token`, { method: "POST" }),
   approval: (id: string) => request<Approval>(`/auth/approvals/${encodeURIComponent(id)}`),

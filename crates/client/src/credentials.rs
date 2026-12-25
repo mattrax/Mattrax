@@ -1,10 +1,10 @@
-//! The credentials file: one signed-in session per server, with the DPoP key
-//! that its requests are bound to.
+//! The credentials file: the Mattrax account, the sessions held on each
+//! server, keyed by the identity of the provider each came through, with the
+//! DPoP key its requests are bound to.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,7 +15,7 @@ use crate::context::Context;
 use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
-/// The session `mttx` holds for one server.
+/// A session `mttx` holds on one server, through one provider.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredCredential {
     /// The verified email address, when the provider asserted one.
@@ -112,49 +112,102 @@ impl fmt::Debug for StoredCredential {
     }
 }
 
-/// The credentials file, keyed by normalised server URL.
+/// The Mattrax account `mttx` is signed in to on Cloud Services.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredAccount {
+    /// The Cloud Services URL the account signed in at.
+    pub services_url: String,
+    /// The account's bearer token.
+    pub token: String,
+    pub email: Option<String>,
+}
+
+impl fmt::Debug for StoredAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredAccount")
+            .field("services_url", &self.services_url)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The credentials file.
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(deny_unknown_fields)]
 pub struct Credentials {
-    pub servers: BTreeMap<String, StoredCredential>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<StoredAccount>,
+    /// Sessions by normalised server URL, then by provider identity.
+    #[serde(default)]
+    pub servers: BTreeMap<String, BTreeMap<String, StoredCredential>>,
 }
 
 impl Credentials {
-    /// Load the credentials file, returning an empty map if it doesn't exist.
+    /// Load the credentials file, returning an empty file if it doesn't exist.
     pub fn load(context: &Context) -> Result<Self, String> {
         let path = &context.credentials_path;
         match context.files.read(path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|error| io_error("parse", path, error))
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                format!(
+                    "could not parse '{}': {error}; delete it and sign in again with `mttx auth login`",
+                    path.display()
+                )
+            }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(io_error("read", path, error)),
+            Err(error) => Err(format!("could not read '{}': {error}", path.display())),
         }
     }
 
     /// Write the credentials file atomically with mode 0600.
     pub fn save(&self, context: &Context) -> Result<(), String> {
+        let path = &context.credentials_path;
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|error| format!("could not encode credentials: {error}"))?;
         context
             .files
-            .write(&context.credentials_path, &bytes, Mode::Private)
-            .map_err(|error| io_error("write", &context.credentials_path, error))
+            .write(path, &bytes, Mode::Private)
+            .map_err(|error| format!("could not write '{}': {error}", path.display()))
     }
 
-    pub fn get(&self, server: &str) -> Option<&StoredCredential> {
-        self.servers.get(server)
+    /// The session on `server` through the provider with `identity`.
+    pub fn get(&self, server: &str, identity: &str) -> Option<&StoredCredential> {
+        self.servers.get(server)?.get(identity)
     }
 
-    pub fn insert(&mut self, server: impl Into<String>, credential: StoredCredential) {
-        self.servers.insert(server.into(), credential);
+    /// Every session on `server`, by provider identity.
+    pub fn sessions(&self, server: &str) -> impl Iterator<Item = &StoredCredential> {
+        self.servers
+            .get(server)
+            .into_iter()
+            .flat_map(BTreeMap::values)
     }
 
-    pub fn remove(&mut self, server: &str) -> Option<StoredCredential> {
-        self.servers.remove(server)
+    /// Stores `credential` under its provider, returning the session it replaced.
+    pub fn insert(
+        &mut self,
+        server: impl Into<String>,
+        credential: StoredCredential,
+    ) -> Option<StoredCredential> {
+        self.servers
+            .entry(server.into())
+            .or_default()
+            .insert(credential.provider.clone(), credential)
     }
-}
 
-fn io_error(action: &str, path: &Path, error: impl fmt::Display) -> String {
-    format!("could not {action} '{}': {error}", path.display())
+    pub fn remove(&mut self, server: &str, identity: &str) -> Option<StoredCredential> {
+        let sessions = self.servers.get_mut(server)?;
+        let removed = sessions.remove(identity);
+        if sessions.is_empty() {
+            self.servers.remove(server);
+        }
+        removed
+    }
+
+    /// Removes every session on `server`.
+    pub fn remove_server(&mut self, server: &str) -> Vec<StoredCredential> {
+        self.servers
+            .remove(server)
+            .map(|sessions| sessions.into_values().collect())
+            .unwrap_or_default()
+    }
 }

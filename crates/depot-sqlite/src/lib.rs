@@ -518,6 +518,25 @@ async fn backend_deployment_manifest_set(
     Ok(())
 }
 
+async fn backend_pki_state_insert_if_absent(
+    pool: &SqlitePool,
+    key: &str,
+    value: &str,
+    now: Timestamp,
+) -> Result<(), Error> {
+    const OP: &str = "insert PKI state";
+    mttx_sql::query(
+        "INSERT OR IGNORE INTO pki_state (\"key\", value, updated_at) VALUES (?, ?, ?)",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(encode_ts(now))
+    .execute(pool)
+    .await
+    .db(OP)?;
+    Ok(())
+}
+
 async fn backend_pki_state_put(
     pool: &SqlitePool,
     key: &str,
@@ -661,7 +680,7 @@ mod tests {
         .fetch_all(&depot.pool)
         .await
         .expect("list tenant tables");
-        assert!(tables.len() > 20, "found only {tables:?}");
+        assert!(tables.len() >= 20, "found only {tables:?}");
         for table in tables {
             let rows: i64 = mttx_sql::query_scalar(format!("SELECT COUNT(*) FROM \"{table}\""))
                 .fetch_one(&depot.pool)
@@ -712,7 +731,6 @@ mod tests {
                     email: Some(owner.clone()),
                 },
                 &[],
-                None,
             )
             .await
             .expect("create tenant");

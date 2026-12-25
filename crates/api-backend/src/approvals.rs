@@ -9,6 +9,7 @@ use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalIdentity, ApprovalKind,
     ApprovalState as DecisionState, ApprovalTenant, DeviceAuthorization, DeviceUser,
 };
+use mttx_config_schema::MATTRAX_PROVIDER;
 use mttx_depot::EnrolledUser;
 use mttx_domain::{Permission, Sha256, TenantId, Timestamp};
 use mttx_machine::{Cx, run};
@@ -291,7 +292,7 @@ pub async fn signed_in(
             "this approval has already been decided",
         ));
     }
-    let origin = origin_for(state, signed)?;
+    let origin = origin_for(signed)?;
     if let Some(raw_tenant) = &approval.base().tenant {
         let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
         let context = state.tenant_context(&tenant, false).await?;
@@ -301,11 +302,6 @@ pub async fn signed_in(
                 "this sign-in isn't granted access to this tenant",
             ));
         }
-    } else if !state.login_allows(&signed.identity) {
-        return Err(forbidden(
-            "login-denied",
-            "this sign-in isn't allowed to sign in to the server",
-        ));
     }
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let binding = hex::encode(crypto::hash_secret(&binding_secret));
@@ -336,22 +332,15 @@ pub async fn signed_in(
     Ok(binding_secret)
 }
 
-fn origin_for(state: &ApiState, signed: &SignedIn) -> Result<String, Errors<()>> {
-    let is_server = signed.provider.id == "server";
-    Ok(match (&signed.tenant, is_server) {
-        (Some(tenant), true) => format!("server@{tenant}"),
-        (Some(tenant), false) => format!("{tenant}/{}", signed.provider.id),
-        (None, true) => "server".to_owned(),
-        (None, false) => {
-            return Err(bad_request(
-                "invalid-provider",
-                "a tenant provider needs a tenant start URL",
-            ));
-        }
-    })
-    .inspect(|_| {
-        let _ = state;
-    })
+fn origin_for(signed: &SignedIn) -> Result<String, Errors<()>> {
+    match (&signed.tenant, signed.provider.tenant.is_none()) {
+        (_, true) => Ok(MATTRAX_PROVIDER.to_owned()),
+        (Some(tenant), false) => Ok(format!("{tenant}/{}", signed.provider.id)),
+        (None, false) => Err(bad_request(
+            "invalid-provider",
+            "a tenant provider needs a tenant start URL",
+        )),
+    }
 }
 
 pub async fn decide(
@@ -455,7 +444,6 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
         ),
         None => None,
     };
-    let via_server = identity.provider == state.server_provider.identity;
     let signed = Identity {
         provider: identity.provider,
         subject: identity.subject,
@@ -465,7 +453,6 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
             .as_object()
             .map(|object| object.clone().into_iter().collect())
             .unwrap_or_default(),
-        via_server,
     };
     sessions::create(
         state,
@@ -484,7 +471,7 @@ pub fn cookie(secret: &str, now_max_age: i64) -> String {
     )
 }
 
-fn access_identity(state: &ApiState, stored: &StoredIdentity) -> Identity {
+fn access_identity(stored: &StoredIdentity) -> Identity {
     Identity {
         provider: stored.provider.clone(),
         subject: stored.subject.clone(),
@@ -494,7 +481,6 @@ fn access_identity(state: &ApiState, stored: &StoredIdentity) -> Identity {
             .as_object()
             .map(|object| object.clone().into_iter().collect())
             .unwrap_or_default(),
-        via_server: stored.provider == state.server_provider.identity,
     }
 }
 
@@ -520,7 +506,7 @@ async fn authorize_device_user(
     let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
     let context = state.tenant_context(&tenant, false).await?;
     let who = Who {
-        identity: access_identity(state, &signed.identity),
+        identity: access_identity(&signed.identity),
         session: None,
     };
     let granted = context.access.permissions(&who);

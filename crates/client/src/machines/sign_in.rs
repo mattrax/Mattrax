@@ -1,30 +1,26 @@
-use mttx_api::{
-    DeviceAuthorization, GetSessionError, PostOAuthDeviceAuthorizationError, SessionInfo,
-};
+use mttx_api::SessionInfo;
 use mttx_domain::TenantId;
 use mttx_machine::{
     Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
 };
-use time::{Duration, OffsetDateTime};
+use time::Duration;
 
-use crate::client::DeviceGrant;
 use crate::credentials::{StoredCredential, StoredKey};
 use crate::dpop::DpopKey;
-use crate::error::CallError;
+
+const SLOW_DOWN: Duration = Duration::seconds(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInError {
     Invalid(&'static str),
-    Api(String),
-    Key(String),
-    Store(String),
+    Failed(String),
 }
 
 impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
-            Self::Api(message) | Self::Key(message) | Self::Store(message) => f.write_str(message),
+            Self::Failed(message) => f.write_str(message),
         }
     }
 }
@@ -38,42 +34,81 @@ pub enum GoneReason {
     TimedOut,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Server { tenant: Option<TenantId> },
+    Account,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub user_code: String,
+    pub verification_uri_complete: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Authorization {
+    pub device_code: String,
+    pub approval: Approval,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Poll {
+    Pending,
+    SlowDown,
+    Expired,
+    Denied,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum Identity {
+    Session(SessionInfo),
+    Account { email: Option<String> },
+}
+
 #[derive(Clone, Kind)]
 pub enum SignInState {
     CreatingKey {
         tenant: Option<TenantId>,
     },
     Starting {
-        key: DpopKey,
+        key: Option<DpopKey>,
     },
     AwaitingApproval {
-        user_code: String,
-        approve_url: String,
-        interval: Duration,
-        expires_at: OffsetDateTime,
         device_code: String,
-        key: DpopKey,
+        key: Option<DpopKey>,
         wait: WaitState,
     },
     Granted {
         token: String,
-        jkt: String,
-        key: DpopKey,
-        session: Option<SessionInfo>,
+        key: Option<DpopKey>,
     },
+    Saving,
     Saved,
     Gone,
 }
 
 #[derive(Kind)]
 pub enum SignInEvent {
-    Begin { tenant: Option<TenantId> },
+    Begin(Target),
     KeyCreated(Result<DpopKey, String>),
-    Authorized(Result<DeviceAuthorization, CallError<PostOAuthDeviceAuthorizationError>>),
-    Polled(Result<DeviceGrant, CallError<mttx_api::PostOAuthTokenError>>),
+    Authorized(Result<Authorization, String>),
+    Polled(Result<String, Poll>),
     Due,
-    Session(Result<SessionInfo, CallError<GetSessionError>>),
+    Identified(Result<Identity, String>),
     Saved(Result<(), String>),
+}
+
+#[derive(Clone)]
+pub enum Save {
+    Session(StoredCredential),
+    Account {
+        token: String,
+        email: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -82,20 +117,17 @@ pub enum SignInEffect {
     RequestAuthorization {
         tenant: Option<TenantId>,
     },
-    OpenBrowser {
-        user_code: String,
-        approve_url: String,
-    },
+    Announce(Approval),
     PollToken {
         device_code: String,
-        key: DpopKey,
+        key: Option<DpopKey>,
     },
     Sleep(Duration),
-    CheckSession {
+    Identify {
         token: String,
-        key: DpopKey,
+        key: Option<DpopKey>,
     },
-    SaveCredential(StoredCredential),
+    Save(Save),
     Abort(GoneReason),
 }
 
@@ -106,20 +138,14 @@ impl std::fmt::Debug for SignInEffect {
             Self::RequestAuthorization { tenant } => {
                 f.debug_tuple("RequestAuthorization").field(tenant).finish()
             }
-            Self::OpenBrowser {
-                user_code,
-                approve_url,
-            } => f
-                .debug_struct("OpenBrowser")
-                .field("user_code", user_code)
-                .field("approve_url", approve_url)
-                .finish(),
-            Self::PollToken { .. } => f.debug_struct("PollToken").finish_non_exhaustive(),
+            Self::Announce(approval) => f.debug_tuple("Announce").field(approval).finish(),
+            Self::PollToken { .. } => f.write_str("PollToken"),
             Self::Sleep(duration) => f.debug_tuple("Sleep").field(duration).finish(),
-            Self::CheckSession { .. } => f.debug_struct("CheckSession").finish_non_exhaustive(),
-            Self::SaveCredential(credential) => {
-                f.debug_tuple("SaveCredential").field(credential).finish()
+            Self::Identify { .. } => f.write_str("Identify"),
+            Self::Save(Save::Session(credential)) => {
+                f.debug_tuple("Save").field(credential).finish()
             }
+            Self::Save(Save::Account { email, .. }) => f.debug_tuple("Save").field(email).finish(),
             Self::Abort(reason) => f.debug_tuple("Abort").field(reason).finish(),
         }
     }
@@ -127,69 +153,86 @@ impl std::fmt::Debug for SignInEffect {
 
 pub struct SignIn;
 
-fn wait_poll(
-    awaiting: &SignInState,
-    event: WaitEvent<DeviceGrant>,
-    cx: &Cx<'_>,
-    refusal: Option<GoneReason>,
-) -> Result<Next<SignIn>, SignInError> {
-    let SignInState::AwaitingApproval {
-        device_code,
-        key,
+fn seconds(value: u64) -> Duration {
+    Duration::seconds(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+fn gone(reason: GoneReason) -> Next<SignIn> {
+    Next::new(Some(SignInState::Gone), vec![SignInEffect::Abort(reason)])
+}
+
+fn waiting(device_code: &str, key: &Option<DpopKey>, wait: WaitState) -> Option<SignInState> {
+    Some(SignInState::AwaitingApproval {
+        device_code: device_code.to_owned(),
+        key: key.clone(),
         wait,
-        ..
-    } = awaiting
-    else {
-        return Err(SignInError::Invalid("polling was not waiting"));
-    };
-    let (wait_state, effect) = Wait::advance(*wait, event, cx).map_err(SignInError::Invalid)?;
-    let waiting = || {
-        let mut next = awaiting.clone();
-        if let SignInState::AwaitingApproval { wait, .. } = &mut next {
-            *wait = wait_state;
-        }
-        next
-    };
-    match effect {
-        WaitEffect::Poll => Ok(Next::new(
-            Some(waiting()),
+    })
+}
+
+fn advance(
+    device_code: &str,
+    key: &Option<DpopKey>,
+    wait: WaitState,
+    event: WaitEvent<String>,
+    refusal: GoneReason,
+    cx: &Cx<'_>,
+) -> Result<Next<SignIn>, SignInError> {
+    let (wait, effect) = Wait::advance(wait, event, cx).map_err(SignInError::Invalid)?;
+    Ok(match effect {
+        WaitEffect::Poll => Next::new(
+            waiting(device_code, key, wait),
             vec![SignInEffect::PollToken {
-                device_code: device_code.clone(),
+                device_code: device_code.to_owned(),
                 key: key.clone(),
             }],
-        )),
-        WaitEffect::Sleep(duration) => Ok(Next::new(
-            Some(waiting()),
+        ),
+        WaitEffect::Sleep(duration) => Next::new(
+            waiting(device_code, key, wait),
             vec![SignInEffect::Sleep(duration)],
-        )),
-        WaitEffect::Done(grant) => {
-            let jkt = key.thumbprint().map_err(SignInError::Api)?;
-            let token = grant.access_token;
-            Ok(Next::new(
-                Some(SignInState::Granted {
-                    token: token.clone(),
-                    jkt,
-                    key: key.clone(),
-                    session: None,
-                }),
-                vec![SignInEffect::CheckSession {
-                    token,
-                    key: key.clone(),
-                }],
-            ))
-        }
-        WaitEffect::Failed(failure) => {
-            let reason = match failure {
-                WaitFailure::TimedOut => GoneReason::TimedOut,
-                WaitFailure::Refused => refusal.unwrap_or(GoneReason::Denied),
-            };
-            Ok(Next::new(
-                Some(SignInState::Gone),
-                vec![SignInEffect::Abort(reason)],
-            ))
-        }
-    }
+        ),
+        WaitEffect::Done(token) => Next::new(
+            Some(SignInState::Granted {
+                token: token.clone(),
+                key: key.clone(),
+            }),
+            vec![SignInEffect::Identify {
+                token,
+                key: key.clone(),
+            }],
+        ),
+        WaitEffect::Failed(WaitFailure::TimedOut) => gone(GoneReason::TimedOut),
+        WaitEffect::Failed(WaitFailure::Refused) => gone(refusal),
+    })
 }
+
+fn slow_down(
+    device_code: &str,
+    key: &Option<DpopKey>,
+    wait: WaitState,
+    cx: &Cx<'_>,
+) -> Result<Next<SignIn>, SignInError> {
+    let WaitState::Polling { interval, deadline } = wait else {
+        return Err(SignInError::Invalid("polling was not waiting"));
+    };
+    let interval = interval + SLOW_DOWN;
+    let next_at = cx.now + interval;
+    if next_at >= deadline {
+        return Ok(gone(GoneReason::TimedOut));
+    }
+    Ok(Next::new(
+        waiting(
+            device_code,
+            key,
+            WaitState::Sleeping {
+                interval,
+                deadline,
+                next_at,
+            },
+        ),
+        vec![SignInEffect::Sleep(interval)],
+    ))
+}
+
 impl Machine for SignIn {
     type State = SignInState;
     type Event = SignInEvent;
@@ -202,123 +245,108 @@ impl Machine for SignIn {
         cx: &Cx<'_>,
     ) -> Result<Next<Self>, Self::Error> {
         match (state, event) {
-            (None, SignInEvent::Begin { tenant }) => Ok(Next::new(
+            (None, SignInEvent::Begin(Target::Server { tenant })) => Ok(Next::new(
                 Some(SignInState::CreatingKey { tenant }),
                 vec![SignInEffect::CreateKey],
+            )),
+            (None, SignInEvent::Begin(Target::Account)) => Ok(Next::new(
+                Some(SignInState::Starting { key: None }),
+                vec![SignInEffect::RequestAuthorization { tenant: None }],
             )),
             (None, _) => Err(SignInError::Invalid("sign-in has not started")),
             (Some(SignInState::Saved | SignInState::Gone), _) => {
                 Err(SignInError::Invalid("sign-in has finished"))
             }
             (Some(SignInState::CreatingKey { tenant }), SignInEvent::KeyCreated(result)) => {
-                let key = result.map_err(SignInError::Key)?;
+                let key = result.map_err(SignInError::Failed)?;
                 Ok(Next::new(
-                    Some(SignInState::Starting { key }),
+                    Some(SignInState::Starting { key: Some(key) }),
                     vec![SignInEffect::RequestAuthorization {
                         tenant: tenant.clone(),
                     }],
                 ))
             }
             (Some(SignInState::Starting { key }), SignInEvent::Authorized(result)) => {
-                let authorization = result.map_err(|error| SignInError::Api(error.to_string()))?;
-                let key = key.clone();
-                let interval = Duration::seconds(
-                    i64::try_from(authorization.interval.max(1)).unwrap_or(i64::MAX),
-                );
-                let expires_at = cx.now
-                    + Duration::seconds(
-                        i64::try_from(authorization.expires_in).unwrap_or(i64::MAX),
-                    );
-                let wait_state = Wait::<DeviceGrant>::start(interval, expires_at, cx)
-                    .map_err(SignInError::Invalid)?;
+                let authorization = result.map_err(SignInError::Failed)?;
+                let wait = Wait::<String>::start(
+                    seconds(authorization.interval.max(1)),
+                    cx.now + seconds(authorization.expires_in),
+                    cx,
+                )
+                .map_err(SignInError::Invalid)?;
                 Ok(Next::new(
-                    Some(SignInState::AwaitingApproval {
-                        user_code: authorization.user_code.clone(),
-                        approve_url: authorization.verification_uri_complete.clone(),
-                        interval,
-                        expires_at,
-                        device_code: authorization.device_code.clone(),
-                        key: key.clone(),
-                        wait: wait_state,
-                    }),
+                    waiting(&authorization.device_code, key, wait),
                     vec![
-                        SignInEffect::OpenBrowser {
-                            user_code: authorization.user_code,
-                            approve_url: authorization.verification_uri_complete,
-                        },
+                        SignInEffect::Announce(authorization.approval),
                         SignInEffect::PollToken {
                             device_code: authorization.device_code,
-                            key,
+                            key: key.clone(),
                         },
                     ],
                 ))
             }
             (
-                Some(awaiting @ SignInState::AwaitingApproval { .. }),
+                Some(SignInState::AwaitingApproval {
+                    device_code,
+                    key,
+                    wait,
+                }),
                 SignInEvent::Polled(result),
             ) => {
-                let mut refusal = None;
-                let answer = match result {
-                    Ok(grant) => Answer::Ready(grant),
-                    Err(CallError::Api(failure)) => match failure.error {
-                        mttx_api::PostOAuthTokenError::AuthorizationPending => Answer::Pending,
-                        mttx_api::PostOAuthTokenError::AccessDenied
-                        | mttx_api::PostOAuthTokenError::InvalidGrant => {
-                            refusal = Some(GoneReason::Denied);
-                            Answer::Refused
-                        }
-                        mttx_api::PostOAuthTokenError::ExpiredToken => {
-                            refusal = Some(GoneReason::Expired);
-                            Answer::Refused
-                        }
-                        mttx_api::PostOAuthTokenError::ServerError
-                        | mttx_api::PostOAuthTokenError::Unrecognised => {
-                            return Err(SignInError::Api(failure.into_error().to_string()));
-                        }
-                    },
-                    Err(CallError::Other(error)) => {
-                        return Err(SignInError::Api(error.to_string()));
-                    }
+                let (answer, refusal) = match result {
+                    Ok(token) => (Answer::Ready(token), GoneReason::Denied),
+                    Err(Poll::Pending) => (Answer::Pending, GoneReason::Denied),
+                    Err(Poll::SlowDown) => return slow_down(device_code, key, *wait, cx),
+                    Err(Poll::Denied) => (Answer::Refused, GoneReason::Denied),
+                    Err(Poll::Expired) => (Answer::Refused, GoneReason::Expired),
+                    Err(Poll::Failed(message)) => return Err(SignInError::Failed(message)),
                 };
-                wait_poll(awaiting, WaitEvent::Answer(answer), cx, refusal)
-            }
-            (Some(awaiting @ SignInState::AwaitingApproval { .. }), SignInEvent::Due) => {
-                wait_poll(awaiting, WaitEvent::Due, cx, None)
+                advance(
+                    device_code,
+                    key,
+                    *wait,
+                    WaitEvent::Answer(answer),
+                    refusal,
+                    cx,
+                )
             }
             (
-                Some(SignInState::Granted {
-                    token,
-                    jkt,
+                Some(SignInState::AwaitingApproval {
+                    device_code,
                     key,
-                    session: None,
+                    wait,
                 }),
-                SignInEvent::Session(result),
-            ) => {
-                let session = result.map_err(|error| SignInError::Api(error.to_string()))?;
-                let credential = StoredCredential {
-                    email: session.email.as_ref().map(|email| email.to_string()),
-                    provider: session.provider.clone(),
-                    subject: session.subject.clone(),
-                    token: token.clone(),
-                    key: StoredKey::from_key(key),
+                SignInEvent::Due,
+            ) => advance(
+                device_code,
+                key,
+                *wait,
+                WaitEvent::Due,
+                GoneReason::Denied,
+                cx,
+            ),
+            (Some(SignInState::Granted { token, key }), SignInEvent::Identified(result)) => {
+                let save = match (result.map_err(SignInError::Failed)?, key) {
+                    (Identity::Session(session), Some(key)) => Save::Session(StoredCredential {
+                        email: session.email.as_ref().map(ToString::to_string),
+                        provider: session.provider,
+                        subject: session.subject,
+                        token: token.clone(),
+                        key: StoredKey::from_key(key),
+                    }),
+                    (Identity::Account { email }, None) => Save::Account {
+                        token: token.clone(),
+                        email,
+                    },
+                    _ => return Err(SignInError::Invalid("the identity is for another target")),
                 };
                 Ok(Next::new(
-                    Some(SignInState::Granted {
-                        token: token.clone(),
-                        jkt: jkt.clone(),
-                        key: key.clone(),
-                        session: Some(session),
-                    }),
-                    vec![SignInEffect::SaveCredential(credential)],
+                    Some(SignInState::Saving),
+                    vec![SignInEffect::Save(save)],
                 ))
             }
-            (
-                Some(SignInState::Granted {
-                    session: Some(_), ..
-                }),
-                SignInEvent::Saved(result),
-            ) => {
-                result.map_err(SignInError::Store)?;
+            (Some(SignInState::Saving), SignInEvent::Saved(result)) => {
+                result.map_err(SignInError::Failed)?;
                 Ok(Next::new(Some(SignInState::Saved), vec![]))
             }
             _ => Err(SignInError::Invalid("unexpected sign-in event")),
@@ -329,6 +357,7 @@ impl Machine for SignIn {
 mttx_machine::transitions! {
     SignIn {
         _ : Begin => CreatingKey,
+        _ : Begin => Starting,
         CreatingKey : KeyCreated => Starting,
         Starting : Authorized => AwaitingApproval,
         AwaitingApproval : Polled => AwaitingApproval,
@@ -336,7 +365,7 @@ mttx_machine::transitions! {
         AwaitingApproval : Polled => Gone,
         AwaitingApproval : Due => AwaitingApproval,
         AwaitingApproval : Due => Gone,
-        Granted : Session => Granted,
-        Granted : Saved => Saved,
+        Granted : Identified => Saving,
+        Saving : Saved => Saved,
     }
 }

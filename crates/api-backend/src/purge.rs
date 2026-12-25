@@ -41,33 +41,14 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
     };
 
     for tenant in tenants {
-        let outcome = match crate::services::unlink(state, &tenant).await {
-            Ok(crate::services::UnlinkOutcome::NotLinked) => mttx_depot::TenantPurgeOutcome::NoLink,
-            Ok(crate::services::UnlinkOutcome::LinkRevoked) => {
-                mttx_depot::TenantPurgeOutcome::LinkRevoked
-            }
-            Ok(crate::services::UnlinkOutcome::Unlinked) => {
-                mttx_depot::TenantPurgeOutcome::Unlinked
-            }
-            Err(error) => {
-                tracing::error!(%tenant, %error, "purge: could not unlink the tenant from Cloud Services; purging later");
-                continue;
-            }
-        };
         let prefix = format!("tenants/{tenant}/");
         if let Err(error) = state.storage.delete_prefix(&prefix).await {
             tracing::error!(%tenant, %error, "purge: could not delete storage");
             continue;
         }
-        match state
-            .depot
-            .tenant_purge_finish_with_outcome(&tenant, outcome)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                tracing::error!(%tenant, ?outcome, "purge: machine refused the purge");
-            }
+        match state.depot.tenant_purge_finish(&tenant).await {
+            Ok(true) => crate::services::purged(state, &tenant),
+            Ok(false) => tracing::error!(%tenant, "purge: machine refused the purge"),
             Err(error) => tracing::error!(%tenant, %error, "purge: could not delete depot rows"),
         }
     }

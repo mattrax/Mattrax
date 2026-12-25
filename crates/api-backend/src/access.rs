@@ -7,76 +7,19 @@
 use std::collections::BTreeMap;
 
 use mttx_config_schema::{
-    AccessEntry, ClaimValue, ConfigIssue, Provider, ResolvedConfig, ServerProvider,
-    ServerProviderKind, parse_max_session_age,
+    AccessEntry, ClaimValue, ConfigIssue, MATTRAX_PROVIDER, Provider, ResolvedConfig,
+    ServerContext, parse_max_session_age,
 };
+use mttx_domain::TenantId;
 use mttx_domain::{
     Actor, Email, Permission, PermissionSet, SessionId, Timestamp, is_administrator,
 };
+use mttx_services_sdk::{Account, TenantAccess};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-/// The key for the server's own sign-in provider in tenant index rows.
-pub const SERVER_KEY: &str = "server";
-
-/// The server's sign-in provider, as the server knows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServerSignIn {
-    pub kind: ServerProviderKind,
-    /// Identity key, `oidc:{issuer}#{client_id}` or `saml:…`.
-    pub identity: String,
-    /// The public origin, the default token audience.
-    pub public_url: String,
-    /// Default session lifetime, `MATTRAX_SSO_MAX_SESSION_AGE`, in seconds.
-    pub max_session_age: u64,
-    /// Who may use `/login` and create tenants. `None` in cloud mode.
-    pub login_claim: Option<LoginClaim>,
-}
-
-/// One rule of `MATTRAX_LOGIN_CLAIM`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LoginClaim {
-    /// A claim equals a value, or an array claim contains it.
-    Claim {
-        name: String,
-        value: ClaimValue,
-    },
-    Email(String),
-    EmailDomain(String),
-}
-
-impl LoginClaim {
-    /// Parses `name=value`, `email=…` or `email_domain=…`.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        let (name, expected) = value
-            .split_once('=')
-            .ok_or_else(|| format!("MATTRAX_LOGIN_CLAIM `{value}` must be name=value"))?;
-        let expected = expected.trim();
-        if expected.is_empty() {
-            return Err(format!("MATTRAX_LOGIN_CLAIM `{value}` has no value"));
-        }
-        Ok(match name.trim() {
-            "email" => Self::Email(expected.to_ascii_lowercase()),
-            "email_domain" => Self::EmailDomain(expected.to_ascii_lowercase()),
-            name => Self::Claim {
-                name: name.to_owned(),
-                value: ClaimValue::Text(expected.to_owned()),
-            },
-        })
-    }
-
-    /// Whether `caller` satisfies the rule.
-    pub fn matches(&self, caller: &Identity) -> bool {
-        match self {
-            Self::Email(email) => caller.email_is(email),
-            Self::EmailDomain(domain) => caller.email_domain_is(domain),
-            Self::Claim { name, value } => caller
-                .claims
-                .get(name)
-                .is_some_and(|actual| claim_matches(actual, value)),
-        }
-    }
-}
+/// How long a session lasts without a fresh check when its provider doesn't set `max_session_age`.
+pub const DEFAULT_MAX_SESSION_AGE: u64 = 12 * 3600;
 
 /// Who signed in or presented a token, as the provider asserted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,8 +32,6 @@ pub struct Identity {
     pub email: Option<String>,
     /// The verified claims, as JSON.
     pub claims: BTreeMap<String, Value>,
-    /// Whether the identity came through the server's provider.
-    pub via_server: bool,
 }
 
 impl Identity {
@@ -118,24 +59,24 @@ impl Identity {
     }
 }
 
-/// A caller's session: its id, origin and when its claims were last checked.
+/// A caller's sign-in through a sign-in provider: its stored session, none
+/// for a Mattrax SSO ID token `mttx` presents, and when its claims were last
+/// checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRef {
-    pub id: SessionId,
-    /// `server`, `server@<tenant_id>` or `<tenant_id>/<provider_id>`.
-    pub origin: String,
+    pub id: Option<SessionId>,
     pub claims_checked_at: Timestamp,
 }
 
-/// One caller: an identity, and the session it came through. Bearer tokens
-/// have no session.
+/// One caller: an identity, and the sign-in it came through. Bearer tokens
+/// from token providers have none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Who {
     pub identity: Identity,
     pub session: Option<SessionRef>,
 }
 
-/// A tenant provider, compiled to its identity key.
+/// A provider a tenant accepts, compiled to its identity key: one of its own, or `mattrax` when an access entry names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledProvider {
     pub id: String,
@@ -145,19 +86,11 @@ pub struct CompiledProvider {
     pub max_session_age: u64,
 }
 
-/// Which provider an access entry names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EntryProvider {
-    /// `provider: server`.
-    Server,
-    /// A tenant provider, by identity key.
-    Tenant(String),
-}
-
 /// One access entry, compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledEntry {
-    pub provider: EntryProvider,
+    /// The identity key of the provider the entry names.
+    pub provider: String,
     pub subject: Option<String>,
     pub email: Option<String>,
     pub email_domain: Option<String>,
@@ -173,7 +106,6 @@ pub struct CompiledEntry {
 pub struct CompiledAccess {
     pub providers: Vec<CompiledProvider>,
     pub entries: Vec<CompiledEntry>,
-    server: ServerSignIn,
 }
 
 impl CompiledAccess {
@@ -182,14 +114,11 @@ impl CompiledAccess {
     /// whose metadata is inline, which needs its certificates.
     pub fn compile(
         config: &ResolvedConfig,
-        server: &ServerSignIn,
+        server: &ServerContext,
         saml_identity: impl Fn(&Provider) -> Result<String, String>,
     ) -> Result<Self, Vec<ConfigIssue>> {
         let issues: Vec<ConfigIssue> = config
-            .validate(&ServerProvider::Known {
-                kind: server.kind.clone(),
-                public_url: server.public_url.clone(),
-            })
+            .validate(server)
             .into_iter()
             .filter(|issue| !issue.warning)
             .collect();
@@ -197,6 +126,10 @@ impl CompiledAccess {
             return Err(issues);
         }
 
+        let public_url = match server {
+            ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
+            ServerContext::Unknown => None,
+        };
         let mut providers = Vec::new();
         for provider in &config.tenant.providers {
             let identity = match provider
@@ -212,22 +145,20 @@ impl CompiledAccess {
                         warning: false,
                     }]
                 })?,
-                None => provider
-                    .identity_key(Some(&server.public_url))
-                    .ok_or_else(|| {
-                        vec![ConfigIssue {
-                            code: "provider-missing-settings",
-                            pointer: format!("/tenant/providers/{}", provider.id),
-                            message: "the provider's settings are incomplete".to_owned(),
-                            warning: false,
-                        }]
-                    })?,
+                None => provider.identity_key(public_url).ok_or_else(|| {
+                    vec![ConfigIssue {
+                        code: "provider-missing-settings",
+                        pointer: format!("/tenant/providers/{}", provider.id),
+                        message: "the provider's settings are incomplete".to_owned(),
+                        warning: false,
+                    }]
+                })?,
             };
             let max_session_age = provider
                 .max_session_age
                 .as_deref()
                 .and_then(parse_max_session_age)
-                .unwrap_or(server.max_session_age);
+                .unwrap_or(DEFAULT_MAX_SESSION_AGE);
             providers.push(CompiledProvider {
                 id: provider.id.clone(),
                 identity,
@@ -236,11 +167,31 @@ impl CompiledAccess {
             });
         }
 
+        if config
+            .tenant
+            .access
+            .iter()
+            .any(|entry| entry.provider == MATTRAX_PROVIDER)
+        {
+            let identity = server.mattrax_identity().ok_or_else(|| {
+                vec![ConfigIssue {
+                    code: "mattrax-unavailable",
+                    pointer: "/tenant/access".to_owned(),
+                    message: "`provider: mattrax` needs Mattrax Cloud Services".to_owned(),
+                    warning: false,
+                }]
+            })?;
+            providers.push(CompiledProvider {
+                id: MATTRAX_PROVIDER.to_owned(),
+                identity,
+                token: false,
+                max_session_age: DEFAULT_MAX_SESSION_AGE,
+            });
+        }
+
         let mut entries = Vec::new();
         for entry in &config.tenant.access {
-            let provider = if entry.provider == "server" {
-                EntryProvider::Server
-            } else {
+            let provider = {
                 let found = providers
                     .iter()
                     .find(|candidate| candidate.id == entry.provider)
@@ -252,7 +203,7 @@ impl CompiledAccess {
                             warning: false,
                         }]
                     })?;
-                EntryProvider::Tenant(found.identity.clone())
+                found.identity.clone()
             };
             let (permissions, administrator) = entry_permissions(config, entry);
             entries.push(CompiledEntry {
@@ -269,11 +220,7 @@ impl CompiledAccess {
             });
         }
 
-        Ok(Self {
-            providers,
-            entries,
-            server: server.clone(),
-        })
+        Ok(Self { providers, entries })
     }
 
     /// Whether a caller may be accepted by this tenant at all: the rules of
@@ -291,14 +238,6 @@ impl CompiledAccess {
                 if age < 0 {
                     return false;
                 }
-                if identity.via_server {
-                    let uses_server = self
-                        .entries
-                        .iter()
-                        .any(|entry| entry.provider == EntryProvider::Server);
-                    return uses_server
-                        && u64::try_from(age).is_ok_and(|age| age <= self.server.max_session_age);
-                }
                 self.providers.iter().any(|provider| {
                     !provider.token
                         && provider.identity == identity.provider
@@ -309,19 +248,18 @@ impl CompiledAccess {
     }
 
     /// Access rules for a tenant with no active deployment: nobody gets in.
-    pub fn empty(server: &ServerSignIn) -> Self {
+    pub fn empty() -> Self {
         Self {
             providers: Vec::new(),
             entries: Vec::new(),
-            server: server.clone(),
         }
     }
 
-    /// Whether any access entry names the server's provider.
-    pub fn uses_server(&self) -> bool {
-        self.entries
+    /// Whether an access entry names `mattrax`, so the tenant offers Mattrax SSO.
+    pub fn offers_mattrax(&self) -> bool {
+        self.providers
             .iter()
-            .any(|entry| entry.provider == EntryProvider::Server)
+            .any(|provider| provider.id == MATTRAX_PROVIDER)
     }
 
     /// The permissions the caller holds here: the union over every entry that matches them.
@@ -343,11 +281,7 @@ impl CompiledAccess {
     }
 
     fn entry_matches(&self, entry: &CompiledEntry, identity: &Identity) -> bool {
-        let provider_matches = match &entry.provider {
-            EntryProvider::Server => identity.via_server,
-            EntryProvider::Tenant(key) => identity.provider == *key,
-        };
-        provider_matches
+        entry.provider == identity.provider
             && entry
                 .subject
                 .as_ref()
@@ -375,25 +309,22 @@ impl CompiledAccess {
             .entries
             .iter()
             .map(|entry| {
-                let provider = match &entry.provider {
-                    EntryProvider::Server => SERVER_KEY.to_owned(),
-                    EntryProvider::Tenant(key) => key.clone(),
-                };
+                let provider = &entry.provider;
                 if let Some(subject) = &entry.subject {
-                    return index_hash(&provider, "subject", "", subject);
+                    return index_hash(provider, "subject", "", subject);
                 }
                 if let Some(email) = &entry.email {
-                    return index_hash(&provider, "email", "", email);
+                    return index_hash(provider, "email", "", email);
                 }
                 if let Some(domain) = &entry.email_domain {
-                    return index_hash(&provider, "email_domain", "", domain);
+                    return index_hash(provider, "email_domain", "", domain);
                 }
                 for (name, expected) in &entry.claims {
                     if let Some(value) = index_value(expected) {
-                        return index_hash(&provider, "claim", name, &value);
+                        return index_hash(provider, "claim", name, &value);
                     }
                 }
-                index_hash(&provider, "any", "", "")
+                index_hash(provider, "any", "", "")
             })
             .collect();
         rows.sort_unstable();
@@ -402,27 +333,22 @@ impl CompiledAccess {
     }
 }
 
-/// The index hashes that find tenants a caller might be granted in. The
-/// caller looks up its own provider, and `server` when it came through it.
+/// The index hashes that find tenants a caller might be granted in, under
+/// the caller's own provider.
 pub fn lookup_hashes(identity: &Identity) -> Vec<[u8; 32]> {
-    let mut providers = vec![identity.provider.as_str()];
-    if identity.via_server {
-        providers.push(SERVER_KEY);
-    }
     let mut hashes = Vec::new();
-    for provider in providers {
-        hashes.push(index_hash(provider, "any", "", ""));
-        hashes.push(index_hash(provider, "subject", "", &identity.subject));
-        if let Some(email) = &identity.email {
-            hashes.push(index_hash(provider, "email", "", email));
-            if let Some((_, domain)) = email.rsplit_once('@') {
-                hashes.push(index_hash(provider, "email_domain", "", domain));
-            }
+    let provider = identity.provider.as_str();
+    hashes.push(index_hash(provider, "any", "", ""));
+    hashes.push(index_hash(provider, "subject", "", &identity.subject));
+    if let Some(email) = &identity.email {
+        hashes.push(index_hash(provider, "email", "", email));
+        if let Some((_, domain)) = email.rsplit_once('@') {
+            hashes.push(index_hash(provider, "email_domain", "", domain));
         }
-        for (name, value) in &identity.claims {
-            for scalar in scalars(value) {
-                hashes.push(index_hash(provider, "claim", name, &scalar));
-            }
+    }
+    for (name, value) in &identity.claims {
+        for scalar in scalars(value) {
+            hashes.push(index_hash(provider, "claim", name, &scalar));
         }
     }
     hashes.sort_unstable();
@@ -510,9 +436,51 @@ pub fn verified_email(value: &str) -> Option<String> {
         .map(|email| email.as_str().to_owned())
 }
 
+/// The identity a Mattrax account has on this server: the one a `mattrax` sign-in with
+/// those ID token claims would have.
+pub fn account_identity(mattrax_identity: &str, account: &Account) -> Identity {
+    let claims = serde_json::json!({
+        "sub": account.sub,
+        "email": account.email,
+        "email_verified": account.email_verified,
+        "name": account.name,
+    });
+    crate::sessions::identity_from_claims(mattrax_identity, &account.sub, &claims)
+}
+
+/// Every tenant whose access grants the account anything, with its permission names.
+pub fn account_access<'a>(
+    mattrax_identity: &str,
+    account: &Account,
+    tenants: impl IntoIterator<Item = (&'a TenantId, &'a str, &'a CompiledAccess)>,
+) -> Vec<TenantAccess> {
+    let who = Who {
+        identity: account_identity(mattrax_identity, account),
+        session: None,
+    };
+    tenants
+        .into_iter()
+        .filter_map(|(tenant_id, name, access)| {
+            let mut permissions: Vec<String> = access
+                .permissions(&who)
+                .iter()
+                .map(|permission| permission.name().to_owned())
+                .collect();
+            permissions.sort();
+            (!permissions.is_empty()).then(|| TenantAccess {
+                tenant_id: tenant_id.clone(),
+                name: name.to_owned(),
+                permissions,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeSet;
 
     use super::*;
     use serde_json::json;
@@ -523,7 +491,6 @@ mod tests {
             subject: "user-1".to_owned(),
             email: Some("alice@acme.test".to_owned()),
             claims: claims.as_object().unwrap().clone().into_iter().collect(),
-            via_server: false,
         }
     }
 
@@ -571,28 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn login_claim_rules_parse_and_match() {
-        let caller = identity(json!({"groups": ["it"]}));
-        assert!(LoginClaim::parse("groups=it").unwrap().matches(&caller));
-        assert!(
-            LoginClaim::parse("email=ALICE@acme.test")
-                .unwrap()
-                .matches(&caller)
-        );
-        assert!(
-            LoginClaim::parse("email_domain=acme.test")
-                .unwrap()
-                .matches(&caller)
-        );
-        assert!(
-            !LoginClaim::parse("email_domain=other.test")
-                .unwrap()
-                .matches(&caller)
-        );
-        assert!(LoginClaim::parse("groups").is_err());
-    }
-
-    #[test]
     fn index_hashes_of_a_caller_include_the_rows_of_its_matching_entries() {
         let caller = identity(json!({"repository": "acme/fleet", "groups": ["it"]}));
         let hashes = lookup_hashes(&caller);
@@ -608,5 +553,115 @@ mod tests {
         assert!(caller.email_is("alice@acme.test"));
         assert!(caller.email_domain_is("acme.test"));
         assert!(!caller.email_domain_is("acme"));
+    }
+
+    const MATTRAX: &str = "oidc:https://mattrax.example.test#https://mdm.example.test";
+    const NAMES: [&str; 4] = ["ada", "bo", "cy", "émile"];
+    const DOMAINS: [&str; 3] = ["example.com", "sub.example.com", "other.test"];
+
+    fn permissions_from(bits: u16) -> PermissionSet {
+        Permission::ALL
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| bits & (1 << (index % 16)) != 0)
+            .map(|(_, permission)| *permission)
+            .collect()
+    }
+
+    fn generated_entry(shape: u8, bits: u16) -> CompiledEntry {
+        let name = NAMES[usize::from(shape >> 2) % NAMES.len()];
+        let domain = DOMAINS[usize::from(shape >> 4) % DOMAINS.len()];
+        let mut entry = CompiledEntry {
+            provider: if shape & 0x80 == 0 {
+                MATTRAX.to_owned()
+            } else {
+                "oidc:https://idp.example.test#mdm".to_owned()
+            },
+            subject: None,
+            email: None,
+            email_domain: None,
+            claims: BTreeMap::new(),
+            permissions: permissions_from(bits),
+            administrator: false,
+        };
+        match shape % 3 {
+            0 => entry.subject = Some(name.to_owned()),
+            1 => entry.email = Some(format!("{name}@{domain}")),
+            _ => entry.email_domain = Some(domain.to_owned()),
+        }
+        entry
+    }
+
+    #[tear_pbt::test]
+    fn the_access_answer_is_the_evaluators_permissions_on_every_tenant(
+        tenants: Vec<Vec<(u8, u16)>>,
+        account: (u8, u8, bool, bool),
+    ) {
+        let compiled: Vec<(TenantId, String, CompiledAccess)> = tenants
+            .iter()
+            .enumerate()
+            .map(|(index, entries)| {
+                (
+                    TenantId::parse(format!("tnt_01JH6Z3Q8YV7M2K4D9R5T0W{:03}", index % 1000))
+                        .unwrap(),
+                    format!("Tenant {index}"),
+                    CompiledAccess {
+                        providers: Vec::new(),
+                        entries: entries
+                            .iter()
+                            .map(|(shape, bits)| generated_entry(*shape, *bits))
+                            .collect(),
+                    },
+                )
+            })
+            .collect();
+        let (name, domain, verified, shout) = account;
+        let subject = NAMES[usize::from(name) % NAMES.len()];
+        let address = format!("{subject}@{}", DOMAINS[usize::from(domain) % DOMAINS.len()]);
+        let address = if shout {
+            address.to_uppercase()
+        } else {
+            address
+        };
+        let who = Who {
+            identity: Identity {
+                provider: MATTRAX.to_owned(),
+                subject: subject.to_owned(),
+                email: verified.then(|| address.to_ascii_lowercase()),
+                claims: BTreeMap::new(),
+            },
+            session: None,
+        };
+        let account = Account {
+            sub: subject.to_owned(),
+            email: address,
+            email_verified: verified,
+            name: Some("Someone".to_owned()),
+        };
+        let answer = account_access(
+            MATTRAX,
+            &account,
+            compiled
+                .iter()
+                .map(|(id, name, access)| (id, name.as_str(), access)),
+        );
+        let mut answered = answer.iter();
+        for (id, name, access) in &compiled {
+            let evaluated: BTreeSet<String> = access
+                .permissions(&who)
+                .iter()
+                .map(|permission| permission.name().to_owned())
+                .collect();
+            if evaluated.is_empty() {
+                continue;
+            }
+            let entry = answered.next().unwrap();
+            assert_eq!((&entry.tenant_id, &entry.name), (id, name));
+            assert_eq!(
+                entry.permissions.iter().cloned().collect::<BTreeSet<_>>(),
+                evaluated
+            );
+        }
+        assert!(answered.next().is_none());
     }
 }

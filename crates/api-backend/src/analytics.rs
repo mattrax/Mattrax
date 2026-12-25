@@ -1,7 +1,7 @@
 //! First-party reverse proxy for the Cloud web UI's PostHog analytics.
 //!
-//! Only mounted in Mattrax Cloud mode (`MATTRAX_CLOUD_PLATFORM_KEY` set), so
-//! self-hosted servers never send anything to PostHog. The web UI sends each PostHog request to
+//! Only mounted with `MATTRAX_ANALYTICS=on` (Mattrax Cloud sets it), so other
+//! servers never send anything to PostHog. The web UI sends each PostHog request to
 //! `/ph_4DkU/<base64url of the PostHog path>`, because filter lists block
 //! PostHog's endpoint paths on any domain. The landing site's Worker uses the
 //! same prefix and encoding.
