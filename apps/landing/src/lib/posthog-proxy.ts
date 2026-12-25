@@ -7,16 +7,21 @@ const isPostHogAsset = (path: string) =>
 export const isPostHogProxyPath = (pathname: string) =>
   pathname === POSTHOG_PROXY_PREFIX || pathname.startsWith(`${POSTHOG_PROXY_PREFIX}/`);
 
+const notFound = () =>
+  new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+
 export async function handlePostHog(request: Request): Promise<Response> {
   const requestUrl = new URL(request.url);
   const rest = requestUrl.pathname.slice(POSTHOG_PROXY_PREFIX.length).replace(/^\//, "");
   const path = decodePostHogPath(rest);
+  if (path === "/" || path.startsWith("//")) return notFound();
   const asset = isPostHogAsset(path);
   // Static assets and the array endpoint live on the assets host. The rest of
   // the ingestion and API traffic goes to the ingestion host.
   const hostname = asset ? "us-assets.i.posthog.com" : "us.i.posthog.com";
 
-  const url = new URL(path + requestUrl.search, `https://${hostname}`);
+  const url = new URL(`https://${hostname}${path}${requestUrl.search}`);
+  if (url.protocol !== "https:" || url.hostname !== hostname) return notFound();
 
   const headers = new Headers(request.headers);
   headers.set("Accept-Encoding", "");
