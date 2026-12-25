@@ -1,4 +1,5 @@
-import { CLAIM_PATH, LOGIN_PAGE_PATH, MY_TENANTS_PATH, TENANTS_PATH } from "./paths";
+import { CLAIM_PATH, LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "./paths";
+import { parseTenantId } from "./tokens";
 
 export class ServicesError extends Error {
   constructor(
@@ -33,20 +34,18 @@ export interface Tenant {
   readonly connected: boolean;
   readonly hosted: boolean;
   readonly permissions: readonly string[];
-  readonly subscription_status: string | null;
-}
-
-export interface TenantDetail extends Tenant {
-  readonly version: string | null;
-  readonly last_seen_at: number;
+  readonly subscription: string | null;
   readonly enrollment_limit: number | null;
 }
 
-const segment = (value: string) => encodeURIComponent(value);
-
 export const listTenants = () => servicesFetch<Tenant[]>(MY_TENANTS_PATH);
 
-export const getTenant = (server: string, tenant: string) => servicesFetch<TenantDetail>(`${TENANTS_PATH}/${segment(server)}/${segment(tenant)}`);
+export async function getTenant(server: string, tenant: string): Promise<Tenant> {
+  const tenantId = parseTenantId(tenant);
+  const found = (await listTenants()).find((entry) => entry.server_key === server && entry.tenant_id === tenantId);
+  if (!found) throw new ServicesError(404, "not_found", "This tenant doesn't exist or its access gives your account no permission.");
+  return found;
+}
 
 export const claimServer = (code: string) =>
   servicesFetch<{ server_key: string; origin: string | null }>(CLAIM_PATH, { method: "POST", body: { code } });

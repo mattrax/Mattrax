@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
-import type { CloudRequest, Json } from "./protocol";
+import type { CloudRequest, Json, Limits } from "./protocol";
 import { decodeBase64 } from "./common";
 import { connectMessage, keyFingerprint, verifyMlDsa65 } from "./signing";
 import {
@@ -62,9 +62,9 @@ const checks: Record<string, () => void | Promise<void>> = {
     expect(frame.type).toBe("hello");
     expect(parseHello(frame.body)).toEqual(frame.body);
   },
-  "hello.response.hosted.json": () => {
-    const frame = reply("hello.response.hosted.json");
-    expect(okFrame(frame.id, helloReplyBody(frame.ok as never))).toEqual(fixture("hello.response.hosted.json"));
+  "hello.response.json": () => {
+    const frame = reply("hello.response.json");
+    expect(okFrame(frame.id, helloReplyBody(frame.ok as never))).toEqual(fixture("hello.response.json"));
   },
   "hello.response.unclaimed.json": () => {
     const frame = reply("hello.response.unclaimed.json");
@@ -95,8 +95,8 @@ const checks: Record<string, () => void | Promise<void>> = {
     if (frame?.kind !== "error") throw new Error("error.response.json is not an error frame");
     expect(errorFrame(frame.id, frame.error)).toEqual(fixture("error.response.json"));
   },
-  "set_limit.request.json": cloudRequest("set_limit.request.json", (body) => ({ type: "set_limit", body: body as never })),
-  "set_limit.response.json": cloudReply("set_limit.response.json", "set_limit"),
+  "limits.request.json": cloudRequest("limits.request.json", (body) => ({ type: "limits", body: body as Limits })),
+  "limits.response.json": cloudReply("limits.response.json", "limits"),
   "usage.request.json": cloudRequest("usage.request.json", () => ({ type: "usage", body: {} })),
   "usage.response.json": cloudReply("usage.response.json", "usage"),
   "authorize.request.json": cloudRequest("authorize.request.json", (body) => ({ type: "authorize", body: body as never })),

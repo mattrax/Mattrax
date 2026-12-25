@@ -57,17 +57,15 @@ export interface Hello {
   readonly version: string;
 }
 
-export interface TenantLimit {
-  readonly tenant_id: string;
-  readonly limit: number | null;
+export interface Limits {
   readonly version: number;
+  readonly limit: number | null;
+  readonly exempt: readonly string[];
 }
 
 export interface HelloReply {
-  readonly hosted: boolean;
-  readonly claimed: boolean;
   readonly claim_url?: string;
-  readonly limits: readonly TenantLimit[];
+  readonly limits: Limits;
 }
 
 export interface PublishedTenant {
@@ -85,8 +83,6 @@ export interface ApnsSign {
 export interface ApnsSignReply {
   readonly plist: string;
 }
-
-export type SetLimit = TenantLimit;
 
 export interface Authorize {
   readonly id_token: string;
@@ -109,12 +105,12 @@ export interface UsageReply {
 }
 
 export type CloudRequest =
-  | { readonly type: "set_limit"; readonly body: SetLimit }
+  | { readonly type: "limits"; readonly body: Limits }
   | { readonly type: "usage"; readonly body: Record<string, never> }
   | { readonly type: "authorize"; readonly body: Authorize };
 
 export interface CloudReplies {
-  readonly set_limit: Record<string, never>;
+  readonly limits: Record<string, never>;
   readonly usage: UsageReply;
   readonly authorize: AuthorizeReply;
 }
@@ -125,6 +121,8 @@ const keysAre = (value: JsonObject, required: readonly string[], optional: reado
   required.every((key) => key in value) && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
 
 const isString = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 export function parseFrame(text: string): Frame | null {
   let value: unknown;
@@ -212,17 +210,16 @@ function parseUsage(value: JsonObject): UsageReply | null {
   for (const entry of value.tenants) {
     if (!isObject(entry) || !keysAre(entry, ["tenant_id", "active_devices"])) return null;
     const tenantId = typeof entry.tenant_id === "string" ? parseTenantId(entry.tenant_id) : null;
-    const devices = entry.active_devices;
-    if (!tenantId || typeof devices !== "number" || !Number.isSafeInteger(devices) || devices < 0) return null;
-    tenants.push({ tenant_id: tenantId, active_devices: devices });
+    if (!tenantId || !isCount(entry.active_devices)) return null;
+    tenants.push({ tenant_id: tenantId, active_devices: entry.active_devices });
   }
   return { tenants };
 }
 
 const cloudReplyParsers: { readonly [K in keyof CloudReplies]: (value: JsonObject) => CloudReplies[K] | null } = {
-  set_limit: (value) => (keysAre(value, []) ? {} : null),
-  authorize: (value) => (keysAre(value, ["allowed"]) && typeof value.allowed === "boolean" ? { allowed: value.allowed } : null),
+  limits: (value) => (keysAre(value, []) ? {} : null),
   usage: parseUsage,
+  authorize: (value) => (keysAre(value, ["allowed"]) && typeof value.allowed === "boolean" ? { allowed: value.allowed } : null),
 };
 
 export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: unknown): CloudReplies[T] | null {
@@ -232,16 +229,20 @@ export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: un
 const accessJson = (entry: PublishedAccess): JsonObject => ({ [entry.kind]: entry.value, permissions: [...entry.permissions] });
 
 export function tenantsBody(tenants: readonly PublishedTenant[]): JsonObject {
-  return { tenants: tenants.map((tenant) => ({ id: tenant.id, name: tenant.name, deleted: tenant.deleted, access: tenant.access.map(accessJson) })) };
+  return {
+    tenants: tenants.map((tenant) => ({
+      id: tenant.id,
+      name: tenant.name,
+      deleted: tenant.deleted,
+      access: tenant.access.map(accessJson),
+    })),
+  };
 }
 
+export const limitsBody = (limits: Limits): JsonObject => ({ version: limits.version, limit: limits.limit, exempt: [...limits.exempt] });
+
 export function helloReplyBody(reply: HelloReply): JsonObject {
-  return {
-    hosted: reply.hosted,
-    claimed: reply.claimed,
-    ...(reply.claim_url === undefined ? null : { claim_url: reply.claim_url }),
-    limits: reply.limits.map((limit) => ({ tenant_id: limit.tenant_id, limit: limit.limit, version: limit.version })),
-  };
+  return { ...(reply.claim_url === undefined ? null : { claim_url: reply.claim_url }), limits: limitsBody(reply.limits) };
 }
 
 export const challengeFrame = (nonce: string): Challenge => ({ type: "challenge", nonce });

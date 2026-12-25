@@ -30,7 +30,6 @@ export class ServerConnection extends DurableObject<Env> {
       },
       pongAt: (socket) => ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null,
       connected: async (keyId, publicKey, ip) => (await services()).server.connected(keyId, publicKey, ip),
-      disconnected: async (keyId) => (await services()).server.disconnected(keyId),
       seen: async (keyId) => (await services()).server.seen(keyId),
       handle: async (keyId, type, body, ip) => (await services()).server.handle(keyId, type, body, { reserveApns: () => this.reserveApns(), ip }),
     });
@@ -62,12 +61,12 @@ export class ServerConnection extends DurableObject<Env> {
     await this.core.message(socket, message);
   }
 
-  override async webSocketClose(socket: WebSocket) {
-    await this.core.closed(socket);
+  override webSocketClose(socket: WebSocket) {
+    this.core.closed(socket);
   }
 
-  override async webSocketError(socket: WebSocket) {
-    await this.core.closed(socket);
+  override webSocketError(socket: WebSocket) {
+    this.core.closed(socket);
   }
 
   async request(request: CloudRequest): Promise<RequestOutcome> {

@@ -3,11 +3,11 @@ import Stripe from "stripe";
 import type { ApiError } from "./api";
 import { BadRequest, Forbidden } from "./api";
 import { notFound, nowSeconds, servicesUnavailable } from "./common";
-import { FREE_DEVICES_PER_TENANT } from "./constants";
+import { FREE_DEVICES_PER_TENANT, LIVE_SUBSCRIPTION_STATUSES } from "./constants";
 import { Connections } from "./connections";
 import type { MattraxAccount } from "./matching";
 import { ServicesConfig } from "./platform";
-import type { TenantLimit } from "./protocol";
+import type { Limits } from "./protocol";
 import { isKeyId } from "./signing";
 import { StripeClient, stripePriceIds } from "./stripe";
 import { TenantStore } from "./tenant-store";
@@ -15,7 +15,6 @@ import type { TenantRow } from "./tenant-store";
 import { parseTenantId } from "./tokens";
 
 export const METER_EVENT_NAME = "mattrax_cloud_active_devices";
-export const LIVE_SUBSCRIPTION_STATUSES = ["active", "trialing", "past_due"];
 export const BILLING_PERMISSION = "billing:manage";
 export const UNREACHABLE_MESSAGE = "Mattrax Cloud Services couldn't reach your server, try again.";
 export const TRIAL_DAYS = 30;
@@ -35,7 +34,10 @@ export const BILLING_ACTION_NAMES: Record<BillingAction, string> = {
 
 export const isLive = (status: string | null) => status !== null && LIVE_SUBSCRIPTION_STATUSES.includes(status);
 
-export const enrollmentLimit = (hosted: boolean, subscribed: boolean): number | null => (hosted && !subscribed ? FREE_DEVICES_PER_TENANT : null);
+export const limitsFor = (hosted: boolean, version: number, subscribed: readonly string[]): Limits =>
+  hosted ? { version, limit: FREE_DEVICES_PER_TENANT, exempt: [...subscribed] } : { version, limit: null, exempt: [] };
+
+export const limitFor = (limits: Limits, tenantId: string): number | null => (limits.limit !== null && !limits.exempt.includes(tenantId) ? limits.limit : null);
 
 export const billableDevices = (activeDevices: number) => Math.max(0, activeDevices - FREE_DEVICES_PER_TENANT);
 
@@ -46,41 +48,19 @@ const stripeFailed = (error: unknown) =>
 
 const stripe = <A>(run: (client: Stripe) => Promise<A>) => StripeClient.call(run).pipe(Effect.catch(stripeFailed));
 
-export const tenantLimit = (keyId: string, tenantId: string) =>
+export const serverLimits = (keyId: string) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
-    const tenant = yield* store.tenant(keyId, tenantId);
-    return enrollmentLimit(yield* isHosted(keyId), isLive(tenant?.subscription_status ?? null));
+    const state = yield* store.limitsState(keyId);
+    return limitsFor(yield* isHosted(keyId), state?.limits_version ?? 0, state?.subscribed ?? []);
   });
 
-const limitOf = (tenant: TenantRow): TenantLimit => ({
-  tenant_id: tenant.tenant_id,
-  limit: enrollmentLimit(true, isLive(tenant.subscription_status)),
-  version: tenant.limit_version,
-});
-
-export const hostedLimit = (keyId: string, tenantId: string) =>
+export const pushLimits = (keyId: string) =>
   Effect.gen(function* () {
-    if (!(yield* isHosted(keyId))) return null;
-    const store = yield* TenantStore;
-    const tenant = yield* store.tenant(keyId, tenantId);
-    return tenant && !tenant.deleted ? limitOf(tenant) : null;
-  });
-
-export const hostedLimits = (keyId: string) =>
-  Effect.gen(function* () {
-    if (!(yield* isHosted(keyId))) return [];
-    const store = yield* TenantStore;
-    return (yield* store.tenantsOf(keyId)).filter((tenant) => !tenant.deleted).map(limitOf);
-  });
-
-export const pushLimit = (keyId: string, tenantId: string) =>
-  Effect.gen(function* () {
-    const limit = yield* hostedLimit(keyId, tenantId);
-    if (!limit) return;
+    if (!(yield* isHosted(keyId))) return;
     const connections = yield* Connections;
-    yield* connections.request(keyId, { type: "set_limit", body: limit });
-  }).pipe(Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("Could not send set_limit", { keyId, tenantId, error: error.error })));
+    yield* connections.request(keyId, { type: "limits", body: yield* serverLimits(keyId) });
+  }).pipe(Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("Could not send limits", { keyId, error: error.error })));
 
 const byCreated = (a: Stripe.Subscription, b: Stripe.Subscription) => a.created - b.created || a.id.localeCompare(b.id);
 
@@ -181,7 +161,7 @@ export const startBilling = <E, R>(account: MattraxAccount, server: string, tena
     const stored: BillingAction = isLive(row.subscription_status) ? "portal" : "checkout";
     yield* authorize(stored);
     const synced = yield* syncTenantBilling((yield* store.tenant(server, tenantId)) ?? row);
-    if (synced.changed) yield* pushLimit(server, tenantId);
+    if (synced.changed) yield* pushLimits(server);
     const action: BillingAction = isLive(synced.status) ? "portal" : "checkout";
     if (action !== stored) yield* authorize(action);
     const config = yield* ServicesConfig;
@@ -243,25 +223,35 @@ export const handleStripeWebhook = (payload: string, signature: string | undefin
       return { received: true };
     }
     yield* syncTenantBilling(tenant);
-    yield* pushLimit(tenant.server_key, tenant.tenant_id);
+    yield* pushLimits(tenant.server_key);
     return { received: true };
   });
 
 export const endPurgedBilling = (keyId: string, tenantIds: readonly string[]) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
+    let changed = false;
     for (const tenantId of tenantIds) {
       const tenant = yield* store.tenant(keyId, tenantId);
       if (!tenant?.purged || !tenant.stripe_customer_id) continue;
-      yield* syncTenantBilling(tenant).pipe(Effect.catch((error) => Effect.logWarning("Could not cancel a purged tenant's Stripe subscription", error)));
+      const synced = yield* syncTenantBilling(tenant).pipe(
+        Effect.catch((error) => Effect.logWarning("Could not cancel a purged tenant's Stripe subscription", error).pipe(Effect.as(null))),
+      );
+      changed ||= synced?.changed === true;
     }
+    if (changed) yield* pushLimits(keyId);
   });
 
 export const resyncBilling = Effect.gen(function* () {
   const store = yield* TenantStore;
+  const changed = new Set<string>();
   for (const tenant of yield* store.billedTenants()) {
-    yield* syncTenantBilling(tenant).pipe(Effect.catch((error) => Effect.logWarning("Could not resync a tenant's Stripe subscription", error)));
+    const synced = yield* syncTenantBilling(tenant).pipe(
+      Effect.catch((error) => Effect.logWarning("Could not resync a tenant's Stripe subscription", error).pipe(Effect.as(null))),
+    );
+    if (synced?.changed) changed.add(tenant.server_key);
   }
+  for (const keyId of changed) yield* pushLimits(keyId);
 });
 
 export const meterDate = (now: number) => new Date(now * 1000).toISOString().slice(0, 10);
@@ -270,7 +260,7 @@ export const reportUsage = Effect.gen(function* () {
   const store = yield* TenantStore;
   const connections = yield* Connections;
   const now = yield* nowSeconds;
-  for (const server of yield* store.connectedServers()) {
+  for (const server of yield* store.servers()) {
     if (!(yield* isHosted(server.key_id))) continue;
     const usage = yield* connections.request(server.key_id, { type: "usage", body: {} }).pipe(
       Effect.catchTag("ServerRequestFailed", (error) => Effect.logWarning("Could not read a hosted server's usage", error.error).pipe(Effect.as(null))),

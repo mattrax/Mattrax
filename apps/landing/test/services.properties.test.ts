@@ -57,7 +57,7 @@ describe("Cloud Services properties", () => {
     );
   }, 120_000);
 
-  it("grants a self-hosted origin only to its claimer or an account with tenants:write on every key reporting it", async () => {
+  it("grants a self-hosted server key only to its claimer or an account with tenants:write on it", async () => {
     await assert(
       asyncProperty(users, users, mask, boolean(), boolean(), async (claimer, user, published, squat, squatterClaimed) => {
         await run([
@@ -66,7 +66,7 @@ describe("Cloud Services properties", () => {
           { kind: "connect", server: 0 },
           { kind: "claim", user: claimer, server: 0 },
           ...(squat ? [{ kind: "connect", server: 1 } as const, ...(squatterClaimed ? [{ kind: "claim", user, server: 1 } as const] : [])] : []),
-          { kind: "grant", user, origin: 0 },
+          { kind: "grant", user, server: squat ? 1 : 0 },
         ]);
       }),
       { numRuns: RUNS, seed: 131 },

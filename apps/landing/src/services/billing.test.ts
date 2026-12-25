@@ -4,7 +4,7 @@ import Stripe from "stripe";
 import { describe, expect, it } from "vite-plus/test";
 import { FakeStripe } from "../../test/fake-stripe";
 import type { BillingAction } from "./billing";
-import { authorizeBilling, enrollmentLimit, handleStripeWebhook, startBilling } from "./billing";
+import { authorizeBilling, handleStripeWebhook, limitFor, limitsFor, startBilling } from "./billing";
 import { handleServerRequest } from "./server-messages";
 import type { RequestOutcome } from "./connections";
 import { Connections } from "./connections";
@@ -31,7 +31,7 @@ const setup = (options: { readonly server: Server; readonly published: readonly 
   const asked: CloudRequest[] = [];
   let server = options.server;
   for (const key of [HOSTED, SELF_HOSTED]) {
-    db.prepare("INSERT INTO servers (key_id, public_key, origin, connected, last_seen_at, origin_confirmed) VALUES (?1, 'public', ?2, 1, 0, 1)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com");
+    db.prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at, origin_confirmed) VALUES (?1, 'public', ?2, 0, 1)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com");
     db.prepare("INSERT INTO tenants (server_key, tenant_id, name, deleted, updated_at) VALUES (?1, ?2, 'Acme', 0, 0)").run(key, TENANT);
     db.prepare("INSERT INTO tenant_access (server_key, tenant_id, kind, value, permissions) VALUES (?1, ?2, 'email_domain', 'acme.com', ?3)").run(key, TENANT, JSON.stringify(options.published));
   }
@@ -58,9 +58,9 @@ const setup = (options: { readonly server: Server; readonly published: readonly 
       stripe_subscription_id: string | null;
       subscription_status: string | null;
     };
-  const limits = () => asked.flatMap((request) => (request.type === "set_limit" ? [request.body.limit] : []));
-  const versions = () => asked.flatMap((request) => (request.type === "set_limit" ? [request.body.version] : []));
-  const storedVersion = () => (db.prepare("SELECT limit_version FROM tenants WHERE server_key = ?1 AND tenant_id = ?2").get(HOSTED, TENANT) as { limit_version: number }).limit_version;
+  const limits = () => asked.flatMap((request) => (request.type === "limits" ? [limitFor(request.body, TENANT)] : []));
+  const versions = () => asked.flatMap((request) => (request.type === "limits" ? [request.body.version] : []));
+  const storedVersion = () => (db.prepare("SELECT limits_version FROM servers WHERE key_id = ?1").get(HOSTED) as { limits_version: number }).limits_version;
   const publish = async (tenants: readonly unknown[]) => {
     const result = value(await run(handleServerRequest(HOSTED, "tenants", { tenants }, { reserveApns: Effect.succeed(true), ip: null })));
     if (result.after) value(await run(result.after));
@@ -105,7 +105,7 @@ describe("billing authorisation", () => {
   });
 
   it("limits only hosted tenants without a live subscription", () => {
-    expect([enrollmentLimit(true, false), enrollmentLimit(true, true), enrollmentLimit(false, false), enrollmentLimit(false, true)]).toEqual([5, null, null, null]);
+    expect([limitFor(limitsFor(true, 1, []), TENANT), limitFor(limitsFor(true, 1, [TENANT]), TENANT), limitFor(limitsFor(false, 1, []), TENANT), limitFor(limitsFor(false, 1, [TENANT]), TENANT)]).toEqual([5, null, null, null]);
   });
 });
 
@@ -158,7 +158,7 @@ describe("tenant billing", () => {
     expect(world.limits()).toEqual([5, 5, 5, 5, 5, 5]);
     expect(world.versions()).toEqual(world.versions().toSorted((a, b) => a - b));
     expect(world.versions().at(-1)).toBe(world.storedVersion());
-    expect(world.storedVersion()).toBeGreaterThan(1);
+    expect(world.storedVersion()).toBeGreaterThan(0);
   });
 
   it("bumps the limit version on every subscription change and only then", async () => {

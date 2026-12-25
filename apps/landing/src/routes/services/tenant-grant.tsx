@@ -4,16 +4,16 @@ import { Show } from "solid-js";
 import { AuthShell, ErrorAlert, ServicesHead } from "~/components/services";
 import { RequireSession } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { hostOf, isServerOrigin } from "~/lib/server-origin";
 import { session } from "~/services/auth-client";
 import { servicesFetch } from "~/services/client";
 import { TENANT_GRANTS_PATH } from "~/services/paths";
+import { isKeyId } from "~/services/signing";
 import { displayTenantName, parseTenantId, tenantGrantRedirect } from "~/services/tokens";
 
 const text = (value: unknown) => (typeof value === "string" ? value : Array.isArray(value) && typeof value[0] === "string" ? value[0] : "");
 
 interface GrantRequest {
-  readonly server: string;
+  readonly serverKey: string;
   readonly tenantId: string;
   readonly name: string;
 }
@@ -21,11 +21,11 @@ interface GrantRequest {
 export default function TenantGrantPage() {
   const [search] = useSearchParams();
   const request = (): GrantRequest | null => {
-    const server = text(search.server);
+    const serverKey = text(search.server_key);
     const tenantId = parseTenantId(text(search.tenant_id));
     const name = displayTenantName(text(search.name));
-    if (!isServerOrigin(server) || !tenantId || !name) return null;
-    return { server: new URL(server).origin, tenantId, name };
+    if (!isKeyId(serverKey) || !tenantId || !name) return null;
+    return { serverKey, tenantId, name };
   };
   const account = () => {
     const current = session();
@@ -35,11 +35,11 @@ export default function TenantGrantPage() {
 
   const confirm = (value: GrantRequest) =>
     run("create", async () => {
-      const { grant } = await servicesFetch<{ grant: string; expires_at: number }>(TENANT_GRANTS_PATH, {
+      const { grant, origin } = await servicesFetch<{ grant: string; expires_at: number; origin: string }>(TENANT_GRANTS_PATH, {
         method: "POST",
-        body: { server: value.server, tenant_id: value.tenantId },
+        body: { server_key: value.serverKey, tenant_id: value.tenantId },
       });
-      window.location.assign(tenantGrantRedirect({ server: value.server, grant, tenantId: value.tenantId, name: value.name }));
+      window.location.assign(tenantGrantRedirect({ server: origin, grant, tenantId: value.tenantId, name: value.name }));
     });
 
   return (
@@ -59,7 +59,7 @@ export default function TenantGrantPage() {
           {(value) => (
             <AuthShell
               wide
-              title={`Create ${value().name} on ${hostOf(value().server)}?`}
+              title={`Create ${value().name}?`}
               description={
                 <>
                   You'll be the tenant's first administrator, signed in as{" "}
@@ -70,8 +70,7 @@ export default function TenantGrantPage() {
               <div class="space-y-6">
                 <div class="rounded-xl border border-border bg-card p-4 shadow-card">
                   <p class="text-xs text-subtle-foreground">Mattrax server</p>
-                  <p class="mt-1 text-base font-semibold tracking-tight break-all">{hostOf(value().server)}</p>
-                  <p class="mt-1 text-xs break-all text-muted-foreground">{value().server}</p>
+                  <p class="mt-1 font-mono text-xs break-all text-muted-foreground">{value().serverKey}</p>
                   <p class="mt-3 text-xs text-subtle-foreground">Tenant</p>
                   <p class="mt-1 text-sm font-medium break-all">{value().name}</p>
                   <p class="mt-1 font-mono text-xs break-all text-muted-foreground">{value().tenantId}</p>

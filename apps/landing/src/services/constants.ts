@@ -8,6 +8,8 @@ export const MATTRAX_SENDER = { name: "Mattrax", address: "hello@mattrax.app" } 
 
 export const FREE_DEVICES_PER_TENANT = 5;
 
+export const LIVE_SUBSCRIPTION_STATUSES: readonly string[] = ["active", "trialing", "past_due"];
+
 /** Who receives vendor renewal reminders and vendor key alerts. */
 export const OPERATOR_EMAIL = "hello@mattrax.app";
 

@@ -35,7 +35,7 @@ function TenantRow(props: { tenant: Tenant }) {
             <Badge variant="subtle">Unconfirmed address</Badge>
           </Show>
           <Show when={props.tenant.hosted}>
-            <BillingBadge status={props.tenant.subscription_status ?? "none"} />
+            <BillingBadge status={props.tenant.subscription ?? "none"} />
           </Show>
           <span class="text-xs text-muted-foreground">
             {props.tenant.permissions.length} {props.tenant.permissions.length === 1 ? "permission" : "permissions"}

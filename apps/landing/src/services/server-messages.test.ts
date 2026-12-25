@@ -131,30 +131,13 @@ describe("server requests", () => {
     expect(rows(db, KEY).access).toHaveLength(1);
   });
 
-  it("asks a hosted server to limit each tenant it publishes for the first time", async () => {
-    const { send, connect } = world();
-    await connect(HOSTED);
-    await connect(KEY);
-    const first = await send(HOSTED, "tenants", { tenants: [{ id: TENANT_IDS[0], name: "A", deleted: false, access: [] }] });
-    expect(first.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[0], limit: 5, version: 1 } }]);
-    const again = await send(HOSTED, "tenants", {
-      tenants: [
-        { id: TENANT_IDS[0], name: "A", deleted: false, access: [] },
-        { id: TENANT_IDS[1], name: "B", deleted: false, access: [] },
-      ],
-    });
-    expect(again.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[1], limit: 5, version: 1 } }]);
-    const selfHosted = await send(KEY, "tenants", { tenants: [{ id: TENANT_IDS[0], name: "A", deleted: false, access: [] }] });
-    expect(selfHosted.followUps).toEqual([]);
-  });
-
   it("gives an unclaimed self-hosted server one claim link a day, and none once claimed or hosted", async () => {
     const { db, send, connect, advance } = world();
     await connect(KEY);
     await connect(HOSTED);
     const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
     const first = ok((await send(KEY, "hello", hello)).reply);
-    expect(first).toMatchObject({ hosted: false, claimed: false, limits: [] });
+    expect(first).toMatchObject({ limits: { version: 0, limit: null, exempt: [] } });
     expect(String(first.claim_url)).toMatch(/^https:\/\/mattrax\.app\/services\/claim\?code=[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     advance(23 * 3600);
     expect(ok((await send(KEY, "hello", hello)).reply).claim_url).toBe(first.claim_url);
@@ -163,8 +146,8 @@ describe("server requests", () => {
     expect(renewed).not.toBe(first.claim_url);
     db.prepare("INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('usr_1', 'Ada', 'ada@acme.com', 1, 0, 0)").run();
     db.prepare("UPDATE servers SET owner_user_id = 'usr_1', claim_code = NULL WHERE key_id = ?1").run(KEY);
-    expect(ok((await send(KEY, "hello", hello)).reply)).toEqual({ hosted: false, claimed: true, limits: [] });
-    expect(ok((await send(HOSTED, "hello", { origin: "https://manage.mattrax.app", version: "0.1.0" })).reply)).toEqual({ hosted: true, claimed: false, limits: [] });
+    expect(ok((await send(KEY, "hello", hello)).reply)).toEqual({ limits: { version: 0, limit: null, exempt: [] } });
+    expect(ok((await send(HOSTED, "hello", { origin: "https://manage.mattrax.app", version: "0.1.0" })).reply)).toEqual({ limits: { version: 0, limit: 5, exempt: [] } });
     expect(db.prepare("SELECT origin, version FROM servers WHERE key_id = ?1").get(KEY)).toEqual(hello);
   });
 

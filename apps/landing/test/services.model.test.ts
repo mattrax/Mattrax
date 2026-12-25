@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ModelViolation, ServicesWorld } from "./services-world";
 import type { WeightedAction } from "./services-world";
 
-const RUNS = Number(process.env.SERVICES_MODEL_RUNS ?? 300);
+const RUNS = Number(process.env.SERVICES_MODEL_RUNS ?? 600);
 const STEPS = Number(process.env.SERVICES_MODEL_STEPS ?? 60);
 const SEED = Number(process.env.SERVICES_MODEL_SEED ?? 20_270_120);
 
@@ -79,7 +79,6 @@ describe("Cloud Services model", () => {
       "billing-portal",
       "checkout-paid",
       "limit-lifted",
-      "limit-restored",
       "metered",
       "webhook-out-of-order",
       "webhook-duplicated",

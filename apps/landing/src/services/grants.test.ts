@@ -1,11 +1,8 @@
 import { Effect, Layer } from "effect";
-import { array, assert, boolean, constantFrom, property, record } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { createServicesApp } from "./app";
 import { BurstLimit } from "./platform";
 import { migratedDatabase, testServices } from "./test-d1";
-import type { GrantServer } from "./tenants";
-import { grantKey } from "./tenants";
 import { TENANT_GRANT_TYP } from "./tokens";
 
 const BASE = "https://mattrax.app";
@@ -48,7 +45,7 @@ const build = (options: { readonly grantsPerAccount?: number } = {}) => {
   };
   const server = (keyId: string, origin: string, owner: string | null = null, confirmed = false) =>
     db
-      .prepare("INSERT INTO servers (key_id, public_key, origin, connected, last_seen_at, owner_user_id, origin_confirmed) VALUES (?1, 'public', ?2, 1, 0, ?3, ?4)")
+      .prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at, owner_user_id, origin_confirmed) VALUES (?1, 'public', ?2, 0, ?3, ?4)")
       .run(keyId, origin, owner, confirmed ? 1 : 0);
   const publish = (keyId: string, userId: string, permissions: readonly string[], deleted = false) => {
     db.prepare("INSERT INTO tenants (server_key, tenant_id, name, deleted, updated_at) VALUES (?1, ?2, 'Acme', ?3, 0)").run(keyId, PUBLISHED, deleted ? 1 : 0);
@@ -92,7 +89,7 @@ describe("account token routes", () => {
     const { app } = build();
     for (const [path, body] of [
       ["/services/api/id-token", { audience: SERVER }],
-      ["/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }],
+      ["/services/api/tenant-grants", { server_key: SELF_HOSTED_KEY, tenant_id: TENANT }],
     ] as const) {
       const response = await json(await app.handle(post(path, body)));
       expect(response.status).toBe(401);
@@ -129,7 +126,6 @@ describe("account token routes", () => {
       email_verified: true,
       name: "Ada Lovelace",
     });
-    expect(claims["https://mattrax.app/orgs"]).toBeUndefined();
     expect(claims.nonce).toBeUndefined();
     expect((claims.exp as number) - (claims.iat as number)).toBe(300);
     expect(response.body.expires_at).toBe(claims.exp);
@@ -144,12 +140,13 @@ describe("account token routes", () => {
     }
   });
 
-  it("issues a tenant grant bound to the server and tenant to the account that claimed the server", async () => {
+  it("issues a tenant grant bound to the server key, its last reported origin and the tenant to the account that claimed the server", async () => {
     const { app, signIn, server } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER, userId);
-    const response = await json(await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT.toLowerCase() }, bearer(token))));
+    const response = await json(await app.handle(post("/services/api/tenant-grants", { server_key: SELF_HOSTED_KEY, tenant_id: TENANT.toLowerCase() }, bearer(token))));
     expect(response.status).toBe(200);
+    expect(response.body.origin).toBe(SERVER);
     const { valid, header, claims } = await verify(app.handle, response.body.grant as string);
     expect(valid).toBe(true);
     expect(header).toMatchObject({ alg: "ES256", typ: TENANT_GRANT_TYP });
@@ -158,16 +155,15 @@ describe("account token routes", () => {
     expect(response.body.expires_at).toBe(claims.exp);
   });
 
-  it("grants a self-hosted server's tenants only to its claimer or an account with tenants:write on a live tenant there", async () => {
+  it("grants a self-hosted server's tenants only to its claimer or an account with tenants:write on a live tenant there, judged for the named key alone", async () => {
     const { app, signIn, server, publish } = build();
     const owner = await signIn({ email: "owner@example.com", emailVerified: true });
     const writer = await signIn({ email: "writer@example.com", emailVerified: true });
     const stranger = await signIn({ email: "stranger@example.com", emailVerified: true });
-    const grant = (token: string, at = SERVER) => app.handle(post("/services/api/tenant-grants", { server: at, tenant_id: TENANT }, bearer(token)));
+    const grant = (token: string, key = SELF_HOSTED_KEY) => app.handle(post("/services/api/tenant-grants", { server_key: key, tenant_id: TENANT }, bearer(token)));
 
     const unknown = await json(await grant(owner.token));
-    expect(unknown.status).toBe(403);
-    expect(unknown.body).toMatchObject({ code: "not_allowed" });
+    expect(unknown.status).toBe(404);
 
     server(SELF_HOSTED_KEY, SERVER, owner.userId);
     publish(SELF_HOSTED_KEY, writer.userId, ["tenants:write"]);
@@ -179,23 +175,15 @@ describe("account token routes", () => {
     expect(String(refused.body.message)).toContain("Claim the server");
 
     server(SQUATTER_KEY, SERVER, stranger.userId);
-    const boundKey = async (token: string) => {
-      const response = await json(await grant(token));
-      expect(response.status).toBe(200);
-      return (await verify(app.handle, response.body.grant as string)).claims.server_key;
+    const issued = async (token: string, key: string) => {
+      const response = await json(await grant(token, key));
+      return response.status === 200 ? (await verify(app.handle, response.body.grant as string)).claims : response.status;
     };
-    expect(await boundKey(stranger.token)).toBe(SQUATTER_KEY);
-    expect(await boundKey(owner.token)).toBe(SELF_HOSTED_KEY);
-    expect(await boundKey(writer.token)).toBe(SELF_HOSTED_KEY);
-  });
-
-  it("binds the grant to a confirmed key before an unconfirmed one when the account may create on both", async () => {
-    const { app, signIn, server } = build();
-    const owner = await signIn({ email: "owner@example.com", emailVerified: true });
-    server(SQUATTER_KEY, SERVER, owner.userId);
-    server(SELF_HOSTED_KEY, SERVER, owner.userId, true);
-    const response = await json(await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(owner.token))));
-    expect((await verify(app.handle, response.body.grant as string)).claims.server_key).toBe(SELF_HOSTED_KEY);
+    expect(await issued(stranger.token, SQUATTER_KEY)).toMatchObject({ aud: SERVER, server_key: SQUATTER_KEY });
+    expect(await issued(stranger.token, SELF_HOSTED_KEY)).toBe(403);
+    expect(await issued(owner.token, SELF_HOSTED_KEY)).toMatchObject({ aud: SERVER, server_key: SELF_HOSTED_KEY });
+    expect(await issued(owner.token, SQUATTER_KEY)).toBe(403);
+    expect(await issued(writer.token, SQUATTER_KEY)).toBe(403);
   });
 
   it("does not count tenants:write on a deleted tenant", async () => {
@@ -203,29 +191,30 @@ describe("account token routes", () => {
     const writer = await signIn({ email: "writer@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER);
     publish(SELF_HOSTED_KEY, writer.userId, ["tenants:write"], true);
-    expect((await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(writer.token)))).status).toBe(403);
+    expect((await app.handle(post("/services/api/tenant-grants", { server_key: SELF_HOSTED_KEY, tenant_id: TENANT }, bearer(writer.token)))).status).toBe(403);
   });
 
   it("grants a hosted server's tenants to any verified account", async () => {
     const { app, signIn, server } = build();
     server(HOSTED_KEY, CLOUD);
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    expect((await app.handle(post("/services/api/tenant-grants", { server: CLOUD, tenant_id: TENANT }, bearer(token)))).status).toBe(200);
+    expect((await app.handle(post("/services/api/tenant-grants", { server_key: HOSTED_KEY, tenant_id: TENANT }, bearer(token)))).status).toBe(200);
   });
 
-  it("refuses a tenant grant without a verified email, a valid server or a valid tenant", async () => {
+  it("refuses a tenant grant without a verified email, a valid server key or a valid tenant", async () => {
     const { app, signIn } = build();
     const unverified = await signIn({ email: "new@example.com", emailVerified: false });
-    const refused = await json(await app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(unverified.token))));
+    const refused = await json(await app.handle(post("/services/api/tenant-grants", { server_key: HOSTED_KEY, tenant_id: TENANT }, bearer(unverified.token))));
     expect(refused.status).toBe(403);
     expect(refused.body).toMatchObject({ code: "email_unverified" });
 
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
     for (const body of [
-      { server: "http://pki.example.com", tenant_id: TENANT },
-      { server: SERVER, tenant_id: "contoso" },
-      { server: SERVER, tenant_id: "tnt_81ARZ3NDEKTSV4RRFFQ69G5FAV" },
-      { server: SERVER },
+      { server_key: SERVER, tenant_id: TENANT },
+      { server_key: HOSTED_KEY, tenant_id: "contoso" },
+      { server_key: HOSTED_KEY, tenant_id: "tnt_81ARZ3NDEKTSV4RRFFQ69G5FAV" },
+      { server_key: HOSTED_KEY },
+      { server: SERVER, tenant_id: TENANT },
     ]) {
       const response = await json(await app.handle(post("/services/api/tenant-grants", body, bearer(token))));
       expect(response.status).toBe(400);
@@ -234,32 +223,14 @@ describe("account token routes", () => {
 
   it("rate limits tenant grants per account", async () => {
     const { app, signIn, server } = build({ grantsPerAccount: 2 });
-    server(HOSTED_KEY, SERVER);
+    server(HOSTED_KEY, CLOUD);
     const first = await signIn({ email: "ada@example.com", emailVerified: true });
     const second = await signIn({ email: "grace@example.com", emailVerified: true });
-    const request = (token: string) => app.handle(post("/services/api/tenant-grants", { server: SERVER, tenant_id: TENANT }, bearer(token)));
+    const request = (token: string) => app.handle(post("/services/api/tenant-grants", { server_key: HOSTED_KEY, tenant_id: TENANT }, bearer(token)));
     expect((await request(first.token)).status).toBe(200);
     expect((await request(first.token)).status).toBe(200);
     expect((await request(first.token)).status).toBe(429);
     expect((await request(second.token)).status).toBe(200);
-  });
-});
-
-describe("grantKey", () => {
-  it("names a key that satisfies the creation rule, the first in order, and none only when no key does", async () => {
-    const candidate = record({
-      keyId: constantFrom(SELF_HOSTED_KEY, SQUATTER_KEY, HOSTED_KEY),
-      hosted: boolean(),
-      owner: constantFrom(null, "usr_1", "usr_2"),
-      writable: boolean(),
-    });
-    await assert(
-      property(array(candidate, { maxLength: 4 }), constantFrom("usr_1", "usr_2"), (servers: GrantServer[], account) => {
-        const satisfies = (server: GrantServer) => server.hosted || server.owner === account || server.writable;
-        const chosen = grantKey(servers, account);
-        expect(chosen).toBe(servers.find(satisfies)?.keyId ?? null);
-      }),
-    );
   });
 });
 

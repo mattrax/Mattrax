@@ -15,7 +15,7 @@ import {
   VENDOR_CERTIFICATE_PATH,
   VENDOR_CSR_PATH,
 } from "./paths";
-import { claimServer, myTenants, tenantDetail } from "./tenants";
+import { claimServer, myTenants } from "./tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { ServicesConfig } from "./platform";
 import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, signAuthorizeToken, TenantGrantRequest } from "./grants";
@@ -108,15 +108,6 @@ function AccountTokenRoutes() {
       Effect.gen(function* () {
         const account = yield* sessionAccount;
         return HttpServerResponse.jsonUnsafe(yield* myTenants(account));
-      }),
-    ),
-    route(
-      "GET",
-      `${TENANTS_PATH}/:server/:tenant`,
-      Effect.gen(function* () {
-        const account = yield* sessionAccount;
-        const params = yield* HttpRouter.params;
-        return HttpServerResponse.jsonUnsafe(yield* tenantDetail(account, params.server ?? "", params.tenant ?? ""));
       }),
     ),
     route(

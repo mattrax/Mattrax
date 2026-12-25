@@ -2,15 +2,17 @@ import { Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { Forbidden, Unauthorized } from "./api";
 import { AuthInstance } from "./auth-instance";
-import { invalidRequest, normaliseOrigin, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
+import { isHosted } from "./billing";
+import { invalidRequest, normaliseOrigin, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
 import { BurstLimit, ServicesConfig } from "./platform";
+import { isKeyId } from "./signing";
 import { TenantStore } from "./tenant-store";
-import { grantKey, grantServers } from "./tenants";
+import { TENANTS_WRITE } from "./tenants";
 import { AUTHORIZE_TYP, ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
 import type { Account, SignedTokenRequest } from "./tokens";
 
 export const IdTokenRequest = Schema.Struct({ audience: Schema.String });
-export const TenantGrantRequest = Schema.Struct({ server: Schema.String, tenant_id: Schema.String });
+export const TenantGrantRequest = Schema.Struct({ server_key: Schema.String, tenant_id: Schema.String });
 export const ClaimRequest = Schema.Struct({ code: Schema.String });
 
 const requestHeaders = Effect.map(
@@ -76,8 +78,7 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
   if (!account.emailVerified) {
     return yield* new Forbidden({ code: "email_unverified", message: "Verify your email address before creating a tenant." });
   }
-  const server = normaliseOrigin(input.server);
-  if (!server) return yield* invalidRequest("The server must be a Mattrax server origin.");
+  if (!isKeyId(input.server_key)) return yield* invalidRequest("The server key must be a key ID like sha256:<hex>.");
   const tenantId = parseTenantId(input.tenant_id);
   if (!tenantId) return yield* invalidRequest("The tenant ID must be `tnt_` followed by a ULID.");
   const limiter = yield* BurstLimit;
@@ -85,18 +86,26 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
     return yield* tooManyRequests("Too many tenant grants. Try again in a minute.");
   }
   const store = yield* TenantStore;
-  const servers = yield* grantServers(account, yield* store.serversByOrigin(server));
-  const serverKey = grantKey(servers, account.id);
-  if (serverKey === null) {
+  const server = yield* store.server(input.server_key);
+  if (!server?.origin) {
+    return yield* notFound("This server has not connected to Mattrax Cloud Services yet. Start it with Mattrax Cloud Services on, then try again.");
+  }
+  if (!(yield* mayCreateOn(account, server.key_id, server.owner_user_id))) {
     return yield* new Forbidden({
       code: "not_allowed",
       message:
-        servers.length === 0
-          ? "This server has not connected to Mattrax Cloud Services yet. Start it with Mattrax Cloud Services on, then try again."
-          : "Only the account that claimed this server, or an account with tenants:write on one of its tenants, can create tenants on it. Claim the server with the link in its logs.",
+        "Only the account that claimed this server, or an account with tenants:write on one of its tenants, can create tenants on it. Claim the server with the link in its logs.",
     });
   }
   const now = yield* nowSeconds;
-  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server, serverKey, tenantId, account, now }));
-  return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS };
+  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server: server.origin, serverKey: server.key_id, tenantId, account, now }));
+  return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS, origin: server.origin };
 });
+
+const mayCreateOn = (account: Account, keyId: string, owner: string | null) =>
+  Effect.gen(function* () {
+    if ((yield* isHosted(keyId)) || owner === account.id) return true;
+    const store = yield* TenantStore;
+    const live = yield* store.liveTenantsOf(keyId);
+    return (yield* store.accessFor(account)).some((entry) => entry.server_key === keyId && live.has(entry.tenant_id) && entry.permissions.includes(TENANTS_WRITE));
+  });

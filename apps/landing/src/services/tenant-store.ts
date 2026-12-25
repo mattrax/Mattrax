@@ -1,4 +1,5 @@
 import { Context, Data, Effect, Layer } from "effect";
+import { LIVE_SUBSCRIPTION_STATUSES } from "./constants";
 import type { MattraxAccount } from "./matching";
 import { accountKeys } from "./matching";
 import type { PublishedTenant } from "./protocol";
@@ -10,12 +11,12 @@ export interface ServerRow {
   readonly public_key: string;
   readonly origin: string | null;
   readonly version: string | null;
-  readonly connected: number;
   readonly last_seen_at: number;
   readonly owner_user_id: string | null;
   readonly claim_code: string | null;
   readonly claim_expires_at: number | null;
   readonly origin_confirmed: number;
+  readonly limits_version: number;
 }
 
 export interface TenantRow {
@@ -28,7 +29,6 @@ export interface TenantRow {
   readonly stripe_customer_id: string | null;
   readonly stripe_subscription_id: string | null;
   readonly subscription_status: string | null;
-  readonly limit_version: number;
 }
 
 export class TooManyAccessEntries extends Data.TaggedError("TooManyAccessEntries")<{ readonly count: number }> {}
@@ -39,6 +39,13 @@ export interface TenantPermissions {
   readonly permissions: readonly string[];
 }
 
+export interface LimitsState {
+  readonly limits_version: number;
+  readonly subscribed: readonly string[];
+}
+
+const LIVE_SQL = LIVE_SUBSCRIPTION_STATUSES.map((status) => `'${status}'`).join(", ");
+
 const make = Effect.gen(function* () {
   const db = yield* Database;
   const query = <A>(promise: () => Promise<A>) => Effect.orDie(Effect.tryPromise(promise));
@@ -48,20 +55,19 @@ const make = Effect.gen(function* () {
 
   const server = (keyId: string) => first<ServerRow>("SELECT * FROM servers WHERE key_id = ?1", keyId);
 
-  const serversByOrigin = (origin: string) => all<ServerRow>("SELECT * FROM servers WHERE origin = ?1 ORDER BY key_id", origin);
-
-  const connectedServers = () => all<ServerRow>("SELECT * FROM servers WHERE connected = 1 ORDER BY key_id");
-
   const recordConnected = (keyId: string, publicKey: string, now: number) =>
     run(
-      "INSERT INTO servers (key_id, public_key, connected, last_seen_at) VALUES (?1, ?2, 1, ?3) ON CONFLICT (key_id) DO UPDATE SET connected = 1, last_seen_at = ?3",
+      "INSERT INTO servers (key_id, public_key, last_seen_at) VALUES (?1, ?2, ?3) ON CONFLICT (key_id) DO UPDATE SET last_seen_at = ?3",
       keyId,
       publicKey,
       now,
     );
 
-  const recordDisconnected = (keyId: string, now: number) =>
-    run("UPDATE servers SET connected = 0, last_seen_at = ?2 WHERE key_id = ?1", keyId, now);
+  const limitsState = (keyId: string) =>
+    first<{ limits_version: number; subscribed: string }>(
+      `SELECT limits_version, (SELECT json_group_array(tenant_id) FROM (SELECT tenant_id FROM tenants WHERE server_key = ?1 AND subscription_status IN (${LIVE_SQL}) ORDER BY tenant_id)) AS subscribed FROM servers WHERE key_id = ?1`,
+      keyId,
+    ).pipe(Effect.map((row): LimitsState | null => (row ? { limits_version: row.limits_version, subscribed: JSON.parse(row.subscribed) as string[] } : null)));
 
   const touch = (keyId: string, now: number) => run("UPDATE servers SET last_seen_at = ?2 WHERE key_id = ?1", keyId, now);
 
@@ -152,28 +158,31 @@ const make = Effect.gen(function* () {
       Effect.map((tenants) => tenants.find((entry) => entry.server_key === keyId && entry.tenant_id === tenantId)?.permissions ?? []),
     );
 
+  const liveTenantsOf = (keyId: string) => all<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE server_key = ?1 AND deleted = 0", keyId).pipe(Effect.map((rows) => new Set(rows.map((row) => row.tenant_id))));
+
   const setCustomer = (keyId: string, tenantId: string, customer: string) =>
     run("UPDATE tenants SET stripe_customer_id = ?3 WHERE server_key = ?1 AND tenant_id = ?2 AND stripe_customer_id IS NULL", keyId, tenantId, customer);
 
   const tenantByCustomer = (customer: string) => first<TenantRow>("SELECT * FROM tenants WHERE stripe_customer_id = ?1", customer);
 
   const setSubscription = (keyId: string, tenantId: string, subscriptionId: string | null, status: string | null) =>
-    run(
-      "UPDATE tenants SET stripe_subscription_id = ?3, subscription_status = ?4, limit_version = limit_version + 1 WHERE server_key = ?1 AND tenant_id = ?2",
-      keyId,
-      tenantId,
-      subscriptionId,
-      status,
-    );
+    query(() =>
+      db.batch([
+        db
+          .prepare("UPDATE tenants SET stripe_subscription_id = ?3, subscription_status = ?4 WHERE server_key = ?1 AND tenant_id = ?2")
+          .bind(keyId, tenantId, subscriptionId, status),
+        db.prepare("UPDATE servers SET limits_version = limits_version + 1 WHERE key_id = ?1").bind(keyId),
+      ]),
+    ).pipe(Effect.asVoid);
 
   const billedTenants = () => all<TenantRow>("SELECT * FROM tenants WHERE stripe_customer_id IS NOT NULL ORDER BY server_key, tenant_id");
 
+  const servers = () => all<ServerRow>("SELECT * FROM servers ORDER BY key_id");
+
   return {
     server,
-    serversByOrigin,
-    connectedServers,
     recordConnected,
-    recordDisconnected,
+    limitsState,
     touch,
     recordHello,
     setOriginConfirmed,
@@ -184,10 +193,12 @@ const make = Effect.gen(function* () {
     replaceTenants,
     accessFor,
     permissionsOn,
+    liveTenantsOf,
     setCustomer,
     tenantByCustomer,
     setSubscription,
     billedTenants,
+    servers,
   } as const;
 });
 

@@ -46,6 +46,17 @@ describe("Cloud Services regressions", () => {
     ]);
   });
 
+  it("limits a tenant again once its subscription lapses", async () => {
+    const labels = await replay([
+      ...subscribed,
+      { kind: "webhook", event: "evt_000005", mode: "deliver" },
+      { kind: "webhook", event: "evt_000006", mode: "deliver" },
+      { kind: "subscriptionStatus", subscription: "sub_000003", status: "canceled" },
+      { kind: "webhook", event: "evt_000007", mode: "deliver" },
+    ]);
+    expect(labels).toContain("limit-restored");
+  });
+
   it("cancels a hosted tenant's subscription when its server purges it", async () => {
     const labels = await replay([
       ...subscribed,
@@ -56,14 +67,14 @@ describe("Cloud Services regressions", () => {
     expect(labels).toContain("purge-cancelled");
   });
 
-  it("binds a grant to the squatting key it was issued for, never to the confirmed server", async () => {
+  it("binds a grant to the squatting key it was requested for, with the squatter's reported origin", async () => {
     const labels = await replay([
       { kind: "connect", server: 0 },
       { kind: "connect", server: 1 },
       { kind: "claim", user: "bob", server: 1 },
-      { kind: "grant", user: "bob", origin: 0 },
+      { kind: "grant", user: "bob", server: 1 },
       { kind: "claim", user: "alice", server: 0 },
-      { kind: "grant", user: "alice", origin: 0 },
+      { kind: "grant", user: "alice", server: 0 },
     ]);
     expect(labels).toContain("grant-bound-to-squatter");
   });

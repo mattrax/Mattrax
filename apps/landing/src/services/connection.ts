@@ -33,7 +33,6 @@ export interface SocketState {
 
 export interface Handled {
   readonly reply: RequestOutcome;
-  readonly followUps: readonly CloudRequest[];
   readonly after?: () => Promise<void>;
 }
 
@@ -45,7 +44,6 @@ export interface ConnectionDeps<S extends ConnectionSocket> {
   readonly setTimer: (run: () => void, ms: number) => Timer;
   readonly pongAt: (socket: S) => number | null;
   readonly connected: (keyId: string, publicKey: string, ip: string | null) => Promise<boolean>;
-  readonly disconnected: (keyId: string) => Promise<void>;
   readonly seen: (keyId: string) => Promise<void>;
   readonly handle: (keyId: string, type: string, body: unknown, ip: string | null) => Promise<Handled>;
 }
@@ -74,8 +72,8 @@ export class ConnectionCore<S extends ConnectionSocket> {
     socket.serializeAttachment(state);
   }
 
-  private authenticated(except?: S): S[] {
-    return this.deps.sockets().filter((socket) => socket !== except && typeof this.state(socket)?.publicKey === "string");
+  private authenticated(): S[] {
+    return this.deps.sockets().filter((socket) => typeof this.state(socket)?.publicKey === "string");
   }
 
   private lastFrameAt(socket: S): number {
@@ -127,7 +125,6 @@ export class ConnectionCore<S extends ConnectionSocket> {
       case "request": {
         const handled = await this.deps.handle(state.keyId, frame.type, frame.body, state.ip);
         socket.send(JSON.stringify("ok" in handled.reply ? okFrame(frame.id, handled.reply.ok) : errorFrame(frame.id, handled.reply.error)));
-        for (const followUp of handled.followUps) void this.request(followUp);
         if (handled.after) void handled.after().catch(() => undefined);
         return;
       }
@@ -152,16 +149,13 @@ export class ConnectionCore<S extends ConnectionSocket> {
     return verifyMlDsa65(key, signed, connectMessage(nonce));
   }
 
-  async closed(socket: S) {
-    const state = this.state(socket);
+  closed(socket: S) {
     for (const [id, pending] of this.pending) {
       if (pending.socket !== socket) continue;
       this.pending.delete(id);
       pending.timer.cancel();
       pending.resolve(failure(DISCONNECTED, "The server disconnected before it answered."));
     }
-    if (typeof state?.publicKey !== "string") return;
-    if (this.authenticated(socket).length === 0) await this.deps.disconnected(state.keyId);
   }
 
   async sweep(): Promise<boolean> {
@@ -173,7 +167,7 @@ export class ConnectionCore<S extends ConnectionSocket> {
         continue;
       }
       socket.close(CLOSE_LOST, "no frames");
-      await this.closed(socket);
+      this.closed(socket);
     }
     if (alive !== null) await this.deps.seen(alive);
     return this.deps.sockets().length > 0;

@@ -6,17 +6,17 @@ import { ServicesShell } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
 import { isLiveSubscription, openTenantBilling } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
-import { errorMessage, formatAgo, getTenant } from "~/services/client";
-import type { TenantDetail } from "~/services/client";
+import { errorMessage, getTenant } from "~/services/client";
+import type { Tenant } from "~/services/client";
 
-function Billing(props: { tenant: TenantDetail }) {
+function Billing(props: { tenant: Tenant }) {
   const { busy, error, run } = createAction();
-  const live = () => isLiveSubscription(props.tenant.subscription_status);
+  const live = () => isLiveSubscription(props.tenant.subscription);
 
   return (
     <Section
       title="Billing"
-      badge={<BillingBadge status={props.tenant.subscription_status ?? "none"} />}
+      badge={<BillingBadge status={props.tenant.subscription ?? "none"} />}
       description={
         live()
           ? "Active devices above the first 5 are metered each month."
@@ -86,8 +86,6 @@ export default function TenantPage() {
                   <DetailRow label="Server key" mono copy={current().server_key}>
                     {current().server_key}
                   </DetailRow>
-                  <Show when={current().version}>{(version) => <DetailRow label="Version">{version()}</DetailRow>}</Show>
-                  <DetailRow label="Last seen">{formatAgo(current().last_seen_at)}</DetailRow>
                   <Show when={current().deleted}>
                     <DetailRow label="Status">Deleted on the server</DetailRow>
                   </Show>

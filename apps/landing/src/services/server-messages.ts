@@ -1,11 +1,10 @@
 import { Effect } from "effect";
 import type { ApiError } from "./api";
-import { endPurgedBilling, hostedLimit, hostedLimits, isHosted } from "./billing";
+import { endPurgedBilling, isHosted, serverLimits } from "./billing";
 import { DAY, decodeBase64, nowSeconds, randomBase32 } from "./common";
 import type { RequestOutcome } from "./connections";
 import { BurstLimit, OriginProbe } from "./platform";
-import type { CloudRequest } from "./protocol";
-import { MAX_SERVER_ACCESS_ENTRIES, parseApnsSign, parseHello, parseTenants } from "./protocol";
+import { helloReplyBody, MAX_SERVER_ACCESS_ENTRIES, parseApnsSign, parseHello, parseTenants } from "./protocol";
 import type { AppServices } from "./runtime";
 import { TenantStore } from "./tenant-store";
 import { CLAIM_CODE_LENGTH, claimUrl, formatClaimCode } from "./tenants";
@@ -16,7 +15,6 @@ export const CLAIM_CODE_TTL_SECONDS = DAY;
 
 export interface MessageResult {
   readonly reply: RequestOutcome;
-  readonly followUps: readonly CloudRequest[];
   readonly after?: Effect.Effect<void, never, AppServices>;
 }
 
@@ -25,12 +23,12 @@ export interface MessageContext {
   readonly ip: string | null;
 }
 
-const failed = (code: string, message: string): MessageResult => ({ reply: { error: { code, message } }, followUps: [] });
+const failed = (code: string, message: string): MessageResult => ({ reply: { error: { code, message } } });
 
 const invalid = (type: string) => failed("invalid_request", `The ${type} body is not valid.`);
 
-const ok = (body: unknown, followUps: readonly CloudRequest[] = [], after?: Effect.Effect<void, never, AppServices>): MessageResult =>
-  after === undefined ? { reply: { ok: body }, followUps } : { reply: { ok: body }, followUps, after };
+const ok = (body: unknown, after?: Effect.Effect<void, never, AppServices>): MessageResult =>
+  after === undefined ? { reply: { ok: body } } : { reply: { ok: body }, after };
 
 const allowIp = (prefix: string, ip: string | null) =>
   Effect.gen(function* () {
@@ -46,12 +44,6 @@ export const serverConnected = (keyId: string, publicKey: string, ip: string | n
     yield* store.recordConnected(keyId, publicKey, yield* nowSeconds);
     return true;
   }) satisfies Effect.Effect<boolean, never, AppServices>;
-
-export const serverDisconnected = (keyId: string) =>
-  Effect.gen(function* () {
-    const store = yield* TenantStore;
-    yield* store.recordDisconnected(keyId, yield* nowSeconds);
-  }) satisfies Effect.Effect<void, never, AppServices>;
 
 export const serverSeen = (keyId: string) =>
   Effect.gen(function* () {
@@ -83,11 +75,8 @@ const hello = (keyId: string, body: unknown) =>
     const claimed = typeof server?.owner_user_id === "string";
     const code = !hosted && !claimed ? (server?.claim_code ?? null) : null;
     const claim = code === null ? undefined : yield* claimUrl(code);
-    return ok(
-      { hosted, claimed, ...(claim === undefined ? null : { claim_url: claim }), limits: yield* hostedLimits(keyId) },
-      [],
-      confirmOrigin(keyId, input.origin),
-    );
+    const limits = yield* serverLimits(keyId);
+    return ok(helloReplyBody(claim === undefined ? { limits } : { claim_url: claim, limits }), confirmOrigin(keyId, input.origin));
   });
 
 const tenants = (keyId: string, body: unknown) =>
@@ -96,24 +85,17 @@ const tenants = (keyId: string, body: unknown) =>
     if (!snapshot) return invalid("tenants");
     const store = yield* TenantStore;
     const now = yield* nowSeconds;
-    const live = new Set((yield* store.tenantsOf(keyId)).filter((tenant) => !tenant.deleted).map((tenant) => tenant.tenant_id));
     const purged = yield* store.replaceTenants(keyId, snapshot, now).pipe(Effect.catchTag("TooManyAccessEntries", () => Effect.succeed(null)));
     if (purged === null) {
       return failed("too_many_access_entries", `A server may publish at most ${MAX_SERVER_ACCESS_ENTRIES} access entries across its tenants.`);
     }
     yield* store.touch(keyId, now);
-    const followUps: CloudRequest[] = [];
-    for (const tenant of snapshot) {
-      if (tenant.deleted || live.has(tenant.id)) continue;
-      const limit = yield* hostedLimit(keyId, tenant.id);
-      if (limit) followUps.push({ type: "set_limit", body: limit });
-    }
     const server = yield* store.server(keyId);
     const after = Effect.gen(function* () {
       yield* endPurgedBilling(keyId, purged);
       if (server?.origin && server.origin_confirmed === 0) yield* confirmOrigin(keyId, server.origin);
     });
-    return ok({}, followUps, after);
+    return ok({}, after);
   });
 
 const apnsSign = (keyId: string, body: unknown, context: MessageContext) =>

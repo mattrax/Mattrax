@@ -42,11 +42,9 @@ describe("services routes", () => {
   });
 
   it("refuses the tenant API without a session", async () => {
-    for (const path of ["/services/api/me/tenants", `/services/api/tenants/sha256:${"a".repeat(64)}/tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV`]) {
-      const response = await json(await handle(new Request(`https://mattrax.app${path}`)));
-      expect(response.status).toBe(401);
-      expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "unauthorized" });
-    }
+    const response = await json(await handle(new Request("https://mattrax.app/services/api/me/tenants")));
+    expect(response.status).toBe(401);
+    expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "unauthorized" });
   });
 
   it("refuses tenant billing without a session and Stripe events without a signature", async () => {

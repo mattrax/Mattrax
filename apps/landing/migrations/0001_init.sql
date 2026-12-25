@@ -71,15 +71,13 @@ CREATE TABLE servers (
     public_key TEXT NOT NULL,
     origin TEXT,
     version TEXT,
-    connected INTEGER NOT NULL DEFAULT 0 CHECK (connected IN (0, 1)),
     last_seen_at INTEGER NOT NULL,
     owner_user_id TEXT REFERENCES user(id) ON DELETE SET NULL,
     claim_code TEXT UNIQUE,
     claim_expires_at INTEGER,
-    origin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (origin_confirmed IN (0, 1))
+    origin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (origin_confirmed IN (0, 1)),
+    limits_version INTEGER NOT NULL DEFAULT 0
 );
-
-CREATE INDEX servers_origin ON servers (origin);
 
 CREATE TABLE tenants (
     server_key TEXT NOT NULL REFERENCES servers(key_id) ON DELETE CASCADE,
@@ -91,7 +89,6 @@ CREATE TABLE tenants (
     stripe_customer_id TEXT UNIQUE,
     stripe_subscription_id TEXT,
     subscription_status TEXT,
-    limit_version INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (server_key, tenant_id)
 );
 

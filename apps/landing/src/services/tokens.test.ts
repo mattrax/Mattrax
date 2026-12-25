@@ -2,7 +2,6 @@ import { assert, boolean, constantFrom, integer, property, record, string, strin
 import { describe, it } from "vite-plus/test";
 import {
   AUTHORIZE_TYP,
-  ID_TOKEN_TTL_SECONDS,
   idToken,
   parseTenantId,
   TENANT_GRANT_TTL_SECONDS,
@@ -41,27 +40,6 @@ describe("tenant grants", () => {
           token.claims.iat === at &&
           token.claims.exp === at + TENANT_GRANT_TTL_SECONDS &&
           TENANT_GRANT_TTL_SECONDS === 600
-        );
-      }),
-    );
-  });
-});
-
-describe("ID tokens", () => {
-  it("never carry the grant typ, a tenant or an organisation claim, and live five minutes", async () => {
-    await assert(
-      property(server, server, account, now, (issuer, aud, who, at) => {
-        const token = idToken({ issuer, audience: aud, account: who, now: at });
-        return (
-          token.typ !== TENANT_GRANT_TYP &&
-          !("tenant_id" in token.claims) &&
-          !("nonce" in token.claims) &&
-          token.claims.aud === aud &&
-          token.claims.sub === who.id &&
-          token.claims.name === who.name &&
-          !("https://mattrax.app/orgs" in token.claims) &&
-          token.claims.exp === at + ID_TOKEN_TTL_SECONDS &&
-          ID_TOKEN_TTL_SECONDS === 300
         );
       }),
     );

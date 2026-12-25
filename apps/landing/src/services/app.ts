@@ -7,7 +7,7 @@ import { AuthInstance } from "./auth-instance";
 import { dailyCron } from "./cron";
 import type { Connections } from "./connections";
 import type { Handled } from "./connection";
-import { handleServerRequest, serverConnected, serverDisconnected, serverSeen } from "./server-messages";
+import { handleServerRequest, serverConnected, serverSeen } from "./server-messages";
 import { TenantStore } from "./tenant-store";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, OriginProbe, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
@@ -68,12 +68,11 @@ export function createServicesApp(options: ServicesAppOptions) {
 
   const server = {
     connected: (keyId: string, publicKey: string, ip: string | null) => run(serverConnected(keyId, publicKey, ip)),
-    disconnected: (keyId: string) => run(serverDisconnected(keyId)),
     seen: (keyId: string) => run(serverSeen(keyId)),
     handle: async (keyId: string, type: string, body: unknown, context: { readonly reserveApns: () => Promise<boolean>; readonly ip: string | null }): Promise<Handled> => {
       const result = await run(handleServerRequest(keyId, type, body, { reserveApns: Effect.promise(context.reserveApns), ip: context.ip }));
       const after = result.after;
-      return after === undefined ? { reply: result.reply, followUps: result.followUps } : { reply: result.reply, followUps: result.followUps, after: () => run(after) };
+      return after === undefined ? { reply: result.reply } : { reply: result.reply, after: () => run(after) };
     },
   };
 
