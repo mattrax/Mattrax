@@ -26,18 +26,26 @@ enum Goal {
     RefreshRace,
 }
 
-const GOALS: [Goal; 5] = [
-    Goal::Lockout,
-    Goal::DomainTaken,
-    Goal::Enrollment,
-    Goal::MaxDevices,
-    Goal::RefreshRace,
+/// Each goal and its weight. A goal whose chain is longer gets more trials,
+/// so each required label is reached in a bounded run.
+const GOALS: [(Goal, u64); 5] = [
+    (Goal::Lockout, 2),
+    (Goal::DomainTaken, 4),
+    (Goal::Enrollment, 2),
+    (Goal::MaxDevices, 2),
+    (Goal::RefreshRace, 1),
 ];
 
 fn goal(world: &World) -> Goal {
-    let goals = GOALS;
-    let index = crate::seams::splitmix(world.seed ^ 0x6041_0000) % goals.len() as u64;
-    goals[index as usize]
+    let total: u64 = GOALS.iter().map(|(_, weight)| weight).sum();
+    let mut draw = crate::seams::splitmix(world.seed ^ 0x6041_0000) % total;
+    for (goal, weight) in GOALS {
+        if draw < weight {
+            return goal;
+        }
+        draw -= weight;
+    }
+    Goal::Lockout
 }
 
 /// Whether two actions do the same thing, wherever they're sent.

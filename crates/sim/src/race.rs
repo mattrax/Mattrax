@@ -171,7 +171,7 @@ impl World {
         };
         if let Action::CreateTenant { creator, .. } = action {
             let id = self.creation_id(tenant);
-            let Some((body, created_by)) = self.creation(actor, replica, *creator, &id) else {
+            let Some((body, created_by)) = self.creation(actor, replica, *creator, &id)? else {
                 return Ok(None);
             };
             prepared.path = "/api/v1/tenants".to_owned();

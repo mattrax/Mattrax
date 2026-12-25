@@ -3,6 +3,11 @@
   "steps": [
     {
       "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"services\",\"kind\":\"claim\",\"actor\":\"alice\"}"
+    },
+    {
+      "step": "offer",
       "label": "partition replica-0"
     },
     {

@@ -160,8 +160,9 @@ honest:
   the depot's ephemeral-value and activation SQL. A mutant that survives points to
   a missing property, or to dead code.
 - **Adversarial fakes.** The identity-provider and Cloud Services fakes have
-  modes the generator switches on: a replayed assertion, a duplicate webhook, a
-  link returned for a new draft. These test that the server copes.
+  modes the generator switches on: a replayed assertion, a dropped or refused
+  socket, an `authorize` with an ID token for another origin, another server
+  key reporting the same origin. These test that the server copes.
 
 ## Running the tests
 

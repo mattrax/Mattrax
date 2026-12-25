@@ -1,0 +1,30 @@
+{
+  "seed": 3,
+  "steps": [
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#1 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0}",
+      "fate": {}
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"restart_with_env\",\"replica\":1,\"services\":false}"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"delete_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#2 {\"op\":\"delete_tenant\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0}",
+      "fate": {}
+    }
+  ]
+}

@@ -12,6 +12,7 @@ pub mod actions;
 mod apple;
 mod ci;
 mod cli;
+mod cloud;
 pub mod creators;
 mod faults;
 mod goals;

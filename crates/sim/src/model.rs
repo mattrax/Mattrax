@@ -564,7 +564,7 @@ impl sim::Model for SimModel {
     fn heal(&mut self, env: &mut Env<'_, Self>) {
         self.step(env, async |world: &mut World| {
             world.shared.idp.set_down(false);
-            world.services.fake.set_down(false);
+            world.heal_services();
             world.outage = false;
             Ok(())
         });

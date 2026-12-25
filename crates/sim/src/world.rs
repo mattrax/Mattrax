@@ -287,16 +287,31 @@ pub(crate) struct Replica {
     pub router: Arc<ruse::Router>,
     /// Whether this replica runs with Cloud Services on.
     pub services: bool,
+    /// The replica's connection to Cloud Services, as `mattrax serve` runs
+    /// it. It returns at once with Cloud Services off.
+    pub connection: tokio::task::JoinHandle<()>,
 }
 
 impl Replica {
     pub(crate) fn new(state: Arc<ApiState>, services: bool) -> Self {
         let router = Arc::new(app_router(&state));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the connection runs for the replica's life on the trial's runtime, as mattrax serve runs it; the world settles it after every step and aborts it with the replica"
+        )]
+        let connection = tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
         Self {
             state,
             router,
             services,
+            connection,
         }
+    }
+}
+
+impl Drop for Replica {
+    fn drop(&mut self) {
+        self.connection.abort();
     }
 }
 
@@ -306,9 +321,9 @@ impl Replica {
 pub enum ServicesMode {
     /// `MATTRAX_SERVICES_URL=off`.
     Off,
-    /// A self-hosted server linked to Cloud Services.
+    /// A self-hosted server connected to Cloud Services.
     SelfHosted,
-    /// Mattrax Cloud: the platform key is set.
+    /// Mattrax Cloud: Cloud Services lists the server's key as hosted.
     Cloud,
 }
 
@@ -459,11 +474,14 @@ pub(crate) struct Shared {
 impl Shared {
     /// A replica's state. With `services` off, the replica runs with
     /// `MATTRAX_SERVICES_URL=off` whatever the world's config says.
-    pub(crate) fn state(&self, services: bool) -> Result<Arc<ApiState>, Failure> {
+    pub(crate) fn state(&self, replica: usize, services: bool) -> Result<Arc<ApiState>, Failure> {
         let seams = Seams {
             clock: Arc::clone(&self.clock),
             entropy: Arc::clone(&self.entropy),
-            egress: Arc::clone(&self.net) as Arc<dyn mttx_egress::Egress>,
+            egress: Arc::new(crate::net::ReplicaNet {
+                net: Arc::clone(&self.net),
+                replica,
+            }) as Arc<dyn mttx_egress::Egress>,
             spawner: Arc::clone(&self.background) as Arc<dyn mttx_api_backend::state::Spawner>,
         };
         let mut settings = self.settings.clone();
@@ -624,7 +642,7 @@ impl World {
         let mut built = Vec::new();
         let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let replica = Replica::new(shared.state(services_on)?, services_on);
+            let replica = Replica::new(shared.state(index, services_on)?, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
         }
@@ -656,6 +674,7 @@ impl World {
             ci,
             saml,
         };
+        world.settle_connections().await;
         if config.provider == Provider::Tenant {
             world.create_home().await?;
         }
@@ -1876,7 +1895,7 @@ impl World {
                 tenant,
                 target,
             } => self.csrf(*actor, *replica, *tenant, *target).await?,
-            Action::Services(action) => self.act_services(action)?,
+            Action::Services(action) => self.act_services(action).await?,
             Action::Apple(action) => self.act_apple(action).await?,
             Action::Ci(action) => self.act_ci(action).await?,
             Action::Saml(action) => self.act_saml(action).await?,
@@ -1956,7 +1975,7 @@ impl World {
     pub(crate) fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
         let index = self.replica(replica);
         let services = self.replicas[index].services;
-        let state = self.shared.state(services)?;
+        let state = self.shared.state(index, services)?;
         self.replicas[index] = Replica::new(state, services);
         self.routers
             .set(index, Arc::clone(&self.replicas[index].router));
@@ -2117,20 +2136,24 @@ impl World {
 
     /// The `POST /tenants` body an actor sends with a grant from `creator`,
     /// and who the server must record as the creator when it trusts the
-    /// grant. `None` when Cloud Services is down and grants nothing.
+    /// grant. `None` when Cloud Services grants nothing: it's down, or its
+    /// rule doesn't let the actor create tenants on this server.
     pub(crate) fn creation(
-        &self,
+        &mut self,
         actor: Actor,
         replica: usize,
         creator: Creator,
         id: &str,
-    ) -> Option<(Value, Option<CreatedBy>)> {
+    ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
         let now = self.now_unix();
         let grant = match creator {
             Creator::Key => CreatorKey::operator().grant(PUBLIC_URL, id, now, false),
             Creator::ExpiredKey => CreatorKey::operator().grant(PUBLIC_URL, id, now, true),
             Creator::RogueKey => CreatorKey::rogue().grant(PUBLIC_URL, id, now, false),
-            Creator::Services => self.services.fake.creation_grant(&actor.email(), id)?,
+            Creator::Services => match self.services_grant(actor, id)? {
+                Some(grant) => grant,
+                None => return Ok(None),
+            },
         };
         let trusted = self.trusted_creator(actor, replica, creator);
         let mut body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
@@ -2138,7 +2161,7 @@ impl World {
             let access = BTreeMap::from([(actor, Role::Administrator)]);
             body["config"] = self.config_with(id, &access, None, false, &Extras::default());
         }
-        Some((body, trusted))
+        Ok(Some((body, trusted)))
     }
 
     /// Who the server records as the creator of a grant from `creator` sent to
@@ -2181,8 +2204,7 @@ impl World {
     ) -> Result<Outcome, Failure> {
         let existing = self.tenant(tenant);
         let id = self.creation_id(tenant);
-        let Some((body, created_by)) = self.creation(actor, replica, creator, &id) else {
-            self.coverage.insert("services-outage");
+        let Some((body, created_by)) = self.creation(actor, replica, creator, &id)? else {
             return Ok(Outcome::Applied);
         };
         let reply = self
@@ -2927,6 +2949,8 @@ impl World {
             .as_ref()
             .and_then(|deployment| deployment.max_devices)
             .is_some_and(|max| enrolled >= max as usize);
+        let limit = self.enrollment_limit(tenant).await?;
+        let limited = !full && limit.is_some_and(|limit| enrolled >= limit as usize);
         let other = (replica + 1) % self.replicas.len();
         let replies = match twist {
             EnrollTwist::ConcurrentComplete => {
@@ -2992,6 +3016,26 @@ impl World {
             self.coverage.insert("max-devices-reached");
             return Ok(Outcome::Applied);
         }
+        if limited {
+            for reply in &replies {
+                if reply.status != 409
+                    || reply.body.get("code").and_then(Value::as_str) != Some("enrollment-limit")
+                {
+                    return Err(Failure::new(
+                        "enrollment-limit",
+                        format!(
+                            "completing past the enrollment limit {limit:?} ({enrolled} enrolled) returned {} {}",
+                            reply.status, reply.body
+                        ),
+                    ));
+                }
+            }
+            self.coverage.insert("enrollment-limit-reached");
+            return Ok(Outcome::Applied);
+        }
+        if limit.is_some() {
+            self.coverage.insert("enrollment-under-limit");
+        }
         let mut ids = BTreeSet::new();
         for reply in &replies {
             expect(reply, "enrollment", |status| status == 200)?;
@@ -3037,6 +3081,19 @@ impl World {
             "enrolled-self"
         });
         Ok(Outcome::Applied)
+    }
+
+    /// The enrollment limit Cloud Services gave the tenant, as the depot
+    /// holds it. Enrollment must be refused exactly when it is set and the
+    /// tenant's other devices reach it.
+    pub(crate) async fn enrollment_limit(&self, tenant: usize) -> Result<Option<u32>, Failure> {
+        let id = TenantId::parse(&self.tenants[tenant].id)
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.shared
+            .depot
+            .tenant_enrollment_limit(&id)
+            .await
+            .map_err(|error| Failure::new("setup", error.to_string()))
     }
 
     /// An enrolled Android device syncs with an authenticated envelope. With

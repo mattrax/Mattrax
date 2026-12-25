@@ -11,6 +11,7 @@ mod devices;
 mod liveness;
 mod quiet;
 mod saml;
+mod services;
 mod sessions;
 mod stored;
 
@@ -34,6 +35,7 @@ impl World {
         self.check_saml().await?;
         self.check_core().await?;
         self.check_creators().await?;
+        self.check_services().await?;
         self.check_devices(self.steps % self.replicas.len()).await?;
         self.check_access().await?;
         self.check_signed_out().await

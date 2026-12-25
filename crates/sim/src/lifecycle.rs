@@ -853,11 +853,9 @@ impl World {
     }
 
     /// Marks the tenants a purge removed. A tenant may only go once its restore
-    /// window has passed; with `complete`, every such tenant must have gone
-    /// unless something outside the server could stop it.
+    /// window has passed; with `complete`, every such tenant must have gone.
     pub(crate) async fn resync_purged(&mut self, complete: bool) -> Result<(), Failure> {
         let now = self.now_unix();
-        let services_off = self.config().services == ServicesMode::Off;
         for tenant in 0..self.tenants.len() {
             let Some(deleted_at) = self.tenants[tenant].deleted_at else {
                 continue;
@@ -885,7 +883,7 @@ impl World {
                 self.tenants[tenant].purged = true;
                 self.tenants[tenant].domain = false;
                 self.coverage.insert("tenant-purged");
-            } else if complete && services_off && age > RESTORE_WINDOW + 1 {
+            } else if complete && age > RESTORE_WINDOW + 1 {
                 return Err(Failure::new(
                     "purge-window",
                     format!("tenant {id}, deleted {age}s ago, survived a purge"),
@@ -904,7 +902,7 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let index = self.replica(replica);
-        let state = self.shared.state(services)?;
+        let state = self.shared.state(index, services)?;
         let services = state.services_enabled();
         self.replicas[index] = Replica::new(state, services);
         self.routers

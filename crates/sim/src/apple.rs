@@ -1529,6 +1529,9 @@ impl World {
             .count()
             + self.apple.counted(tenant);
         let full = !device.state.counted() && max_devices.is_some_and(|max| before >= max as usize);
+        let limit = self.enrollment_limit(tenant).await?;
+        let limited =
+            !device.state.counted() && !full && limit.is_some_and(|limit| before >= limit as usize);
         let reply = self
             .apple_checkin(
                 replica,
@@ -1557,6 +1560,19 @@ impl World {
                 ));
             }
             self.coverage.insert("apple-max-devices-reached");
+            return Ok(false);
+        }
+        if limited {
+            if reply.status != 403 || reply.code().as_deref() != Some("enrollment-limit") {
+                return Err(failure(
+                    "enrollment-limit",
+                    format!(
+                        "an Apple device authenticated past the enrollment limit ({before} counted, limit {limit:?}): {}",
+                        reply.describe()
+                    ),
+                ));
+            }
+            self.coverage.insert("enrollment-limit-reached");
             return Ok(false);
         }
         if reply.status != 200 {

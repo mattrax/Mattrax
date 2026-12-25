@@ -1,0 +1,25 @@
+{
+  "seed": 8,
+  "steps": [
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0,\"creator\":\"services\"}"
+    },
+    {
+      "step": "offer",
+      "label": "deliver client#1 {\"op\":\"create_tenant\",\"actor\":\"alice\",\"replica\":0,\"tenant\":0,\"creator\":\"services\"}",
+      "fate": {}
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"services\",\"kind\":\"billing\",\"actor\":\"alice\",\"tenant\":0}"
+    },
+    {
+      "step": "offer",
+      "label": "act",
+      "payload": "{\"op\":\"services\",\"kind\":\"disconnect\",\"replica\":0}"
+    }
+  ]
+}
