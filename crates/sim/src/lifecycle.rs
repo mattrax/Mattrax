@@ -172,7 +172,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         }
         60..=71 => Action::RunJob {
             replica,
-            job: prng.pick(&[Job::Purge, Job::Heartbeat, Job::Sweep, Job::Worker]),
+            job: prng.pick(&[Job::Purge, Job::Sweep, Job::Worker]),
         },
         72..=75 if world.config().services != ServicesMode::Off => Action::RestartWithEnv {
             replica,
@@ -839,10 +839,6 @@ impl World {
                 mttx_api_backend::purge::run_once(&state).await;
                 self.coverage.insert("job-purge");
                 self.resync_purged(true).await?;
-            }
-            Job::Heartbeat => {
-                mttx_api_backend::services::run_once(&state).await;
-                self.coverage.insert("job-heartbeat");
             }
             Job::Sweep => {
                 mttx_api_backend::sweep::run_once(&state).await;

@@ -9,11 +9,6 @@
       "tenant": 0
     },
     {
-      "op": "services",
-      "kind": "heartbeat",
-      "replica": 1
-    },
-    {
       "op": "deploy",
       "actor": "mallory",
       "replica": 0,
@@ -26,19 +21,6 @@
       "actor": "mallory",
       "replica": 2,
       "tenant": 1
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "mallory",
-      "replica": 2,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "abandon"
-      }
     },
     {
       "op": "deploy",
@@ -77,19 +59,6 @@
       "actor": "bob",
       "replica": 2,
       "tenant": 1
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 2,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "wrong_code"
-      }
     },
     {
       "op": "queue_device_action",

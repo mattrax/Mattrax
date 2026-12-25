@@ -94,19 +94,6 @@
       "tenant": 0
     },
     {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 0,
-      "tenant": 1,
-      "approval": {
-        "approver": "bob",
-        "org": "bob",
-        "checkout": "succeed",
-        "twist": "none"
-      }
-    },
-    {
       "op": "ci",
       "kind": "call",
       "tenant": 0,
@@ -294,32 +281,6 @@
             "role": "self_enrollment"
           }
         ]
-      }
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 0,
-      "tenant": 1,
-      "approval": {
-        "approver": "bob",
-        "org": "bob",
-        "checkout": "succeed",
-        "twist": "wrong_code"
-      }
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 1,
-      "tenant": 2,
-      "approval": {
-        "approver": "bob",
-        "org": "bob",
-        "checkout": "succeed",
-        "twist": "wrong_code"
       }
     },
     {

@@ -10,19 +10,6 @@
     },
     {
       "op": "services",
-      "kind": "link",
-      "actor": "mallory",
-      "replica": 2,
-      "tenant": 0,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "abandon",
-        "twist": "concurrent_callback"
-      }
-    },
-    {
-      "op": "services",
       "kind": "outage",
       "down": true
     }

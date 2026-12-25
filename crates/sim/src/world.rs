@@ -365,7 +365,6 @@ impl WorldConfig {
 
 /// What a module needs to build its part of a world.
 pub(crate) struct Ctx<'a> {
-    pub seed: u64,
     pub clock: &'a Arc<dyn Clock>,
     pub entropy: &'a Arc<dyn Entropy>,
     pub net: &'a Arc<Net>,
@@ -439,9 +438,6 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
     for endpoint in apple_device::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
-    for endpoint in mttx_api_backend::handlers_services::callback_routes(Arc::clone(state)) {
-        router = router.with(endpoint);
-    }
     router
 }
 
@@ -473,8 +469,7 @@ impl Shared {
         let mut settings = self.settings.clone();
         let services = services || self.config.provider == Provider::Mattrax;
         if !services {
-            settings.services_url = "off".to_owned();
-            settings.cloud_platform_key = None;
+            settings.services_url = None;
         }
         settings.tenant_creators =
             crate::creators::creators_setting(self.config.services, services);
@@ -546,17 +541,6 @@ pub const SERVICES_URL: &str = "https://services.test";
 /// Cloud Services' host.
 pub const SERVICES_HOST: &str = "services.test";
 
-/// Mattrax Cloud's platform key in a world built from `seed`.
-pub(crate) fn platform_key(seed: u64) -> mttx_services_sdk::SigningKey {
-    let mut bytes = [0_u8; 32];
-    for (index, chunk) in bytes.chunks_mut(8).enumerate() {
-        let word = crate::seams::splitmix(seed ^ 0xC10D_0000 ^ index as u64);
-        chunk.copy_from_slice(&word.to_le_bytes());
-    }
-    mttx_services_sdk::SigningKey::from_seed(&bytes)
-        .expect("a 32-byte seed is a valid ML-DSA-65 seed")
-}
-
 impl World {
     /// Builds `replicas` servers on one in-memory depot, with the environment
     /// the seed picks, and signs every actor in.
@@ -611,18 +595,10 @@ impl World {
             )),
         };
         settings.services_url = match config.services {
-            ServicesMode::Off => "off".to_owned(),
-            ServicesMode::SelfHosted | ServicesMode::Cloud => SERVICES_URL.to_owned(),
+            ServicesMode::Off => None,
+            ServicesMode::SelfHosted | ServicesMode::Cloud => Some(SERVICES_URL.to_owned()),
         };
-        if config.services == ServicesMode::Cloud {
-            settings.cloud_platform_key = Some(
-                platform_key(seed)
-                    .to_pkcs8_base64()
-                    .map_err(|error| Failure::new("setup", error.to_string()))?,
-            );
-        }
         let ctx = Ctx {
-            seed,
             clock: &clock,
             entropy: &entropy,
             net: &net,
@@ -1900,7 +1876,7 @@ impl World {
                 tenant,
                 target,
             } => self.csrf(*actor, *replica, *tenant, *target).await?,
-            Action::Services(action) => self.act_services(action).await?,
+            Action::Services(action) => self.act_services(action)?,
             Action::Apple(action) => self.act_apple(action).await?,
             Action::Ci(action) => self.act_ci(action).await?,
             Action::Saml(action) => self.act_saml(action).await?,

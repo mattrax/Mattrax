@@ -41,26 +41,6 @@
       "actor": "mallory",
       "replica": 0,
       "tenant": 1
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "mallory",
-      "replica": 0,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "mallory",
-        "checkout": "succeed",
-        "twist": "none"
-      }
-    },
-    {
-      "op": "services",
-      "kind": "unlink",
-      "actor": "mallory",
-      "replica": 2,
-      "tenant": 1
     }
   ]
 }

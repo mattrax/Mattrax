@@ -76,11 +76,6 @@
       }
     },
     {
-      "op": "services",
-      "kind": "heartbeat",
-      "replica": 1
-    },
-    {
       "op": "idp_outage",
       "down": true
     },

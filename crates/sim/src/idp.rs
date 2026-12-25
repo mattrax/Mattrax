@@ -204,12 +204,6 @@ impl SimIdp {
         (state.refreshes, state.refusals)
     }
 
-    /// Sets claims added to every ID token issued for `subject` from now on.
-    /// Each key replaces the claim of the same name.
-    pub fn set_extra_claims(&self, subject: &str, claims: Value) {
-        self.state().extra.insert(subject.to_owned(), claims);
-    }
-
     fn sign_es256(&self, typ: &str, claims: &Value) -> String {
         mttx_testkit::sign_es256(
             &self.ec_key,

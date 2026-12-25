@@ -17,19 +17,6 @@
       "tenant": 4
     },
     {
-      "op": "services",
-      "kind": "link",
-      "actor": "alice",
-      "replica": 1,
-      "tenant": 0,
-      "approval": {
-        "approver": "alice",
-        "org": "alice",
-        "checkout": "succeed",
-        "twist": "concurrent_callback"
-      }
-    },
-    {
       "op": "create_tenant",
       "actor": "alice",
       "replica": 1,

@@ -9,7 +9,7 @@
 use crate::actions::{Action, Actor, EnrollTwist, Extras, Grant, Role};
 use crate::creators::Creator;
 use crate::trial::Prng;
-use crate::world::{DeploymentModel, Provider, ServicesMode, World};
+use crate::world::{DeploymentModel, World};
 
 /// What a trial steers toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,36 +24,18 @@ enum Goal {
     MaxDevices,
     /// `refresh-race`.
     RefreshRace,
-    /// `link-refused-cleaned-up`.
-    LinkRefused,
-    /// `webhook-out-of-order`.
-    Webhooks,
 }
 
-const GOALS: [Goal; 7] = [
+const GOALS: [Goal; 5] = [
     Goal::Lockout,
     Goal::DomainTaken,
     Goal::Enrollment,
     Goal::MaxDevices,
     Goal::RefreshRace,
-    Goal::LinkRefused,
-    Goal::Webhooks,
 ];
 
 fn goal(world: &World) -> Goal {
-    let services = world.config().services != ServicesMode::Off;
-    let mattrax = world.config().provider == Provider::Mattrax;
-    let mut goals: Vec<Goal> = GOALS
-        .into_iter()
-        .filter(|goal| match goal {
-            Goal::LinkRefused => mattrax,
-            Goal::Webhooks => services,
-            _ => true,
-        })
-        .collect();
-    if mattrax {
-        goals.push(Goal::LinkRefused);
-    }
+    let goals = GOALS;
     let index = crate::seams::splitmix(world.seed ^ 0x6041_0000) % goals.len() as u64;
     goals[index as usize]
 }
@@ -89,12 +71,6 @@ fn toward(prng: &mut Prng, world: &World) -> Vec<Action> {
         }
     }
     vec![match goal(world) {
-        Goal::LinkRefused | Goal::Webhooks => {
-            match crate::services::directed(prng, world, goal(world) == Goal::Webhooks) {
-                Some(action) => action,
-                None => return Vec::new(),
-            }
-        }
         Goal::RefreshRace => Action::RefreshRace {
             actor: Actor::Alice,
             index: 0,

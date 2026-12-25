@@ -8,7 +8,6 @@ mod apple;
 mod ci;
 mod creators;
 mod devices;
-mod links;
 mod liveness;
 mod quiet;
 mod saml;
@@ -30,7 +29,6 @@ impl World {
         }
         self.load_refresh_claims().await?;
         self.check_sessions().await?;
-        self.check_services().await?;
         self.check_apple().await?;
         self.check_ci().await?;
         self.check_saml().await?;

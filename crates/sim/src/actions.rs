@@ -232,7 +232,7 @@ pub enum Action {
         tenant: usize,
         target: CsrfTarget,
     },
-    /// Cloud Services: links, organisations, billing and its own outages.
+    /// Cloud Services: its own outages.
     Services(crate::services::ServicesAction),
     /// An Apple device and its enrollment.
     Apple(crate::apple::AppleAction),
@@ -281,8 +281,6 @@ pub enum DeviceActionKind {
 pub enum Job {
     /// Purge tenants deleted more than 30 days ago.
     Purge,
-    /// Heartbeat every active Cloud Services link.
-    Heartbeat,
     /// Re-run lost post-commit effects.
     Sweep,
     /// The background worker pass.

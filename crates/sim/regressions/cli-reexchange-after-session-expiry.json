@@ -43,12 +43,6 @@
       "creator": "expired_key"
     },
     {
-      "op": "services",
-      "kind": "dashboard_revoke",
-      "actor": "mallory",
-      "tenant": 1
-    },
-    {
       "op": "sign_out",
       "actor": "alice",
       "replica": 1,
@@ -60,19 +54,6 @@
       "replica": 2,
       "tenant": 2,
       "creator": "services"
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "mallory",
-      "replica": 0,
-      "tenant": 0,
-      "approval": {
-        "approver": "mallory",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "none"
-      }
     },
     {
       "op": "refresh_race",
@@ -170,32 +151,6 @@
       }
     },
     {
-      "op": "services",
-      "kind": "link",
-      "actor": "mallory",
-      "replica": 1,
-      "tenant": 1,
-      "approval": {
-        "approver": "mallory",
-        "org": "mallory",
-        "checkout": "succeed",
-        "twist": "none"
-      }
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 1,
-      "tenant": 2,
-      "approval": {
-        "approver": "bob",
-        "org": "evil",
-        "checkout": "succeed",
-        "twist": "none"
-      }
-    },
-    {
       "op": "refresh_race",
       "actor": "alice",
       "index": 0,
@@ -278,11 +233,6 @@
       }
     },
     {
-      "op": "services",
-      "kind": "heartbeat",
-      "replica": 0
-    },
-    {
       "op": "apple",
       "kind": "enable_apple",
       "replica": 2,
@@ -315,19 +265,6 @@
         }
       ],
       "max_devices": null
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "alice",
-      "replica": 1,
-      "tenant": 0,
-      "approval": {
-        "approver": "alice",
-        "org": "acme",
-        "checkout": "succeed",
-        "twist": "none"
-      }
     },
     {
       "op": "advance",

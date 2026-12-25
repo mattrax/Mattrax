@@ -62,13 +62,6 @@
       }
     },
     {
-      "op": "services",
-      "kind": "unlink",
-      "actor": "alice",
-      "replica": 0,
-      "tenant": 0
-    },
-    {
       "op": "approve",
       "actor": "alice",
       "replica": 2,

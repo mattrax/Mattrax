@@ -42,7 +42,6 @@ impl World {
                 ));
             }
         }
-        self.converged_services().await?;
         self.converged_apple().await?;
         self.coverage.insert("healed");
         Ok(())

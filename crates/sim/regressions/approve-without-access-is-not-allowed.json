@@ -22,11 +22,6 @@
     },
     {
       "step": "offer",
-      "label": "act",
-      "payload": "{\"op\":\"services\",\"kind\":\"set_subscription\",\"org\":\"alice\",\"status\":\"trialing\"}"
-    },
-    {
-      "step": "offer",
       "label": "deliver client#2 {\"op\":\"deploy\",\"actor\":\"alice\",\"replica\":1,\"tenant\":0,\"grants\":[{\"actor\":\"mallory\",\"role\":\"administrator\"}],\"max_devices\":1,\"extras\":{\"apple\":false,\"domain\":false,\"ci\":[{\"issuer\":\"github\",\"audience\":\"default\",\"subject\":\"branch\",\"claim\":true,\"role\":\"deployer\"},{\"issuer\":\"aws\",\"audience\":\"default\",\"subject\":\"other\",\"claim\":true,\"role\":\"deployer\"}],\"saml\":{\"key\":0,\"max_age\":\"default\",\"entries\":[{\"matches\":{\"group\":\"staff\"},\"role\":\"administrator\"}]}}}",
       "fate": {}
     },

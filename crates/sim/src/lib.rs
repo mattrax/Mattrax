@@ -47,8 +47,6 @@ pub const REQUIRED: &[&str] = &[
     "wrong-code",
     "session-too-old",
     "domain-taken",
-    "link-refused-cleaned-up",
-    "webhook-out-of-order",
     "max-devices-reached",
     "response-dropped-after-commit",
     "crash-after-commit",

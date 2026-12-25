@@ -17,55 +17,16 @@
       "tenant": 3
     },
     {
-      "op": "services",
-      "kind": "link",
-      "actor": "alice",
-      "replica": 2,
-      "tenant": 0,
-      "approval": {
-        "approver": "alice",
-        "org": "acme",
-        "checkout": "succeed",
-        "twist": "expire"
-      }
-    },
-    {
       "op": "create_tenant",
       "actor": "bob",
       "replica": 2,
       "tenant": 3
     },
     {
-      "op": "services",
-      "kind": "link",
-      "actor": "bob",
-      "replica": 2,
-      "tenant": 1,
-      "approval": {
-        "approver": "bob",
-        "org": "bob",
-        "checkout": "succeed",
-        "twist": "retry_callback"
-      }
-    },
-    {
       "op": "create_tenant",
       "actor": "alice",
       "replica": 2,
       "tenant": 4
-    },
-    {
-      "op": "services",
-      "kind": "link",
-      "actor": "alice",
-      "replica": 2,
-      "tenant": 2,
-      "approval": {
-        "approver": "bob",
-        "org": "bob",
-        "checkout": "abandon",
-        "twist": "none"
-      }
     },
     {
       "op": "csrf",
