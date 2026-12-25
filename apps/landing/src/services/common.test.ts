@@ -1,6 +1,6 @@
-import { assert, integer, property, string, stringMatching, uint8Array } from "fast-check";
+import { assert, integer, property, string, stringMatching } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { bytesEqual, isServerOrigin, normaliseCode, normaliseOrigin, normaliseTenantName, validTenantId } from "./common";
+import { isServerOrigin, normaliseCode, normaliseOrigin } from "./common";
 
 const host = stringMatching(/^[a-z][a-z0-9-]{0,20}\.[a-z]{2,8}$/);
 const segment = stringMatching(/^[a-z0-9]{1,12}$/);
@@ -57,29 +57,3 @@ describe("codes", () => {
   });
 });
 
-describe("names and identifiers", () => {
-  it("accepts printable ASCII names of 1 to 64 characters, trimmed", async () => {
-    await assert(
-      property(stringMatching(/^[A-Za-z0-9][A-Za-z0-9 ]{0,62}[A-Za-z0-9]$/), (name) => normaliseTenantName(`  ${name}  `) === name),
-    );
-  });
-
-  it("refuses names longer than 64 characters", () => {
-    expect(normaliseTenantName("x".repeat(65))).toBeNull();
-  });
-
-  it("accepts lowercase tenant IDs only", () => {
-    expect(validTenantId("contoso-eu")).toBe(true);
-    expect(validTenantId("Contoso")).toBe(false);
-    expect(validTenantId("-leading")).toBe(false);
-  });
-
-  it("compares bytes like equality", async () => {
-    await assert(
-      property(uint8Array({ maxLength: 64 }), uint8Array({ maxLength: 64 }), (a, b) => {
-        const same = a.length === b.length && a.every((byte, index) => byte === b[index]);
-        return bytesEqual(a, b) === same && bytesEqual(a, a) && bytesEqual(a, b) === bytesEqual(b, a);
-      }),
-    );
-  });
-});

@@ -42,7 +42,7 @@ describe("Cloud Services properties", () => {
 
   it("acts on billing only after the connected server allows it, or on published billing:manage while it is away", async () => {
     await assert(
-      asyncProperty(mask, mask, boolean(), boolean(), users, constantFrom("subscribe" as const, "portal" as const, "cancel" as const), async (published, current, connected, timeout, user, kind) => {
+      asyncProperty(mask, mask, boolean(), boolean(), users, async (published, current, connected, timeout, user) => {
         await run([
           { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
           { kind: "setAccess", server: HOSTED, slot: 0, mask: published },
@@ -50,7 +50,7 @@ describe("Cloud Services properties", () => {
           { kind: "setAccess", server: HOSTED, slot: 0, mask: current },
           ...(timeout ? [{ kind: "authorizeMode", server: HOSTED, mode: "timeout" } as const] : []),
           ...(connected ? [] : [{ kind: "disconnect", server: HOSTED } as const]),
-          { kind, user, server: HOSTED, slot: 0 },
+          { kind: "billing", user, server: HOSTED, slot: 0 },
         ]);
       }),
       { numRuns: RUNS, seed: 103 },
@@ -81,7 +81,7 @@ describe("Cloud Services properties", () => {
           { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
           { kind: "setAccess", server: HOSTED, slot: 0, mask: 1 },
           { kind: "connect", server: HOSTED },
-          { kind: "subscribe", user: "alice", server: HOSTED, slot: 0 },
+          { kind: "billing", user: "alice", server: HOSTED, slot: 0 },
           { kind: "checkout", checkout: 0, pay: true },
           ...events.map((event) => ({ kind: "webhook", event, mode: "deliver" }) as const),
           { kind: "subscriptionStatus", subscription: "sub_000003", status },

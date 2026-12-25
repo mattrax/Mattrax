@@ -1,9 +1,10 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, Mattrax SSO
--- provider, CLI device codes, Stripe subscriptions), then the vendor
+-- provider, CLI device codes), then the vendor
 -- certificate tables and the servers and tenants servers publish. Generated
 -- from the Better Auth configuration in src/services/auth.ts; regenerate it
 -- when a plugin changes its schema.
 
+DROP TABLE IF EXISTS subscription;
 DROP TABLE IF EXISTS tenant_links;
 DROP TABLE IF EXISTS link_approvals;
 DROP TABLE IF EXISTS audit_events;
@@ -18,7 +19,7 @@ DROP TABLE IF EXISTS services_apns_codes;
 DROP TABLE IF EXISTS services_apns_sessions;
 DROP TABLE IF EXISTS services_apns_rate_limits;
 
-create table "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null, "stripeCustomerId" text);
+create table "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null);
 create table "session" ("id" text not null primary key, "expiresAt" date not null, "token" text not null unique, "createdAt" date not null, "updatedAt" date not null, "ipAddress" text, "userAgent" text, "userId" text not null references "user" ("id") on delete cascade);
 create table "account" ("id" text not null primary key, "accountId" text not null, "providerId" text not null, "userId" text not null references "user" ("id") on delete cascade, "accessToken" text, "refreshToken" text, "idToken" text, "accessTokenExpiresAt" date, "refreshTokenExpiresAt" date, "scope" text, "password" text, "createdAt" date not null, "updatedAt" date not null);
 create table "verification" ("id" text not null primary key, "identifier" text not null, "value" text not null, "expiresAt" date not null, "createdAt" date not null, "updatedAt" date not null);
@@ -32,7 +33,6 @@ create table "oauthAccessToken" ("id" text not null primary key, "token" text no
 create table "oauthConsent" ("id" text not null primary key, "clientId" text not null references "oauthClient" ("clientId") on delete cascade, "userId" text references "user" ("id") on delete cascade, "referenceId" text, "resources" text, "requestedUserInfoClaims" text, "scopes" text not null, "createdAt" date not null, "updatedAt" date not null);
 create table "oauthClientAssertion" ("id" text not null primary key, "expiresAt" date not null);
 create table "deviceCode" ("id" text not null primary key, "deviceCode" text not null, "userCode" text not null, "userId" text, "expiresAt" date not null, "status" text not null, "lastPolledAt" date, "pollingInterval" integer, "clientId" text, "scope" text);
-create table "subscription" ("id" text not null primary key, "plan" text not null, "referenceId" text not null, "stripeCustomerId" text, "stripeSubscriptionId" text, "status" text not null, "periodStart" date, "periodEnd" date, "trialStart" date, "trialEnd" date, "cancelAtPeriodEnd" integer, "cancelAt" date, "canceledAt" date, "endedAt" date, "seats" integer, "billingInterval" text, "stripeScheduleId" text);
 create index "session_userId_idx" on "session" ("userId");
 create index "account_userId_idx" on "account" ("userId");
 create index "verification_identifier_idx" on "verification" ("identifier");
@@ -93,6 +93,9 @@ CREATE TABLE tenants (
     name TEXT NOT NULL,
     deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
     updated_at INTEGER NOT NULL,
+    stripe_customer_id TEXT UNIQUE,
+    stripe_subscription_id TEXT,
+    subscription_status TEXT,
     PRIMARY KEY (server_key, tenant_id)
 );
 

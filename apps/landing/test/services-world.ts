@@ -39,7 +39,7 @@ export const SERVERS = [
   { name: "Fabrikam", origin: FABRIKAM, hosted: false, keyId: `sha256:${"3".repeat(64)}` },
   { name: "Cloud", origin: CLOUD, hosted: true, keyId: `sha256:${"4".repeat(64)}` },
 ] as const;
-const HOSTED_KEYS = SERVERS.filter((server) => server.hosted).map((server) => server.keyId);
+const HOSTED_KEYS = SERVERS.flatMap((server) => (server.hosted ? [server.keyId] : []));
 export const TENANT_SLOTS = ["A0", "B1"] as const;
 const tenantId = (server: number, slot: number) => `tnt_01JH6Z3Q8YV7M2K4D9R5T0W${"CDEF"[server]}${TENANT_SLOTS[slot]}`;
 const NEW_TENANT = "tnt_01JH6Z3Q8YV7M2K4D9R5T0WZZ0";
@@ -77,9 +77,7 @@ export type Action =
   | { readonly kind: "grant"; readonly user: UserName; readonly origin: number }
   | { readonly kind: "list"; readonly user: UserName }
   | { readonly kind: "detail"; readonly user: UserName; readonly server: number; readonly slot: number }
-  | { readonly kind: "subscribe"; readonly user: UserName; readonly server: number; readonly slot: number }
-  | { readonly kind: "portal"; readonly user: UserName; readonly server: number; readonly slot: number }
-  | { readonly kind: "cancel"; readonly user: UserName; readonly server: number; readonly slot: number }
+  | { readonly kind: "billing"; readonly user: UserName; readonly server: number; readonly slot: number }
   | { readonly kind: "checkout"; readonly checkout: number; readonly pay: boolean }
   | { readonly kind: "webhook"; readonly event: string; readonly mode: "deliver" | "duplicate" | "drop" }
   | { readonly kind: "subscriptionStatus"; readonly subscription: string; readonly status: (typeof SUBSCRIPTION_STATUSES)[number] }
@@ -126,7 +124,7 @@ const loadVendorKey = () =>
     { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
     true,
     ["sign", "verify"],
-  ) as Promise<CryptoKeyPair>);
+  ));
 
 interface SentMail {
   readonly to: string;
@@ -162,6 +160,7 @@ interface ServerModel {
   readonly tenants: (TenantModel | null)[];
   readonly states: TenantState[];
   published: PublishedTenant[] | null;
+  readonly seen: Set<string>;
   readonly limits: Map<string, number | null>;
   readonly devices: Map<string, number>;
   authorize: "answer" | "timeout";
@@ -171,16 +170,15 @@ interface ServerModel {
 
 interface CheckoutModel {
   readonly session: string;
-  readonly reference: string;
   state: "open" | "paid" | "abandoned";
 }
 
-interface SubscriptionRow {
-  readonly id: string;
-  readonly referenceId: string;
-  readonly stripeCustomerId: string | null;
-  readonly stripeSubscriptionId: string | null;
-  readonly status: string;
+interface BillingRow {
+  readonly server_key: string;
+  readonly tenant_id: string;
+  readonly stripe_customer_id: string | null;
+  readonly stripe_subscription_id: string | null;
+  readonly subscription_status: string | null;
 }
 
 const parseJson = (text: string): JsonObject | JsonValue[] | null => {
@@ -195,6 +193,7 @@ const parseJson = (text: string): JsonObject | JsonValue[] | null => {
 const objectOf = (value: Reply["body"]): JsonObject => (value !== null && !Array.isArray(value) ? value : {});
 const date = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const referenceFor = (server: ServerModel, tenant: string) => `${server.keyId}/${tenant}`;
+const everPublished = (server: ServerModel, tenant: string) => server.seen.has(tenant);
 const sorted = (values: Iterable<string>) => [...values].sort();
 
 const decodeJwt = (token: string): JsonObject => {
@@ -225,6 +224,7 @@ export class ServicesWorld {
     tenants: TENANT_SLOTS.map(() => null),
     states: TENANT_SLOTS.map(() => "absent"),
     published: null,
+    seen: new Set(),
     limits: new Map(),
     devices: new Map(),
     authorize: "answer",
@@ -291,6 +291,7 @@ export class ServicesWorld {
           operatorEmail: "ops@mattrax.app",
           vendorKeyArn: "in-memory",
           hostedServerKeys: HOSTED_KEYS,
+          stripeWebhookSecret: WEBHOOK_SECRET,
         }),
         Layer.succeed(Entropy, { bytes: (length: number) => Uint8Array.from({ length }, () => Math.floor(random() * 256)) }),
         Layer.succeed(StripeClient, stripe),
@@ -302,10 +303,8 @@ export class ServicesWorld {
         Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
       ),
       authDatabase: db,
-      stripe,
       publicUrl: PUBLIC_URL,
       secret: "services-model-secret-0123456789abcdef",
-      stripeWebhookSecret: WEBHOOK_SECRET,
       rateLimit: async () => true,
       waitUntil: (promise) => {
         self.pending.push(promise);
@@ -485,11 +484,7 @@ export class ServicesWorld {
           ACCESS.forEach((entry, bit) => add({ kind: "setAccess", server: index, slot, mask: mask ^ (1 << bit) }, server.hosted && entry.permissions.includes("billing:manage") ? 3 : 1));
           if (server.hosted) {
             DEVICE_COUNTS.forEach((devices) => add({ kind: "setDevices", server: index, slot, devices }));
-            for (const user of USERS) {
-              add({ kind: "subscribe", user, server: index, slot }, 4);
-              add({ kind: "portal", user, server: index, slot }, 2);
-              add({ kind: "cancel", user, server: index, slot });
-            }
+            for (const user of USERS) add({ kind: "billing", user, server: index, slot }, 5);
           }
         }
         if (slot === 0) for (const user of USERS) add({ kind: "detail", user, server: index, slot });
@@ -551,10 +546,8 @@ export class ServicesWorld {
         return this.list(action.user);
       case "detail":
         return this.detail(action.user, this.server(action.server), tenantId(action.server, action.slot));
-      case "subscribe":
-      case "portal":
-      case "cancel":
-        return this.billing(action.kind, action.user, this.server(action.server), tenantId(action.server, action.slot));
+      case "billing":
+        return this.billing(action.user, this.server(action.server), tenantId(action.server, action.slot));
       case "checkout":
         return this.checkout(action.checkout, action.pay);
       case "webhook":
@@ -590,7 +583,7 @@ export class ServicesWorld {
   }
 
   private expectedLimit(server: ServerModel, tenant: string) {
-    return server.hosted && !this.liveInD1(referenceFor(server, tenant)) ? FREE_DEVICES : null;
+    return server.hosted && !this.liveInD1(server, tenant) ? FREE_DEVICES : null;
   }
 
   private async connect(server: ServerModel) {
@@ -639,10 +632,17 @@ export class ServicesWorld {
   private async publish(server: ServerModel) {
     if (!server.connected) return;
     const tenants = server.tenants.flatMap((tenant) => (tenant ? [{ ...tenant }] : []));
+    const billing = this.billingRows().filter((row) => row.server_key === server.keyId);
     const handled = await this.send(server, "tenants", {
       tenants: tenants.map((tenant) => ({ id: tenant.id, name: tenant.name, deleted: tenant.deleted, access: this.accessBody(tenant.mask) })),
     });
     server.published = tenants;
+    for (const tenant of tenants) server.seen.add(tenant.id);
+    const after = this.billingRows().filter((row) => row.server_key === server.keyId);
+    for (const row of billing) {
+      const now = after.find((candidate) => candidate.tenant_id === row.tenant_id);
+      check(JSON.stringify(now) === JSON.stringify(row), "snapshots-keep-billing", () => `${JSON.stringify(row)} became ${JSON.stringify(now)}`);
+    }
     this.deliver(server, handled);
     this.labels.add(server.hosted ? "published-hosted" : "published-self-hosted");
   }
@@ -723,72 +723,68 @@ export class ServicesWorld {
 
   /** The spec's rule for a billing action: the connected server's answer, or the published `billing:manage` only while it is disconnected. */
   private billingDecision(user: UserName, server: ServerModel, tenant: string): "allowed" | "refused" | "unreachable" {
-    if (!server.hosted || !server.published?.some((candidate) => candidate.id === tenant)) return "refused";
+    if (!server.hosted || !everPublished(server, tenant)) return "refused";
     if (server.connected) {
       if (server.authorize === "timeout") return "unreachable";
       const current = server.tenants.find((candidate) => candidate?.id === tenant);
       return current && !current.deleted && this.permissions(current.mask, user).includes("billing:manage") ? "allowed" : "refused";
     }
-    const published = server.published.find((candidate) => candidate.id === tenant);
+    const published = server.published?.find((candidate) => candidate.id === tenant);
     return published && this.permissions(published.mask, user).includes("billing:manage") ? "allowed" : "refused";
   }
 
-  private paying(reference: string) {
-    return this.liveInD1(reference) || [...this.stripe.subscriptions.values()].some((subscription) => isLiveStatus(subscription.status) && subscription.metadata.referenceId === reference);
-  }
-
-  private async billing(kind: "subscribe" | "portal" | "cancel", user: UserName, server: ServerModel, tenant: string) {
+  private async billing(user: UserName, server: ServerModel, tenant: string) {
     const reference = referenceFor(server, tenant);
     const decision = this.billingDecision(user, server, tenant);
-    const paying = this.paying(reference);
+    const customer = this.billingRow(server, tenant)?.stripe_customer_id ?? null;
+    const expectedKind = this.liveInStripe(customer).length > 0 ? "portal" : "checkout";
     const answers = this.answered.length;
-    const portals = this.stripe.portals.length;
-    const checkouts = this.stripe.checkouts.size;
-    const returnUrl = `${PUBLIC_URL}/services/t/${server.keyId}/${tenant}`;
-    const path = { subscribe: "upgrade", portal: "billing-portal", cancel: "cancel" }[kind];
-    const body =
-      kind === "subscribe"
-        ? { plan: "services", referenceId: reference, successUrl: returnUrl, cancelUrl: returnUrl, disableRedirect: true }
-        : { referenceId: reference, returnUrl, disableRedirect: true };
+    const before = { customers: this.stripe.customers.size, checkouts: this.stripe.checkouts.size, portals: this.stripe.portals.length };
     const response = await this.services.handle(
-      new Request(`${PUBLIC_URL}/services/auth/subscription/${path}`, {
+      new Request(`${PUBLIC_URL}/services/api/tenants/${server.keyId}/${tenant}/billing`, {
         method: "POST",
-        headers: { "content-type": "application/json", origin: PUBLIC_URL, cookie: this.cookieHeader(user) },
-        body: JSON.stringify(body),
+        headers: { origin: PUBLIC_URL, cookie: this.cookieHeader(user) },
       }),
     );
     const reply = await this.reply(response, decision === "unreachable");
+    if (this.stripe.outage) return;
     const asked = this.answered.slice(answers);
-    if (server.hosted && server.connected && server.authorize === "answer" && server.published?.some((candidate) => candidate.id === tenant)) {
-      check(asked.length >= 1 && asked.every((answer) => answer.user === this.users[user] && answer.reference === reference), "billing-asks-the-connected-server", () => `${kind} by ${user} on ${reference}: asked ${JSON.stringify(asked)}`);
+    if (server.hosted && server.connected && server.authorize === "answer" && everPublished(server, tenant)) {
+      check(asked.length === 1 && asked[0]?.user === this.users[user] && asked[0].reference === reference, "billing-asks-the-connected-server", () => `${user} on ${reference}: asked ${JSON.stringify(asked)}`);
     }
     if (!server.connected) check(asked.length === 0, "billing-falls-back-only-while-disconnected", () => JSON.stringify(asked));
-    const acted = this.stripe.portals.length > portals || this.stripe.checkouts.size > checkouts;
+    const created = {
+      customers: [...this.stripe.customers.values()].slice(before.customers),
+      checkouts: [...this.stripe.checkouts.values()].slice(before.checkouts),
+      portals: this.stripe.portals.slice(before.portals),
+    };
     if (decision !== "allowed") {
-      check(!acted && reply.status >= 400, "billing-only-when-allowed", () => `${kind} by ${user} on ${reference} (${decision}): ${reply.status} ${JSON.stringify(reply.body)}`);
+      check(
+        reply.status >= 400 && created.customers.length + created.checkouts.length + created.portals.length === 0,
+        "billing-only-when-allowed",
+        () => `${user} on ${reference} (${decision}): ${reply.status} ${JSON.stringify(reply.body)}`,
+      );
       if (decision === "unreachable") check(reply.status === 503, "billing-refused-when-unreachable", () => JSON.stringify(reply));
       this.labels.add(decision === "unreachable" ? "billing-unreachable" : server.connected ? "billing-live-denied" : "billing-fallback-refused");
       return;
     }
     this.labels.add(server.connected ? "billing-live-allowed" : "billing-fallback-allowed");
-    if (this.stripe.outage) return;
-    if (kind === "subscribe") {
-      if (paying) {
-        check(!acted && reply.status >= 400, "one-subscription-per-tenant", () => JSON.stringify(reply));
-        this.labels.add("subscribe-refused-paying");
-        return;
-      }
-      const url = objectOf(reply.body).url;
-      check(reply.status === 200 && typeof url === "string", "subscribe-checks-out", () => JSON.stringify(reply));
-      const session = [...this.stripe.checkouts.values()].find((candidate) => candidate.url === url) ?? fail("checkout-exists", "no session");
-      check(session.subscriptionMetadata.referenceId === reference, "checkout-names-the-tenant", () => JSON.stringify(session.subscriptionMetadata));
-      this.checkouts.push({ session: session.id, reference, state: "open" });
+    const body = objectOf(reply.body);
+    check(reply.status === 200 && body.kind === expectedKind, "checkout-without-subscription-portal-with", () => `expected ${expectedKind}: ${JSON.stringify(reply)}`);
+    const tenantCustomer = this.billingRow(server, tenant)?.stripe_customer_id ?? "";
+    const record = this.stripe.customers.get(tenantCustomer);
+    check(record?.metadata.server_key === server.keyId && record.metadata.tenant_id === tenant, "tenant-is-the-customer", () => JSON.stringify(record));
+    check(customer === null || customer === tenantCustomer, "tenant-keeps-its-customer", () => `${customer} became ${tenantCustomer}`);
+    if (expectedKind === "portal") {
+      check(created.portals.length === 1 && created.portals[0] === tenantCustomer && body.url === `https://billing.stripe.test/p/${tenantCustomer}`, "portal-for-the-tenant", () => JSON.stringify(created));
+      this.labels.add("billing-portal");
       return;
     }
-    if (kind === "portal" && this.subscriptionRows(reference).some((row) => row.stripeCustomerId !== null)) {
-      check(reply.status === 200 && this.stripe.portals.length === portals + 1, "portal-opens", () => JSON.stringify(reply));
-      this.labels.add("portal");
-    }
+    const session = created.checkouts[0];
+    check(created.checkouts.length === 1 && session?.customer === tenantCustomer && session.url === body.url, "checkout-for-the-tenant", () => JSON.stringify(created.checkouts));
+    check(session?.subscriptionMetadata.server_key === server.keyId && session.subscriptionMetadata.tenant_id === tenant, "checkout-names-the-tenant", () => JSON.stringify(session?.subscriptionMetadata));
+    this.checkouts.push({ session: session?.id ?? "", state: "open" });
+    this.labels.add("billing-checkout");
   }
 
   private async checkout(index: number, pay: boolean) {
@@ -816,13 +812,18 @@ export class ServicesWorld {
     const before = new Map(this.servers.map((server) => [server.keyId, new Map(server.limits)]));
     const signature = await this.webhookSigner.webhooks.generateTestHeaderStringAsync({ payload: event.payload, secret: WEBHOOK_SECRET });
     const response = await this.services.handle(
-      new Request(`${PUBLIC_URL}/services/auth/stripe/webhook`, {
+      new Request(`${PUBLIC_URL}/services/api/stripe/webhook`, {
         method: "POST",
         headers: { "content-type": "application/json", "stripe-signature": signature },
         body: event.payload,
       }),
     );
     const reply = await this.reply(response);
+    if (this.stripe.outage && reply.status === 503) {
+      if (mode === "deliver") this.stripe.events.splice(index, 0, event);
+      this.labels.add("webhook-retried");
+      return;
+    }
     check(reply.status === 200, "webhook-accepted", () => `${event.type}: ${JSON.stringify(reply)}`);
     for (const server of this.servers) {
       for (const [tenant, limit] of server.limits) {
@@ -840,22 +841,22 @@ export class ServicesWorld {
     await this.settle();
     this.labels.add("cron");
     if (!healthy) return;
-    for (const row of this.subscriptionRows()) {
-      const stripe =
-        (row.stripeSubscriptionId ? this.stripe.subscriptions.get(row.stripeSubscriptionId) : undefined) ??
-        [...this.stripe.subscriptions.values()].find((candidate) => candidate.metadata.subscriptionId === row.id);
-      if (!stripe) continue;
-      check(row.stripeSubscriptionId === stripe.id && row.status === stripe.status, "cron-resyncs-subscriptions", () => `D1 ${JSON.stringify(row)}, Stripe ${stripe.id} ${stripe.status}`);
+    for (const row of this.billingRows()) {
+      if (!row.stripe_customer_id) continue;
+      const live = this.liveInStripe(row.stripe_customer_id);
+      check(live.length <= 1, "one-live-subscription-per-tenant", () => `${row.tenant_id}: ${live.map((subscription) => subscription.id).join(", ")}`);
+      const current = row.stripe_subscription_id ? this.stripe.subscriptions.get(row.stripe_subscription_id) : undefined;
+      const expected = live[0] ?? current;
+      check(row.stripe_subscription_id === (expected?.id ?? null) && row.subscription_status === (expected?.status ?? null), "cron-resyncs-subscriptions", () => `D1 ${JSON.stringify(row)}, Stripe ${expected?.id} ${expected?.status}`);
     }
     const expected = new Map<string, number>();
     for (const server of this.servers) {
       if (!server.hosted || !server.connected) continue;
       for (const tenant of server.tenants) {
         if (!tenant || tenant.deleted) continue;
-        const current = this.subscriptionRows(referenceFor(server, tenant.id)).findLast((row) => isLiveStatus(row.status));
-        if (!current?.stripeCustomerId) continue;
-        const billable = Math.max(0, (server.devices.get(tenant.id) ?? 0) - FREE_DEVICES);
-        expected.set(current.stripeCustomerId, (expected.get(current.stripeCustomerId) ?? 0) + billable);
+        const row = this.billingRow(server, tenant.id);
+        if (!row?.stripe_customer_id || !this.liveInD1(server, tenant.id)) continue;
+        expected.set(row.stripe_customer_id, Math.max(0, (server.devices.get(tenant.id) ?? 0) - FREE_DEVICES));
       }
     }
     const reported = new Map(this.stripe.meterEvents.slice(meterStart).map((event) => [event.identifier, event]));
@@ -867,30 +868,41 @@ export class ServicesWorld {
     }
   }
 
-  private subscriptionRows(reference?: string): SubscriptionRow[] {
-    const rows = this.db
-      .prepare("SELECT id, referenceId, stripeCustomerId, stripeSubscriptionId, status FROM subscription ORDER BY id")
+  private billingRows(): BillingRow[] {
+    return this.db
+      .prepare("SELECT server_key, tenant_id, stripe_customer_id, stripe_subscription_id, subscription_status FROM tenants ORDER BY server_key, tenant_id")
       .all()
-      .map(
-        (row): SubscriptionRow => ({
-          id: String(row.id),
-          referenceId: String(row.referenceId),
-          stripeCustomerId: row.stripeCustomerId === null ? null : String(row.stripeCustomerId),
-          stripeSubscriptionId: row.stripeSubscriptionId === null ? null : String(row.stripeSubscriptionId),
-          status: String(row.status),
-        }),
-      );
-    return reference === undefined ? rows : rows.filter((row) => row.referenceId === reference);
+      .map((row) => ({
+        server_key: String(row.server_key),
+        tenant_id: String(row.tenant_id),
+        stripe_customer_id: row.stripe_customer_id === null ? null : String(row.stripe_customer_id),
+        stripe_subscription_id: row.stripe_subscription_id === null ? null : String(row.stripe_subscription_id),
+        subscription_status: row.subscription_status === null ? null : String(row.subscription_status),
+      }));
   }
 
-  private liveInD1(reference: string) {
-    return this.subscriptionRows(reference).some((row) => isLiveStatus(row.status));
+  private billingRow(server: ServerModel, tenant: string) {
+    return this.billingRows().find((row) => row.server_key === server.keyId && row.tenant_id === tenant);
+  }
+
+  private liveInD1(server: ServerModel, tenant: string) {
+    const status = this.billingRow(server, tenant)?.subscription_status;
+    return status !== null && status !== undefined && isLiveStatus(status);
+  }
+
+  private liveInStripe(customer: string | null | undefined) {
+    return customer ? this.stripe.liveSubscriptionsOf(customer) : [];
   }
 
   /** Properties that hold after every step, whatever happened before. */
   checkInvariants() {
     check(this.stripe.unknownRequests.length === 0, "stripe-requests-known", () => this.stripe.unknownRequests.join(", "));
     check(this.violations.length === 0, "servers-see-only-valid-requests", () => this.violations.join("; "));
+    const holders = new Map(this.billingRows().flatMap((row) => (row.stripe_customer_id ? [[row.stripe_customer_id, row] as const] : [])));
+    for (const customer of this.stripe.customers.values()) {
+      const row = holders.get(customer.id);
+      check(row !== undefined && customer.metadata.server_key === row.server_key && customer.metadata.tenant_id === row.tenant_id, "every-customer-is-a-tenant", () => `${customer.id} ${JSON.stringify(customer.metadata)}`);
+    }
     for (const server of this.servers) {
       const row = this.db.prepare("SELECT origin, connected, owner_user_id FROM servers WHERE key_id = ?1").get(server.keyId) as
         | { origin: string | null; connected: number; owner_user_id: string | null }
@@ -904,8 +916,14 @@ export class ServicesWorld {
       check(row?.owner_user_id === (server.owner ? this.users[server.owner] : null), "only-the-claimer-owns", () => `${server.owner}: ${JSON.stringify(row)}`);
       const published = server.published ?? [];
       const tenants = this.db.prepare("SELECT tenant_id, name, deleted FROM tenants WHERE server_key = ?1 ORDER BY tenant_id").all(server.keyId);
-      const expectedTenants = published.map((tenant) => ({ tenant_id: tenant.id, name: tenant.name, deleted: tenant.deleted ? 1 : 0 })).sort((a, b) => a.tenant_id.localeCompare(b.tenant_id));
-      check(JSON.stringify(tenants) === JSON.stringify(expectedTenants), "tenants-equal-last-snapshot", () => `${JSON.stringify(tenants)} vs ${JSON.stringify(expectedTenants)}`);
+      const expectedTenants = [...server.seen]
+        .map((id) => {
+          const last = published.find((tenant) => tenant.id === id);
+          const slot = TENANT_SLOTS.findIndex((_, index) => tenantId(server.index, index) === id);
+          return { tenant_id: id, name: `${SERVERS[server.index]?.name} ${TENANT_SLOTS[slot]}`, deleted: !last || last.deleted ? 1 : 0 };
+        })
+        .sort((a, b) => a.tenant_id.localeCompare(b.tenant_id));
+      check(JSON.stringify(tenants) === JSON.stringify(expectedTenants), "tenants-follow-snapshots", () => `${JSON.stringify(tenants)} vs ${JSON.stringify(expectedTenants)}`);
       const access = this.db
         .prepare("SELECT tenant_id, kind, value, permissions FROM tenant_access WHERE server_key = ?1")
         .all(server.keyId)
@@ -939,7 +957,7 @@ export class ServicesWorld {
         published: server.published?.length ?? null,
         limits: [...server.limits.values()],
       })),
-      subscriptions: this.subscriptionRows().map((row) => ({ status: row.status, linked: row.stripeSubscriptionId !== null })),
+      billing: this.billingRows().map((row) => row.subscription_status),
       stripe: [...this.stripe.subscriptions.values()].map((subscription) => subscription.status),
       queuedWebhooks: this.stripe.events.length,
     };

@@ -16,6 +16,7 @@ export interface ServicesConfigShape {
   readonly vendorKeyArn: string;
   /** Key IDs (`sha256:<hex>`) of the servers Mattrax hosts. Their tenants are billed. */
   readonly hostedServerKeys: readonly string[];
+  readonly stripeWebhookSecret: string;
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(

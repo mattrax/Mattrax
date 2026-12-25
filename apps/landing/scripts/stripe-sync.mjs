@@ -3,17 +3,19 @@
  * Ensures the Stripe billing setup the Worker uses exists, idempotently.
  *
  * Modes:
- *   price    - ensure the self-hosted product and $10/month price, the Cloud
- *              product, its active-device Billing Meter and flat per-unit
- *              metered price. Each price carries a stable lookup key, which the
- *              Worker resolves at runtime (src/services/stripe.ts), so no price
- *              ID is passed to the build.
- *   webhook  - ensure the production webhook endpoint; when it is created its
- *              signing secret is written to $GITHUB_OUTPUT (masked).
+ *   price    - ensure the Cloud product, its active-device Billing Meter and
+ *              flat per-unit metered price. The price carries a stable lookup
+ *              key, which the Worker resolves at runtime
+ *              (src/services/stripe.ts), so no price ID is passed to the build.
+ *   webhook  - ensure the production webhook endpoint at
+ *              /services/api/stripe/webhook, which receives the tenant
+ *              subscription events; when it is created its signing secret is
+ *              written to $GITHUB_OUTPUT (masked).
  *
  * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices,
  * Billing Meters and Webhook Endpoints write access. The Worker's own runtime
- * key is separate; it needs Prices read and Billing Meter Events write access.
+ * key is separate; it needs Customers, Checkout Sessions, Customer Portal and
+ * Subscriptions write access, Prices read and Billing Meter Events write access.
  */
 import { appendFileSync } from "node:fs";
 
@@ -32,7 +34,7 @@ if (mode !== "price" && mode !== "webhook") {
 }
 
 const CURRENCY = "usd";
-const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/auth/stripe/webhook";
+const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/api/stripe/webhook";
 const WEBHOOK_EVENTS = [
   "checkout.session.completed",
   "customer.subscription.created",
@@ -40,13 +42,6 @@ const WEBHOOK_EVENTS = [
   "customer.subscription.deleted",
 ];
 
-const SELF_HOSTED = {
-  service: "self_hosted",
-  productName: "Mattrax Self-Hosted",
-  description: "Mattrax Services for one self-hosted tenant",
-  lookupKey: "mattrax_self_hosted_monthly",
-  unitAmount: 1000, // $10.00 a month
-};
 const CLOUD_DEVICES = {
   service: "cloud_device",
   productName: "Mattrax Cloud Devices",
@@ -115,39 +110,10 @@ async function ensureProduct(config) {
   return product;
 }
 
-async function ensureSelfHostedPrice(product) {
-  const prices = await stripe("GET", "/v1/prices", { lookup_keys: [SELF_HOSTED.lookupKey], active: true, limit: 10 });
-  let price = prices.data.find(
-    (item) =>
-      item.product === product.id &&
-      item.currency === CURRENCY &&
-      item.unit_amount === SELF_HOSTED.unitAmount &&
-      item.recurring?.interval === "month" &&
-      item.recurring?.interval_count === 1,
-  );
-
-  if (!price) {
-    price = await stripe("POST", "/v1/prices", {
-      product: product.id,
-      currency: CURRENCY,
-      unit_amount: SELF_HOSTED.unitAmount,
-      recurring: { interval: "month", interval_count: 1 },
-      lookup_key: SELF_HOSTED.lookupKey,
-      transfer_lookup_key: true,
-      metadata: { mattrax_service: SELF_HOSTED.service },
-    });
-    await stripe("POST", `/v1/products/${product.id}`, { default_price: price.id });
-    console.log(`Created Stripe price ${price.id}`);
-    await retirePrices(product, prices.data);
-  }
-  return price;
-}
-
 /**
  * Archives the prices the new one replaced. The new price already holds the
  * lookup key (transfer_lookup_key), so the Worker never finds none. Existing
- * subscriptions keep their items on the old price; the Worker matches
- * self-hosted items by product.
+ * subscriptions keep their items on the old price.
  */
 async function retirePrices(product, prices) {
   for (const old of prices) {
@@ -263,14 +229,11 @@ async function ensureWebhook() {
 }
 
 if (mode === "price") {
-  const selfHostedProduct = await ensureProduct(SELF_HOSTED);
-  const selfHostedPrice = await ensureSelfHostedPrice(selfHostedProduct);
-
   const cloudProduct = await ensureProduct(CLOUD_DEVICES);
   const meter = await ensureMeter();
   const cloudPrice = await ensureCloudPrice(cloudProduct, meter);
 
-  console.log(`Using Stripe prices ${selfHostedPrice.id} and ${cloudPrice.id}`);
+  console.log(`Using Stripe price ${cloudPrice.id}`);
 } else {
   await ensureWebhook();
 }

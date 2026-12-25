@@ -32,7 +32,7 @@ function TenantRow(props: { tenant: Tenant }) {
             {props.tenant.connected ? "Connected" : "Offline"}
           </Badge>
           <Show when={props.tenant.hosted}>
-            <BillingBadge status={props.tenant.subscription?.status ?? "none"} />
+            <BillingBadge status={props.tenant.subscription_status ?? "none"} />
           </Show>
           <span class="text-xs text-muted-foreground">
             {props.tenant.permissions.length} {props.tenant.permissions.length === 1 ? "permission" : "permissions"}

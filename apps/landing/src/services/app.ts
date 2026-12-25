@@ -2,7 +2,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { oauthProviderOpenIdConfigMetadata } from "@better-auth/oauth-provider";
 import { Clock, Context, Effect, Layer, References } from "effect";
 import { HttpRouter } from "effect/http";
-import type Stripe from "stripe";
 import { createAuth } from "./auth";
 import { AuthInstance } from "./auth-instance";
 import { dailyCron } from "./cron";
@@ -22,10 +21,8 @@ export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient 
 export interface ServicesAppOptions {
   readonly infrastructure: Layer.Layer<Infrastructure>;
   readonly authDatabase: D1Database | DatabaseSync;
-  readonly stripe: Stripe;
   readonly publicUrl: string;
   readonly secret: string;
-  readonly stripeWebhookSecret: string;
   readonly rateLimit: (key: string, strict: boolean) => Promise<boolean>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
   readonly clock?: Clock.Clock;
@@ -47,8 +44,6 @@ export function createServicesApp(options: ServicesAppOptions) {
     db: options.authDatabase,
     publicUrl: options.publicUrl,
     secret: options.secret,
-    stripe: options.stripe,
-    stripeWebhookSecret: options.stripeWebhookSecret,
     run,
     rateLimit: options.rateLimit,
     waitUntil: options.waitUntil,
@@ -68,7 +63,7 @@ export function createServicesApp(options: ServicesAppOptions) {
     if (pathname === "/.well-known/openid-configuration") return oauthProviderOpenIdConfigMetadata(auth)(request);
     const tooLarge = bodyTooLarge(request);
     if (tooLarge) return tooLarge;
-    return finishApiResponse(await handler(request, requestContext as never));
+    return finishApiResponse(await handler(request, requestContext));
   };
 
   const server = {

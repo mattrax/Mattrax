@@ -14,7 +14,7 @@ Cloud Services knows two things: **Mattrax accounts** and **tenants**. A tenant 
 |---|---|
 | How mattrax.app knows which tenants an account can act on | The server **publishes** each tenant's name and its flattened `provider: mattrax` access entries. Cloud matches the account. Seamless before first sign-in, works offline. |
 | Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. |
-| Who Cloud Services grants tenant creation for | **Hosted** servers: any verified account. **Self-hosted**: the account that **claimed** the server (claim code printed in the server's logs), or any account with `tenants:write` on a tenant of that server. |
+| Who Cloud Services grants tenant creation for | **Hosted** servers: any verified account. **Self-hosted**: the account that **claimed** the server (claim code printed in the server's logs), or any account with `tenants:write` on a tenant of that server. Grants name an origin, and origins are self-reported, so the rule must hold for every server key whose `hello` reported that origin; a hosted key with that origin makes it hosted. |
 | Who may manage or cancel billing | Online: the server answers `authorize` for `billing:manage` before every billing operation. Offline: anyone the last published access gives `billing:manage`, so billing can still be cancelled after a server is gone. |
 | Audit log | **None on Cloud Services.** Operations that act on a tenant first ask the server (`authorize`), and the server keeps any audit record. APNs signings are already recorded by the server. |
 | Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL` for local development. Tests inject it through `Settings`/`Context`. |

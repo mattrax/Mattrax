@@ -9,8 +9,8 @@ export const VENDOR_CSR_PATH = "/services/vendor/csr";
 /** Needs an upload token in the body. */
 export const VENDOR_CERTIFICATE_PATH = "/services/vendor/certificate";
 
-/** Stripe sends billing events here, through Better Auth's Stripe plugin. */
-export const STRIPE_WEBHOOK_PATH = `${AUTH_PREFIX}/stripe/webhook`;
+/** Stripe sends subscription events here. */
+export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/stripe/webhook`;
 
 export const LOGIN_PAGE_PATH = "/services/login";
 export const ACCOUNT_PAGE_PATH = "/services/account";
@@ -25,6 +25,8 @@ export const MY_TENANTS_PATH = `${API_PREFIX}/me/tenants`;
 export const TENANTS_PATH = `${API_PREFIX}/tenants`;
 export const HEALTH_PATH = `${API_PREFIX}/v1/health`;
 export const CONNECT_PATH = "/services/connect";
+
+export const tenantBillingPath = (server: string, tenant: string) => `${TENANTS_PATH}/${encodeURIComponent(server)}/${encodeURIComponent(tenant)}/billing`;
 
 export const tenantPagePath = (server: string, tenant: string) => `/services/t/${encodeURIComponent(server)}/${encodeURIComponent(tenant)}`;
 

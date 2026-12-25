@@ -4,11 +4,22 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import { BadRequest, Unauthorized } from "./api";
 import type { ApiError } from "./api";
 import { errorResponse } from "./errors";
-import { CLAIM_PATH, HEALTH_PATH, ID_TOKEN_PATH, MY_TENANTS_PATH, TENANT_GRANTS_PATH, TENANTS_PATH, VENDOR_CERTIFICATE_PATH, VENDOR_CSR_PATH } from "./paths";
+import {
+  CLAIM_PATH,
+  HEALTH_PATH,
+  ID_TOKEN_PATH,
+  MY_TENANTS_PATH,
+  STRIPE_WEBHOOK_PATH,
+  TENANT_GRANTS_PATH,
+  TENANTS_PATH,
+  VENDOR_CERTIFICATE_PATH,
+  VENDOR_CSR_PATH,
+} from "./paths";
 import { claimServer, myTenants, tenantDetail } from "./tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { ServicesConfig } from "./platform";
-import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, TenantGrantRequest } from "./grants";
+import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, signIdToken, TenantGrantRequest } from "./grants";
+import { handleStripeWebhook, startBilling } from "./billing";
 
 export const MAX_BODY_BYTES = 64 * 1024;
 
@@ -105,6 +116,25 @@ function AccountTokenRoutes() {
         const account = yield* sessionAccount;
         const params = yield* HttpRouter.params;
         return HttpServerResponse.jsonUnsafe(yield* tenantDetail(account, params.server ?? "", params.tenant ?? ""));
+      }),
+    ),
+    route(
+      "POST",
+      `${TENANTS_PATH}/:server/:tenant/billing`,
+      Effect.gen(function* () {
+        yield* requireSameOrigin;
+        const account = yield* sessionAccount;
+        const params = yield* HttpRouter.params;
+        return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? "", signIdToken(account)));
+      }),
+    ),
+    route(
+      "POST",
+      STRIPE_WEBHOOK_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const payload = yield* request.text.pipe(Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "The request body could not be read." })));
+        return HttpServerResponse.jsonUnsafe(yield* handleStripeWebhook(payload, request.headers["stripe-signature"]));
       }),
     ),
     route(

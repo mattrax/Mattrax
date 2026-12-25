@@ -54,6 +54,11 @@ const sign = (token: SignedTokenRequest) =>
 
 const issuer = Effect.map(ServicesConfig, (config) => new URL(config.publicUrl).origin);
 
+export const signIdToken = (account: Account) => (audience: string) =>
+  Effect.gen(function* () {
+    return yield* sign(idToken({ issuer: yield* issuer, audience, account, now: yield* nowSeconds }));
+  });
+
 export const issueIdToken = Effect.fn("tokens.idToken")(function* (account: Account, input: typeof IdTokenRequest.Type) {
   const audience = normaliseOrigin(input.audience);
   if (!audience) return yield* invalidRequest("The audience must be a Mattrax server origin.");

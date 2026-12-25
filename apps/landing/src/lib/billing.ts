@@ -1,17 +1,9 @@
-import { authClient, authError } from "~/services/auth-client";
+import { servicesFetch } from "~/services/client";
+import { tenantBillingPath } from "~/services/paths";
 
-export const tenantReference = (server: string, tenant: string) => `${server}/${tenant}`;
+export const isLiveSubscription = (status: string | null) => status !== null && ["active", "trialing", "past_due"].includes(status);
 
-export async function startCheckout(referenceId: string, returnUrl: string) {
-  const { data, error } = await authClient.subscription.upgrade({ plan: "services", referenceId, successUrl: returnUrl, cancelUrl: returnUrl });
-  if (error) throw authError(error);
-  if (data?.url) window.location.assign(data.url);
+export async function openTenantBilling(server: string, tenant: string) {
+  const session = await servicesFetch<{ kind: "checkout" | "portal"; url: string }>(tenantBillingPath(server, tenant), { method: "POST" });
+  window.location.assign(session.url);
 }
-
-export async function openBillingPortal(referenceId: string, returnUrl: string) {
-  const { data, error } = await authClient.subscription.billingPortal({ referenceId, returnUrl });
-  if (error) throw authError(error);
-  if (data?.url) window.location.assign(data.url);
-}
-
-export const isLiveSubscription = (status: string | undefined) => status !== undefined && ["active", "trialing", "past_due"].includes(status);

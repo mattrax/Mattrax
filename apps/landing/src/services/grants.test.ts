@@ -1,6 +1,5 @@
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import Stripe from "stripe";
 import { createServicesApp } from "./app";
 import { BurstLimit } from "./platform";
 import { migratedDatabase, testServices } from "./test-d1";
@@ -33,10 +32,8 @@ const build = (options: { readonly grantsPerAccount?: number } = {}) => {
   const app = createServicesApp({
     infrastructure: Layer.merge(testServices(db, { hostedServerKeys: [HOSTED_KEY] }), burst),
     authDatabase: db,
-    stripe: new Stripe("sk_test_unused"),
     publicUrl: BASE,
     secret: "0123456789abcdef0123456789abcdef0123",
-    stripeWebhookSecret: "whsec_test",
     rateLimit: async () => true,
     waitUntil: () => {},
   });

@@ -190,7 +190,6 @@ snapshots:
 				"@anomaly/tear": "0.4.0",
 				"@better-auth/oauth-provider": "1.7.31",
 				"@better-auth/passkey": "1.7.31",
-				"@better-auth/stripe": "1.7.31",
 				"@cloudflare/oxlint-config": "0.3.0",
 				"@cloudflare/vite-plugin": {
 					"specifier": "^2.2.2",
@@ -331,7 +330,6 @@ snapshots:
 			"dependencies": {
 				"@better-auth/oauth-provider": "catalog:",
 				"@better-auth/passkey": "catalog:",
-				"@better-auth/stripe": "catalog:",
 				"@fontsource-variable/geist": "catalog:",
 				"@fontsource-variable/jetbrains-mono": "catalog:",
 				"@mattrax/ui": "workspace:*",
@@ -732,32 +730,6 @@ snapshots:
 					"specifier": "^5.0.0 || ^6.0.0 || ^7.0.0",
 					"optional": true,
 				},
-			},
-		},
-
-		"@better-auth/stripe@1.7.31": {
-			"integrity": "sha512-9d22WUPqgTI7vo2ueXV0kKTGKHhTlX03IslGPCDg7t4jdWuU2ycTJRwScZ/SMnBmB7zSChLSvWpQU3Lc1LUp6A==",
-			"peerDependencies": {
-				"@better-auth/core": {
-					"specifier": "^1.7.31",
-					"version": "1.7.31",
-				},
-				"better-auth": {
-					"specifier": "^1.7.31",
-					"version": "1.7.31",
-				},
-				"better-call": {
-					"specifier": "~1.4.5",
-					"version": "1.4.6",
-				},
-				"stripe": {
-					"specifier": "^18 || ^19 || ^20 || ^21 || ^22 || ^23",
-					"version": "23.4.0",
-				},
-			},
-			"dependencies": {
-				"defu": "6.1.7",
-				"zod": "4.6.6",
 			},
 		},
 

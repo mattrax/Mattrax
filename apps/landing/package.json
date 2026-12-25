@@ -16,7 +16,6 @@
   "dependencies": {
     "@better-auth/oauth-provider": "catalog:",
     "@better-auth/passkey": "catalog:",
-    "@better-auth/stripe": "catalog:",
     "@fontsource-variable/geist": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@mattrax/ui": "workspace:*",

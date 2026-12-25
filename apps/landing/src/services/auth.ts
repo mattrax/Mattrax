@@ -6,17 +6,13 @@ import { bearer, deviceAuthorization, emailOTP, jwt, signJWT } from "better-auth
 import type { JwtOptions } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
-import { stripe } from "@better-auth/stripe";
-import type Stripe from "stripe";
 import { Schema } from "effect";
 import type { Effect } from "effect";
-import { authorizeBilling, pushLimitFor, stripePlans, UNREACHABLE_MESSAGE } from "./billing";
 import { mattraxServerDiscovery } from "./sso";
-import { stripePriceIds } from "./stripe";
 import { sendSignInCode } from "./identity";
 import type { AppServices } from "./runtime";
 import { DEVICE_PAGE_PATH } from "./paths";
-import { idToken, MTTX_CLIENT_ID } from "./tokens";
+import { MTTX_CLIENT_ID } from "./tokens";
 
 const SignedTokenBody = Schema.Struct({
   claims: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Array(Schema.String)])),
@@ -41,8 +37,6 @@ export interface AuthDeps {
   readonly db: D1Database | DatabaseSync;
   readonly publicUrl: string;
   readonly secret: string;
-  readonly stripe: Stripe;
-  readonly stripeWebhookSecret: string;
   readonly run: RunServices;
   readonly rateLimit: (key: string, strict: boolean) => Promise<boolean>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
@@ -130,40 +124,6 @@ export function createAuth(deps: AuthDeps) {
             },
           },
         ],
-      }),
-      stripe({
-        stripeClient: deps.stripe,
-        stripeWebhookSecret: deps.stripeWebhookSecret,
-        createCustomerOnSignUp: false,
-        subscription: {
-          enabled: true,
-          plans: async () => stripePlans(await stripePriceIds(deps.stripe)),
-          authorizeReference: async ({ user, referenceId, action }, ctx) => {
-            const account = { id: user.id, name: user.name, email: user.email, emailVerified: user.emailVerified };
-            const decision = await deps.run(
-              authorizeBilling({
-                account,
-                referenceId,
-                action,
-                idToken: (audience, now) => signJWT(ctx, { options: jwtOptions, payload: idToken({ issuer: origin.origin, audience, account, now }).claims }),
-              }),
-            );
-            if (decision === "unreachable") throw new APIError("SERVICE_UNAVAILABLE", { message: UNREACHABLE_MESSAGE });
-            return decision === "allowed";
-          },
-          onSubscriptionComplete: async ({ subscription }) => {
-            await deps.run(pushLimitFor(subscription.referenceId));
-          },
-          onSubscriptionCreated: async ({ subscription }) => {
-            await deps.run(pushLimitFor(subscription.referenceId));
-          },
-          onSubscriptionUpdate: async ({ subscription }) => {
-            await deps.run(pushLimitFor(subscription.referenceId));
-          },
-          onSubscriptionDeleted: async ({ subscription }) => {
-            await deps.run(pushLimitFor(subscription.referenceId));
-          },
-        },
       }),
     ],
   });

@@ -21,6 +21,7 @@ const config = {
   operatorEmail: OPERATOR_EMAIL,
   vendorKeyArn: env.VENDOR_KEY_ARN,
   hostedServerKeys: JSON.parse(env.HOSTED_SERVER_KEYS) as ServicesConfig["Service"]["hostedServerKeys"],
+  stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
 };
 
 const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });
@@ -41,10 +42,8 @@ const app = createServicesApp({
     Connections.layer((keyId) => exports.ServerConnection.getByName(keyId)),
   ),
   authDatabase: env.DB,
-  stripe,
   publicUrl: env.PUBLIC_URL,
   secret: env.BETTER_AUTH_SECRET,
-  stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
   rateLimit: async (key, strict) => {
     const binding = strict ? env.AUTH_STRICT : env.AUTH_LIMIT;
     const outcome = await binding.limit({ key }).catch(() => ({ success: false }));

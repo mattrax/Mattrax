@@ -3,6 +3,7 @@ import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { prerender } from "prerender-crawler/vite";
 import { spawn } from "node:child_process";
+import { register } from "node:module";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
@@ -10,6 +11,8 @@ import type { Plugin } from "vite";
 
 // Unit tests run in Node and inject their own bindings.
 const isTest = process.env.VITEST !== undefined;
+
+if (!isTest) register("./scripts/cloudflare-workers-hooks.mjs", import.meta.url);
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 

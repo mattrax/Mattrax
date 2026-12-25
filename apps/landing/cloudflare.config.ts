@@ -63,7 +63,8 @@ export default defineConfig((ctx) => ({
       ),
       // Stripe billing for hosted tenants. Set as Worker secrets, or in .dev.vars
       // for development. STRIPE_API_KEY is the runtime restricted key;
-      // STRIPE_WEBHOOK_SECRET is the webhook signing secret (Better Auth's Stripe plugin receives events at /services/auth/stripe/webhook).
+      // STRIPE_WEBHOOK_SECRET signs the tenant subscription events Stripe sends to /services/api/stripe/webhook.
+      // Each hosted tenant is its own Stripe customer; no account is ever a customer.
       // Prices are found at runtime by their lookup keys (src/services/stripe.ts).
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),

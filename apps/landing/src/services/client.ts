@@ -23,14 +23,6 @@ export async function servicesFetch<T>(path: string, init: { method?: string; bo
   return data as T;
 }
 
-export interface Subscription {
-  readonly status: string;
-  readonly plan: string;
-  readonly period_end: number | null;
-  readonly trial_end: number | null;
-  readonly cancel_at_period_end: boolean;
-}
-
 export interface Tenant {
   readonly server_key: string;
   readonly tenant_id: string;
@@ -40,7 +32,7 @@ export interface Tenant {
   readonly connected: boolean;
   readonly hosted: boolean;
   readonly permissions: readonly string[];
-  readonly subscription: Subscription | null;
+  readonly subscription_status: string | null;
 }
 
 export interface TenantDetail extends Tenant {

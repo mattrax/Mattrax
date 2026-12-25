@@ -20,13 +20,13 @@ const subscribed: readonly Action[] = [
   { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
   { kind: "setAccess", server: HOSTED, slot: 0, mask: 1 },
   { kind: "connect", server: HOSTED },
-  { kind: "subscribe", user: "alice", server: HOSTED, slot: 0 },
+  { kind: "billing", user: "alice", server: HOSTED, slot: 0 },
   { kind: "checkout", checkout: 0, pay: true },
 ];
 
 describe("Cloud Services regressions", () => {
-  it("lifts the limit when a subscription found in Stripe before its webhook refuses a second Checkout", async () => {
-    await replay([...subscribed, { kind: "subscribe", user: "alice", server: HOSTED, slot: 0 }]);
+  it("lifts the limit when opening billing finds the subscription in Stripe before its webhook", async () => {
+    await replay([...subscribed, { kind: "billing", user: "alice", server: HOSTED, slot: 0 }]);
   });
 
   it("limits a tenant again when it is undeleted after its subscription ended while its server was away", async () => {

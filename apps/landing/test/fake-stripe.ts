@@ -289,17 +289,15 @@ export class FakeStripe {
       const price = this.priceById(match[1] ?? "");
       return price ? Response.json(price) : this.error(404, "No such price");
     }
-    if (route === "GET /v1/customers/search") {
-      const query = textOf(params.query) ?? "";
-      const email = /email:"([^"]+)"/.exec(query)?.[1];
-      const found = [...this.customers.values()].filter((customer) => email !== undefined && customer.email === email && customer.metadata.customerType !== "organization");
-      return Response.json({ object: "search_result", data: found.slice(0, 1), has_more: false, url: path });
-    }
     if (route === "GET /v1/customers") return Response.json(this.list([...this.customers.values()], path));
     if (route === "POST /v1/customers") {
       const customer = { id: this.nextId("cus"), object: "customer" as const, name: textOf(params.name) ?? "", email: textOf(params.email) ?? "", metadata: stringsOf(params.metadata) };
       this.customers.set(customer.id, customer);
       return Response.json(customer);
+    }
+    if ((match = route.match(/^DELETE \/v1\/customers\/([^/]+)$/))) {
+      const deleted = this.customers.delete(match[1] ?? "");
+      return deleted ? Response.json({ id: match[1], object: "customer", deleted: true }) : this.error(404, "No such customer");
     }
     if ((match = route.match(/^(GET|POST) \/v1\/customers\/([^/]+)$/))) {
       const customer = this.customers.get(match[2] ?? "");

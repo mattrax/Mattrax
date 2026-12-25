@@ -96,11 +96,15 @@ export const testConfig = {
   operatorEmail: "ops@mattrax.app",
   vendorKeyArn: "in-memory",
   hostedServerKeys: [] as readonly string[],
+  stripeWebhookSecret: "whsec_test",
 };
 
 export const notConnected = Connections.layer(() => ({ request: async () => ({ error: { code: "not_connected", message: "The server is not connected." } }) }));
 
-export const testServices = (db: DatabaseSync, options: { readonly hostedServerKeys?: readonly string[]; readonly connections?: Layer.Layer<Connections> } = {}) =>
+export const testServices = (
+  db: DatabaseSync,
+  options: { readonly hostedServerKeys?: readonly string[]; readonly connections?: Layer.Layer<Connections>; readonly stripe?: Stripe } = {},
+) =>
   Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -110,7 +114,7 @@ export const testServices = (db: DatabaseSync, options: { readonly hostedServerK
         Layer.succeed(Entropy, {
           bytes: (length: number) => Uint8Array.from({ length }, () => (counter++ * 73 + 11) & 255),
         }),
-        Layer.succeed(StripeClient, new Stripe("sk_test_unused")),
+        Layer.succeed(StripeClient, options.stripe ?? new Stripe("sk_test_unused")),
         Layer.succeed(Mailer, { send: () => Effect.succeed("message") }),
         Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
         KeyAudit.layerNone,

@@ -52,6 +52,10 @@ export default defineConfig({
         rules: { "no-console": "off" },
       },
       {
+        files: ["**/cloudflare.config.ts"],
+        rules: { "import/no-namespace": "off" },
+      },
+      {
         files: [
           "apps/landing/src/lib/analytics.ts",
           "apps/mattrax/web/src/components/app-error-fallback.tsx",
