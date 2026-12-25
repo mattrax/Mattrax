@@ -212,7 +212,7 @@ pub async fn setup_with_urls(
     );
     settings.services_url = services_url;
     settings.apns_url = apns_url;
-    let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new().expect("egress"));
+    let egress: Arc<dyn Egress> = Arc::new(ReqwestEgress::new("mattrax-test").expect("egress"));
     let seams = Seams {
         clock: clock.clone(),
         ..Seams::production(egress)

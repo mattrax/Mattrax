@@ -265,6 +265,7 @@ fn check_literal_host(url: &Url) -> Result<(), Error> {
 pub struct ReqwestEgress {
     safe: reqwest::Client,
     trusted: reqwest::Client,
+    user_agent: String,
 }
 
 impl ReqwestEgress {
@@ -272,18 +273,24 @@ impl ReqwestEgress {
         clippy::disallowed_methods,
         reason = "this is the production implementation of Egress"
     )]
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(user_agent: &str) -> Result<Self, Error> {
         let safe = reqwest::Client::builder()
+            .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(SafeResolver))
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|error| Error::new(error.to_string()))?;
         let trusted = reqwest::Client::builder()
+            .user_agent(user_agent)
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| Error::new(error.to_string()))?;
-        Ok(Self { safe, trusted })
+        Ok(Self {
+            safe,
+            trusted,
+            user_agent: user_agent.to_owned(),
+        })
     }
 
     fn client(&self, policy: Policy) -> &reqwest::Client {
@@ -298,10 +305,11 @@ impl ReqwestEgress {
     clippy::disallowed_methods,
     reason = "this is the production implementation of Egress"
 )]
-fn identity_client(identity: &ClientIdentity) -> Result<reqwest::Client, Error> {
+fn identity_client(identity: &ClientIdentity, user_agent: &str) -> Result<reqwest::Client, Error> {
     let identity = reqwest::Identity::from_pem(&identity.pem)
         .map_err(|error| Error::new(format!("could not build client identity: {error}")))?;
     reqwest::Client::builder()
+        .user_agent(user_agent)
         .identity(identity)
         .timeout(Duration::from_secs(30))
         .build()
@@ -315,7 +323,7 @@ impl Egress for ReqwestEgress {
 
     fn send(&self, policy: Policy, request: Request) -> SendFuture<'_> {
         let client = match &request.client_identity {
-            Some(identity) => identity_client(identity),
+            Some(identity) => identity_client(identity, &self.user_agent),
             None => Ok(self.client(policy).clone()),
         };
         Box::pin(async move {

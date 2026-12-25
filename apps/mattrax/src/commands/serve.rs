@@ -295,7 +295,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
                 }
             };
 
-            let egress = ReqwestEgress::new()
+            let egress = ReqwestEgress::new(concat!("mattrax/", env!("CARGO_PKG_VERSION")))
                 .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
             let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
