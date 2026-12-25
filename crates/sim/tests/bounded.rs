@@ -74,7 +74,7 @@ const REQUIRED: [&str; 35] = [
     "denied-approve",
     "restart",
     "sign-out",
-    "created-with-key",
+    "created-with-secret",
     "created-with-services",
     "grant-refused",
     "cli-account-sign-in",

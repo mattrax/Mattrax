@@ -5,11 +5,17 @@ import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isCode } from "~/lib/api";
-import type { ServicesHealth } from "~/lib/api";
+import type { ProviderOption, ServicesHealth, Session } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 import { renderGenesisConfig } from "~/lib/genesis";
 import { loadShell, shell } from "~/lib/shell";
-import { canCreateTenants, newTenantId, readTenantGrant, tenantGrantUrl } from "~/lib/creation";
+import {
+  accountGenesis,
+  canCreateTenants,
+  newTenantId,
+  readTenantGrant,
+  tenantGrantUrl,
+} from "~/lib/creation";
 import type { TenantGrant } from "~/lib/creation";
 import { rememberTenant } from "~/lib/tenants";
 
@@ -205,21 +211,99 @@ function ContinueWithMattrax(props: {
   );
 }
 
-function CreateWithCli() {
+function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | null }) {
+  const navigate = useNavigate();
+  const [name, setName] = createSignal("");
+  const [secret, setSecret] = createSignal("");
+  const [error, setError] = createSignal<unknown>(null);
+  const [busy, setBusy] = createSignal(false);
+  const mattraxAccount = () => props.mattrax?.identity === props.session.provider;
+
+  const create = async (trimmed: string) => {
+    const tenantId = newTenantId();
+    setBusy(true);
+    try {
+      const { tenant } = await api.createTenant({
+        tenant_id: tenantId,
+        name: trimmed,
+        setup_secret: secret().trim(),
+        config: accountGenesis(tenantId, trimmed, props.session.subject),
+      });
+      rememberTenant(tenant.id);
+      await loadShell();
+      navigate(`/new?tenant=${tenant.id}`, { replace: true });
+    } catch (error_) {
+      setError(
+        isCode(error_, "invalid-grant")
+          ? new Error("That isn't this server's setup secret.")
+          : creationError(error_),
+      );
+      setBusy(false);
+    }
+  };
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    setError(null);
+    const trimmed = name().trim();
+    if (!trimmed || !secret().trim()) {
+      setError(new Error("Enter a tenant name and the setup secret."));
+      return;
+    }
+    void create(trimmed);
+  };
+
   return (
-    <Panel
-      title="Create a tenant with mttx"
-      description="This server lets holders of its creator keys create tenants."
+    <Show
+      when={mattraxAccount()}
+      fallback={
+        <Panel
+          title="Create a tenant with mttx"
+          description="This server creates tenants with its setup secret."
+        >
+          <p class="text-sm text-muted-foreground">
+            In a new Git repository, run{" "}
+            <code class="font-mono text-xs">
+              mttx init --server {window.location.origin} --secret &lt;setup secret&gt;
+            </code>
+            . It writes <code class="font-mono text-xs">mattrax.yaml</code>, creates the tenant and
+            signs you in.
+          </p>
+        </Panel>
+      }
     >
-      <div class="space-y-3 text-sm">
-        <p class="text-muted-foreground">
-          In a new Git repository, run{" "}
-          <code class="font-mono text-xs">mttx init --server {window.location.origin}</code> with a
-          creator key. It writes <code class="font-mono text-xs">mattrax.yaml</code>, creates the
-          tenant and signs you in.
-        </p>
-      </div>
-    </Panel>
+      <Panel
+        title="Create a tenant with the setup secret"
+        description="Enter the setup secret from the server's operator. Your Mattrax account becomes the tenant's first administrator."
+      >
+        <form class="space-y-4" novalidate onSubmit={submit}>
+          <Field label="Tenant name">
+            <Input
+              class="h-9"
+              value={name()}
+              placeholder="Acme Operations"
+              autocomplete="organization"
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+          </Field>
+          <Field label="Setup secret">
+            <Input
+              class="h-9"
+              type="password"
+              value={secret()}
+              autocomplete="off"
+              onInput={(event) => setSecret(event.currentTarget.value)}
+            />
+          </Field>
+          <ErrorText error={error()} />
+          <div class="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+            <Button type="submit" disabled={busy()}>
+              {busy() ? "Creating…" : "Create tenant"}
+            </Button>
+          </div>
+        </form>
+      </Panel>
+    </Show>
   );
 }
 
@@ -244,20 +328,24 @@ export default function NewTenantPage() {
             <Show when={shell()}>
               {(current) => (
                 <Switch>
-                  <Match when={current().tenantCreation.services}>
-                    <ContinueWithMattrax
-                      services={current().servicesUrl}
-                      health={current().services}
-                      open={current().tenantCreation.any_account}
-                    />
-                  </Match>
                   <Match when={canCreateTenants(current().tenantCreation)}>
-                    <CreateWithCli />
+                    <div class="grid gap-6">
+                      <Show when={current().tenantCreation.services}>
+                        <ContinueWithMattrax
+                          services={current().servicesUrl}
+                          health={current().services}
+                          open={current().tenantCreation.any_account}
+                        />
+                      </Show>
+                      <Show when={current().tenantCreation.secret}>
+                        <CreateWithSecret session={current().session} mattrax={current().mattrax} />
+                      </Show>
+                    </div>
                   </Match>
                   <Match when={true}>
                     <EmptyState
                       title="This server doesn't create tenants"
-                      description="Tenant creation is off because MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by setting it to an operator key (p256:…, from mttx creator-key create), to services, or to mattrax:email=<address>."
+                      description="Tenant creation is off because MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by setting it to a setup secret (secret:…, from mttx setup-secret), to services, or to mattrax:email=<address>."
                     />
                   </Match>
                 </Switch>

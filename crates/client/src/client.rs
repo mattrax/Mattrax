@@ -30,6 +30,7 @@ use crate::credentials::StoredCredential;
 use crate::deployment::ApproveDeploymentError;
 use crate::dpop::DpopKey;
 use crate::error::{ApiError, ApiFailure, CallError, Error};
+use crate::machines::CreationCredential;
 use crate::transport::{Auth, RuseTransport};
 
 pub use mttx_api::DeviceAuthorization as DeviceAuthorizationResponse;
@@ -494,13 +495,18 @@ impl Client {
         &self,
         tenant_id: &TenantId,
         name: &str,
-        grant: &str,
+        credential: &CreationCredential,
         config: Option<ResolvedConfig>,
     ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
+        let (grant, setup_secret) = match credential {
+            CreationCredential::Grant(grant) => (Some(grant.clone()), None),
+            CreationCredential::Secret(secret) => (None, Some(secret.expose().to_owned())),
+        };
         let payload = CreateTenantRequest {
             tenant_id: tenant_id.clone(),
             name: name.to_owned(),
-            grant: grant.to_owned(),
+            grant,
+            setup_secret,
             config,
         };
         call!(
@@ -514,19 +520,6 @@ impl Client {
             payload
         )
         .and_then(take)
-    }
-
-    /// Creates a tenant under the client-chosen `tenant_id`.
-    pub async fn create_tenant(
-        &self,
-        tenant_id: &TenantId,
-        name: &str,
-        grant: &str,
-        config: Option<ResolvedConfig>,
-    ) -> Result<CreateTenantResponse, Error> {
-        self.create_tenant_typed(tenant_id, name, grant, config)
-            .await
-            .map_err(CallError::into_error)
     }
 
     pub async fn get_tenant_typed(

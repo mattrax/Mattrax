@@ -74,7 +74,7 @@ pub enum Action {
         actor: Actor,
         replica: usize,
         tenant: usize,
-        #[serde(default, skip_serializing_if = "crate::creators::Creator::is_key")]
+        #[serde(default, skip_serializing_if = "crate::creators::Creator::is_secret")]
         creator: crate::creators::Creator,
     },
     /// Store a configuration as a pending deployment. The tenant's creator stays

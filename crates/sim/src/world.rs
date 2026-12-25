@@ -25,7 +25,7 @@ use crate::actions::EnrollTwist;
 use crate::actions::Extras;
 use crate::actions::{Action, Actor, Grant, Role};
 use crate::cli::{MemFiles, ReplicaEgress, Routers};
-use crate::creators::{CreatedBy, Creator, CreatorKey};
+use crate::creators::{CreatedBy, Creator, OPERATOR_SECRET, WRONG_SECRET};
 use crate::faults::{CrashGate, Sched};
 use crate::idp::{self, SimIdp};
 use crate::net::Net;
@@ -687,7 +687,7 @@ impl World {
         Ok(world)
     }
 
-    /// Creates the home tenant with the operator's key: its genesis names the
+    /// Creates the home tenant with the operator's setup secret: its genesis names the
     /// `sso` provider and makes someone who isn't an actor its administrator.
     async fn create_home(&mut self) -> Result<(), Failure> {
         let id = self.replicas[0]
@@ -701,14 +701,15 @@ impl World {
             "access": [{ "provider": idp::PROVIDER_ID, "email": HOME_ADMIN, "role": Role::Administrator.name() }],
         } });
         config["tenant"]["providers"] = json!([sso_provider()]);
-        let grant = CreatorKey::operator().grant(PUBLIC_URL, &id, self.now_unix(), false);
         let reply = self
             .browser(
                 0,
                 Method::POST,
                 "/api/v1/tenants",
                 &[],
-                Some(json!({ "tenant_id": id, "name": "Home", "grant": grant, "config": config })),
+                Some(
+                    json!({ "tenant_id": id, "name": "Home", "setup_secret": OPERATOR_SECRET, "config": config }),
+                ),
             )
             .await?;
         expect(&reply, "setup", |status| status == 201)?;
@@ -2122,13 +2123,17 @@ impl World {
         creator: Creator,
         id: &str,
     ) -> Result<Option<(Value, Option<CreatedBy>)>, Failure> {
-        let now = self.now_unix();
-        let grant = match creator {
-            Creator::Key => CreatorKey::operator().grant(PUBLIC_URL, id, now, false),
-            Creator::ExpiredKey => CreatorKey::operator().grant(PUBLIC_URL, id, now, true),
-            Creator::RogueKey => CreatorKey::rogue().grant(PUBLIC_URL, id, now, false),
+        let mut body = match creator {
+            Creator::Secret => {
+                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": OPERATOR_SECRET })
+            }
+            Creator::WrongSecret => {
+                json!({ "tenant_id": id, "name": TENANT_NAME, "setup_secret": WRONG_SECRET })
+            }
             Creator::Services => match self.services_grant(actor, replica, id)? {
-                Some((grant, true)) => grant,
+                Some((grant, true)) => {
+                    json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant })
+                }
                 Some((grant, false)) => {
                     let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
                     return Ok(Some((body, None)));
@@ -2137,7 +2142,6 @@ impl World {
             },
         };
         let trusted = self.trusted_creator(actor, replica, creator);
-        let mut body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
         if creator != Creator::Services || self.config().provider == Provider::Tenant {
             let access = BTreeMap::from([(actor, Role::Administrator)]);
             body["config"] = self.config_with(id, &access, None, false, &Extras::default());
@@ -2155,11 +2159,13 @@ impl World {
     ) -> Option<CreatedBy> {
         let services = self.config().services;
         match creator {
-            Creator::Key => crate::creators::trusts_key(services).then_some(CreatedBy::Key),
+            Creator::Secret => {
+                crate::creators::trusts_secret(services).then_some(CreatedBy::Secret)
+            }
             Creator::Services => self
                 .services_allows(actor, replica)
                 .then_some(CreatedBy::Account(actor)),
-            Creator::RogueKey | Creator::ExpiredKey => None,
+            Creator::WrongSecret => None,
         }
     }
 
@@ -2265,7 +2271,7 @@ impl World {
                 self.tenants
                     .push(TenantModel::genesis(id.to_owned(), actor, created_by));
                 self.coverage.insert(match created_by {
-                    CreatedBy::Key => "created-with-key",
+                    CreatedBy::Secret => "created-with-secret",
                     CreatedBy::Account(_) => "created-with-services",
                 });
             }

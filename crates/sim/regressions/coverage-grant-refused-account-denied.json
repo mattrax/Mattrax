@@ -7,7 +7,7 @@
       "actor": "bob",
       "replica": 0,
       "tenant": 0,
-      "creator": "rogue_key"
+      "creator": "wrong_secret"
     },
     {
       "op": "create_tenant",

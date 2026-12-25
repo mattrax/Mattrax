@@ -36,7 +36,7 @@ Cloud Services knows **Mattrax accounts** and which **servers** (by server key) 
 
 - `MATTRAX_SERVICES=on|off` (default `on`). Debug builds only: `MATTRAX_SERVICES_URL`.
 - `MATTRAX_TENANT_CREATORS` is **required** (startup error when unset or empty), a comma-separated list of:
-  - `p256:<base64url>`: an operator key (key grants);
+  - `secret:<sha256 hex>`: the hash of an operator's setup secret;
   - `services`: Cloud Services grants for any Mattrax account (Mattrax Cloud sets this);
   - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services grants for those accounts only (ASCII case-insensitive email);
   - `none`: creation off (alone only).

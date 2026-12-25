@@ -4,8 +4,8 @@ pub mod sign_in;
 mod tests;
 
 pub use init::{
-    Creator, GenesisAnswer, Init, InitContext, InitEffect, InitError, InitEvent, InitState,
-    LocalKey,
+    CreationCredential, Creator, GenesisAnswer, Init, InitContext, InitEffect, InitError,
+    InitEvent, InitState,
 };
 pub use sign_in::{
     Approval, Authorization, GoneReason, Identity, Poll, Save, SignIn, SignInEffect, SignInError,

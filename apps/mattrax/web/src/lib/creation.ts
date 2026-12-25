@@ -10,7 +10,17 @@ export function newTenantId(now = Date.now()): string {
 }
 
 export function canCreateTenants(creation: TenantCreation): boolean {
-  return creation.services || creation.keys.length > 0;
+  return creation.services || creation.secret;
+}
+
+export function accountGenesis(tenantId: string, name: string, subject: string) {
+  return {
+    tenant: {
+      id: tenantId,
+      name,
+      access: [{ role: "administrator", provider: MATTRAX_PROVIDER, subject }],
+    },
+  };
 }
 
 export function servicesUrl(mattrax: ProviderOption | null): string | null {

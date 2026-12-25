@@ -73,7 +73,7 @@ impl TestServerBuilder {
         self
     }
 
-    /// Set `MATTRAX_TENANT_CREATORS`, such as `"services"`, `"p256:<key>"` or `"none"`.
+    /// Set `MATTRAX_TENANT_CREATORS`, such as `"services"`, `"secret:<hash>"` or `"none"`.
     /// Unset, tests run with `none`.
     pub fn tenant_creators(mut self, creators: impl Into<String>) -> Self {
         self.tenant_creators = Some(creators.into());

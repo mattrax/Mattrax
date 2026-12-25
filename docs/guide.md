@@ -43,15 +43,15 @@ mttx init --server https://mdm.example.com
 
 It then does the following:
 
-1. Gets a creation grant. With a creator key the server trusts, it signs one locally. Otherwise it asks Mattrax Cloud Services, signing you in to your Mattrax account.
-2. Asks for the tenant's name. With a creator key, it also asks for the tenant's sign-in provider and first administrator.
+1. Chooses how to create the tenant. With a setup secret (`--secret` or `MATTRAX_SETUP_SECRET`), it presents the secret. Otherwise it asks Mattrax Cloud Services for a creation grant, signing you in to your Mattrax account. On a server that only accepts its setup secret, it asks for the secret.
+2. Asks for the tenant's name. With a setup secret, it also asks for the tenant's sign-in provider and first administrator.
 3. Creates the tenant, then signs you in to it. Through Cloud Services, your Mattrax account becomes its first administrator.
 
-On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds a creator key, any Mattrax account when it lists `services`, or the Mattrax accounts it names (`mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…`). If the server refuses your Mattrax account, ask its operator to add `mattrax:email=<your email>` to `MATTRAX_TENANT_CREATORS`. Mattrax Cloud lets any Mattrax account create tenants. See [Creating tenants](./self-hosting.md#creating-tenants).
+On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds its setup secret, any Mattrax account when it lists `services`, or the Mattrax accounts it names (`mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…`). If the server refuses your Mattrax account, ask its operator to add `mattrax:email=<your email>` to `MATTRAX_TENANT_CREATORS`. Mattrax Cloud lets any Mattrax account create tenants. See [Creating tenants](./self-hosting.md#creating-tenants).
 
 `mttx init` writes two files:
 
-- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a creator key, the provider and email you gave.
+- `mattrax.yaml`, the tenant's configuration. It contains the tenant's ID and an `administrator` entry for you: your Mattrax account, or with a setup secret, the provider and email you gave.
 - `AGENTS.md`, instructions for coding agents that work in this repository. See [Working with agents](#working-with-agents).
 
 If the server has [Mattrax Cloud Services](./self-hosting.md#set-up-with-mattrax-cloud-services) on, there's nothing else to set up: the tenant appears under your Mattrax account on mattrax.app, and Cloud Services can sign its Apple push certificate.

@@ -29,7 +29,7 @@ pub struct Settings {
     pub dns_url: String,
     /// `MATTRAX_ANALYTICS=on`: the web UI loads PostHog through the server's first-party proxy.
     pub analytics: bool,
-    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`, required: `p256:<base64url>` keys, `services`, `mattrax:email=`, `mattrax:email_domain=` and `mattrax:subject=` entries, comma-separated, or `none`.
+    /// Who may create tenants, `MATTRAX_TENANT_CREATORS`, required: `secret:<sha256 hex>` setup secret hashes, `services`, `mattrax:email=`, `mattrax:email_domain=` and `mattrax:subject=` entries, comma-separated, or `none`.
     pub tenant_creators: Option<String>,
 }
 

@@ -21,7 +21,7 @@ export type ServicesHealth = {
 export type TenantCreation = {
   services: boolean;
   any_account: boolean;
-  keys: string[];
+  secret: boolean;
 };
 
 export type Identity = {
@@ -241,8 +241,13 @@ export const api = {
     }));
   },
   tenant: (id: string) => request<TenantDetail>(tenantPath(id)),
-  createTenant: (body: { tenant_id: string; name: string; grant: string }) =>
-    request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
+  createTenant: (body: {
+    tenant_id: string;
+    name: string;
+    grant?: string;
+    setup_secret?: string;
+    config?: unknown;
+  }) => request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
   rotateEnrollmentToken: (id: string) =>

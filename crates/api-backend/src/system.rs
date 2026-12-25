@@ -55,7 +55,7 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                 tenant_creation: TenantCreation {
                     services: state.tenant_creators.accepts_services_grants(),
                     any_account: state.tenant_creators.services,
-                    keys: state.tenant_creators.key_ids(),
+                    secret: !state.tenant_creators.secrets.is_empty(),
                 },
             };
             if storage == HealthStatus::Ok && depot == HealthStatus::Ok {

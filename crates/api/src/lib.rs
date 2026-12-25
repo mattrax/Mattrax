@@ -245,8 +245,8 @@ pub struct TenantCreation {
     pub services: bool,
     /// Whether every Mattrax account may create tenants (`services` in `MATTRAX_TENANT_CREATORS`).
     pub any_account: bool,
-    /// The IDs of the operator keys that may sign creation grants: base64url (no padding) of SHA-256 over the 65-byte P-256 public key.
-    pub keys: Vec<String>,
+    /// Whether `MATTRAX_TENANT_CREATORS` lists a setup secret (`secret:`), which creates tenants without a Mattrax account.
+    pub secret: bool,
 }
 
 /// The server's version, the state of its dependencies, and how it uses Cloud Services.
@@ -257,7 +257,7 @@ pub struct Health {
     /// State of the metadata database.
     pub depot: HealthStatus,
     pub services: ServicesHealth,
-    /// Who may create tenants. Creation is off when `services` is false and `keys` is empty.
+    /// Who may create tenants. Creation is off when `services` and `secret` are both false.
     pub tenant_creation: TenantCreation,
 }
 
@@ -326,9 +326,13 @@ pub struct CreateTenantRequest {
     pub tenant_id: TenantId,
     /// Display name for the tenant.
     pub name: String,
-    /// The creation grant: an ES256 JWT with `typ: mattrax-tenant-grant+jwt`, signed by a creator key in `MATTRAX_TENANT_CREATORS` or by Mattrax Cloud Services.
-    pub grant: String,
-    /// The genesis configuration, a resolved configuration with no secrets or files whose `tenant.id` is `tenant_id`. Required with a key grant. With a services grant it defaults to granting the Mattrax account `administrator` through `provider: mattrax`.
+    /// A creation grant from Mattrax Cloud Services: an ES256 JWT with `typ: mattrax-tenant-grant+jwt` for a Mattrax account. Send this or `setup_secret`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    /// The operator's setup secret, whose SHA-256 `MATTRAX_TENANT_CREATORS` lists as `secret:<hex>`. Send this or `grant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_secret: Option<String>,
+    /// The genesis configuration, a resolved configuration with no secrets or files whose `tenant.id` is `tenant_id`. Required with a setup secret. With a services grant it defaults to granting the Mattrax account `administrator` through `provider: mattrax`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ResolvedConfig>,
 }
@@ -373,7 +377,7 @@ pub const CREATE_TENANT: CreatedRoute<
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
-    "Creates a tenant with a genesis deployment, authorised by the creation grant in the body rather than a session. A key grant needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is `none`, and `403 creator-not-allowed` when it doesn't allow a services grant's Mattrax account.",
+    "Creates a tenant with a genesis deployment, authorised by the setup secret or creation grant in the body rather than a session. A setup secret needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is `none`, and `403 creator-not-allowed` when it doesn't allow a services grant's Mattrax account.",
     "The tenant.",
 );
 

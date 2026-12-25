@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::error::Error;
 use crate::select::MATTRAX_PROVIDER;
 
-/// What a key grant's genesis configuration grants: the first administrator,
+/// What a setup secret's genesis configuration grants: the first administrator,
 /// by email or subject, through one sign-in provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Genesis {
@@ -45,7 +45,7 @@ pub enum GenesisProvider {
 /// The ID the genesis configuration gives an OpenID Connect provider.
 pub const GENESIS_OIDC_PROVIDER: &str = "sso";
 
-/// The genesis configuration for a key grant: the provider, and an
+/// The genesis configuration for a setup secret: the provider, and an
 /// `administrator` access entry through it narrowed to the administrator's
 /// email or subject.
 pub fn genesis_config(

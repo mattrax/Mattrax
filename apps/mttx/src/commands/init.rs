@@ -1,7 +1,8 @@
 //! `mttx init`: create a tenant and write its configuration.
 //!
-//! The tenant is created with a creation grant: signed here by a creator key,
-//! or issued by Mattrax Cloud Services for the signed-in Mattrax account.
+//! The tenant is created with the server's setup secret (`--secret` or
+//! `MATTRAX_SETUP_SECRET`), or with a creation grant Mattrax Cloud Services
+//! issues for the signed-in Mattrax account.
 //! After creating, `mttx init` signs in to the tenant, which proves its
 //! genesis configuration lets someone in.
 
@@ -10,12 +11,10 @@ use std::str::FromStr as _;
 
 use lexopt::prelude::*;
 use mttx_api::CreateTenantResponse;
-use mttx_client::creator::sign_grant;
 use mttx_client::init::{AdministratorBy, GenesisProvider};
-use mttx_client::machines::{
-    GenesisAnswer, Init, InitContext, InitEffect, InitEvent, InitState, LocalKey,
-};
+use mttx_client::machines::{GenesisAnswer, Init, InitContext, InitEffect, InitEvent, InitState};
 use mttx_client::services::Services;
+use mttx_client::setup_secret::SetupSecret;
 use mttx_client::{CLOUD_URL, Client, Context, Credentials, normalise_server};
 use mttx_domain::{DeploymentVersion, TenantId};
 use mttx_machine::{Cx, run as run_machine};
@@ -38,7 +37,7 @@ pub const COMMAND: Command = Command {
 pub const ACTION: Action = Action {
     name: "init",
     about: "Create a tenant and write its configuration at --config (default ./mattrax.yaml)",
-    usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--key <name>]",
+    usage: "mttx init [--config <path>] [--server <url>] [--name <name>] [--secret <setup secret>]",
     run: run_action,
 };
 
@@ -49,7 +48,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
 fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error> {
     let mut server = None;
     let mut name = None;
-    let mut key = None;
+    let mut secret = None;
     while let Some(arg) = parser.next()? {
         match arg {
             Short('h') | Long("help") => {
@@ -58,7 +57,7 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
             }
             Long("server") => server = Some(parser.value()?.string()?),
             Long("name") => name = Some(parser.value()?.string()?),
-            Long("key") => key = Some(parser.value()?.string()?),
+            Long("secret") => secret = Some(parser.value()?.string()?),
             arg => return Err(Usage::unexpected(arg).into()),
         }
     }
@@ -70,7 +69,11 @@ fn run_action(parser: &mut lexopt::Parser, action: &'static Action) -> Result<()
             .unwrap_or_else(|| CLOUD_URL.to_owned()),
         config_path,
         name,
-        key,
+        secret: secret
+            .or(crate::host::setup_secret()?)
+            .as_deref()
+            .and_then(SetupSecret::new),
+        interactive: prompt::stdin_is_terminal(),
     }))
 }
 
@@ -97,14 +100,6 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     let credentials = Credentials::load(&context).map_err(crate::error::msg)?;
                     InitEvent::Inspected {
                         config_exists: crate::host::is_file(&config_path)?,
-                        keys: credentials
-                            .creator_keys
-                            .into_iter()
-                            .map(|key| LocalKey {
-                                name: key.name,
-                                id: key.id,
-                            })
-                            .collect(),
                         account: credentials.account.is_some(),
                     }
                 }
@@ -120,6 +115,9 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                             .map_err(|error| error.to_string()),
                     )
                 }
+                InitEffect::PromptSecret => InitEvent::SecretEntered(prompt::ask_hidden(
+                    "Setup secret (from `mttx setup-secret`): ",
+                )?),
                 InitEffect::PromptName => InitEvent::NameEntered(prompt::ask("Tenant name: ")?),
                 InitEffect::PromptGenesis { mattrax, problem } => {
                     if let Some(problem) = problem {
@@ -127,11 +125,6 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     }
                     InitEvent::GenesisEntered(prompt_genesis(mattrax)?)
                 }
-                InitEffect::SignKeyGrant {
-                    key_id,
-                    server,
-                    tenant_id,
-                } => InitEvent::Granted(key_grant(&context, &key_id, &server, &tenant_id)),
                 InitEffect::RequestServicesGrant {
                     server_key,
                     tenant_id,
@@ -140,14 +133,14 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                     server,
                     tenant_id,
                     name,
-                    grant,
+                    credential,
                     config,
                 } => {
                     let result = Client::new(&server, context.clone())
                         .create_tenant_typed(
                             &tenant_id,
                             &name,
-                            &grant,
+                            &credential,
                             config.map(|config| *config),
                         )
                         .await;
@@ -246,27 +239,6 @@ fn prompt_genesis(mattrax: bool) -> Result<GenesisAnswer, Error> {
         by,
         administrator,
     })
-}
-
-fn key_grant(
-    context: &Context,
-    key_id: &str,
-    server: &str,
-    tenant: &TenantId,
-) -> Result<String, String> {
-    let credentials = Credentials::load(context)?;
-    let stored = credentials
-        .creator_keys
-        .iter()
-        .find(|key| key.id == key_id)
-        .ok_or_else(|| format!("the creator key {key_id} is not on this machine"))?;
-    let key = stored.key.load()?;
-    sign_grant(
-        &key,
-        server,
-        tenant,
-        context.clock.now().unix_millis() / 1000,
-    )
 }
 
 async fn services_grant(

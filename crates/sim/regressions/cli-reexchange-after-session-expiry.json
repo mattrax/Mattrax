@@ -40,7 +40,7 @@
       "actor": "alice",
       "replica": 1,
       "tenant": 2,
-      "creator": "expired_key"
+      "creator": "wrong_secret"
     },
     {
       "op": "sign_out",

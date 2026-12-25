@@ -84,6 +84,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 tenant_id,
                 name,
                 grant,
+                setup_secret,
                 config,
             } = req.payload;
             if state.tenant_creators.is_off() {
@@ -109,26 +110,31 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     &[],
                 ));
             }
-            let grant = creation::verify(&state, &grant, &tenant_id)
-                .await
-                .map_err(|error| match error {
-                    GrantError::Unreachable(_) => problem(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "services-unavailable",
-                        error.to_string(),
-                    ),
-                    GrantError::Internal(_) => problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal",
-                        error.to_string(),
-                    ),
-                    GrantError::NotAllowed => problem(
-                        StatusCode::FORBIDDEN,
-                        "creator-not-allowed",
-                        error.to_string(),
-                    ),
-                    _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
-                })?;
+            let grant = creation::verify(
+                &state,
+                grant.as_deref(),
+                setup_secret.as_deref(),
+                &tenant_id,
+            )
+            .await
+            .map_err(|error| match error {
+                GrantError::Unreachable(_) => problem(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "services-unavailable",
+                    error.to_string(),
+                ),
+                GrantError::Internal(_) => problem(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    error.to_string(),
+                ),
+                GrantError::NotAllowed => problem(
+                    StatusCode::FORBIDDEN,
+                    "creator-not-allowed",
+                    error.to_string(),
+                ),
+                _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
+            })?;
             let creator = grant.actor(&state.mattrax_identity().unwrap_or_default());
 
             if let Some(created_by) = state
@@ -145,11 +151,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 (None, Creator::Account { subject, .. }) => {
                     account_genesis(&tenant_id, &name, subject).or_internal()?
                 }
-                (None, Creator::Key { .. }) => {
+                (None, Creator::Secret { .. }) => {
                     return Err(problem(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "config-required",
-                        "a key grant needs the genesis configuration in `config`",
+                        "a setup secret needs the genesis configuration in `config`",
                     ));
                 }
             };

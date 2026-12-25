@@ -15,6 +15,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use mttx_client::services::configured_url;
+use mttx_client::setup_secret::SETUP_SECRET_ENV;
 use mttx_client::{Context, Files, GithubOidc, Mode};
 use mttx_config::ConfigFiles;
 use mttx_domain::{SystemClock, SystemEntropy};
@@ -30,6 +31,7 @@ static CONFIG_OVERRIDE: OnceLock<Option<PathBuf>> = OnceLock::new();
 struct Host {
     context: Context,
     upload_jobs: Option<usize>,
+    setup_secret: Option<String>,
 }
 
 /// Records the `--config` path for this invocation. Called once, before any command runs.
@@ -69,6 +71,7 @@ impl Host {
         Ok(Self {
             context,
             upload_jobs: env_value("MTTX_UPLOAD_JOBS").and_then(|value| value.parse().ok()),
+            setup_secret: env_value(SETUP_SECRET_ENV),
         })
     }
 }
@@ -81,6 +84,11 @@ pub fn context() -> Result<Context, String> {
 /// `MTTX_UPLOAD_JOBS`, when it is set to a number.
 pub fn upload_jobs() -> Result<Option<usize>, String> {
     Ok(host()?.upload_jobs)
+}
+
+/// `MATTRAX_SETUP_SECRET`, when it is set.
+pub fn setup_secret() -> Result<Option<String>, String> {
+    Ok(host()?.setup_secret.clone())
 }
 
 /// The configuration file the command acts on: `--config`, else the nearest

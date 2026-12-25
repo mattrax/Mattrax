@@ -19,7 +19,6 @@ use crate::error::{Error, Reported, Usage, not_implemented};
 
 mod apple;
 mod auth;
-mod creator_key;
 mod deployment;
 mod devices;
 mod groups;
@@ -27,6 +26,7 @@ mod init;
 mod policies;
 mod secret;
 mod services;
+mod setup_secret;
 mod tenant;
 mod tenants;
 mod validate;
@@ -58,7 +58,7 @@ pub struct Command {
 const COMMANDS: &[Command] = &[
     apple::COMMAND,
     auth::COMMAND,
-    creator_key::COMMAND,
+    setup_secret::COMMAND,
     init::COMMAND,
     validate::COMMAND,
     deployment::COMMAND,

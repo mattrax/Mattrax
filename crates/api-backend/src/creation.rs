@@ -1,14 +1,11 @@
-//! Who may create tenants (`MATTRAX_TENANT_CREATORS`), and the creation grants
-//! `POST /tenants` carries: short-lived ES256 JWTs signed by an operator's
-//! creator key or by Mattrax Cloud Services.
+//! Who may create tenants (`MATTRAX_TENANT_CREATORS`), and what `POST /tenants`
+//! carries to prove it: an operator's setup secret, or a short-lived ES256
+//! creation grant signed by Mattrax Cloud Services.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use mttx_domain::{Actor, Email, TenantId};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 use crate::oidc::{self, BearerError};
 use crate::state::ApiState;
@@ -19,43 +16,29 @@ pub const GRANT_TYPE: &str = "mattrax-tenant-grant+jwt";
 pub const MAX_GRANT_LIFETIME_SECONDS: i64 = 600;
 /// How far in the future a grant's `iat` may be, for clock skew.
 pub const GRANT_CLOCK_LEEWAY_SECONDS: i64 = 60;
-/// The provider a key grant's creator is recorded under.
-pub const CREATOR_KEY_PROVIDER: &str = "creator-key";
+/// The provider a setup secret's creator is recorded under.
+pub const SETUP_SECRET_PROVIDER: &str = "setup-secret";
 
-/// An operator's P-256 public key that may sign key grants.
+/// The SHA-256 of a setup secret, as `MATTRAX_TENANT_CREATORS` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CreatorKey {
-    /// Base64url (no padding) of SHA-256 over the 65-byte key.
-    pub id: String,
-    sec1: Vec<u8>,
-}
+pub struct SecretHash([u8; 32]);
 
-impl CreatorKey {
-    /// A key from its 65-byte uncompressed SEC1 point.
-    pub fn from_sec1(sec1: &[u8]) -> Result<Self, String> {
-        if sec1.len() != 65 || sec1[0] != 0x04 {
-            return Err("a creator key must be a 65-byte uncompressed P-256 point".to_owned());
-        }
-        p256::PublicKey::from_sec1_bytes(sec1)
-            .map_err(|_| "a creator key must be a point on P-256".to_owned())?;
-        Ok(Self {
-            id: key_id(sec1),
-            sec1: sec1.to_vec(),
-        })
+impl SecretHash {
+    /// The hash of `secret`.
+    pub fn of(secret: &str) -> Self {
+        Self(crate::crypto::hash_secret(secret))
     }
 
-    fn decoding_key(&self) -> Result<DecodingKey, GrantError> {
-        DecodingKey::from_ec_components(
-            &URL_SAFE_NO_PAD.encode(&self.sec1[1..33]),
-            &URL_SAFE_NO_PAD.encode(&self.sec1[33..65]),
-        )
-        .map_err(|_| GrantError::Untrusted)
+    /// Lowercase hex, as `secret:<hash>` names it.
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
     }
-}
 
-/// The key ID of a creator key: base64url (no padding) of SHA-256 over its 65 bytes.
-pub fn key_id(sec1: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(sec1))
+    fn parse(value: &str) -> Option<Self> {
+        let mut bytes = [0u8; 32];
+        hex::decode_to_slice(value, &mut bytes).ok()?;
+        Some(Self(bytes))
+    }
 }
 
 /// A Mattrax account `MATTRAX_TENANT_CREATORS` names.
@@ -90,15 +73,15 @@ pub struct TenantCreators {
     pub services: bool,
     /// `mattrax:...`: Cloud Services grants for these accounts.
     pub accounts: Vec<AccountCreator>,
-    /// `p256:...`: operator keys for key grants.
-    pub keys: Vec<CreatorKey>,
+    /// `secret:...`: hashes of the operator's setup secrets.
+    pub secrets: Vec<SecretHash>,
     /// Whether Cloud Services is on, so its grants are checked at all.
     pub services_on: bool,
     /// `none`.
     pub off: bool,
 }
 
-const ENTRIES: &str = "`p256:<base64url key>`, `services`, `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>` or `none`";
+const ENTRIES: &str = "`secret:<sha256 hex>`, `services`, `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>` or `none`";
 
 impl TenantCreators {
     /// Who may create tenants from `MATTRAX_TENANT_CREATORS` and whether Cloud
@@ -114,7 +97,7 @@ impl TenantCreators {
             .collect();
         if items.is_empty() {
             return Err(format!(
-                "MATTRAX_TENANT_CREATORS is required: a comma-separated list of {ENTRIES}. Mattrax Cloud sets `services`; an operator key comes from `mttx creator-key create`"
+                "MATTRAX_TENANT_CREATORS is required: a comma-separated list of {ENTRIES}. Mattrax Cloud sets `services`; `mttx setup-secret` makes a `secret:` entry"
             ));
         }
         let mut creators = Self {
@@ -165,16 +148,14 @@ impl TenantCreators {
                 if !creators.accounts.contains(&account) {
                     creators.accounts.push(account);
                 }
-            } else if let Some(encoded) = item.strip_prefix("p256:") {
-                let bytes = URL_SAFE_NO_PAD
-                    .decode(encoded.trim_end_matches('='))
-                    .map_err(|_| {
-                        format!("MATTRAX_TENANT_CREATORS key `{item}` is not base64url")
-                    })?;
-                let key = CreatorKey::from_sec1(&bytes)
-                    .map_err(|error| format!("MATTRAX_TENANT_CREATORS `{item}`: {error}"))?;
-                if !creators.keys.contains(&key) {
-                    creators.keys.push(key);
+            } else if let Some(hash) = item.strip_prefix("secret:") {
+                let hash = SecretHash::parse(hash).ok_or_else(|| {
+                    format!(
+                        "MATTRAX_TENANT_CREATORS entry `{item}` must be `secret:` and the 64 hex digits `mttx setup-secret` printed"
+                    )
+                })?;
+                if !creators.secrets.contains(&hash) {
+                    creators.secrets.push(hash);
                 }
             } else {
                 return Err(format!(
@@ -207,17 +188,22 @@ impl TenantCreators {
                     .any(|account| account.matches(subject, email)))
     }
 
-    /// The key IDs, which `GET /api/v1/health` reports.
-    pub fn key_ids(&self) -> Vec<String> {
-        self.keys.iter().map(|key| key.id.clone()).collect()
+    /// The setup secret's hash when `secret` is one this server lists, compared in constant time.
+    pub fn secret_matching(&self, secret: &str) -> Option<SecretHash> {
+        let presented = SecretHash::of(secret);
+        let mut matched = false;
+        for hash in &self.secrets {
+            matched |= crate::crypto::constant_time_eq(&hash.0, &presented.0);
+        }
+        (matched && !self.off).then_some(presented)
     }
 }
 
 /// Who a verified grant says is creating the tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Creator {
-    /// An operator's creator key, by key ID.
-    Key { id: String },
+    /// The operator's setup secret, by its hash.
+    Secret { hash: String },
     /// A Mattrax account, as Cloud Services asserted it.
     Account {
         subject: String,
@@ -225,7 +211,7 @@ pub enum Creator {
     },
 }
 
-/// A creation grant that verified for one tenant on this server. Only the
+/// A creation credential that verified for one tenant on this server. Only the
 /// checks in this module build one, and creating a tenant takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedGrant {
@@ -246,9 +232,9 @@ impl VerifiedGrant {
     /// under `mattrax_identity`, the identity key of the `mattrax` provider.
     pub fn actor(&self, mattrax_identity: &str) -> Actor {
         match &self.creator {
-            Creator::Key { id } => Actor {
-                provider: CREATOR_KEY_PROVIDER.to_owned(),
-                subject: id.clone(),
+            Creator::Secret { hash } => Actor {
+                provider: SETUP_SECRET_PROVIDER.to_owned(),
+                subject: hash.clone(),
                 email: None,
             },
             Creator::Account { subject, email } => Actor {
@@ -267,6 +253,10 @@ pub enum GrantError {
     Malformed,
     /// No key this server trusts signed it.
     Untrusted,
+    /// The setup secret isn't one `MATTRAX_TENANT_CREATORS` lists.
+    WrongSecret,
+    /// The request carried neither a grant nor a setup secret, or both.
+    NoCredential,
     /// The signature verified, but a claim or header doesn't hold.
     Invalid(&'static str),
     /// Cloud Services' keys couldn't be fetched.
@@ -282,6 +272,10 @@ impl std::fmt::Display for GrantError {
         match self {
             Self::Malformed => f.write_str("the creation grant is not an ES256 JWT"),
             Self::Untrusted => f.write_str("no creator this server trusts signed the grant"),
+            Self::WrongSecret => f.write_str(
+                "the setup secret doesn't match any `secret:` entry in this server's MATTRAX_TENANT_CREATORS",
+            ),
+            Self::NoCredential => f.write_str("send either `grant` or `setup_secret`"),
             Self::Invalid(reason) => write!(f, "the creation grant is invalid: {reason}"),
             Self::Unreachable(message) => write!(
                 f,
@@ -370,29 +364,20 @@ fn check_claims(header: &Header, claims: &Value, check: GrantCheck<'_>) -> Resul
     Ok(())
 }
 
-/// Verifies a key grant against the configured creator keys: `kid` names the
-/// key, and `iss` is `key:<kid>`.
-pub fn verify_key_grant(
-    token: &str,
-    keys: &[CreatorKey],
-    check: GrantCheck<'_>,
+/// Checks a setup secret against the hashes `MATTRAX_TENANT_CREATORS` lists.
+pub fn verify_secret(
+    creators: &TenantCreators,
+    secret: &str,
+    tenant: &TenantId,
 ) -> Result<VerifiedGrant, GrantError> {
-    let header = grant_header(token)?;
-    let kid = header.kid.as_deref().ok_or(GrantError::Untrusted)?;
-    let key = keys
-        .iter()
-        .find(|key| key.id == kid)
-        .ok_or(GrantError::Untrusted)?;
-    let claims = signed_claims(
-        token,
-        &key.decoding_key()?,
-        &format!("key:{}", key.id),
-        check.audience,
-    )?;
-    check_claims(&header, &claims, check)?;
+    let hash = creators
+        .secret_matching(secret)
+        .ok_or(GrantError::WrongSecret)?;
     Ok(VerifiedGrant {
-        tenant: check.tenant.clone(),
-        creator: Creator::Key { id: key.id.clone() },
+        tenant: tenant.clone(),
+        creator: Creator::Secret {
+            hash: hash.to_hex(),
+        },
     })
 }
 
@@ -434,8 +419,21 @@ pub fn verify_services_grant(
     })
 }
 
-/// Verifies a creation grant for `tenant` with the creators this server trusts.
+/// Verifies the setup secret or the creation grant a request carries for `tenant`.
 pub async fn verify(
+    state: &ApiState,
+    grant: Option<&str>,
+    setup_secret: Option<&str>,
+    tenant: &TenantId,
+) -> Result<VerifiedGrant, GrantError> {
+    match (grant, setup_secret) {
+        (None, Some(secret)) => verify_secret(&state.tenant_creators, secret, tenant),
+        (Some(token), None) => verify_services(state, token, tenant).await,
+        _ => Err(GrantError::NoCredential),
+    }
+}
+
+async fn verify_services(
     state: &ApiState,
     token: &str,
     tenant: &TenantId,
@@ -447,9 +445,6 @@ pub async fn verify(
     };
     let creators = &state.tenant_creators;
     let issuer = oidc::unverified_issuer(token).ok_or(GrantError::Malformed)?;
-    if issuer.starts_with("key:") {
-        return verify_key_grant(token, &creators.keys, check);
-    }
     let services_url = match state.services_url() {
         Some(url)
             if creators.accepts_services_grants()
@@ -496,9 +491,12 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use p256::ecdsa::signature::Signer as _;
     use p256::ecdsa::{Signature, SigningKey};
     use serde_json::json;
+    use sha2::{Digest as _, Sha256};
 
     const AUDIENCE: &str = "https://mdm.example.test";
     const SERVICES: &str = "https://services.example.test";
@@ -519,10 +517,6 @@ mod tests {
         SigningKey::from_slice(&bytes).unwrap()
     }
 
-    fn public(key: &SigningKey) -> Vec<u8> {
-        key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
-    }
-
     fn sign(key: &SigningKey, header: &Value, claims: &Value) -> String {
         let input = format!(
             "{}.{}",
@@ -534,56 +528,34 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn a_key_grant_is_accepted_exactly_when_every_rule_holds(
-        keys: (u8, u8),
-        names: (bool, bool, bool, bool),
-        times: (u16, u16),
-        tenants: (u8, u8),
+    fn a_setup_secret_is_accepted_exactly_when_its_hash_is_listed(
+        listed: Vec<String>,
+        presented: String,
+        off: bool,
     ) {
-        let (signer, trusted) = (keys.0 % 3, keys.1 % 3);
-        let (right_typ, right_kid, right_iss, right_aud) = names;
-        let signer_key = signing_key(signer);
-        let trusted_keys = vec![CreatorKey::from_sec1(&public(&signing_key(trusted))).unwrap()];
-        let signer_id = key_id(&public(&signer_key));
-        let header = json!({
-            "alg": "ES256",
-            "typ": if right_typ { GRANT_TYPE } else { "JWT" },
-            "kid": if right_kid { signer_id.clone() } else { key_id(b"another key") },
-        });
-        let lifetime = i64::from(times.0 % 1400) - 200;
-        let iat = NOW + 200 - i64::from(times.1 % 1400);
-        let claims = json!({
-            "iss": if right_iss { format!("key:{signer_id}") } else { format!("key:{}", key_id(b"x")) },
-            "aud": if right_aud { AUDIENCE } else { "https://other.example.test" },
-            "tenant_id": tenant(tenants.0).as_str(),
-            "iat": iat,
-            "exp": iat + lifetime,
-        });
-        let token = sign(&signer_key, &header, &claims);
-        let wanted = tenant(tenants.1);
-        let check = GrantCheck {
-            audience: AUDIENCE,
-            tenant: &wanted,
-            now: NOW,
-        };
-        let should_accept = signer == trusted
-            && right_kid
-            && right_typ
-            && right_iss
-            && right_aud
-            && lifetime > 0
-            && lifetime <= MAX_GRANT_LIFETIME_SECONDS
-            && iat <= NOW + GRANT_CLOCK_LEEWAY_SECONDS
-            && iat + lifetime > NOW
-            && tenant(tenants.0) == wanted;
-        let outcome = verify_key_grant(&token, &trusted_keys, check);
-        assert_eq!(outcome.is_ok(), should_accept, "{outcome:?}");
+        let mut creators = TenantCreators::default();
+        for secret in &listed {
+            let value = format!("secret:{}", SecretHash::of(secret).to_hex());
+            let resolved = TenantCreators::resolve(Some(&value), false).unwrap();
+            assert_eq!(resolved.secrets, vec![SecretHash::of(secret)]);
+            creators.secrets.extend(resolved.secrets);
+        }
+        creators.off = off;
+        let wanted = tenant(0);
+        let outcome = verify_secret(&creators, &presented, &wanted);
+        assert_eq!(
+            outcome.is_ok(),
+            !off && listed.contains(&presented),
+            "{outcome:?}"
+        );
         if let Ok(grant) = outcome {
             assert_eq!(grant.tenant(), &wanted);
             assert_eq!(
-                grant.creator(),
-                &Creator::Key {
-                    id: trusted_keys[0].id.clone()
+                grant.actor(""),
+                Actor {
+                    provider: SETUP_SECRET_PROVIDER.to_owned(),
+                    subject: SecretHash::of(&presented).to_hex(),
+                    email: None,
                 }
             );
         }
@@ -669,10 +641,7 @@ mod tests {
                 account.split('@').nth(1).unwrap()
             ),
             5 => format!("mattrax:subject=sub-{account}"),
-            _ => format!(
-                "p256:{}",
-                URL_SAFE_NO_PAD.encode(public(&signing_key(byte / 8)))
-            ),
+            _ => format!("secret:{}", SecretHash::of(account).to_hex()),
         }
     }
 
@@ -688,10 +657,10 @@ mod tests {
         let needs_services = listed
             .iter()
             .any(|item| *item == "services" || item.starts_with("mattrax:"));
-        let key_ids: Vec<String> = entries
+        let secrets: Vec<&str> = entries
             .iter()
             .filter(|byte| *byte % 8 >= 6)
-            .map(|byte| key_id(&public(&signing_key(byte / 8))))
+            .map(|byte| ACCOUNTS[usize::from(byte / 8) % ACCOUNTS.len()])
             .collect();
         let value = items.join(", ");
         let resolved = TenantCreators::resolve(Some(value.as_str()), services_on);
@@ -709,13 +678,12 @@ mod tests {
         assert!(!listed.is_empty());
         assert!(!has_none || listed.len() == 1);
         assert!(services_on || !needs_services);
-        assert_eq!(creators.key_ids().len(), {
-            let mut unique = key_ids.clone();
-            unique.sort();
+        assert_eq!(creators.secrets.len(), {
+            let mut unique = secrets.clone();
+            unique.sort_unstable();
             unique.dedup();
             unique.len()
         });
-        assert!(creators.key_ids().iter().all(|id| key_ids.contains(id)));
         let (pick, verified) = caller;
         let address = ACCOUNTS[usize::from(pick) % ACCOUNTS.len()];
         let subject = format!("sub-{address}");
@@ -736,6 +704,12 @@ mod tests {
             services_on && !has_none && (anyone || named)
         );
         assert_eq!(creators.is_off(), has_none);
+        for account in ACCOUNTS {
+            assert_eq!(
+                creators.secret_matching(account).is_some(),
+                secrets.contains(&account)
+            );
+        }
         assert_eq!(creators.services, anyone);
     }
 
@@ -745,7 +719,7 @@ mod tests {
         if entry.is_empty() || entry.contains(',') || entry == "services" || entry == "none" {
             return;
         }
-        if !entry.starts_with("p256:") && !entry.starts_with("mattrax:") {
+        if !entry.starts_with("secret:") && !entry.starts_with("mattrax:") {
             assert!(TenantCreators::resolve(Some(entry), services_on).is_err());
         }
     }

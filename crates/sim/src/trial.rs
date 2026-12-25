@@ -79,24 +79,23 @@ impl Prng {
     }
 }
 
-/// The grant a generated creation carries: mostly one the world's server
+/// What a generated creation carries: mostly a creator the world's server
 /// trusts, sometimes one it must refuse.
 pub(crate) fn creator(prng: &mut Prng, world: &World) -> Creator {
     let services = world.config().services;
     match prng.below(100) {
-        0..=7 => Creator::RogueKey,
-        8..=13 => Creator::ExpiredKey,
+        0..=13 => Creator::WrongSecret,
         14..=19 => Creator::Services,
-        _ if crate::creators::trusts_key(services)
+        _ if crate::creators::trusts_secret(services)
             && crate::creators::trusts_services(services) =>
         {
             if prng.chance(50) {
-                Creator::Key
+                Creator::Secret
             } else {
                 Creator::Services
             }
         }
-        _ if crate::creators::trusts_key(services) => Creator::Key,
+        _ if crate::creators::trusts_secret(services) => Creator::Secret,
         _ => Creator::Services,
     }
 }

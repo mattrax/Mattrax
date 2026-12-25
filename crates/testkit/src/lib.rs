@@ -52,7 +52,7 @@ pub use apple::{
 };
 pub use auth::{Browser, Credential};
 pub use cloud::{CloudSocket, FakeCloud};
-pub use creator::{GRANT_TYPE, TestCreatorKey, sign_es256};
+pub use creator::{GRANT_TYPE, TestSetupSecret, sign_es256};
 pub use dpop::DpopKey;
 pub use fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 pub use oidc::{GithubActions, GithubJob, OidcIssuer, sign_test_token, test_jwks};

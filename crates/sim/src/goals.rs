@@ -140,14 +140,14 @@ fn owned(world: &World, creator: Actor) -> Option<usize> {
         .rposition(|tenant| tenant.live() && tenant.creator == creator)
 }
 
-/// A new tenant for `actor`, with a grant the world's server trusts.
+/// A new tenant for `actor`, with a creator the world's server trusts.
 pub(crate) fn create(world: &World, actor: Actor, replica: usize) -> Action {
     Action::CreateTenant {
         actor,
         replica,
         tenant: world.tenants.len(),
-        creator: if crate::creators::trusts_key(world.config().services) {
-            Creator::Key
+        creator: if crate::creators::trusts_secret(world.config().services) {
+            Creator::Secret
         } else {
             Creator::Services
         },

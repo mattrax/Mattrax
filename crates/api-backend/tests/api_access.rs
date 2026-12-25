@@ -12,7 +12,7 @@ use http::{Method, StatusCode};
 use mttx_api_backend::sessions;
 use mttx_domain::{Clock, TenantId, Timestamp};
 use mttx_testkit::{
-    PUBLIC_URL, TestCreatorKey, TestResponseExt, TestServer, minimal_config, new_id, unique_email,
+    PUBLIC_URL, TestResponseExt, TestServer, TestSetupSecret, minimal_config, new_id, unique_email,
 };
 use serde_json::{Value, json};
 
@@ -143,7 +143,7 @@ async fn bearer_tokens_are_refused_where_only_sessions_or_token_providers_can_an
 #[tokio::test]
 async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
     let clock = TestClock::start();
-    let creator = TestCreatorKey::generate();
+    let creator = TestSetupSecret::generate();
     let server = TestServer::builder()
         .tenant_creators(creator.creators_value())
         .clock(clock.clone())
@@ -162,7 +162,7 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
             .json(json!({
                 "tenant_id": tenant_id,
                 "name": format!("Tenant {index}"),
-                "grant": creator.grant(server.public_url(), &tenant_id),
+                "setup_secret": creator.secret(),
                 "config": minimal_config(&tenant_id, &alice),
             }))
             .send()

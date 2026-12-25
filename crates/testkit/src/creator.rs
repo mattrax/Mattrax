@@ -1,69 +1,41 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mttx_domain::{EntropyRng, SystemEntropy, TenantId};
+use mttx_domain::{Entropy as _, SystemEntropy};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::Generate as _;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-
-use crate::now;
 
 /// The JWT `typ` of a tenant creation grant.
 pub const GRANT_TYPE: &str = "mattrax-tenant-grant+jwt";
 
-/// An operator's creator key: a P-256 key whose public half goes in
-/// `MATTRAX_TENANT_CREATORS`, and which signs key grants for `POST /tenants`.
+/// An operator's setup secret, whose hash goes in `MATTRAX_TENANT_CREATORS`.
 #[derive(Clone, Debug)]
-pub struct TestCreatorKey {
-    signing_key: SigningKey,
+pub struct TestSetupSecret {
+    secret: String,
 }
 
-impl TestCreatorKey {
+impl TestSetupSecret {
     pub fn generate() -> Self {
+        let mut bytes = [0u8; 32];
+        SystemEntropy.fill_bytes(&mut bytes);
         Self {
-            signing_key: SigningKey::generate_from_rng(&mut EntropyRng::new(&SystemEntropy)),
+            secret: URL_SAFE_NO_PAD.encode(bytes),
         }
     }
 
-    /// The 65-byte uncompressed public key.
-    pub fn public_sec1(&self) -> Vec<u8> {
-        self.signing_key
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+    pub fn secret(&self) -> &str {
+        &self.secret
     }
 
-    /// The key ID: base64url SHA-256 of the public key.
-    pub fn id(&self) -> String {
-        URL_SAFE_NO_PAD.encode(Sha256::digest(self.public_sec1()))
+    /// The SHA-256 of the secret in hex, which the server records as the creator's subject.
+    pub fn hash(&self) -> String {
+        hex::encode(Sha256::digest(self.secret.as_bytes()))
     }
 
-    /// The `MATTRAX_TENANT_CREATORS` entry for this key.
+    /// The `MATTRAX_TENANT_CREATORS` entry for this secret.
     pub fn creators_value(&self) -> String {
-        format!("p256:{}", URL_SAFE_NO_PAD.encode(self.public_sec1()))
-    }
-
-    /// A valid key grant for `tenant` on the server at `audience`, for five minutes.
-    pub fn grant(&self, audience: &str, tenant: &TenantId) -> String {
-        let now = now().unix_timestamp();
-        self.sign_grant(json!({
-            "iss": format!("key:{}", self.id()),
-            "aud": audience,
-            "tenant_id": tenant.as_str(),
-            "iat": now,
-            "exp": now + 300,
-        }))
-    }
-
-    /// Signs `claims` as a key grant, exactly as given.
-    pub fn sign_grant(&self, claims: Value) -> String {
-        sign_es256(
-            &self.signing_key,
-            &json!({ "alg": "ES256", "typ": GRANT_TYPE, "kid": self.id() }),
-            &claims,
-        )
+        format!("secret:{}", self.hash())
     }
 }
 

@@ -1,6 +1,6 @@
 //! The credentials file: the Mattrax account, the sessions held on each
 //! server, keyed by the identity of the provider each came through, with the
-//! DPoP key its requests are bound to, and creator keys.
+//! DPoP key its requests are bound to.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,7 +12,6 @@ use mttx_hardware_key::Protection;
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
-use crate::creator::StoredCreatorKey;
 use crate::dpop::{DpopKey, KeyProtection};
 use crate::files::Mode;
 
@@ -141,8 +140,6 @@ pub struct Credentials {
     /// Sessions by normalised server URL, then by provider identity.
     #[serde(default)]
     pub servers: BTreeMap<String, BTreeMap<String, StoredCredential>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub creator_keys: Vec<StoredCreatorKey>,
 }
 
 impl Credentials {

@@ -12,11 +12,11 @@ Two problems with how a person reaches a Mattrax server:
 
 ## The model
 
-- **Tenant creation is one signed request.** `POST /tenants` carries a **creation grant**: a short-lived ES256 JWT signed by a key the server trusts. No session is involved.
+- **Tenant creation is one request.** `POST /tenants` carries the operator's **setup secret** or a **creation grant**: a short-lived ES256 JWT Cloud Services signs for a Mattrax account. No session is involved.
 - **Who may create tenants** is `MATTRAX_TENANT_CREATORS`, a comma-separated list of:
   - `services`: Cloud Services may grant creation to any Mattrax account. Needs Cloud Services on.
   - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services may grant creation to the Mattrax accounts these name. Needs Cloud Services on.
-  - `p256:<base64url>`: an operator's P-256 public key (65-byte uncompressed SEC1 point), made by `mttx creator-key create` (hardware-backed when available).
+  - `secret:<sha256 hex>`: the SHA-256 of an operator's setup secret. `mttx setup-secret` makes a random secret, prints it once and prints this entry; nothing is stored locally, and the server only ever holds the hash.
   - `none` alone: tenant creation is off (`403 tenant-creation-off`). It can't be combined with other entries (startup error).
   - A Cloud Services grant from any other account is refused with `403 creator-not-allowed`.
   - Unset or empty is a startup error. Mattrax Cloud sets `services`.
@@ -24,26 +24,20 @@ Two problems with how a person reaches a Mattrax server:
 - **Mattrax SSO is a built-in tenant provider named `mattrax`**, available to every tenant when Cloud Services is on. `provider: mattrax` replaces `provider: server` in `tenant.access`. Its identity is issuer the Cloud Services URL, audience `MATTRAX_PUBLIC_URL`. It's the only provider that signs in without a tenant, because it isn't owned by one.
 - **There is no server provider.** `MATTRAX_SSO_*`, `MATTRAX_LOGIN_CLAIM`, `via_server`, `server` session origins and `TenantCreatorLayer` are deleted.
 
-### Creation grants
+### Setup secrets and creation grants
 
-| | Key grant | Services grant |
+| | Setup secret | Services grant |
 |---|---|---|
-| Signed by | an operator key in `MATTRAX_TENANT_CREATORS` | Cloud Services' JWKS (the Mattrax SSO signing keys) |
-| JWT header | `alg: ES256`, `typ: mattrax-tenant-grant+jwt`, `kid` = key ID | `alg: ES256`, `typ: mattrax-tenant-grant+jwt`, `kid` from the JWKS |
-| `iss` | `key:<key id>` | the Cloud Services URL |
-| `aud` | the server's public origin | the server's public origin |
-| `tenant_id` | the tenant being created | the tenant being created |
-| `iat`, `exp` | `exp - iat` at most 600 s | `exp - iat` at most 600 s |
-| `server_key` | absent | this server's key ID, so a grant only works on the server it was made for |
-| `sub`, `email`, `email_verified` | absent | the Mattrax account |
+| Made by | `mttx setup-secret`; its hash goes in `MATTRAX_TENANT_CREATORS` | Cloud Services' JWKS (the Mattrax SSO signing keys) |
+| Checked by | SHA-256 of `setup_secret`, compared in constant time with every `secret:` hash | `alg: ES256`, `typ: mattrax-tenant-grant+jwt`, `kid` from the JWKS, `iss` the Cloud Services URL, `aud` the server's public origin, `tenant_id`, `exp - iat` at most 600 s, `server_key` this server's key ID, `sub`, `email`, `email_verified` |
 | Genesis | `config` in the request is required | `config` optional; default grants `administrator` to `provider: mattrax, subject: <sub>` |
-| Creator recorded as | provider `creator-key`, subject = key ID | provider = the `mattrax` identity, subject = `sub` |
+| Creator recorded as | provider `setup-secret`, subject = the secret's SHA-256 hex | provider = the `mattrax` identity, subject = `sub` |
 
-- The key ID is base64url (no padding) of SHA-256 over the 65-byte public key.
+- A setup secret works on every server that lists its hash and never expires; the operator rotates it by changing `MATTRAX_TENANT_CREATORS`.
 - `typ` keeps an ID token (which also has `aud` = the server) from ever being accepted as a grant, and a grant from being accepted as an ID token.
 - A replayed grant is harmless: `tenant_id` is bound, and creation is idempotent for the same creator.
-- `POST /tenants` body: `{tenant_id, name, grant, config?}`. `config` is a resolved configuration (the same JSON a deployment carries) with no secrets or files, `tenant.id` equal to `tenant_id`. It's validated and compiled like any deployment, and must have at least one `administrator` access entry.
-- `GET /api/v1/health` reports `tenant_creation: {services: bool, keys: [key id]}`. Key IDs are public; `mttx` uses them to pick a local key.
+- `POST /tenants` body: `{tenant_id, name, grant | setup_secret, config?}`; exactly one of `grant` and `setup_secret` (`401 invalid-grant` otherwise, and for a secret the server doesn't list). `config` is a resolved configuration (the same JSON a deployment carries) with no secrets or files, `tenant.id` equal to `tenant_id`. It's validated and compiled like any deployment, and must have at least one `administrator` access entry.
+- `GET /api/v1/health` reports `tenant_creation: {services: bool, any_account: bool, secret: bool}`. `secret` tells "off" from "setup secret only".
 
 ### Sessions from a Mattrax account
 
@@ -64,14 +58,14 @@ Two problems with how a person reaches a Mattrax server:
 - **The Mattrax account is separate from any server.** `mttx auth login` signs in to Cloud Services once. For any server whose tenant offers `mattrax`, `mttx` gets an ID token for that server bound to a key made for the command, and presents it, with no browser.
 - **Choosing a credential** for a tenant command: read the tenant's providers (`GET /auth/providers?tenant=`, which now includes each provider's `identity`), use a stored session through one of them, else the Mattrax account if the tenant offers `mattrax`, else ask the person to run `mttx auth login --server <url> --tenant <id>`.
 - `mttx tenants list` merges what each stored session on the server can see, with the Mattrax account in place of a stored session through `mattrax`.
-- `mttx creator-key create|list` manages local creator keys and prints the `MATTRAX_TENANT_CREATORS` value.
-- `mttx init` signs a key grant when a local key's ID is in the server's `keys`, else asks Cloud Services for a grant when `services` is on. With a key grant it asks for the genesis provider and first administrator. After creating, it signs in to the tenant to prove the configuration works.
+- `mttx setup-secret` prints a new setup secret and its `MATTRAX_TENANT_CREATORS` entry.
+- `mttx init` presents the setup secret from `--secret` or `MATTRAX_SETUP_SECRET` (refusing early when the server lists no `secret:`), else asks Cloud Services for a grant when `services` is on, else asks for the secret when the terminal is interactive. With a setup secret it asks for the genesis provider and first administrator. After creating, it signs in to the tenant to prove the configuration works.
 - The credentials file changes shape. Old files are discarded with a message to sign in again.
 
 ### Web UI
 
 - `/login` without a tenant offers Mattrax SSO when Cloud Services is on, else explains that sign-in starts at the tenant's own `/login/<tenant>` link.
-- `/new` shows "Continue with Mattrax" when Cloud Services is on, and runs the browser grant flow. When `any_account` is false, it adds a note that this works only if the operator named the account in `MATTRAX_TENANT_CREATORS`. Otherwise it shows the `mttx init` instructions.
+- `/new` shows "Continue with Mattrax" when Cloud Services is on, and runs the browser grant flow. When `any_account` is false, it adds a note that this works only if the operator named the account in `MATTRAX_TENANT_CREATORS`. When `secret` is true it also offers the setup secret: signed in with a Mattrax account, a form takes the secret and makes that account the first administrator; otherwise it shows the `mttx init --secret` instructions.
 
 ## Decisions to review
 
@@ -80,8 +74,8 @@ Two problems with how a person reaches a Mattrax server:
 | Unset or empty `MATTRAX_TENANT_CREATORS` | Startup error | Creators are always named. Mattrax Cloud sets `services`; `none` is the only way to turn creation off. |
 | Who can create on a self-hosted server with Services on | Only the accounts the operator names (`services` for any account, or `mattrax:` entries) | Nothing is granted to every Mattrax account unless the operator writes `services`. Each grant's account is checked live through Cloud Services' `access`. |
 | `none` combined with other entries | Startup error | An ambiguous setting is caught before anyone tries to create. |
-| Single tenant on self-hosted | Not enforced | Whoever holds a creator key decides. Nothing else needs to know. |
-| Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A creator-key "break glass" deployment is a follow-up. |
+| Single tenant on self-hosted | Not enforced | Whoever holds the setup secret decides. Nothing else needs to know. |
+| Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A setup-secret "break glass" deployment is a follow-up. |
 | Grant transport | Body field `grant` | `Authorization: Bearer` means a token-provider identity on tenant routes. |
 | `provider: server` | Renamed `provider: mattrax` | It only ever meant Mattrax SSO once env providers go. |
 | Migration of the credentials file | None | Sign in again. |
@@ -106,10 +100,8 @@ Two problems with how a person reaches a Mattrax server:
 | Expired session that isn't from the account | Removed, then interactive commands run the device flow for the tenant and retry once; `mttx validate` skips server checks | Keeps the old "sign in again" behaviour without a stale session being chosen again. |
 | A session that can't list in `mttx tenants list` | Skipped with a warning; the others still list | One expired provider shouldn't hide every other tenant. |
 | Old credentials file | Reset on the first run with a note on stderr; hardware keys it named are deleted | "No migration", without leaving TPM keys behind. |
-| Creator key storage | `creator-keys.json` beside `credentials.json`, mode 0600, hardware-backed unless `--software` | Same rules as DPoP keys. |
-| Key grant lifetime from `mttx` | 300 s | Well inside the server's 600 s cap. |
-| Genesis with a creator key | `mattrax` (when Services is on) or one OIDC provider with ID `sso` and no client secret (`mttx init` warns it must be a public client); one `administrator` entry narrowed by email or subject, chosen by the person | Genesis can't hold secrets. Subject is recommended for an OIDC provider, since email only matches when the IdP sends `email_verified: true`; email is the default for `mattrax`. |
-| `mttx init` resume | The pending file records the creator (key ID or `services`) and the genesis answers; a resume must use the same creator. Pending files from older `mttx` must be abandoned | Creation is idempotent only for the same creator. |
+| Operator credential | A setup secret whose SHA-256 is in `MATTRAX_TENANT_CREATORS`; nothing stored by `mttx` | Replaces P-256 creator keys: no local key storage, and `mttx init` can't present a local key to a server (such as Mattrax Cloud) that never listed it. |
+| Genesis with a setup secret | `mattrax` (when Services is on) or one OIDC provider with ID `sso` and no client secret (`mttx init` warns it must be a public client); one `administrator` entry narrowed by email or subject, chosen by the person | Genesis can't hold secrets. Subject is recommended for an OIDC provider, since email only matches when the IdP sends `email_verified: true`; email is the default for `mattrax`. |
 | Proof after creating | `mttx init` signs in (stored, the account, or the device flow for the tenant) and needs at least one permission before writing the configuration | A genesis that locks everyone out is noticed before the repository is written. |
 | Cloud Services URL in `mttx` | `https://mattrax.app`; `MATTRAX_SERVICES=off` turns the account off, and debug builds read `MATTRAX_SERVICES_URL` | Same settings as the server. |
 | Which servers the account gets ID tokens for | Only a server whose `mattrax` identity has the account's Cloud Services URL as issuer (normalised) and the server's origin as audience | An ID token is never minted for a server that trusts another issuer or names another audience. |
@@ -119,5 +111,5 @@ Two problems with how a person reaches a Mattrax server:
 ## Follow-ups
 
 - Setup token derived from `MATTRAX_SECRET_KEY` as the zero-configuration default.
-- Creator key as an audited recovery path.
+- Setup secret as an audited recovery path.
 - Scope device-flow bearer tokens. Today `mttx auth login` gets a full Mattrax account session, and the approval page says so; it should only be able to mint ID tokens and request grants.

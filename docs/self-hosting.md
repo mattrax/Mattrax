@@ -53,7 +53,7 @@ docker run -d --name mattrax \
   -v mattrax-data:/opt/mattrax \
   -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
   -e MATTRAX_SECRET_KEY="$(openssl rand -base64 32)" \
-  -e MATTRAX_TENANT_CREATORS="p256:<your creator key>" \
+  -e MATTRAX_TENANT_CREATORS="secret:<hash from mttx setup-secret>" \
   ghcr.io/mattrax/mattrax:latest
 ```
 
@@ -141,13 +141,14 @@ directory, or the configured database and storage backend.
 
 ## Creating tenants
 
-Tenant creation needs a creation grant: a short-lived token signed by a creator
-the server trusts. `MATTRAX_TENANT_CREATORS` lists the creators, separated by
-commas, or is `none`:
+Creating a tenant needs the server's setup secret, or a creation grant: a
+short-lived token Cloud Services signs for a Mattrax account.
+`MATTRAX_TENANT_CREATORS` lists who may create tenants, separated by commas, or
+is `none`:
 
 | Entry | Meaning |
 | --- | --- |
-| `p256:<base64url>` | A creator key. Create one with `mttx creator-key create`, which prints this value. Whoever holds the key can create tenants with `mttx init`. |
+| `secret:<sha256 hex>` | A setup secret's hash. `mttx setup-secret` makes a random secret, prints it once and prints this value; nothing is stored on your machine and the server keeps only the hash. Whoever holds the secret can create tenants with `mttx init --secret <secret>` (or `MATTRAX_SETUP_SECRET`), or in the web UI when signed in with a Mattrax account. |
 | `services` | Any Mattrax account can create tenants through Cloud Services. Mattrax Cloud sets this. |
 | `mattrax:email=<email>` | The Mattrax account with this verified email can create tenants through Cloud Services. Compared ignoring case. |
 | `mattrax:email_domain=<domain>` | Mattrax accounts with a verified email at this domain can create tenants through Cloud Services. |
@@ -160,7 +161,7 @@ The variable is required: the server doesn't start when it's unset or empty.
 Cloud Services issues a creation grant to any signed-in Mattrax account; your
 server decides. A grant for an account the variable doesn't allow is refused
 with `403 creator-not-allowed`, and `mttx init` and the web UI say which entry
-to add. A tenant created with a creator key
+to add. A tenant created with the setup secret
 starts from the configuration `mttx init` builds: its sign-in provider and first
 administrator. A tenant created through Cloud Services makes the Mattrax account
 that created it its administrator.
@@ -366,9 +367,9 @@ would have done: the Apple push certificate.
 
 Here is the setup, start to finish:
 
-1. Create a creator key with `mttx creator-key create`, then start the
+1. Make a setup secret with `mttx setup-secret`, then start the
    container with `MATTRAX_SERVICES=off`, your public URL, a secret key,
-   and the key:
+   and the `MATTRAX_TENANT_CREATORS` entry it printed:
 
    ```bash
    docker run -d --name mattrax \
@@ -377,13 +378,14 @@ Here is the setup, start to finish:
      -e MATTRAX_PUBLIC_URL="https://mdm.example.com" \
      -e MATTRAX_SECRET_KEY="$(openssl rand -base64 32)" \
      -e MATTRAX_SERVICES=off \
-     -e MATTRAX_TENANT_CREATORS="p256:<your creator key>" \
+     -e MATTRAX_TENANT_CREATORS="secret:<hash from mttx setup-secret>" \
      ghcr.io/mattrax/mattrax:latest
    ```
 
 2. Register the server in your identity provider using the URLs under
    [Sign-in](#sign-in). Assign the people who should be able to sign in.
-3. From an empty directory, run `mttx init --server https://mdm.example.com`.
+3. From an empty directory, run
+   `mttx init --server https://mdm.example.com --secret <setup secret>`.
    Give the tenant a name, your identity provider and its first administrator.
    The tenant is created at once.
 4. Add more `tenant.access` entries and deploy. See the

@@ -13,13 +13,17 @@ use crate::error::CallError;
 use crate::init::{
     AdministratorBy, Genesis, GenesisAdministrator, GenesisProvider, genesis_config, render_config,
 };
+use crate::setup_secret::{SETUP_SECRET_ENV, SetupSecret};
 
 #[derive(Clone, Debug)]
 pub struct InitContext {
     pub config_path: PathBuf,
     pub server: String,
     pub name: Option<String>,
-    pub key: Option<String>,
+    /// From `--secret` or `MATTRAX_SETUP_SECRET`.
+    pub secret: Option<SetupSecret>,
+    /// Whether a setup secret may be asked for when none was given.
+    pub interactive: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,15 +44,16 @@ impl std::fmt::Display for InitError {
 impl std::error::Error for InitError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalKey {
-    pub name: String,
-    pub id: String,
+pub enum Creator {
+    Secret(SetupSecret),
+    Services { server_key: String },
 }
 
+/// What `POST /tenants` carries to prove the caller may create the tenant.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Creator {
-    Key { id: String },
-    Services { server_key: String },
+pub enum CreationCredential {
+    Grant(String),
+    Secret(SetupSecret),
 }
 
 #[derive(Clone, Debug)]
@@ -72,8 +77,11 @@ pub enum InitState {
     },
     ReadingHealth {
         context: InitContext,
-        keys: Vec<LocalKey>,
         account: bool,
+    },
+    AskingSecret {
+        context: InitContext,
+        mattrax: bool,
     },
     SigningInAccount {
         plan: Plan,
@@ -89,7 +97,6 @@ pub enum InitState {
         context: InitContext,
         tenant_id: TenantId,
         name: String,
-        genesis: Option<Genesis>,
     },
     Creating {
         context: InitContext,
@@ -109,15 +116,10 @@ pub enum InitState {
 #[allow(clippy::large_enum_variant)]
 #[derive(Kind)]
 pub enum InitEvent {
-    Begin {
-        context: InitContext,
-    },
-    Inspected {
-        config_exists: bool,
-        keys: Vec<LocalKey>,
-        account: bool,
-    },
+    Begin { context: InitContext },
+    Inspected { config_exists: bool, account: bool },
     HealthChecked(Result<Health, CallError<CommonError>>),
+    SecretEntered(String),
     AccountSignedIn(Result<(), String>),
     NameEntered(String),
     GenesisEntered(GenesisAnswer),
@@ -137,15 +139,11 @@ pub enum InitEffect {
         server: String,
     },
     SignInAccount,
+    PromptSecret,
     PromptName,
     PromptGenesis {
         mattrax: bool,
         problem: Option<String>,
-    },
-    SignKeyGrant {
-        key_id: String,
-        server: String,
-        tenant_id: TenantId,
     },
     RequestServicesGrant {
         server_key: String,
@@ -155,7 +153,7 @@ pub enum InitEffect {
         server: String,
         tenant_id: TenantId,
         name: String,
-        grant: String,
+        credential: CreationCredential,
         config: Option<Box<ResolvedConfig>>,
     },
     SignInToTenant {
@@ -188,45 +186,60 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
     })
 }
 
-fn choose_creator(
-    context: &InitContext,
-    keys: &[LocalKey],
-    health: &Health,
-) -> Result<Creator, InitError> {
-    let key = |key: &LocalKey| Creator::Key { id: key.id.clone() };
-    if let Some(name) = &context.key {
-        return match keys.iter().find(|key| &key.name == name) {
-            Some(found) => Ok(key(found)),
-            None => failed(format!(
-                "there is no creator key named '{name}' on this machine; run `mttx creator-key list`"
-            )),
+enum Choice {
+    Creator(Creator),
+    AskSecret,
+}
+
+fn choose_creator(context: &InitContext, health: &Health) -> Result<Choice, InitError> {
+    let creation = &health.tenant_creation;
+    if let Some(secret) = &context.secret {
+        return if creation.secret {
+            Ok(Choice::Creator(Creator::Secret(secret.clone())))
+        } else {
+            failed(format!(
+                "{} doesn't accept a setup secret: its MATTRAX_TENANT_CREATORS lists no `secret:` entry. Unset {SETUP_SECRET_ENV} and leave out --secret to create the tenant with your Mattrax account",
+                context.server
+            ))
         };
     }
-    match keys {
-        [only] => Ok(key(only)),
-        [] => match &health.services.key_id {
-            Some(server_key) if health.tenant_creation.services => Ok(Creator::Services {
+    match &health.services.key_id {
+        Some(server_key) if creation.services => {
+            return Ok(Choice::Creator(Creator::Services {
                 server_key: server_key.clone(),
-            }),
-            _ => failed(format!(
-                "{} doesn't let Mattrax accounts create tenants, and this machine has no creator key. Make one with `mttx creator-key create` and ask the server's operator to add it to MATTRAX_TENANT_CREATORS",
-                context.server
-            )),
-        },
-        several => failed(format!(
-            "this machine has several creator keys; choose one with --key <name>: {}",
-            several
-                .iter()
-                .map(|key| key.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+            }));
+        }
+        _ => {}
     }
+    if !creation.secret {
+        return failed(format!(
+            "tenant creation is off on {}: its MATTRAX_TENANT_CREATORS is none",
+            context.server
+        ));
+    }
+    if context.interactive {
+        Ok(Choice::AskSecret)
+    } else {
+        failed(format!(
+            "{} creates tenants with its setup secret: pass --secret or set {SETUP_SECRET_ENV}",
+            context.server
+        ))
+    }
+}
+
+fn planned(plan: Plan, account: bool, cx: &Cx<'_>) -> Next<Init> {
+    if matches!(plan.creator, Creator::Services { .. }) && !account {
+        return Next::new(
+            Some(InitState::SigningInAccount { plan }),
+            vec![InitEffect::SignInAccount],
+        );
+    }
+    named_or_asked(&plan, cx)
 }
 
 fn named(plan: &Plan, name: String, cx: &Cx<'_>) -> Next<Init> {
     match &plan.creator {
-        Creator::Key { .. } => asking_genesis(plan, name, None),
+        Creator::Secret(_) => asking_genesis(plan, name, None),
         Creator::Services { server_key } => {
             let tenant_id = generate_id(cx);
             Next::new(
@@ -234,7 +247,6 @@ fn named(plan: &Plan, name: String, cx: &Cx<'_>) -> Next<Init> {
                     context: plan.context.clone(),
                     tenant_id: tenant_id.clone(),
                     name,
-                    genesis: None,
                 }),
                 vec![InitEffect::RequestServicesGrant {
                     server_key: server_key.clone(),
@@ -327,10 +339,10 @@ fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError 
     };
     InitError::Failed(match &failure.error {
         CreateTenantError::TenantCreationOff { .. } => format!(
-            "tenant creation is off on {server}. Its operator turns it on by setting MATTRAX_TENANT_CREATORS to a key from `mttx creator-key create`, to `services` (every Mattrax account may create tenants), or to `mattrax:email=<address>` (one Mattrax account may)"
+            "tenant creation is off on {server}. Its operator turns it on by setting MATTRAX_TENANT_CREATORS to a setup secret from `mttx setup-secret`, to `services` (every Mattrax account may create tenants), or to `mattrax:email=<address>` (one Mattrax account may)"
         ),
         CreateTenantError::InvalidGrant { detail } => {
-            format!("{server} refused the creation grant: {detail}")
+            format!("{server} refused to create the tenant: {detail}")
         }
         CreateTenantError::CreatorNotAllowed { detail } => {
             format!("{server} refused to create the tenant: {detail}")
@@ -373,7 +385,6 @@ impl Machine for Init {
                 Some(InitState::Inspecting { context }),
                 InitEvent::Inspected {
                     config_exists,
-                    keys,
                     account,
                 },
             ) => {
@@ -386,7 +397,6 @@ impl Machine for Init {
                 Ok(Next::new(
                     Some(InitState::ReadingHealth {
                         context: context.clone(),
-                        keys,
                         account,
                     }),
                     vec![InitEffect::CheckHealth {
@@ -395,11 +405,7 @@ impl Machine for Init {
                 ))
             }
             (
-                Some(InitState::ReadingHealth {
-                    context,
-                    keys,
-                    account,
-                }),
+                Some(InitState::ReadingHealth { context, account }),
                 InitEvent::HealthChecked(result),
             ) => {
                 let health = result.map_err(|error| InitError::Failed(error.to_string()))?;
@@ -409,18 +415,44 @@ impl Machine for Init {
                         context.server, health.storage, health.depot
                     ));
                 }
-                let plan = Plan {
-                    context: context.clone(),
-                    creator: choose_creator(context, keys, &health)?,
-                    mattrax: health.services.state != ServicesState::Off,
-                };
-                if matches!(plan.creator, Creator::Services { .. }) && !account {
-                    return Ok(Next::new(
-                        Some(InitState::SigningInAccount { plan }),
-                        vec![InitEffect::SignInAccount],
-                    ));
+                let mattrax = health.services.state != ServicesState::Off;
+                match choose_creator(context, &health)? {
+                    Choice::Creator(creator) => Ok(planned(
+                        Plan {
+                            context: context.clone(),
+                            creator,
+                            mattrax,
+                        },
+                        *account,
+                        cx,
+                    )),
+                    Choice::AskSecret => Ok(Next::new(
+                        Some(InitState::AskingSecret {
+                            context: context.clone(),
+                            mattrax,
+                        }),
+                        vec![InitEffect::PromptSecret],
+                    )),
                 }
-                Ok(named_or_asked(&plan, cx))
+            }
+            (Some(InitState::AskingSecret { context, mattrax }), InitEvent::SecretEntered(raw)) => {
+                match SetupSecret::new(&raw) {
+                    Some(secret) => Ok(named_or_asked(
+                        &Plan {
+                            context: context.clone(),
+                            creator: Creator::Secret(secret),
+                            mattrax: *mattrax,
+                        },
+                        cx,
+                    )),
+                    None => Ok(Next::new(
+                        Some(InitState::AskingSecret {
+                            context: context.clone(),
+                            mattrax: *mattrax,
+                        }),
+                        vec![InitEffect::PromptSecret],
+                    )),
+                }
             }
             (Some(InitState::SigningInAccount { plan }), InitEvent::AccountSignedIn(result)) => {
                 result.map_err(InitError::Failed)?;
@@ -433,23 +465,24 @@ impl Machine for Init {
                 }
             }
             (Some(InitState::AskingGenesis { plan, name }), InitEvent::GenesisEntered(answer)) => {
-                let Creator::Key { id } = &plan.creator else {
-                    return Err(InitError::Invalid("only a creator key sends a genesis"));
+                let Creator::Secret(secret) = &plan.creator else {
+                    return Err(InitError::Invalid("only a setup secret sends a genesis"));
                 };
                 match parse_genesis(answer, plan.mattrax) {
                     Ok(genesis) => {
                         let tenant_id = generate_id(cx);
+                        let config = genesis_config(&tenant_id, name, &genesis)
+                            .map_err(|error| InitError::Failed(error.to_string()))?;
                         Ok(Next::new(
-                            Some(InitState::Granting {
+                            Some(InitState::Creating {
                                 context: plan.context.clone(),
-                                tenant_id: tenant_id.clone(),
-                                name: name.clone(),
-                                genesis: Some(genesis),
                             }),
-                            vec![InitEffect::SignKeyGrant {
-                                key_id: id.clone(),
+                            vec![InitEffect::CreateTenant {
                                 server: plan.context.server.clone(),
                                 tenant_id,
+                                name: name.clone(),
+                                credential: CreationCredential::Secret(secret.clone()),
+                                config: Some(Box::new(config)),
                             }],
                         ))
                     }
@@ -461,16 +494,10 @@ impl Machine for Init {
                     context,
                     tenant_id,
                     name,
-                    genesis,
                 }),
                 InitEvent::Granted(result),
             ) => {
                 let grant = result.map_err(InitError::Failed)?;
-                let config = genesis
-                    .as_ref()
-                    .map(|genesis| genesis_config(tenant_id, name, genesis).map(Box::new))
-                    .transpose()
-                    .map_err(|error| InitError::Failed(error.to_string()))?;
                 Ok(Next::new(
                     Some(InitState::Creating {
                         context: context.clone(),
@@ -479,8 +506,8 @@ impl Machine for Init {
                         server: context.server.clone(),
                         tenant_id: tenant_id.clone(),
                         name: name.clone(),
-                        grant,
-                        config,
+                        credential: CreationCredential::Grant(grant),
+                        config: None,
                     }],
                 ))
             }
@@ -550,13 +577,17 @@ mttx_machine::transitions! {
         ReadingHealth : HealthChecked => AskingName,
         ReadingHealth : HealthChecked => AskingGenesis,
         ReadingHealth : HealthChecked => Granting,
+        ReadingHealth : HealthChecked => AskingSecret,
+        AskingSecret : SecretEntered => AskingSecret,
+        AskingSecret : SecretEntered => AskingName,
+        AskingSecret : SecretEntered => AskingGenesis,
         SigningInAccount : AccountSignedIn => AskingName,
         SigningInAccount : AccountSignedIn => Granting,
         AskingName : NameEntered => AskingName,
         AskingName : NameEntered => AskingGenesis,
         AskingName : NameEntered => Granting,
         AskingGenesis : GenesisEntered => AskingGenesis,
-        AskingGenesis : GenesisEntered => Granting,
+        AskingGenesis : GenesisEntered => Creating,
         Granting : Granted => Creating,
         Creating : TenantCreated => SigningIn,
         SigningIn : SignedIn => Exporting,

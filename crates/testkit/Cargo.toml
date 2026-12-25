@@ -27,6 +27,7 @@ mttx-egress.workspace = true
 mttx-services-sdk = { path = "../services-sdk" }
 futures-channel = { version = "0.3", features = ["sink"] }
 futures-util = { version = "0.3", features = ["sink"] }
+hex = "0.4"
 mttx-storage.workspace = true
 mttx-storage-fs.workspace = true
 pkcs1 = "0.8"

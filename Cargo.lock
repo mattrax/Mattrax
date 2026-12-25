@@ -2267,6 +2267,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
+ "hex",
  "http",
  "http-body-util",
  "mttx-api",
