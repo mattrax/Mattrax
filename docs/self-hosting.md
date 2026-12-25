@@ -57,9 +57,8 @@ docker run -d --name mattrax \
   ghcr.io/mattrax/mattrax:latest
 ```
 
-`MATTRAX_TENANT_CREATORS` says who may create tenants. Without it, any Mattrax
-account Cloud Services grants creation to can create tenants. See
-[Creating tenants](#creating-tenants).
+`MATTRAX_TENANT_CREATORS` says who may create tenants. It's required: the
+server doesn't start without it. See [Creating tenants](#creating-tenants).
 
 The image defaults to SQLite and local file storage under `/opt/mattrax`, so it
 runs without a database or object store. Point it at MySQL and S3 when you need
@@ -72,9 +71,8 @@ proxy in front of the container and forward to port `9005`.
 
 The image includes a health check against `GET /api/v1/health`. It reports the
 server's version, storage and depot state, and the Cloud Services connection
-under `services`: its `state` (`off`, `connected` or `disconnected`), the
-server's `key_id`, whether the server is `claimed`, and whether Cloud Services
-`hosted` it. Everything, including the web UI, API, Apple
+under `services`: its `state` (`off`, `connected` or `disconnected`) and the
+server's `key_id`. Everything, including the web UI, API, Apple
 routes and Android device management, is served on port `9005`. Android devices
 use standard HTTPS plus application-layer encrypted envelopes, so no extra ports
 or client certificates are needed. See [Android](./management/android.md).
@@ -113,7 +111,7 @@ and never holds server settings.
 | `MATTRAX_SERVICES` | `on` | `off` disables Cloud Services. |
 | `MATTRAX_APNS_URL` | Apple production | For testing only. |
 | `MATTRAX_ANALYTICS` | `off` | `on` loads PostHog web analytics in the web UI through the server's own proxy. Mattrax Cloud sets it. |
-| `MATTRAX_TENANT_CREATORS` | `services` with Cloud Services on. Required with `MATTRAX_SERVICES=off`. | Who may create tenants. See [Creating tenants](#creating-tenants). |
+| `MATTRAX_TENANT_CREATORS` | Required. | Who may create tenants. See [Creating tenants](#creating-tenants). |
 | `AWS_*`, `OTEL_*`, `RUST_LOG` | | Standard variables, read by their libraries. |
 
 Every value is a flat string. `MATTRAX_SECRET_KEY` accepts `@/path`, which
@@ -150,13 +148,21 @@ commas, or is `none`:
 | Entry | Meaning |
 | --- | --- |
 | `p256:<base64url>` | A creator key. Create one with `mttx creator-key create`, which prints this value. Whoever holds the key can create tenants with `mttx init`. |
-| `services` | Cloud Services grants creation on behalf of a Mattrax account: on a self-hosted server, the account that [claimed](#claim-the-server) it or any account with `tenants:write` on one of its tenants. Needs Cloud Services on. |
+| `services` | Any Mattrax account can create tenants through Cloud Services. Mattrax Cloud sets this. |
+| `mattrax:email=<email>` | The Mattrax account with this verified email can create tenants through Cloud Services. Compared ignoring case. |
+| `mattrax:email_domain=<domain>` | Mattrax accounts with a verified email at this domain can create tenants through Cloud Services. |
+| `mattrax:subject=<sub>` | The Mattrax account with this subject can create tenants through Cloud Services. |
 | `none` | Tenant creation is off. Can't be combined with other entries. |
 
-Unset or empty means `services` when Cloud Services is on. With
-`MATTRAX_SERVICES=off` the server doesn't start until you set a creator key
-or `none`. Setting the variable replaces the default: with only a creator key,
-Cloud Services grants aren't accepted. A tenant created with a creator key
+The variable is required: the server doesn't start when it's unset or empty.
+`services` and `mattrax:` entries need Cloud Services on. When Cloud Services
+is on and creation isn't `none`, a Mattrax account with `tenants:write` on a
+tenant of this server can also create tenants, whatever the variable lists.
+
+Cloud Services issues a creation grant to any signed-in Mattrax account; your
+server decides. A grant for an account the variable doesn't allow is refused
+with `403 creator-not-allowed`, and `mttx init` and the web UI say which entry
+to add. A tenant created with a creator key
 starts from the configuration `mttx init` builds: its sign-in provider and first
 administrator. A tenant created through Cloud Services makes the Mattrax account
 that created it its administrator.
@@ -280,7 +286,8 @@ It's on by default (`MATTRAX_SERVICES=on`). A server uses it for:
 - **Mattrax SSO.** Mattrax accounts sign in to your tenants through Mattrax SSO,
   if their access entries use `provider: mattrax`.
 - **Tenants on mattrax.app.** Each Mattrax account sees the tenants it has
-  access to on mattrax.app, and can create tenants on servers that allow it.
+  access to on the servers it signed in to, and can create tenants on servers
+  that allow it.
 
 Pushes still go straight from your server to Apple, and device traffic never
 passes through Services. If Services is down, the request that needed it fails
@@ -293,17 +300,21 @@ Each replica keeps one outbound WebSocket to
 only firewall rule it needs is outbound port 443 to mattrax.app. If the
 connection drops, the replica reconnects with backoff.
 
-On connecting, the server proves its [server key](#server-key) and then
-publishes every tenant: its ID, its name, whether it's deleted, and what its
-`provider: mattrax` access entries grant. It publishes again after a tenant is
-created, deleted, restored or purged, and after every deployment activation.
-mattrax.app uses this to show each Mattrax account the tenants its entries
-match.
+On connecting, the server proves its [server key](#server-key) and tells
+Cloud Services its public URL and version. It sends no tenant list.
 
-Cloud Services never evaluates `tenant.access`, and nothing it sends changes
-access on your server. When it needs to act on a tenant, such as for billing, it
-asks the server whether the Mattrax account has the permission, and the server
-decides from the tenant's access.
+When a Mattrax account signs in to your server through Mattrax SSO, the server
+forwards the ID token to Cloud Services, which then knows to ask your server
+about that account. When the account opens mattrax.app, Cloud Services asks
+each server it signed in to which tenants the account has access to, at that
+moment, over the server's connection. The server answers from each tenant's
+access, as if the account had signed in through `provider: mattrax`, with the
+tenant's ID, name and the account's permissions. A server that isn't connected
+is listed as offline, with no tenants.
+
+Cloud Services never stores or evaluates `tenant.access`, and nothing it sends
+changes access on your server. When a tenant is purged, the server tells Cloud
+Services so it can cancel the tenant's subscription.
 
 ### Server key
 
@@ -314,21 +325,7 @@ identified by the server key and the tenant ID. `GET /api/v1/health` reports it
 as `services.key_id`.
 
 Losing the database or `MATTRAX_SECRET_KEY` loses the server key. The server
-then reappears to Cloud Services as a new server and must be claimed again. Back
-up both.
-
-### Claim the server
-
-A new self-hosted server is unclaimed. While it is, the server logs a claim URL
-at `info` each time it connects. Open it signed in to the Mattrax account that
-should own the server. The code in the URL is valid for 24 hours, and a new one
-is logged after that.
-
-The account that claimed the server can create tenants on it through Cloud
-Services, as can any account with `tenants:write` on one of its tenants. The
-claim URL only appears in the logs. `GET /api/v1/health`,
-`mttx services status` and the web UI's create tenant page say whether the
-server is claimed.
+then reappears to Cloud Services as a new server. Back up both.
 
 ### Create the APNs certificate
 
@@ -350,7 +347,7 @@ request, nothing is stored, and the command fails with the error.
 
 | Command                 | Does                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `mttx services status`  | Shows the connection state, the server key ID, whether the server is claimed and the tenant's enrollment limit. |
+| `mttx services status`  | Shows the connection state, the server key ID and the tenant's enrollment limit.                     |
 | `mttx tenant show`      | Shows the tenant, its Cloud Services state and enrollment limit, the enrollment URL and any warnings.  |
 
 Self-hosted tenants aren't billed yet, and have no enrollment limit.
@@ -360,7 +357,8 @@ Self-hosted tenants aren't billed yet, and have no enrollment limit.
 The server key is in the database. Move the database, keep the same
 `MATTRAX_SECRET_KEY` and the server keeps its identity. Set the new
 `MATTRAX_PUBLIC_URL`, and the next connection tells Services the new origin.
-Without the database, the new server has a new key and must be claimed again.
+Without the database, the new server has a new key, and Cloud Services sees it
+as a new server.
 
 ## Without Mattrax Cloud Services
 
@@ -440,6 +438,7 @@ limit. Re-enrolling a device that's already active is allowed.
 | Public origin  | `MATTRAX_PUBLIC_URL`   | Yes      |
 | Secret key     | `MATTRAX_SECRET_KEY`   | Yes      |
 | Web analytics  | `MATTRAX_ANALYTICS=on` | Yes      |
+| Tenant creators | `MATTRAX_TENANT_CREATORS=services` | Yes |
 
 To find the key ID for `HOSTED_SERVER_KEYS`, read `services.key_id` from
 `GET /api/v1/health`, or run `mttx services status`. Mattrax Cloud must never

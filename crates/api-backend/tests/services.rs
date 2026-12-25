@@ -6,16 +6,17 @@
 )]
 #![allow(clippy::unwrap_used)]
 //! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
-//! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, publishing
-//! tenants, `limits`, `usage`, `authorize` and APNs signing.
+//! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, `access`,
+//! `signed_in`, `purged`, `limits`, `usage` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
 use mttx_services_sdk::{
-    ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, HelloReply, Limits, Narrowing, Outcome,
-    ServerRequest, Tenants, Usage, UsageReply,
+    AccessReply, AccessRequest, Account, ApnsSignReply, CloudRequest, HelloReply, Limits, Outcome,
+    ServerRequest, Usage, UsageReply,
 };
 use mttx_testkit::{
-    CloudSocket, FakeCloud, StatusCode, TestResponseExt as _, TestServer, eventually,
+    CloudSocket, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer,
+    eventually,
 };
 use serde_json::json;
 
@@ -40,23 +41,10 @@ async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk
     hello
 }
 
-fn unclaimed() -> HelloReply {
+fn greeting() -> HelloReply {
     HelloReply {
-        claim_url: Some("https://mattrax.app/services/claim/abc".to_owned()),
         limits: Limits::default(),
     }
-}
-
-async fn tenants(socket: &mut CloudSocket) -> Tenants {
-    let request = socket.request().await;
-    let ServerRequest::Tenants(tenants) = request.request else {
-        panic!("expected tenants, got {:?}", request.request);
-    };
-    socket.respond(
-        &request.id,
-        Outcome::ok(&mttx_services_sdk::Empty {}).unwrap(),
-    );
-    tenants
 }
 
 async fn health(server: &TestServer) -> Health {
@@ -77,35 +65,15 @@ async fn wait_connected(server: &TestServer) -> Health {
 }
 
 #[tokio::test]
-async fn the_server_proves_its_key_says_hello_and_publishes_every_tenant() {
+async fn the_server_proves_its_key_and_says_hello() {
     let (server, _cloud, mut socket) = connected().await;
-    let tenant = server.tenant().await;
 
     assert!(socket.url.ends_with(mttx_services_sdk::CONNECT_PATH));
-    let hello = hello(&mut socket, unclaimed()).await;
+    let hello = hello(&mut socket, greeting()).await;
     assert_eq!(hello.origin, server.public_url());
-
-    let published = tenants(&mut socket).await;
-    let entry = published
-        .tenants
-        .iter()
-        .find(|published| published.id == tenant.id)
-        .expect("the tenant is published");
-    assert!(!entry.deleted);
-    assert_eq!(entry.access.len(), 1);
-    assert_eq!(
-        entry.access[0].narrowing,
-        Narrowing::Email(tenant.owner.as_str().to_ascii_lowercase())
-    );
-    assert!(
-        entry.access[0]
-            .permissions
-            .contains(&"billing:manage".to_owned())
-    );
 
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
-    assert!(health.services.unclaimed);
 }
 
 #[tokio::test]
@@ -122,26 +90,122 @@ async fn the_key_survives_reconnects() {
     );
 }
 
+async fn access(socket: &mut CloudSocket, sub: &str, email: &str, verified: bool) -> AccessReply {
+    let request = CloudRequest::Access(AccessRequest {
+        account: Account {
+            sub: sub.to_owned(),
+            email: email.to_owned(),
+            email_verified: verified,
+            name: Some("Someone".to_owned()),
+        },
+    });
+    let Outcome::Ok(body) = socket.call(request).await else {
+        panic!("access failed");
+    };
+    serde_json::from_value(body).unwrap()
+}
+
 #[tokio::test]
-async fn deleting_a_tenant_publishes_it_as_deleted() {
+async fn access_answers_from_each_live_tenants_access() {
     let (server, _cloud, mut socket) = connected().await;
     let tenant = server.tenant().await;
-    hello(&mut socket, unclaimed()).await;
-    tenants(&mut socket).await;
+    let deleted = server.tenant_named("Deleted").await;
+    hello(&mut socket, greeting()).await;
+    server
+        .delete_as(format!("/api/v1/tenants/{}", deleted.id), &deleted.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
 
+    let owner = tenant.owner.as_str().to_ascii_uppercase();
+    let answer = access(&mut socket, "acct-1", &owner, true).await;
+    assert_eq!(answer.tenants.len(), 1);
+    assert_eq!(answer.tenants[0].tenant_id, tenant.id);
+    assert_eq!(answer.tenants[0].name, "Acme");
+    assert!(
+        answer.tenants[0]
+            .permissions
+            .contains(&"billing:manage".to_owned())
+    );
+
+    let deleted_owner = deleted.owner.as_str();
+    assert!(
+        access(&mut socket, "acct-2", deleted_owner, true)
+            .await
+            .tenants
+            .is_empty()
+    );
+    assert!(
+        access(&mut socket, "acct-1", &owner, false)
+            .await
+            .tenants
+            .is_empty()
+    );
+    assert!(
+        access(&mut socket, "acct-3", "someone@else.test", true)
+            .await
+            .tenants
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_exchanged_mattrax_id_token_is_forwarded() {
+    let (server, _cloud, mut socket) = connected().await;
+    hello(&mut socket, greeting()).await;
+    wait_connected(&server).await;
+
+    let id_token = server
+        .mattrax_idp()
+        .id_token(PUBLIC_URL, "acct-1", "it@example.test");
+    let key = DpopKey::generate();
+    let url = format!("{PUBLIC_URL}/oauth/token");
+    let exchanged = server
+        .post("/oauth/token")
+        .header("dpop", key.proof("POST", &url, None))
+        .form(&[
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:id_token",
+            ),
+            ("subject_token", id_token.as_str()),
+        ])
+        .send();
+    let (response, request) = tokio::join!(exchanged, socket.request());
+    response.assert_status(StatusCode::OK);
+    let ServerRequest::SignedIn(signed_in) = request.request else {
+        panic!("expected signed_in, got {:?}", request.request);
+    };
+    assert_eq!(signed_in.id_token, id_token);
+    socket.respond(
+        &request.id,
+        Outcome::ok(&mttx_services_sdk::Empty {}).unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn purging_a_tenant_tells_cloud_services() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+    hello(&mut socket, greeting()).await;
+    wait_connected(&server).await;
     server
         .delete_as(format!("/api/v1/tenants/{}", tenant.id), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK);
 
-    let published = tenants(&mut socket).await;
-    let entry = published
-        .tenants
-        .iter()
-        .find(|published| published.id == tenant.id)
-        .unwrap();
-    assert!(entry.deleted);
+    let later = mttx_testkit::now().add_days(31);
+    mttx_api_backend::purge::purge_due(&server.state, later).await;
+    let request = socket.request().await;
+    let ServerRequest::Purged(purged) = request.request else {
+        panic!("expected purged, got {:?}", request.request);
+    };
+    assert_eq!(purged.tenant_id, tenant.id);
 }
 
 async fn view(server: &TestServer, tenant: &mttx_testkit::TestTenant) -> TenantView {
@@ -167,7 +231,6 @@ async fn the_server_keeps_only_the_newest_limits_and_exempt_tenants_have_none() 
     hello(
         &mut socket,
         HelloReply {
-            claim_url: None,
             limits: Limits {
                 version: 4,
                 limit: Some(5),
@@ -176,9 +239,7 @@ async fn the_server_keeps_only_the_newest_limits_and_exempt_tenants_have_none() 
         },
     )
     .await;
-    tenants(&mut socket).await;
-    let health = wait_connected(&server).await;
-    assert!(!health.services.unclaimed);
+    wait_connected(&server).await;
 
     assert_eq!(
         view(&server, &limited).await.services.enrollment_limit,
@@ -235,8 +296,7 @@ async fn the_server_keeps_only_the_newest_limits_and_exempt_tenants_have_none() 
 async fn usage_reports_every_active_tenant() {
     let (server, _cloud, mut socket) = connected().await;
     let tenant = server.tenant().await;
-    hello(&mut socket, unclaimed()).await;
-    tenants(&mut socket).await;
+    hello(&mut socket, greeting()).await;
 
     let Outcome::Ok(body) = socket.call(CloudRequest::Usage(Usage {})).await else {
         panic!("usage failed");
@@ -250,77 +310,13 @@ async fn usage_reports_every_active_tenant() {
     assert_eq!(entry.active_devices, 0);
 }
 
-async fn authorize(socket: &mut CloudSocket, request: Authorize) -> bool {
-    let Outcome::Ok(body) = socket.call(CloudRequest::Authorize(request)).await else {
-        panic!("authorize failed");
-    };
-    serde_json::from_value::<AuthorizeReply>(body)
-        .unwrap()
-        .allowed
-}
-
-#[tokio::test]
-async fn authorize_answers_from_the_tenants_access_and_never_allows_a_bad_token() {
-    let (server, _cloud, mut socket) = connected().await;
-    let tenant = server.tenant().await;
-    hello(&mut socket, unclaimed()).await;
-    tenants(&mut socket).await;
-    let idp = server.mattrax_idp();
-    let owner = tenant.owner.as_str();
-    let request = |id_token: String| Authorize {
-        id_token,
-        tenant_id: tenant.id.clone(),
-        permission: "billing:manage".to_owned(),
-        action: "subscribe".to_owned(),
-    };
-
-    assert!(
-        authorize(
-            &mut socket,
-            request(idp.authorize_token(server.public_url(), "acct-1", owner))
-        )
-        .await
-    );
-    let refused = [
-        idp.id_token(server.public_url(), "acct-1", owner),
-        idp.authorize_token(server.public_url(), "acct-2", "someone@else.test"),
-        idp.authorize_token("https://another.example.test", "acct-1", owner),
-        idp.services_grant(
-            server.public_url(),
-            &server.server_key_id().await,
-            &tenant.id,
-            "acct-1",
-            owner,
-        ),
-        idp.sign_es256(
-            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
-            &json!({"iss": "https://evil.test", "aud": server.public_url(), "sub": "acct-1", "email": owner, "email_verified": true, "iat": 0, "exp": 4_000_000_000_i64}),
-        ),
-        "not a token".to_owned(),
-    ];
-    for id_token in refused {
-        assert!(!authorize(&mut socket, request(id_token)).await);
-    }
-    assert!(
-        !authorize(
-            &mut socket,
-            Authorize {
-                permission: "no-such:permission".to_owned(),
-                ..request(idp.authorize_token(server.public_url(), "acct-1", owner))
-            }
-        )
-        .await
-    );
-}
-
 #[tokio::test]
 async fn apns_requests_are_signed_over_the_connection() {
     let cloud = FakeCloud::new();
     let server = TestServer::builder().cloud(&cloud).build().await;
     let apple = server.apple_tenant().await;
     let mut socket = cloud.accept().await;
-    hello(&mut socket, unclaimed()).await;
-    tenants(&mut socket).await;
+    hello(&mut socket, greeting()).await;
     wait_connected(&server).await;
 
     let path = format!("/api/v1/tenants/{}/apple/apns/requests", apple.id());

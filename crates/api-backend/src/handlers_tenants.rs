@@ -120,7 +120,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 return Err(problem(
                     StatusCode::FORBIDDEN,
                     "tenant-creation-off",
-                    "this server doesn't allow creating tenants: MATTRAX_TENANT_CREATORS is none",
+                    "this server doesn't allow creating tenants: MATTRAX_TENANT_CREATORS is none, or lists no creator key with Cloud Services off",
                 ));
             }
             let name = name.trim().to_owned();
@@ -150,6 +150,11 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     GrantError::Internal(_) => problem(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "internal",
+                        error.to_string(),
+                    ),
+                    GrantError::NotAllowed => problem(
+                        StatusCode::FORBIDDEN,
+                        "creator-not-allowed",
                         error.to_string(),
                     ),
                     _ => problem(StatusCode::UNAUTHORIZED, "invalid-grant", error.to_string()),
@@ -391,7 +396,6 @@ pub(crate) async fn create_genesis(
                     .await
                     .or_internal()?;
             }
-            state.services.publish();
             TenantCreated::Created(tenant)
         }
         TenantCreate::Exists { created_by } => TenantCreated::Exists { created_by },
@@ -475,10 +479,7 @@ fn delete_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
             {
-                TenantDelete::Deleted(tenant) => {
-                    state.services.publish();
-                    Ok(Responses::new(tenant))
-                }
+                TenantDelete::Deleted(tenant) => Ok(Responses::new(tenant)),
                 TenantDelete::NotFound => Err(tenant_not_found()),
             }
         }
@@ -496,10 +497,7 @@ fn restore_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
             {
-                TenantRestore::Restored(tenant) => {
-                    state.services.publish();
-                    Ok(Responses::new(tenant))
-                }
+                TenantRestore::Restored(tenant) => Ok(Responses::new(tenant)),
                 TenantRestore::NotFound => Err(tenant_not_found()),
                 TenantRestore::NotDeleted => Err(problem(
                     StatusCode::CONFLICT,

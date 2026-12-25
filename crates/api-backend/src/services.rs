@@ -5,19 +5,17 @@ use std::task::Poll;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mttx_domain::{Permission, TenantId};
+use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
 use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
-    ApnsSign, ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, Connection, ConnectionEffect,
-    ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply, Limits, Outcome,
-    PublishedTenant, RequestKind, ServerRequest, SigningKey, TenantUsage, Tenants, UsageReply,
-    decode_server_inbound, encode,
+    AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Connection,
+    ConnectionEffect, ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply,
+    Limits, Outcome, Purged, RequestKind, ServerRequest, SignedIn, SigningKey, TenantUsage,
+    UsageReply, decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
-use crate::access::Who;
-use crate::sessions;
 use crate::state::ApiState;
 
 /// Where the server key lives in `pki_state`, encrypted with the server's secret key.
@@ -31,26 +29,25 @@ pub const LIMITS_STATE: &str = "services/limits";
 pub struct Status {
     /// The socket is open and Cloud Services answered `hello`.
     pub connected: bool,
-    /// The latest `hello` reply carried a claim URL.
-    pub unclaimed: bool,
 }
 
+type Waiter = oneshot::Sender<Result<serde_json::Value, CallError>>;
+
 enum Command {
-    Publish,
     Respond {
         generation: u64,
         id: String,
         outcome: Outcome,
     },
-    Sign {
-        request: ApnsSign,
-        reply: oneshot::Sender<Result<ApnsSignReply, SignError>>,
+    Call {
+        request: ServerRequest,
+        reply: Waiter,
     },
 }
 
-/// Why Cloud Services didn't sign an APNs request.
+/// Why Cloud Services didn't answer a request.
 #[derive(Debug)]
-pub enum SignError {
+pub enum CallError {
     /// This replica isn't connected to Cloud Services.
     NotConnected,
     /// Cloud Services refused, or didn't answer in time.
@@ -92,12 +89,6 @@ impl Default for Services {
 impl Services {
     pub fn status(&self) -> Status {
         *self.status.borrow()
-    }
-
-    /// Sends every tenant to Cloud Services, if the connection is open. Nothing is queued:
-    /// the next `hello` sends them again.
-    pub fn publish(&self) {
-        let _ = self.commands.send(Command::Publish);
     }
 
     /// Waits until the connection's status satisfies `ready`.
@@ -170,22 +161,66 @@ pub async fn sign_apns(
     state: &ApiState,
     tenant: &TenantId,
     csr_der: &[u8],
-) -> Result<Vec<u8>, SignError> {
-    if !state.services.status().connected {
-        return Err(SignError::NotConnected);
-    }
-    let (reply, answer) = oneshot::channel();
-    let request = ApnsSign {
+) -> Result<Vec<u8>, CallError> {
+    let request = ServerRequest::ApnsSign(ApnsSign {
         tenant_id: tenant.clone(),
         csr: base64::engine::general_purpose::STANDARD.encode(csr_der),
-    };
+    });
+    let body = call(state, request)?
+        .await
+        .map_err(|_| CallError::NotConnected)??;
+    let signed: ApnsSignReply =
+        serde_json::from_value(body).map_err(|error| CallError::Internal(error.to_string()))?;
+    Ok(signed.plist.into_bytes())
+}
+
+fn call(
+    state: &ApiState,
+    request: ServerRequest,
+) -> Result<oneshot::Receiver<Result<serde_json::Value, CallError>>, CallError> {
+    if !state.services.status().connected {
+        return Err(CallError::NotConnected);
+    }
+    let (reply, answer) = oneshot::channel();
     state
         .services
         .commands
-        .send(Command::Sign { request, reply })
-        .map_err(|_| SignError::NotConnected)?;
-    let signed = answer.await.map_err(|_| SignError::NotConnected)??;
-    Ok(signed.plist.into_bytes())
+        .send(Command::Call { request, reply })
+        .map_err(|_| CallError::NotConnected)?;
+    Ok(answer)
+}
+
+fn notify(state: &ApiState, request: ServerRequest) {
+    let kind = request.kind();
+    let Ok(answer) = call(state, request) else {
+        return;
+    };
+    state.spawn(async move {
+        if let Ok(Err(CallError::Refused { code, message })) = answer.await {
+            tracing::warn!(?kind, %code, %message, "services: Cloud Services refused a notification");
+        }
+    });
+}
+
+/// Tells Cloud Services this server received a Mattrax SSO ID token, so it can route the
+/// account's dashboard here. Dropped when this replica isn't connected.
+pub fn signed_in(state: &ApiState, id_token: &str) {
+    notify(
+        state,
+        ServerRequest::SignedIn(SignedIn {
+            id_token: id_token.to_owned(),
+        }),
+    );
+}
+
+/// Tells Cloud Services this server purged a tenant. Dropped when this replica isn't connected.
+pub fn purged(state: &ApiState, tenant: &TenantId) {
+    notify(
+        state,
+        ServerRequest::Purged(Purged {
+            tenant_id: tenant.clone(),
+        }),
+    );
 }
 
 /// The WebSocket URL of Cloud Services' connection endpoint.
@@ -202,79 +237,40 @@ pub fn connect_url(services_url: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
-/// The tenants this server publishes: every tenant purge hasn't removed, with the
-/// `provider: mattrax` entries of its active configuration.
-pub async fn snapshot(state: &ApiState) -> Result<Tenants, String> {
-    let identity = state.mattrax_identity();
+/// Answers Cloud Services' `access`: every non-deleted tenant whose access grants the
+/// account anything, with its permission names.
+pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessReply, String> {
+    let Some(identity) = state.mattrax_identity() else {
+        return Ok(AccessReply {
+            tenants: Vec::new(),
+        });
+    };
     let tenants = state
         .depot
-        .tenant_list_all()
+        .tenant_list_active()
         .await
         .map_err(|error| error.to_string())?;
-    let mut published = Vec::with_capacity(tenants.len());
+    let mut compiled = Vec::with_capacity(tenants.len());
     for tenant in tenants {
-        let access = match (
-            &identity,
-            state.active_config_and_version(&tenant.id).await?,
-        ) {
-            (Some(identity), Some((config, _))) => state
-                .cached_access(&config)
-                .await
-                .map_err(|_| format!("could not compile the access of tenant {}", tenant.id))?
-                .published(identity),
-            _ => Vec::new(),
+        let Some((config, _)) = state.active_config_and_version(&tenant.id).await? else {
+            continue;
         };
-        published.push(PublishedTenant {
-            id: tenant.id,
-            name: tenant.name,
-            deleted: tenant.deleted_at.is_some(),
-            access,
-        });
-    }
-    Ok(Tenants { tenants: published })
-}
-
-/// Answers Cloud Services' `authorize`: whether the Mattrax account the ID token names holds
-/// `permission` in the tenant. A token that doesn't verify is never allowed.
-pub async fn authorize(state: &ApiState, request: &Authorize) -> Result<AuthorizeReply, String> {
-    let Some(permission) = Permission::parse(&request.permission) else {
-        return Ok(AuthorizeReply { allowed: false });
-    };
-    let verified = match sessions::verify_mattrax_id_token(
-        state,
-        &request.id_token,
-        sessions::MattraxToken::Authorize,
-    )
-    .await
-    {
-        Ok(verified) => verified,
-        Err(sessions::IdTokenError::Invalid) => {
-            tracing::info!(tenant = %request.tenant_id, permission = %request.permission, action = %request.action, allowed = false, "services: refused an authorize with an invalid ID token");
-            return Ok(AuthorizeReply { allowed: false });
+        match state.cached_access(&config).await {
+            Ok(access) => compiled.push((tenant.id, tenant.name, access)),
+            Err(_) => {
+                tracing::error!(tenant = %tenant.id, "services: could not compile a tenant's access")
+            }
         }
-        Err(sessions::IdTokenError::Unreachable(message)) => return Err(message),
-    };
-    let allowed = match state.active_config_and_version(&request.tenant_id).await? {
-        Some((config, _)) => match state.cached_access(&config).await {
-            Ok(access) => access
-                .permissions(&Who {
-                    identity: verified.identity().clone(),
-                    session: None,
-                })
-                .contains(&permission),
-            Err(_) => false,
-        },
-        None => false,
-    };
-    tracing::info!(
-        tenant = %request.tenant_id,
-        subject = %verified.identity().subject,
-        permission = %request.permission,
-        action = %request.action,
-        allowed,
-        "services: authorize"
-    );
-    Ok(AuthorizeReply { allowed })
+    }
+    Ok(AccessReply {
+        tenants: crate::access::account_access(
+            &identity,
+            &request.account,
+            compiled
+                .iter()
+                .map(|(id, name, access)| (id, name.as_str(), &**access)),
+        ),
+    })
 }
 
 async fn usage(state: &ApiState) -> Result<UsageReply, String> {
@@ -360,7 +356,7 @@ pub async fn store_limits(state: &ApiState, limits: &Limits) -> Result<(), Strin
 
 async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
     let result = match request {
-        CloudRequest::Authorize(request) => authorize(state, &request)
+        CloudRequest::Access(request) => access(state, &request)
             .await
             .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
         CloudRequest::Limits(limits) => store_limits(state, &limits)
@@ -391,7 +387,7 @@ struct Shell {
     socket: Option<WebSocket>,
     next_id: u64,
     generation: u64,
-    waiters: BTreeMap<String, oneshot::Sender<Result<ApnsSignReply, SignError>>>,
+    waiters: BTreeMap<String, Waiter>,
 }
 
 impl Shell {
@@ -466,11 +462,6 @@ impl Shell {
                     }),
                 });
             }
-            ConnectionEffect::Publish => {
-                if self.greeted() {
-                    self.publish(queue).await;
-                }
-            }
             ConnectionEffect::Write(text) => self.write(text, queue).await,
             ConnectionEffect::Close { reason } => {
                 tracing::warn!(%reason, "services: the connection to Cloud Services closed");
@@ -530,19 +521,13 @@ impl Shell {
                     reason: format!("Cloud Services refused hello: {}", error.message),
                 }),
             },
-            RequestKind::Tenants => {
-                if let Outcome::Error(error) = outcome {
-                    tracing::error!(code = %error.code, message = %error.message, "services: Cloud Services refused the tenants");
-                }
-            }
-            RequestKind::ApnsSign => {
+            RequestKind::SignedIn | RequestKind::Purged | RequestKind::ApnsSign => {
                 let Some(waiter) = self.waiters.remove(&id) else {
                     return;
                 };
                 let result = match outcome {
-                    Outcome::Ok(body) => serde_json::from_value::<ApnsSignReply>(body)
-                        .map_err(|error| SignError::Internal(error.to_string())),
-                    Outcome::Error(error) => Err(SignError::Refused {
+                    Outcome::Ok(body) => Ok(body),
+                    Outcome::Error(error) => Err(CallError::Refused {
                         code: error.code,
                         message: error.message,
                     }),
@@ -553,39 +538,15 @@ impl Shell {
     }
 
     async fn hello(&mut self, hello: HelloReply, queue: &mut VecDeque<ConnectionEvent>) {
-        if let Some(claim_url) = &hello.claim_url {
-            tracing::info!(%claim_url, "services: this server isn't claimed yet; open the claim URL signed in to the Mattrax account that should own it");
-        }
-        self.update_status(|status| status.unclaimed = hello.claim_url.is_some());
         if let Err(error) = store_limits(&self.state, &hello.limits).await {
             tracing::error!(%error, "services: could not store the enrollment limits");
         }
         queue.push_back(ConnectionEvent::Greeted);
-        self.publish(queue).await;
-    }
-
-    async fn publish(&mut self, queue: &mut VecDeque<ConnectionEvent>) {
-        if !self.machine.as_ref().is_some_and(ConnectionState::is_open) {
-            return;
-        }
-        match snapshot(&self.state).await {
-            Ok(tenants) => {
-                let id = self.next_id();
-                queue.push_back(ConnectionEvent::Send {
-                    id,
-                    request: ServerRequest::Tenants(tenants),
-                });
-            }
-            Err(error) => {
-                tracing::error!(%error, "services: could not list the tenants to publish")
-            }
-        }
     }
 
     async fn command(&mut self, command: Command) {
         let mut queue = VecDeque::new();
         match command {
-            Command::Publish => self.publish(&mut queue).await,
             Command::Respond {
                 generation,
                 id,
@@ -595,17 +556,14 @@ impl Shell {
                     queue.push_back(ConnectionEvent::Respond { id, outcome });
                 }
             }
-            Command::Sign { request, reply } => {
+            Command::Call { request, reply } => {
                 if !self.greeted() {
-                    let _ = reply.send(Err(SignError::NotConnected));
+                    let _ = reply.send(Err(CallError::NotConnected));
                     return;
                 }
                 let id = self.next_id();
                 self.waiters.insert(id.clone(), reply);
-                queue.push_back(ConnectionEvent::Send {
-                    id,
-                    request: ServerRequest::ApnsSign(request),
-                });
+                queue.push_back(ConnectionEvent::Send { id, request });
             }
         }
         for event in queue {
@@ -622,7 +580,7 @@ impl Shell {
             if !pending.contains_key(&id)
                 && let Some(waiter) = self.waiters.remove(&id)
             {
-                let _ = waiter.send(Err(SignError::NotConnected));
+                let _ = waiter.send(Err(CallError::NotConnected));
             }
         }
     }

@@ -5,15 +5,14 @@
     reason = "test code reads its fixtures from disk"
 )]
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use mttx_domain::Entropy;
 use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
-    Account, ApnsSignReply, AuthorizeReply, CloudInbound, CloudRequest, Empty, Handshake,
-    HelloReply, Outcome, PublishedEntry, RequestFrame, ResponseFrame, ServerInbound, ServerRequest,
-    SigningKey, UsageReply, account_permissions, decode_cloud_inbound, decode_server_inbound,
+    AccessReply, ApnsSignReply, CloudInbound, CloudRequest, Empty, Handshake, HelloReply, Outcome,
+    RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey, UsageReply,
+    decode_cloud_inbound, decode_server_inbound,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -81,7 +80,8 @@ struct TypedResponse<'a, T> {
 fn every_server_request_fixture_round_trips() {
     for name in [
         "hello.request.json",
-        "tenants.request.json",
+        "signed_in.request.json",
+        "purged.request.json",
         "apns_sign.request.json",
     ] {
         let frame: RequestFrame<ServerRequest> = round_trips(name);
@@ -93,7 +93,7 @@ fn every_server_request_fixture_round_trips() {
 #[test]
 fn every_cloud_request_fixture_round_trips() {
     for name in [
-        "authorize.request.json",
+        "access.request.json",
         "limits.request.json",
         "usage.request.json",
     ] {
@@ -105,15 +105,13 @@ fn every_cloud_request_fixture_round_trips() {
 
 #[test]
 fn every_response_fixture_round_trips() {
-    let claimed: HelloReply = response_round_trips("hello.response.json");
-    assert!(claimed.claim_url.is_none() && claimed.limits.limit.is_some());
-    let unclaimed: HelloReply = response_round_trips("hello.response.unclaimed.json");
-    assert!(unclaimed.claim_url.is_some() && unclaimed.limits.limit.is_none());
-    let _: Empty = response_round_trips("tenants.response.json");
+    let _: HelloReply = response_round_trips("hello.response.json");
+    let _: Empty = response_round_trips("signed_in.response.json");
+    let _: Empty = response_round_trips("purged.response.json");
     let _: Empty = response_round_trips("limits.response.json");
     let _: ApnsSignReply = response_round_trips("apns_sign.response.json");
     let _: UsageReply = response_round_trips("usage.response.json");
-    let _: AuthorizeReply = response_round_trips("authorize.response.json");
+    let _: AccessReply = response_round_trips("access.response.json");
     let error: ResponseFrame = round_trips("error.response.json");
     assert!(matches!(error.outcome, Outcome::Error(_)));
 }
@@ -173,25 +171,4 @@ fn the_auth_fixture_is_the_connect_vector_key_signing_the_challenge() {
     let mut tampered = auth;
     tampered.signature.replace_range(0..4, "AAAA");
     assert!(verify_auth(&tampered, &challenge.nonce).is_err());
-}
-
-#[derive(Serialize, Deserialize)]
-struct Matching {
-    cases: Vec<MatchingCase>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct MatchingCase {
-    access: Vec<PublishedEntry>,
-    account: Account,
-    permissions: Vec<String>,
-}
-
-#[test]
-fn matching_cases_round_trip_and_agree_with_the_matcher() {
-    let matching: Matching = round_trips("matching.json");
-    for case in &matching.cases {
-        let expected: BTreeSet<String> = case.permissions.iter().cloned().collect();
-        assert_eq!(account_permissions(&case.access, &case.account), expected);
-    }
 }

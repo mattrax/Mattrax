@@ -40,7 +40,6 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
         }
     };
 
-    let mut purged = false;
     for tenant in tenants {
         let prefix = format!("tenants/{tenant}/");
         if let Err(error) = state.storage.delete_prefix(&prefix).await {
@@ -48,12 +47,9 @@ pub async fn purge_due(state: &ApiState, now: Timestamp) {
             continue;
         }
         match state.depot.tenant_purge_finish(&tenant).await {
-            Ok(true) => purged = true,
+            Ok(true) => crate::services::purged(state, &tenant),
             Ok(false) => tracing::error!(%tenant, "purge: machine refused the purge"),
             Err(error) => tracing::error!(%tenant, %error, "purge: could not delete depot rows"),
         }
-    }
-    if purged {
-        state.services.publish();
     }
 }

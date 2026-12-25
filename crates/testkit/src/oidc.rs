@@ -247,23 +247,6 @@ impl OidcIssuer {
         )
     }
 
-    /// A token Cloud Services sends in `authorize` for the server at `audience`.
-    pub fn authorize_token(&self, audience: &str, subject: &str, email: &str) -> String {
-        let now = now().unix_timestamp();
-        self.sign_es256(
-            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
-            &json!({
-                "iss": self.issuer(),
-                "aud": audience,
-                "sub": subject,
-                "email": email,
-                "email_verified": true,
-                "iat": now,
-                "exp": now + 300,
-            }),
-        )
-    }
-
     /// The issuer identifier, which is also the base URL.
     pub fn issuer(&self) -> &str {
         self.http.url()

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
-use mttx_domain::{Actor, Email, TenantId};
+use mttx_domain::{Actor, Email, Permission, TenantId};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -58,19 +58,53 @@ pub fn key_id(sec1: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(sec1))
 }
 
+/// A Mattrax account `MATTRAX_TENANT_CREATORS` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountCreator {
+    /// `mattrax:email=<email>`, lowercased.
+    Email(String),
+    /// `mattrax:email_domain=<domain>`, lowercased.
+    EmailDomain(String),
+    /// `mattrax:subject=<sub>`.
+    Subject(String),
+}
+
+impl AccountCreator {
+    fn matches(&self, subject: &str, email: Option<&str>) -> bool {
+        let email = email.map(str::to_ascii_lowercase);
+        match self {
+            Self::Email(expected) => email.as_deref() == Some(expected.as_str()),
+            Self::EmailDomain(domain) => email
+                .as_deref()
+                .and_then(|email| email.rsplit_once('@'))
+                .is_some_and(|(_, email_domain)| email_domain == domain),
+            Self::Subject(expected) => expected == subject,
+        }
+    }
+}
+
 /// Who may create tenants, from `MATTRAX_TENANT_CREATORS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TenantCreators {
-    /// Cloud Services may grant creation to any Mattrax account.
+    /// `services`: Cloud Services grants for any Mattrax account.
     pub services: bool,
+    /// `mattrax:...`: Cloud Services grants for these accounts.
+    pub accounts: Vec<AccountCreator>,
+    /// `p256:...`: operator keys for key grants.
     pub keys: Vec<CreatorKey>,
+    /// Whether Cloud Services is on, so its grants are checked at all.
+    pub services_on: bool,
+    /// `none`.
+    pub off: bool,
 }
+
+const ENTRIES: &str = "`p256:<base64url key>`, `services`, `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>` or `none`";
 
 impl TenantCreators {
     /// Who may create tenants from `MATTRAX_TENANT_CREATORS` and whether Cloud
-    /// Services is on. A comma-separated list of `services` and
-    /// `p256:<base64url>`, or `none` alone to turn creation off. Unset or
-    /// empty means `services` with Cloud Services on, and is an error with it off.
+    /// Services is on. A comma-separated list of creator entries, or `none`
+    /// alone. Unset or empty is an error, as is a `services` or `mattrax:`
+    /// entry with Cloud Services off.
     pub fn resolve(value: Option<&str>, services_on: bool) -> Result<Self, String> {
         let items: Vec<&str> = value
             .unwrap_or_default()
@@ -79,32 +113,58 @@ impl TenantCreators {
             .filter(|item| !item.is_empty())
             .collect();
         if items.is_empty() {
-            return if services_on {
-                Ok(Self {
-                    services: true,
-                    keys: Vec::new(),
-                })
-            } else {
-                Err("MATTRAX_TENANT_CREATORS is required when MATTRAX_SERVICES=off: set it to an operator key from `mttx creator-key create` (p256:...) or `none`".to_owned())
-            };
+            return Err(format!(
+                "MATTRAX_TENANT_CREATORS is required: a comma-separated list of {ENTRIES}. Mattrax Cloud sets `services`; an operator key comes from `mttx creator-key create`"
+            ));
         }
+        let mut creators = Self {
+            services_on,
+            ..Self::default()
+        };
         if items.contains(&"none") {
             return if items.len() == 1 {
-                Ok(Self::default())
+                creators.off = true;
+                Ok(creators)
             } else {
                 Err("MATTRAX_TENANT_CREATORS=none can't be combined with other entries".to_owned())
             };
         }
-        let mut creators = Self::default();
         for item in items {
-            if item == "services" {
-                if !services_on {
-                    return Err(
-                        "MATTRAX_TENANT_CREATORS=services needs Cloud Services: unset MATTRAX_SERVICES=off"
-                            .to_owned(),
-                    );
+            let needs_services = || {
+                if services_on {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "MATTRAX_TENANT_CREATORS entry `{item}` needs Cloud Services: unset MATTRAX_SERVICES=off"
+                    ))
                 }
+            };
+            if item == "services" {
+                needs_services()?;
                 creators.services = true;
+            } else if let Some(account) = item.strip_prefix("mattrax:") {
+                needs_services()?;
+                let account = match account.split_once('=') {
+                    Some(("email", email)) if email.contains('@') => {
+                        AccountCreator::Email(email.to_ascii_lowercase())
+                    }
+                    Some(("email_domain", domain))
+                        if !domain.is_empty() && !domain.contains('@') =>
+                    {
+                        AccountCreator::EmailDomain(domain.to_ascii_lowercase())
+                    }
+                    Some(("subject", subject)) if !subject.is_empty() => {
+                        AccountCreator::Subject(subject.to_owned())
+                    }
+                    _ => {
+                        return Err(format!(
+                            "MATTRAX_TENANT_CREATORS entry `{item}` must be `mattrax:email=<email>`, `mattrax:email_domain=<domain>` or `mattrax:subject=<sub>`"
+                        ));
+                    }
+                };
+                if !creators.accounts.contains(&account) {
+                    creators.accounts.push(account);
+                }
             } else if let Some(encoded) = item.strip_prefix("p256:") {
                 let bytes = URL_SAFE_NO_PAD
                     .decode(encoded.trim_end_matches('='))
@@ -118,7 +178,7 @@ impl TenantCreators {
                 }
             } else {
                 return Err(format!(
-                    "MATTRAX_TENANT_CREATORS entry `{item}` must be `services`, `p256:<base64url key>` or `none`"
+                    "MATTRAX_TENANT_CREATORS entry `{item}` must be one of {ENTRIES}"
                 ));
             }
         }
@@ -127,7 +187,31 @@ impl TenantCreators {
 
     /// Whether nobody may create tenants.
     pub fn is_off(&self) -> bool {
-        !self.services && self.keys.is_empty()
+        self.off || (!self.services_on && self.keys.is_empty())
+    }
+
+    /// Whether Cloud Services grants are checked: Cloud Services is on and creation isn't
+    /// off. Each grant is then accepted or refused by `allows_account`.
+    pub fn accepts_services_grants(&self) -> bool {
+        self.services_on && !self.off
+    }
+
+    /// Whether the Mattrax account a verified Cloud Services grant names may create a
+    /// tenant: `services`, a `mattrax:` entry that names it, or `tenants:write` on an
+    /// existing tenant of this server.
+    pub fn allows_account(
+        &self,
+        subject: &str,
+        email: Option<&str>,
+        holds_tenants_write: bool,
+    ) -> bool {
+        self.accepts_services_grants()
+            && (self.services
+                || holds_tenants_write
+                || self
+                    .accounts
+                    .iter()
+                    .any(|account| account.matches(subject, email)))
     }
 
     /// The key IDs, which `GET /api/v1/health` reports.
@@ -196,6 +280,8 @@ pub enum GrantError {
     Unreachable(String),
     /// This server couldn't read its own server key.
     Internal(String),
+    /// The grant verified, but `MATTRAX_TENANT_CREATORS` doesn't allow its Mattrax account.
+    NotAllowed,
 }
 
 impl std::fmt::Display for GrantError {
@@ -209,6 +295,9 @@ impl std::fmt::Display for GrantError {
                 "Mattrax Cloud Services is having an issue, try again: {message}"
             ),
             Self::Internal(message) => write!(f, "could not check the creation grant: {message}"),
+            Self::NotAllowed => f.write_str(
+                "this server's MATTRAX_TENANT_CREATORS doesn't allow your Mattrax account to create tenants: its operator can add `mattrax:email=<your email>` (or `services`)",
+            ),
         }
     }
 }
@@ -370,7 +459,7 @@ pub async fn verify(
     }
     let services_url = match state.services_url() {
         Some(url)
-            if creators.services
+            if creators.accepts_services_grants()
                 && mttx_config_schema::normalise_issuer(&issuer)
                     == mttx_config_schema::normalise_issuer(url) =>
         {
@@ -398,7 +487,45 @@ pub async fn verify(
         .await
         .map_err(GrantError::Internal)?
         .fingerprint();
-    verify_services_grant(token, &jwk, services_url, &server_key, check)
+    let grant = verify_services_grant(token, &jwk, services_url, &server_key, check)?;
+    let Creator::Account { subject, email } = grant.creator() else {
+        return Err(GrantError::Malformed);
+    };
+    if creators.allows_account(subject, email.as_deref(), false)
+        || creators.allows_account(
+            subject,
+            email.as_deref(),
+            holds_tenants_write(state, subject, email.as_deref()).await?,
+        )
+    {
+        Ok(grant)
+    } else {
+        Err(GrantError::NotAllowed)
+    }
+}
+
+async fn holds_tenants_write(
+    state: &ApiState,
+    subject: &str,
+    email: Option<&str>,
+) -> Result<bool, GrantError> {
+    let request = mttx_services_sdk::AccessRequest {
+        account: mttx_services_sdk::Account {
+            sub: subject.to_owned(),
+            email: email.unwrap_or_default().to_owned(),
+            email_verified: email.is_some(),
+            name: None,
+        },
+    };
+    let reply = crate::services::access(state, &request)
+        .await
+        .map_err(GrantError::Internal)?;
+    Ok(reply.tenants.iter().any(|tenant| {
+        tenant
+            .permissions
+            .iter()
+            .any(|permission| permission == Permission::TenantsWrite.name())
+    }))
 }
 
 #[cfg(test)]
@@ -565,71 +692,100 @@ mod tests {
         }
     }
 
-    #[tear_pbt::test]
-    fn creators_resolve_from_the_setting_and_whether_services_is_on(
-        entries: Vec<u8>,
-        unset: bool,
-        services_on: bool,
-    ) {
-        let entries = if unset { Vec::new() } else { entries };
-        let items: Vec<String> = entries
-            .iter()
-            .map(|entry| match entry % 4 {
-                0 => "services".to_owned(),
-                1 => "none".to_owned(),
-                2 => String::new(),
-                _ => format!(
-                    "p256:{}",
-                    URL_SAFE_NO_PAD.encode(public(&signing_key(entry / 4)))
-                ),
-            })
-            .collect();
-        let listed: Vec<&String> = items.iter().filter(|item| !item.is_empty()).collect();
-        let has_none = listed.iter().any(|item| *item == "none");
-        let has_services = listed.iter().any(|item| *item == "services");
-        let key_ids: Vec<String> = entries
-            .iter()
-            .filter(|entry| *entry % 4 == 3)
-            .map(|entry| key_id(&public(&signing_key(entry / 4))))
-            .collect();
-        let value = items.join(", ");
-        let resolved = TenantCreators::resolve((!unset).then_some(value.as_str()), services_on);
-        match resolved {
-            Ok(creators) => {
-                if listed.is_empty() {
-                    assert!(services_on);
-                    assert!(creators.services && creators.keys.is_empty());
-                } else if has_none {
-                    assert_eq!(listed.len(), 1);
-                    assert!(creators.is_off());
-                } else {
-                    assert!(services_on || !has_services);
-                    assert_eq!(creators.services, has_services);
-                    assert!(!creators.is_off());
-                    for id in &key_ids {
-                        assert!(creators.key_ids().contains(id));
-                    }
-                    assert!(creators.key_ids().iter().all(|id| key_ids.contains(id)));
-                }
-            }
-            Err(_) => assert!(
-                (listed.is_empty() && !services_on)
-                    || (has_none && listed.len() > 1)
-                    || (!has_none && has_services && !services_on)
+    const ACCOUNTS: [&str; 3] = ["ada@example.test", "bo@other.test", "cy@example.test"];
+
+    fn entry(byte: u8) -> String {
+        let account = ACCOUNTS[usize::from(byte / 8) % ACCOUNTS.len()];
+        match byte % 8 {
+            0 => "services".to_owned(),
+            1 => "none".to_owned(),
+            2 => String::new(),
+            3 => format!("mattrax:email={}", account.to_ascii_uppercase()),
+            4 => format!(
+                "mattrax:email_domain={}",
+                account.split('@').nth(1).unwrap()
+            ),
+            5 => format!("mattrax:subject=sub-{account}"),
+            _ => format!(
+                "p256:{}",
+                URL_SAFE_NO_PAD.encode(public(&signing_key(byte / 8)))
             ),
         }
     }
 
     #[tear_pbt::test]
-    fn an_entry_that_is_not_services_none_or_a_p256_key_is_refused(
-        entry: String,
+    fn creators_resolve_from_the_setting_and_decide_who_may_create(
+        entries: Vec<u8>,
         services_on: bool,
+        caller: (u8, bool, bool),
     ) {
+        let items: Vec<String> = entries.iter().map(|byte| entry(*byte)).collect();
+        let listed: Vec<&String> = items.iter().filter(|item| !item.is_empty()).collect();
+        let has_none = listed.iter().any(|item| *item == "none");
+        let needs_services = listed
+            .iter()
+            .any(|item| *item == "services" || item.starts_with("mattrax:"));
+        let key_ids: Vec<String> = entries
+            .iter()
+            .filter(|byte| *byte % 8 >= 6)
+            .map(|byte| key_id(&public(&signing_key(byte / 8))))
+            .collect();
+        let value = items.join(", ");
+        let resolved = TenantCreators::resolve(Some(value.as_str()), services_on);
+        let creators = match resolved {
+            Err(_) => {
+                assert!(
+                    listed.is_empty()
+                        || (has_none && listed.len() > 1)
+                        || (!has_none && needs_services && !services_on)
+                );
+                return;
+            }
+            Ok(creators) => creators,
+        };
+        assert!(!listed.is_empty());
+        assert!(!has_none || listed.len() == 1);
+        assert!(services_on || !needs_services);
+        assert_eq!(creators.key_ids().len(), {
+            let mut unique = key_ids.clone();
+            unique.sort();
+            unique.dedup();
+            unique.len()
+        });
+        assert!(creators.key_ids().iter().all(|id| key_ids.contains(id)));
+        let (pick, verified, holds_tenants_write) = caller;
+        let address = ACCOUNTS[usize::from(pick) % ACCOUNTS.len()];
+        let subject = format!("sub-{address}");
+        let email = verified.then_some(address);
+        let named = listed.iter().any(|item| {
+            item.eq_ignore_ascii_case(&format!("mattrax:email={address}")) && verified
+                || **item
+                    == format!(
+                        "mattrax:email_domain={}",
+                        address.split('@').nth(1).unwrap()
+                    )
+                    && verified
+                || **item == format!("mattrax:subject={subject}")
+        });
+        let anyone = listed.iter().any(|item| *item == "services");
+        assert_eq!(
+            creators.allows_account(&subject, email, holds_tenants_write),
+            services_on && !has_none && (anyone || named || holds_tenants_write)
+        );
+        assert_eq!(
+            creators.is_off(),
+            has_none || (!services_on && key_ids.is_empty())
+        );
+        assert_eq!(creators.services, anyone);
+    }
+
+    #[tear_pbt::test]
+    fn an_entry_of_no_known_kind_is_refused(entry: String, services_on: bool) {
         let entry = entry.trim();
         if entry.is_empty() || entry.contains(',') || entry == "services" || entry == "none" {
             return;
         }
-        if !entry.starts_with("p256:") {
+        if !entry.starts_with("p256:") && !entry.starts_with("mattrax:") {
             assert!(TenantCreators::resolve(Some(entry), services_on).is_err());
         }
     }

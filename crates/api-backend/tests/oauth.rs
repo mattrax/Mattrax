@@ -515,7 +515,6 @@ async fn only_a_mattrax_id_token_for_this_server_exchanges() {
             "user-1",
             "user@example.test",
         ),
-        fake.authorize_token(PUBLIC_URL, "user-1", "user@example.test"),
         fake.sign_es256(
             "JWT",
             &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now - 600, "exp": now - 1 }),

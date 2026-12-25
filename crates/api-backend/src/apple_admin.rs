@@ -21,7 +21,7 @@ use ruse_openapi::OpenAPI;
 use crate::apple_push::{active_record, key_purpose};
 use crate::auth::{TenantPermissionLayer, internal, problem};
 use crate::http_util::OrInternal as _;
-use crate::services::{self, SignError};
+use crate::services::{self, CallError};
 use crate::state::ApiState;
 
 pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
@@ -92,14 +92,14 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
 
             let plist = match services::sign_apns(&state, &tenant, &csr_der).await {
                 Ok(plist) => plist,
-                Err(SignError::NotConnected) => {
+                Err(CallError::NotConnected) => {
                     return Err(problem(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "services-unavailable",
                         "This server isn't connected to Mattrax Cloud Services right now, so it can't sign APNs requests. Try again in a moment.",
                     ));
                 }
-                Err(SignError::Refused { code, message }) => {
+                Err(CallError::Refused { code, message }) => {
                     tracing::error!(%tenant, %code, %message, "apns: Cloud Services did not sign the CSR");
                     return Err(problem(
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -107,7 +107,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
                         format!("Mattrax Cloud Services is having an issue, try again: {message}"),
                     ));
                 }
-                Err(SignError::Internal(error)) => return Err(internal(error)),
+                Err(CallError::Internal(error)) => return Err(internal(error)),
             };
             state
                 .depot

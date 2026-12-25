@@ -1728,18 +1728,6 @@ impl Depot for $depot {
 
 
 
-        async fn tenant_list_all(&self) -> Result<Vec<Tenant>, Error> {
-        const OP: &str = "list tenants";
-        let sql = format!("SELECT {TENANT_COLUMNS} FROM tenants ORDER BY created_at, id");
-        let rows: Vec<TenantRow> = mttx_sql::query_as(sql.as_str())
-            .fetch_all(&self.pool)
-            .await
-            .db(OP)?;
-        rows.into_iter()
-            .map(|row| tenant_from_row(row, OP))
-            .collect()
-    }
-
         async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {
         const OP: &str = "count enrolled tenant devices";
         let count = count_tenant_devices(&self.pool, id, OP).await?;

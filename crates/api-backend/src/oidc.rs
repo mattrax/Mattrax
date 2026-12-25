@@ -299,11 +299,6 @@ pub fn bearer_type_allowed(typ: Option<&str>) -> bool {
     typ.is_none_or(|typ| typ.eq_ignore_ascii_case("JWT"))
 }
 
-/// Whether a token's `typ` header makes it one Cloud Services sends in `authorize`.
-pub fn authorize_type_allowed(typ: Option<&str>) -> bool {
-    typ == Some(mttx_services_sdk::AUTHORIZE_TOKEN_TYPE)
-}
-
 /// The issuer's key that `kid` names, of `alg`'s type. An unknown `kid`
 /// refetches the JWKS, at most once a minute.
 pub async fn issuer_key(
@@ -473,19 +468,7 @@ mod tests {
         let upper = typ.as_deref().map(str::to_ascii_uppercase);
         assert_eq!(accepted, matches!(upper.as_deref(), None | Some("JWT")));
         assert!(!bearer_type_allowed(Some(crate::creation::GRANT_TYPE)));
-        assert!(!bearer_type_allowed(Some(
-            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE
-        )));
         assert!(bearer_type_allowed(Some("jwt")));
-    }
-
-    #[tear_pbt::test]
-    fn no_token_is_both_a_bearer_and_an_authorize_token(typ: Option<String>) {
-        assert!(!(bearer_type_allowed(typ.as_deref()) && authorize_type_allowed(typ.as_deref())));
-        assert_eq!(
-            authorize_type_allowed(typ.as_deref()),
-            typ.as_deref() == Some(mttx_services_sdk::AUTHORIZE_TOKEN_TYPE)
-        );
     }
 
     #[test]

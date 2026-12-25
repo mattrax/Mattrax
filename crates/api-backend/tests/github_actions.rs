@@ -244,9 +244,6 @@ async fn a_creation_grant_is_never_a_bearer_credential() {
             "user-1",
             "user@example.test",
         ),
-        server
-            .mattrax_idp()
-            .authorize_token(PUBLIC_URL, "user-1", "user@example.test"),
         issuer.sign_es256(
             mttx_testkit::GRANT_TYPE,
             &json!({

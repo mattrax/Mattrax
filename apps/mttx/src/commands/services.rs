@@ -36,11 +36,6 @@ fn status(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
         println!("Cloud Services: {}", state_name(health.services.state));
         if let Some(key_id) = &health.services.key_id {
             println!("Server key: {key_id}");
-            if health.services.unclaimed {
-                println!(
-                    "Claimed: no (the claim URL is in the server's logs; open it while signed in to your Mattrax account)"
-                );
-            }
         }
         print_tenant_services(&view.services);
         Ok::<(), Error>(())

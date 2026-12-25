@@ -51,10 +51,10 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                 services: ServicesHealth {
                     state: crate::services::api_state(&state),
                     key_id,
-                    unclaimed: state.services.status().unclaimed,
                 },
                 tenant_creation: TenantCreation {
-                    services: state.tenant_creators.services,
+                    services: state.tenant_creators.accepts_services_grants(),
+                    any_account: state.tenant_creators.services,
                     keys: state.tenant_creators.key_ids(),
                 },
             };

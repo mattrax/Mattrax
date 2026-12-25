@@ -18,7 +18,7 @@ Every setting comes from environment variables. A `.env` file in the working dir
 | Cloud Services | `MATTRAX_SERVICES` (`on` or `off`) | `on`. The URL is `https://mattrax.app`; only debug builds read `MATTRAX_SERVICES_URL`. |
 | APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
 | Web analytics | `MATTRAX_ANALYTICS` (`on` or `off`) | `off`. `on` loads PostHog in the web UI through the server's proxy. |
-| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated, or `none`) | `services` with Cloud Services on. Required with `MATTRAX_SERVICES=off`. |
+| Tenant creators | `MATTRAX_TENANT_CREATORS` (`p256:<key>`, `services`, `mattrax:email=…`, `mattrax:email_domain=…` and `mattrax:subject=…`, comma-separated, or `none`) | Required. |
 
 `mattrax serve` takes no arguments, and there is no server config file. See
 [Self-hosting](../../docs/self-hosting.md#configuration) for every variable and

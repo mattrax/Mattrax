@@ -79,10 +79,6 @@ pub trait Depot: Send + Sync {
     async fn tenant_list_active(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list active"))
     }
-    /// Every tenant purge hasn't removed, including soft-deleted ones.
-    async fn tenant_list_all(&self) -> Result<Vec<Tenant>, Error> {
-        Err(unsupported("tenant list all"))
-    }
     /// Devices that count against the tenant's limits: Android devices that are
     /// enrolled or unenrolling, and Apple devices that are enrolling or enrolled.
     async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {

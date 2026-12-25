@@ -314,10 +314,10 @@ fn health(keys: &[&str], services: bool) -> Health {
                 ServicesState::Off
             },
             key_id: services.then(|| "sha256:00".to_owned()),
-            unclaimed: true,
         },
         tenant_creation: TenantCreation {
             services,
+            any_account: services,
             keys: keys.iter().map(|key| (*key).to_owned()).collect(),
         },
     }
@@ -593,46 +593,6 @@ fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
     ));
     let state = finish_init(state, &cx, &mut coverage);
     assert!(matches!(state, Some(InitState::Done)));
-}
-
-#[test]
-fn a_refused_services_grant_explains_claiming_only_while_the_server_is_unclaimed() {
-    for unclaimed in [true, false] {
-        let mut coverage = Coverage::new::<Init>();
-        let cx = cx_at(0);
-        let mut server = health(&[], true);
-        server.services.unclaimed = unclaimed;
-        let (state, _) = init_after_health(Some("Acme"), None, server, &cx, &mut coverage)
-            .expect("creation is on");
-        let (state, _) = step::<Init>(
-            state.as_ref(),
-            InitEvent::AccountChecked(true),
-            &cx,
-            &mut coverage,
-        );
-        let (state, effects) = step::<Init>(
-            state.as_ref(),
-            InitEvent::PendingWritten(Ok(())),
-            &cx,
-            &mut coverage,
-        );
-        assert!(matches!(
-            effects.as_slice(),
-            [InitEffect::RequestServicesGrant { .. }]
-        ));
-        let refused = run::<Init>(
-            state.as_ref(),
-            InitEvent::Granted(Err(GrantFailure::NotAllowed("refused".to_owned()))),
-            &cx,
-        )
-        .err()
-        .map(|error| error.to_string());
-        if unclaimed {
-            assert!(refused.is_some_and(|message| message.contains("in its logs")));
-        } else {
-            assert_eq!(refused.as_deref(), Some("refused"));
-        }
-    }
 }
 
 #[test]

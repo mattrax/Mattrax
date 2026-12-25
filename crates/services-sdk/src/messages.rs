@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use mttx_domain::TenantId;
 use serde::{Deserialize, Serialize};
 
@@ -45,37 +43,7 @@ impl Limits {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloReply {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claim_url: Option<String>,
     pub limits: Limits,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Narrowing {
-    Subject(String),
-    Email(String),
-    EmailDomain(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct PublishedEntry {
-    #[serde(flatten)]
-    pub narrowing: Narrowing,
-    pub permissions: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishedTenant {
-    pub id: TenantId,
-    pub name: String,
-    pub deleted: bool,
-    pub access: Vec<PublishedEntry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tenants {
-    pub tenants: Vec<PublishedTenant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,26 +61,45 @@ pub struct ApnsSignReply {
 pub struct Usage {}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Authorize {
+pub struct SignedIn {
     pub id_token: String,
-    pub tenant_id: TenantId,
-    pub permission: String,
-    pub action: String,
 }
 
-impl std::fmt::Debug for Authorize {
+impl std::fmt::Debug for SignedIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Authorize")
-            .field("tenant_id", &self.tenant_id)
-            .field("permission", &self.permission)
-            .field("action", &self.action)
-            .finish_non_exhaustive()
+        f.debug_struct("SignedIn").finish_non_exhaustive()
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorizeReply {
-    pub allowed: bool,
+pub struct Purged {
+    pub tenant_id: TenantId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub sub: String,
+    pub email: String,
+    pub email_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessRequest {
+    pub account: Account,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantAccess {
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessReply {
+    pub tenants: Vec<TenantAccess>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,14 +120,16 @@ pub struct Empty {}
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum ServerRequest {
     Hello(Hello),
-    Tenants(Tenants),
+    SignedIn(SignedIn),
+    Purged(Purged),
     ApnsSign(ApnsSign),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RequestKind {
     Hello,
-    Tenants,
+    SignedIn,
+    Purged,
     ApnsSign,
 }
 
@@ -148,7 +137,8 @@ impl ServerRequest {
     pub fn kind(&self) -> RequestKind {
         match self {
             Self::Hello(_) => RequestKind::Hello,
-            Self::Tenants(_) => RequestKind::Tenants,
+            Self::SignedIn(_) => RequestKind::SignedIn,
+            Self::Purged(_) => RequestKind::Purged,
             Self::ApnsSign(_) => RequestKind::ApnsSign,
         }
     }
@@ -157,7 +147,7 @@ impl ServerRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum CloudRequest {
-    Authorize(Authorize),
+    Access(AccessRequest),
     Limits(Limits),
     Usage(Usage),
 }
@@ -279,35 +269,4 @@ pub fn decode_cloud_inbound(text: &str) -> Result<CloudInbound, DecodeError> {
 
 pub fn encode<T: Serialize>(frame: &T) -> String {
     serde_json::to_string(frame).unwrap_or_else(|_| unreachable!("frames are plain JSON"))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Account {
-    pub id: String,
-    pub email: String,
-    pub email_verified: bool,
-}
-
-impl PublishedEntry {
-    pub fn matches(&self, account: &Account) -> bool {
-        let email = account
-            .email_verified
-            .then(|| account.email.to_ascii_lowercase());
-        match &self.narrowing {
-            Narrowing::Subject(subject) => *subject == account.id,
-            Narrowing::Email(expected) => email.as_deref() == Some(expected.as_str()),
-            Narrowing::EmailDomain(domain) => email
-                .as_deref()
-                .and_then(|email| email.rsplit_once('@'))
-                .is_some_and(|(_, email_domain)| email_domain == domain),
-        }
-    }
-}
-
-pub fn account_permissions(access: &[PublishedEntry], account: &Account) -> BTreeSet<String> {
-    access
-        .iter()
-        .filter(|entry| entry.matches(account))
-        .flat_map(|entry| entry.permissions.iter().cloned())
-        .collect()
 }

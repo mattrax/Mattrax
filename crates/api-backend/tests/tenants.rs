@@ -253,10 +253,55 @@ async fn another_creator_cannot_claim_an_existing_tenant_id() {
         .assert_error(StatusCode::CONFLICT, "tenant-id-taken");
 }
 
+fn services_grant_body(
+    server_key: &str,
+    server: &TestServer,
+    subject: &str,
+    email: &str,
+) -> (TenantId, Value) {
+    let tenant_id = new_id::<TenantId>();
+    let grant = server.mattrax_idp().services_grant(
+        server.public_url(),
+        server_key,
+        &tenant_id,
+        subject,
+        email,
+    );
+    let body = json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant });
+    (tenant_id, body)
+}
+
 #[tokio::test]
-async fn tenant_creators_default_to_cloud_services() {
-    let health = TestServer::new()
+async fn a_services_grant_needs_a_named_account_or_tenants_write_here() {
+    let key = TestCreatorKey::generate();
+    let named = unique_email("named");
+    let server = server_with(&format!(
+        "{},mattrax:email={}",
+        key.creators_value(),
+        named.as_str().to_ascii_uppercase()
+    ))
+    .await;
+    let server_key = server.server_key_id().await;
+
+    let (_, stranger) =
+        services_grant_body(&server_key, &server, "user-1", "stranger@example.test");
+    create_tenant(&server, stranger)
         .await
+        .assert_error(StatusCode::FORBIDDEN, "creator-not-allowed");
+
+    let (_, allowed) = services_grant_body(&server_key, &server, "user-2", named.as_str());
+    create_tenant(&server, allowed)
+        .await
+        .assert_status(StatusCode::CREATED);
+
+    let existing = server.tenant().await;
+    let (_, administrator) =
+        services_grant_body(&server_key, &server, "user-3", existing.owner.as_str());
+    create_tenant(&server, administrator)
+        .await
+        .assert_status(StatusCode::CREATED);
+
+    let health = server
         .get("/api/v1/health")
         .send()
         .await
@@ -264,7 +309,7 @@ async fn tenant_creators_default_to_cloud_services() {
         .json_value();
     assert_eq!(
         health["tenant_creation"],
-        json!({ "services": true, "keys": [] })
+        json!({ "services": true, "any_account": false, "keys": [key.id()] })
     );
 }
 
@@ -287,7 +332,7 @@ async fn tenant_creation_is_off_with_none() {
         .json_value();
     assert_eq!(
         health["tenant_creation"],
-        json!({ "services": false, "keys": [] })
+        json!({ "services": false, "any_account": false, "keys": [] })
     );
 }
 
@@ -303,7 +348,7 @@ async fn health_lists_who_may_create_tenants() {
         .json_value();
     assert_eq!(
         health["tenant_creation"],
-        json!({ "services": true, "keys": [key.id()] })
+        json!({ "services": true, "any_account": true, "keys": [key.id()] })
     );
 }
 
@@ -320,13 +365,6 @@ async fn only_a_grant_from_a_trusted_creator_for_this_tenant_creates_it() {
         stranger.grant(server.public_url(), &tenant_id),
         key.grant(server.public_url(), &new_id::<TenantId>()),
         key.grant("https://another.example.test", &tenant_id),
-        server.mattrax_idp().services_grant(
-            server.public_url(),
-            &server.server_key_id().await,
-            &tenant_id,
-            "user-1",
-            owner.as_str(),
-        ),
         server
             .mattrax_idp()
             .id_token(server.public_url(), "user-1", owner.as_str()),

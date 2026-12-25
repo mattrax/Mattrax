@@ -12,7 +12,6 @@ pub const REQUEST_TIMEOUT: Duration = Duration::seconds(10);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::seconds(10);
 pub const BACKOFF_MIN_SECONDS: i64 = 1;
 pub const BACKOFF_MAX_SECONDS: i64 = 300;
-pub const REPUBLISH_INTERVAL: Duration = Duration::minutes(15);
 pub const PING_INTERVAL: Duration = Duration::seconds(30);
 pub const SILENCE_LIMIT: Duration = Duration::seconds(75);
 pub const PONG_TIMEOUT: Duration = Duration::seconds(45);
@@ -147,7 +146,6 @@ pub enum ConnectionState {
     },
     Open {
         session: Session,
-        republish_at: OffsetDateTime,
     },
     BackingOff {
         attempt: u32,
@@ -175,11 +173,9 @@ impl ConnectionState {
         match self {
             Self::Connecting { .. } => None,
             Self::Authenticating { deadline, .. } => Some(*deadline),
-            Self::Greeting { session, .. } => Some(session.next_deadline()),
-            Self::Open {
-                session,
-                republish_at,
-            } => Some(session.next_deadline().min(*republish_at)),
+            Self::Greeting { session, .. } | Self::Open { session } => {
+                Some(session.next_deadline())
+            }
             Self::BackingOff { until, .. } => Some(*until),
         }
     }
@@ -205,7 +201,6 @@ pub enum ConnectionEffect {
         nonce: String,
     },
     SendHello,
-    Publish,
     Write(String),
     Close {
         reason: String,
@@ -340,10 +335,7 @@ impl Machine for Connection {
                 attempt: *attempt,
                 session,
             },
-            Some(State::Open { republish_at, .. }) => State::Open {
-                session,
-                republish_at: *republish_at,
-            },
+            Some(State::Open { .. }) => State::Open { session },
             _ => unreachable!("only a session is rebuilt"),
         };
         let lost_attempt = match state {
@@ -396,7 +388,6 @@ impl Machine for Connection {
             (Some(State::Greeting { session, .. }), Event::Greeted) => Next::new(
                 Some(State::Open {
                     session: session.clone(),
-                    republish_at: cx.now + REPUBLISH_INTERVAL,
                 }),
                 Vec::new(),
             ),
@@ -420,34 +411,12 @@ impl Machine for Connection {
                     vec![Effect::Write(encode(&ResponseFrame { id, outcome }))],
                 )
             }
-            (Some(State::Greeting { session, .. }), Event::Tick) => match session.tick(cx.now) {
-                Ok((session, effects)) => Next::new(Some(rebuild(session)), effects),
-                Err(reason) => session_lost(session, lost_attempt, reason, cx),
-            },
-            (
-                Some(State::Open {
-                    session,
-                    republish_at,
-                }),
-                Event::Tick,
-            ) => match session.tick(cx.now) {
-                Ok((session, mut effects)) => {
-                    let republish_at = if cx.now >= *republish_at {
-                        effects.push(Effect::Publish);
-                        cx.now + REPUBLISH_INTERVAL
-                    } else {
-                        *republish_at
-                    };
-                    Next::new(
-                        Some(State::Open {
-                            session,
-                            republish_at,
-                        }),
-                        effects,
-                    )
+            (Some(State::Greeting { session, .. } | State::Open { session }), Event::Tick) => {
+                match session.tick(cx.now) {
+                    Ok((session, effects)) => Next::new(Some(rebuild(session)), effects),
+                    Err(reason) => session_lost(session, lost_attempt, reason, cx),
                 }
-                Err(reason) => session_lost(session, 0, reason, cx),
-            },
+            }
             (
                 Some(State::Greeting { session, .. } | State::Open { session, .. }),
                 Event::Lost { reason },
@@ -472,7 +441,7 @@ mod tests {
     use mttx_machine::{Coverage, Entropy, run};
 
     use super::*;
-    use crate::messages::{Authorize, Challenge, Hello, Limits};
+    use crate::messages::{AccessRequest, Account, Challenge, Hello, Limits};
 
     struct Bytes(u8);
 
@@ -510,11 +479,13 @@ mod tests {
             6 => ConnectionEvent::Frame(ServerInbound::Request(RequestFrame {
                 id,
                 request: if byte & 0x10 == 0 {
-                    CloudRequest::Authorize(Authorize {
-                        id_token: "token".to_owned(),
-                        tenant_id: tenant(),
-                        permission: "billing:manage".to_owned(),
-                        action: "billing.checkout".to_owned(),
+                    CloudRequest::Access(AccessRequest {
+                        account: Account {
+                            sub: "usr_1".to_owned(),
+                            email: "it@example.com".to_owned(),
+                            email_verified: true,
+                            name: None,
+                        },
                     })
                 } else {
                     CloudRequest::Limits(Limits {
@@ -566,8 +537,6 @@ mod tests {
             let event = event(byte, index);
             let ticking = matches!(event, ConnectionEvent::Tick);
             let framed = matches!(event, ConnectionEvent::Frame(_));
-            let republish_due = ticking
-                && matches!(&state, Some(ConnectionState::Open { republish_at, .. }) if now >= *republish_at);
             let silent =
                 was_open && ticking && unanswered.is_some_and(|since| now >= since + PONG_TIMEOUT);
             let ping_due = was_open && ticking && !silent && now >= pinged + PING_INTERVAL;
@@ -589,12 +558,6 @@ mod tests {
                         .filter(|effect| matches!(effect, ConnectionEffect::Write(_)))
                         .count();
                     assert!(writes == 0 || was_open);
-                    let publishes = transition
-                        .effects()
-                        .iter()
-                        .filter(|effect| matches!(effect, ConnectionEffect::Publish))
-                        .count();
-                    assert_eq!(publishes, usize::from(republish_due));
                     let pings = transition.effects().iter().filter(|e| is_ping(e)).count();
                     assert_eq!(pings, usize::from(ping_due));
                     if silent {

@@ -73,8 +73,6 @@ pub struct Facts {
     pub mattrax: bool,
     /// The server key's ID, which Cloud Services grants are requested for.
     pub server_key: Option<String>,
-    /// Whether the server is connected to Cloud Services and waits to be claimed.
-    pub unclaimed: bool,
 }
 
 /// Why no creation grant was had.
@@ -499,11 +497,8 @@ fn parse_genesis(answer: GenesisAnswer, mattrax: bool) -> Result<Genesis, String
     })
 }
 
-fn grant_failure(server: &str, facts: &Facts, failure: GrantFailure) -> InitError {
+fn grant_failure(failure: GrantFailure) -> InitError {
     match failure {
-        GrantFailure::NotAllowed(_) if facts.unclaimed => InitError::Grant(format!(
-            "{server} is self-hosted and nobody has claimed it on Mattrax Cloud Services yet, so Mattrax accounts can't create tenants on it. The server prints a claim URL (https://mattrax.app/services/claim?code=...) in its logs; open it while signed in to your Mattrax account to claim the server, then run `mttx init` again. After that, only the account that claimed it, or an account that can create tenants in one of its tenants, can create tenants there"
-        )),
         GrantFailure::NotAllowed(message) | GrantFailure::Failed(message) => {
             InitError::Grant(message)
         }
@@ -520,6 +515,9 @@ fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError 
         CreateTenantError::InvalidGrant { detail } => {
             InitError::Grant(format!("{server} refused the creation grant: {detail}"))
         }
+        CreateTenantError::CreatorNotAllowed { detail } => InitError::Grant(format!(
+            "{server} doesn't let your Mattrax account create tenants: {detail}"
+        )),
         CreateTenantError::InvalidConfig { issues, .. } => InitError::Api(format!(
             "{server} refused the genesis configuration: {}",
             issues
@@ -607,8 +605,6 @@ impl Machine for Init {
                     creation: health.tenant_creation,
                     mattrax: health.services.state != ServicesState::Off,
                     server_key: health.services.key_id,
-                    unclaimed: health.services.state == ServicesState::Connected
-                        && health.services.unclaimed,
                 };
                 after_health(context, pending.clone(), facts)
             }
@@ -751,14 +747,11 @@ impl Machine for Init {
             }
             (
                 Some(InitState::Granting {
-                    context,
-                    pending,
-                    facts,
+                    context, pending, ..
                 }),
                 InitEvent::Granted(result),
             ) => {
-                let grant =
-                    result.map_err(|failure| grant_failure(&context.server, facts, failure))?;
+                let grant = result.map_err(grant_failure)?;
                 let config = match &pending.genesis {
                     Some(genesis) => Some(Box::new(
                         genesis_config(&pending.tenant_id, &pending.name, genesis)

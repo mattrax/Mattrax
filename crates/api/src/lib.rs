@@ -227,8 +227,6 @@ pub struct ServicesHealth {
     pub state: ServicesState,
     /// The server key's ID (`sha256:<hex>`), which identifies this server to Cloud Services. `null` when Cloud Services is off.
     pub key_id: Option<String>,
-    /// Whether Cloud Services, at the last connection, said this self-hosted server waits to be claimed. The claim URL is in the server's logs.
-    pub unclaimed: bool,
 }
 
 /// A tenant's use of Mattrax Cloud Services.
@@ -243,8 +241,10 @@ pub struct TenantServices {
 /// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantCreation {
-    /// Whether Mattrax Cloud Services may grant creation to any Mattrax account.
+    /// Whether this server accepts creation grants from Mattrax Cloud Services. Each one is accepted when `any_account` is true, `MATTRAX_TENANT_CREATORS` names its Mattrax account, or the account has `tenants:write` on a tenant of this server; otherwise it is refused with `creator-not-allowed`.
     pub services: bool,
+    /// Whether every Mattrax account may create tenants (`services` in `MATTRAX_TENANT_CREATORS`).
+    pub any_account: bool,
     /// The IDs of the operator keys that may sign creation grants: base64url (no padding) of SHA-256 over the 65-byte P-256 public key.
     pub keys: Vec<String>,
 }
@@ -373,7 +373,7 @@ pub const CREATE_TENANT: CreatedRoute<
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
-    "Creates a tenant with a genesis deployment, authorised by the creation grant in the body rather than a session. A key grant needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is empty.",
+    "Creates a tenant with a genesis deployment, authorised by the creation grant in the body rather than a session. A key grant needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is `none`, and `403 creator-not-allowed` when it doesn't allow a services grant's Mattrax account.",
     "The tenant.",
 );
 

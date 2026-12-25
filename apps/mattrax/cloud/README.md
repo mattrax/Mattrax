@@ -17,8 +17,8 @@ partway because of access:
 - the local tools (`cargo`, `cargo-zigbuild`, `zig`, `pnpm`, `aws`, `ssh`) and
   the `aarch64-unknown-linux-musl` Rust target
 - SSH to the server with passwordless `sudo`, the `mattrax` user and
-  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_PUBLIC_URL` and
-  `MATTRAX_SECRET_KEY` (see "Mattrax Cloud (hosted)" in
+  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_PUBLIC_URL`,
+  `MATTRAX_SECRET_KEY` and `MATTRAX_TENANT_CREATORS` (see "Mattrax Cloud (hosted)" in
   `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
   and read access to the distribution
@@ -49,12 +49,12 @@ systemd and holds:
 
 - `MATTRAX_PUBLIC_URL=https://manage.mattrax.app`
 - `MATTRAX_SECRET_KEY`, which also encrypts the server key
+- `MATTRAX_TENANT_CREATORS=services`, so any Mattrax account can create tenants
 - `MATTRAX_ANALYTICS=on` (see [Analytics](#analytics))
 - the database URL (`MATTRAX_DATABASE_URL`) and the storage URL
   (`MATTRAX_STORAGE_URL`, see [Storage and tracing](#storage-and-tracing))
 
-Everything else takes its default. `MATTRAX_TENANT_CREATORS` is unset, so it
-defaults to `services` and any Mattrax account can create tenants. Mattrax SSO is available to every tenant as
+Everything else takes its default. Mattrax SSO is available to every tenant as
 `provider: mattrax` because Cloud Services is on. The server sends no email, so there's no mail or SES configuration.
 
 ## Server key
@@ -68,7 +68,10 @@ subscription. Get the key ID from `services.key_id` in
 
 Never lose the database or `MATTRAX_SECRET_KEY`. Either loses the server key,
 and the server would reappear to Cloud Services as a new server, cut off from
-every tenant's subscription.
+every tenant's subscription: Cloud Services keys each hosted tenant's billing on
+the server key and the tenant ID. Back up the database and keep
+`MATTRAX_SECRET_KEY` somewhere other than the instance, so a restore brings the
+same key back.
 
 ## Analytics
 

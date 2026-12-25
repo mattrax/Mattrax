@@ -145,6 +145,7 @@ endpoint_error!(CreateTenantError {
     "tenant-id-taken" => TenantIdTaken,
     "tenant-creation-off" => TenantCreationOff,
     "invalid-grant" => InvalidGrant,
+    "creator-not-allowed" => CreatorNotAllowed,
     "config-required" => ConfigRequired,
     "services-unavailable" => ServicesUnavailable,
 });

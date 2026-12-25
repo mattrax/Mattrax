@@ -437,20 +437,10 @@ pub enum IdTokenError {
     Unreachable(String),
 }
 
-/// Which kind of Mattrax SSO token a caller expects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MattraxToken {
-    /// An ID token `mttx` exchanges for a session.
-    IdToken,
-    /// A token Cloud Services sends in `authorize`.
-    Authorize,
-}
-
-/// Verifies a Mattrax SSO token of `kind` for this server.
+/// Verifies a Mattrax SSO ID token for this server.
 pub async fn verify_mattrax_id_token(
     state: &ApiState,
     id_token: &str,
-    kind: MattraxToken,
 ) -> Result<VerifiedMattraxToken, IdTokenError> {
     let mattrax = state.mattrax.as_ref().ok_or(IdTokenError::Invalid)?;
     let Some(oidc) = &mattrax.oidc else {
@@ -463,10 +453,7 @@ pub async fn verify_mattrax_id_token(
         mttx_egress::Policy::Trusted,
         (&oidc.issuer, &oidc.client_id),
         id_token,
-        match kind {
-            MattraxToken::IdToken => oidc::bearer_type_allowed,
-            MattraxToken::Authorize => oidc::authorize_type_allowed,
-        },
+        oidc::bearer_type_allowed,
     )
     .await
     .map_err(|error| match error {
@@ -489,12 +476,13 @@ pub async fn verify_mattrax_id_token(
 /// through `mattrax` (RFC 8693). The session has no refresh token, so it ends
 /// at its first claims recheck.
 pub async fn exchange(state: &ApiState, id_token: &str, jkt: &str) -> Result<String, PollError> {
-    let verified = verify_mattrax_id_token(state, id_token, MattraxToken::IdToken)
+    let verified = verify_mattrax_id_token(state, id_token)
         .await
         .map_err(|error| match error {
             IdTokenError::Unreachable(message) => PollError::Server(message),
             IdTokenError::Invalid => PollError::InvalidGrant,
         })?;
+    crate::services::signed_in(state, id_token);
     create(
         state,
         verified.identity(),
