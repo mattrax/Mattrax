@@ -151,8 +151,14 @@ impl TestServerBuilder {
             SecretCrypto::new(self.crypto_key, entropy),
             seams,
         )
+        .await
         .expect("api state");
 
+        if settings.services_url.is_some() && self.cloud.is_none() {
+            state
+                .services
+                .set_client_secret(crate::oidc::CLIENT_SECRET.to_owned());
+        }
         ApiState::trust_apple_device_identity_ca(
             &mut state,
             crate::apple::fake_apple_device_ca().0.clone(),

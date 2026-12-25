@@ -113,7 +113,6 @@ async fn a_services_grant_creates_a_tenant_its_mattrax_account_administers() {
     let owner = unique_email("owner");
     let tenant_id = new_id::<TenantId>();
     let grant = server.mattrax_idp().services_grant(
-        server.public_url(),
         &server.server_key_id().await,
         &tenant_id,
         owner.as_str(),
@@ -260,13 +259,9 @@ fn services_grant_body(
     email: &str,
 ) -> (TenantId, Value) {
     let tenant_id = new_id::<TenantId>();
-    let grant = server.mattrax_idp().services_grant(
-        server.public_url(),
-        server_key,
-        &tenant_id,
-        subject,
-        email,
-    );
+    let grant = server
+        .mattrax_idp()
+        .services_grant(server_key, &tenant_id, subject, email);
     let body = json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant });
     (tenant_id, body)
 }
@@ -338,10 +333,12 @@ async fn health_lists_who_may_create_tenants() {
 async fn an_id_token_is_never_a_services_grant() {
     let server = server_with("services").await;
     let tenant_id = new_id::<TenantId>();
-    let id_token =
-        server
-            .mattrax_idp()
-            .id_token(server.public_url(), "user-1", "user@example.test", "jkt");
+    let id_token = server.mattrax_idp().id_token(
+        &server.server_key_id().await,
+        "user-1",
+        "user@example.test",
+        "jkt",
+    );
     create_tenant(
         &server,
         json!({ "tenant_id": tenant_id, "name": "Acme", "grant": id_token }),
@@ -375,7 +372,6 @@ async fn a_setup_secret_the_server_doesnt_list_creates_nothing() {
     let tenant_id = new_id::<TenantId>();
     let mut both = secret_body(&listed, &tenant_id, &owner);
     both["grant"] = json!(server.mattrax_idp().services_grant(
-        server.public_url(),
         &server.server_key_id().await,
         &tenant_id,
         owner.as_str(),

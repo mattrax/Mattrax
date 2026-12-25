@@ -16,10 +16,10 @@ export const accessAccount = (account: Account): AccessAccount => ({
   name: account.name,
 });
 
-export const recordRoute = (accountId: string, origin: string) =>
+export const recordRoute = (accountId: string, keyId: string) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
-    yield* store.recordRoute(accountId, origin, yield* nowSeconds);
+    yield* store.recordRoute(accountId, keyId, yield* nowSeconds);
   });
 
 export const askAccess = (keyId: string, account: Account) =>
@@ -37,50 +37,38 @@ export interface TenantView {
 export type ServerView =
   | {
       readonly status: "connected";
-      readonly origin: string;
       readonly server_key: string;
+      readonly origin: string;
       readonly hosted: boolean;
       readonly tenants: readonly TenantView[];
     }
-  | { readonly status: "offline" | "conflict"; readonly origin: string };
+  | { readonly status: "offline"; readonly server_key: string; readonly origin: string | null };
 
-export const announcingKeys = (origin: string) =>
+const serverView = (account: Account, keyId: string) =>
   Effect.gen(function* () {
-    const store = yield* TenantStore;
     const connections = yield* Connections;
-    const candidates = yield* store.announcersOf(origin);
-    const live = yield* Effect.forEach(candidates, (keyId) => Effect.map(connections.origin(keyId), (announced) => (announced === origin ? keyId : null)), {
-      concurrency: "unbounded",
-    });
-    return live.filter((keyId): keyId is string => keyId !== null);
-  });
-
-const serverView = (account: Account, origin: string) =>
-  Effect.gen(function* () {
-    const keys = yield* announcingKeys(origin);
-    if (keys.length > 1) return { status: "conflict", origin } satisfies ServerView;
-    const offline: ServerView = { status: "offline", origin };
-    const keyId = keys[0];
-    if (keyId === undefined) return offline;
+    const origin = yield* connections.origin(keyId);
+    const offline: ServerView = { status: "offline", server_key: keyId, origin };
+    if (origin === null) return offline;
     const answer = yield* askAccess(keyId, account).pipe(
       Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("A server did not answer access", { keyId, error: error.error }).pipe(Effect.as(null))),
     );
     if (answer === null) return offline;
     if (answer.tenants.length === 0) {
       const store = yield* TenantStore;
-      yield* store.forgetRoute(account.id, origin);
+      yield* store.forgetRoute(account.id, keyId);
       return null;
     }
     const tenants = answer.tenants
       .map((tenant): TenantView => ({ tenant_id: tenant.tenant_id, name: tenant.name, permissions: tenant.permissions }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.tenant_id.localeCompare(b.tenant_id));
-    return { status: "connected", origin, server_key: keyId, hosted: yield* isHosted(keyId), tenants } satisfies ServerView;
+    return { status: "connected", server_key: keyId, origin, hosted: yield* isHosted(keyId), tenants } satisfies ServerView;
   });
 
 export const myTenants = (account: Account) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
-    const origins = yield* store.routesOf(account.id);
-    const views = yield* Effect.forEach(origins, (origin) => serverView(account, origin), { concurrency: "unbounded" });
+    const keys = yield* store.routesOf(account.id);
+    const views = yield* Effect.forEach(keys, (keyId) => serverView(account, keyId), { concurrency: "unbounded" });
     return views.filter((view) => view !== null);
   });

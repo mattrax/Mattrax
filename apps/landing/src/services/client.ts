@@ -32,13 +32,13 @@ export interface Tenant {
 
 export interface ConnectedServer {
   readonly status: "connected";
-  readonly origin: string;
   readonly server_key: string;
+  readonly origin: string;
   readonly hosted: boolean;
   readonly tenants: readonly Tenant[];
 }
 
-export type Server = ConnectedServer | { readonly status: "offline" | "conflict"; readonly origin: string };
+export type Server = ConnectedServer | { readonly status: "offline"; readonly server_key: string; readonly origin: string | null };
 
 export const listServers = () => servicesFetch<Server[]>(MY_TENANTS_PATH);
 

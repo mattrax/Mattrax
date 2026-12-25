@@ -44,6 +44,7 @@ export interface Hello {
 
 export interface HelloReply {
   readonly hosted: boolean;
+  readonly client_secret: string;
 }
 
 export interface Purged {
@@ -185,7 +186,7 @@ export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: un
   return isObject(value) ? cloudReplyParsers[type](value) : null;
 }
 
-export const helloReplyBody = (reply: HelloReply): JsonObject => ({ hosted: reply.hosted });
+export const helloReplyBody = (reply: HelloReply): JsonObject => ({ hosted: reply.hosted, client_secret: reply.client_secret });
 
 export const allowanceBody = (allowance: Allowance): JsonObject =>
   allowance === null ? {} : { allowed_devices: allowance.allowed_devices, free_devices: allowance.free_devices, valid_until: allowance.valid_until };

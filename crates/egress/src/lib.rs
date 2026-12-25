@@ -78,13 +78,28 @@ pub struct Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
+    status: Option<StatusCode>,
 }
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            status: None,
         }
+    }
+
+    /// The peer answered a WebSocket upgrade with `status` instead of switching protocols.
+    pub fn refused(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: Some(status),
+        }
+    }
+
+    /// The status a refused WebSocket upgrade was answered with.
+    pub fn status(&self) -> Option<StatusCode> {
+        self.status
     }
 }
 
@@ -381,7 +396,16 @@ async fn connect_websocket(policy: Policy, request: WebSocketRequest) -> Result<
     )
     .await
     .map_err(|_| Error::new(format!("the WebSocket upgrade to {host} timed out")))?
-    .map_err(|error| Error::new(error.to_string()))?;
+    .map_err(|error| match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => Error::refused(
+            response.status(),
+            format!(
+                "{host} refused the WebSocket upgrade with {}",
+                response.status()
+            ),
+        ),
+        error => Error::new(error.to_string()),
+    })?;
     let (sink, stream) = socket.split();
     let sink = sink
         .sink_map_err(|error| Error::new(error.to_string()))

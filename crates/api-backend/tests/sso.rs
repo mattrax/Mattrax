@@ -162,10 +162,11 @@ async fn provider_identities_must_be_distinct_and_not_mattrax_sso() {
         .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
 
     let copy = tenant_config(
         &tenant,
-        json!([{ "id": "copy", "name": "Copy", "oidc": { "issuer": "https://idp.test", "client_id": PUBLIC_URL } }]),
+        json!([{ "id": "copy", "name": "Copy", "oidc": { "issuer": "https://idp.test", "client_id": key_id } }]),
         &owner,
     );
     let issues = compile_codes(&server, &copy).expect_err("Mattrax SSO");

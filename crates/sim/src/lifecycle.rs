@@ -893,7 +893,7 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn restart_with_env(
+    pub(crate) async fn restart_with_env(
         &mut self,
         replica: usize,
         services: bool,
@@ -902,7 +902,7 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let index = self.replica(replica);
-        let state = self.shared.state(index, services)?;
+        let state = self.shared.state(index, services).await?;
         let services = state.services_enabled();
         self.replicas[index] = Replica::new(state, services);
         self.routers
@@ -1032,7 +1032,7 @@ impl World {
         let theirs = self.sso_start(replica).await?;
         let ours = self.sso_start(replica).await?;
         if theirs.status != 303 || ours.status != 303 {
-            if self.shared.idp.is_down() {
+            if self.idp_down_for(replica) {
                 return Ok(Outcome::Skipped);
             }
             return Err(Failure::new(

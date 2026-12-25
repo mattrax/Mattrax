@@ -10,10 +10,12 @@ pub struct Hello {
     pub version: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloReply {
     #[serde(default)]
     pub hosted: bool,
+    /// The secret the server authenticates with as Mattrax SSO client `client_id` = its key ID.
+    pub client_secret: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

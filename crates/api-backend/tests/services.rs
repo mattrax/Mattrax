@@ -18,8 +18,8 @@ use mttx_services_sdk::{
     HostedAllowance, Outcome, ServerRequest,
 };
 use mttx_testkit::{
-    CloudSocket, Credential, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _,
-    TestServer, eventually,
+    CloudSocket, Credential, DpopKey, FakeCloud, StatusCode, TestResponseExt as _, TestServer,
+    eventually,
 };
 use serde_json::json;
 
@@ -44,7 +44,10 @@ async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk
 }
 
 fn greeting() -> HelloReply {
-    HelloReply { hosted: false }
+    HelloReply {
+        hosted: false,
+        client_secret: "client-secret".to_owned(),
+    }
 }
 
 async fn health(server: &TestServer) -> Health {
@@ -69,11 +72,23 @@ async fn the_server_proves_its_key_and_says_hello() {
     let (server, _cloud, mut socket) = connected().await;
 
     assert!(socket.url.ends_with(mttx_services_sdk::CONNECT_PATH));
+    assert_eq!(server.state.services.client_secret(), None);
     let hello = hello(&mut socket, greeting()).await;
     assert_eq!(hello.origin, server.public_url());
 
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
+    assert_eq!(
+        server.state.services.client_secret(),
+        Some(greeting().client_secret)
+    );
+    assert_eq!(
+        server.mattrax_identity(),
+        mttx_config_schema::mattrax_identity(
+            server.mattrax_idp().issuer(),
+            socket.key_id.as_deref().unwrap()
+        )
+    );
 }
 
 #[tokio::test]
@@ -156,10 +171,12 @@ async fn a_presented_mattrax_id_token_signs_in_only_with_its_bound_key() {
     wait_connected(&server).await;
 
     let key = DpopKey::generate();
-    let secret =
-        server
-            .mattrax_idp()
-            .id_token(PUBLIC_URL, "acct-1", "it@example.test", &key.thumbprint());
+    let secret = server.mattrax_idp().id_token(
+        &server.server_key_id().await,
+        "acct-1",
+        "it@example.test",
+        &key.thumbprint(),
+    );
     let bound = Credential {
         secret: secret.clone(),
         key,
@@ -284,7 +301,14 @@ async fn a_hosted_tenant_is_held_to_its_allowance_until_it_expires() {
         .await;
     let mut socket = cloud.accept().await;
     let tenant = server.tenant().await;
-    hello(&mut socket, HelloReply { hosted: true }).await;
+    hello(
+        &mut socket,
+        HelloReply {
+            hosted: true,
+            ..greeting()
+        },
+    )
+    .await;
     wait_connected(&server).await;
     assert_eq!(view(&server, &tenant).await.services.allowance, None);
 

@@ -475,7 +475,7 @@ impl TestServer {
         let nonce = location_query(&start, "nonce");
         let state = location_query(&start, "state");
         fake.set_claims(
-            json!({ "aud": self.public_url(), "sub": email.as_str(), "name": "Person" }),
+            json!({ "aud": self.server_key_id().await, "sub": email.as_str(), "name": "Person" }),
         );
         fake.set_identity(Some(&nonce), email.as_str(), true);
         let callback = self

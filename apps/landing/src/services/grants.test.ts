@@ -80,7 +80,7 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
     return (await app.server.handle(keyId, "hello", { origin, version: "0.1.0" }, { reserveApns: async () => true, ip: null })).reply;
   };
   const routes = (userId: string) =>
-    db.prepare("SELECT origin FROM account_servers WHERE account_id = ?1 ORDER BY origin").all(userId).map((row) => row.origin);
+    db.prepare("SELECT server_key FROM account_servers WHERE account_id = ?1 ORDER BY server_key").all(userId).map((row) => row.server_key);
   return { db, app, asked, signIn, server, announce, routes, now: seconds, advance: (by: number) => (offset += by) };
 };
 
@@ -130,7 +130,7 @@ describe("account token routes", () => {
   it("refuse callers without an account session", async () => {
     const { app } = build();
     for (const [path, body] of [
-      ["/services/api/id-token", { audience: SERVER }],
+      ["/services/api/id-token", { audience: SELF_HOSTED_KEY }],
       ["/services/api/tenant-grants", { server_key: SELF_HOSTED_KEY, tenant_id: TENANT }],
     ] as const) {
       const response = await json(await app.handle(post(path, body)));
@@ -144,17 +144,17 @@ describe("account token routes", () => {
   it("refuse cookie-style requests from another origin", async () => {
     const { app, signIn } = build();
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    const response = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, { ...bearer(token), origin: "https://evil.example.com" })));
+    const response = await json(await app.handle(post("/services/api/id-token", { audience: SELF_HOSTED_KEY }, { ...bearer(token), origin: "https://evil.example.com" })));
     expect(response.status).toBe(401);
     expect(response.body).toMatchObject({ code: "cross_origin" });
   });
 
-  it("issues an ID token for a server with the Mattrax SSO keys, issuer and claims, bound to the proof's key", async () => {
+  it("issues an ID token for a server key with the Mattrax SSO keys, issuer and claims, bound to the proof's key", async () => {
     const { app, signIn, now } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
 
     const key = await dpopKey();
-    const response = await json(await app.handle(post("/services/api/id-token", { audience: `${SERVER}/` }, { ...bearer(token), dpop: await key.proof({ iat: now() }) })));
+    const response = await json(await app.handle(post("/services/api/id-token", { audience: SELF_HOSTED_KEY }, { ...bearer(token), dpop: await key.proof({ iat: now() }) })));
     expect(response.status).toBe(200);
     const idToken = response.body.id_token as string;
     const { valid, header, claims } = await verify(app.handle, idToken);
@@ -163,7 +163,7 @@ describe("account token routes", () => {
     expect(header.typ).not.toBe(TENANT_GRANT_TYP);
     expect(claims).toMatchObject({
       iss: BASE,
-      aud: SERVER,
+      aud: SELF_HOSTED_KEY,
       sub: userId,
       email: "ada@example.com",
       email_verified: true,
@@ -187,21 +187,21 @@ describe("account token routes", () => {
       await key.proof({ iat: now() - 120 }),
     ]) {
       const headers = dpop === undefined ? bearer(token) : { ...bearer(token), dpop };
-      const response = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, headers)));
+      const response = await json(await app.handle(post("/services/api/id-token", { audience: SELF_HOSTED_KEY }, headers)));
       expect(response.status).toBe(400);
     }
   });
 
-  it("refuses an audience that is not a server origin", async () => {
-    const { app, signIn } = build();
+  it("refuses an audience that is not a server key ID", async () => {
+    const { app, signIn, now } = build();
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
-    for (const audience of ["http://pki.example.com", "https://pki.example.com/path", "mttx"]) {
-      const response = await json(await app.handle(post("/services/api/id-token", { audience }, bearer(token))));
+    for (const audience of [SERVER, `${SELF_HOSTED_KEY}0`, SELF_HOSTED_KEY.toUpperCase(), "mttx"]) {
+      const response = await json(await app.handle(post("/services/api/id-token", { audience }, await bound(now(), token))));
       expect(response.status).toBe(400);
     }
   });
 
-  it("issues any verified account a tenant grant bound to the server key, the origin its connection announced and the tenant", async () => {
+  it("issues any verified account a tenant grant whose audience is the server key, and hands back the origin its connection announced", async () => {
     const { app, signIn, server } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER);
@@ -211,7 +211,8 @@ describe("account token routes", () => {
     const { valid, header, claims } = await verify(app.handle, response.body.grant as string);
     expect(valid).toBe(true);
     expect(header).toMatchObject({ alg: "ES256", typ: TENANT_GRANT_TYP });
-    expect(claims).toMatchObject({ iss: BASE, aud: SERVER, server_key: SELF_HOSTED_KEY, tenant_id: TENANT, sub: userId, email: "ada@example.com", email_verified: true });
+    expect(claims.server_key).toBeUndefined();
+    expect(claims).toMatchObject({ iss: BASE, aud: SELF_HOSTED_KEY, tenant_id: TENANT, sub: userId, email: "ada@example.com", email_verified: true });
     expect((claims.exp as number) - (claims.iat as number)).toBe(600);
     expect(response.body.expires_at).toBe(claims.exp);
   });
@@ -228,7 +229,8 @@ describe("account token routes", () => {
     for (const [key, origin] of [[SQUATTER_KEY, SERVER], [HOSTED_KEY, CLOUD]] as const) {
       const response = await json(await grant(key));
       expect(response.status).toBe(200);
-      expect((await verify(app.handle, response.body.grant as string)).claims).toMatchObject({ aud: origin, server_key: key });
+      expect(response.body.origin).toBe(origin);
+      expect((await verify(app.handle, response.body.grant as string)).claims).toMatchObject({ aud: key });
     }
   });
 
@@ -268,49 +270,110 @@ describe("account token routes", () => {
 const idTokenFor = async ({ app, now }: ReturnType<typeof build>, token: string, audience: string) =>
   (await json(await app.handle(post("/services/api/id-token", { audience }, await bound(now(), token))))).body.id_token as string;
 
-const browserSignIn = async ({ app }: ReturnType<typeof build>, token: string, server: string) => {
+const authorizeQuery = async (keyId: string, redirectUri: string) => {
   const verifier = crypto.randomUUID().repeat(2);
   const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
-  const redirectUri = `${server}/auth/sso/callback`;
-  const query = new URLSearchParams({ response_type: "code", client_id: server, redirect_uri: redirectUri, scope: "openid email", state: "s", nonce: "n", code_challenge: challenge, code_challenge_method: "S256" });
+  const query = new URLSearchParams({ response_type: "code", client_id: keyId, redirect_uri: redirectUri, scope: "openid email", state: "s", nonce: "n", code_challenge: challenge, code_challenge_method: "S256" });
+  return { verifier, query };
+};
+
+const authorizationCode = async ({ app }: ReturnType<typeof build>, token: string, keyId: string, redirectUri: string) => {
+  const { verifier, query } = await authorizeQuery(keyId, redirectUri);
   const authorized = await app.handle(new Request(`${BASE}/services/auth/oauth2/authorize?${query}`, { headers: bearer(token), redirect: "manual" }));
   const consentQuery = new URL(authorized.headers.get("location") ?? "", BASE).search.slice(1);
   const consented = await app.handle(post("/services/auth/oauth2/consent", { accept: true, oauth_query: consentQuery }, { ...bearer(token), origin: BASE }));
   expect(consented.status).toBe(200);
-  const code = new URL((await consented.json<{ url: string }>()).url).searchParams.get("code") ?? "";
-  const form = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: server, code_verifier: verifier });
-  const issued = await app.handle(new Request(`${BASE}/services/auth/oauth2/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form }));
+  return { verifier, code: new URL((await consented.json<{ url: string }>()).url).searchParams.get("code") ?? "" };
+};
+
+const redeem = (app: ReturnType<typeof build>["app"], keyId: string, secret: string, code: string, verifier: string, redirectUri: string) => {
+  const form = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier });
+  const basic = Buffer.from(`${encodeURIComponent(keyId)}:${encodeURIComponent(secret)}`).toString("base64");
+  return app.handle(
+    new Request(`${BASE}/services/auth/oauth2/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${basic}` }, body: form }),
+  );
+};
+
+const helloSecret = async (built: ReturnType<typeof build>, keyId: string, origin: string) => {
+  const reply = (await built.announce(keyId, origin)) as { ok: { client_secret: string } };
+  return reply.ok.client_secret;
+};
+
+const browserSignIn = async (built: ReturnType<typeof build>, token: string, keyId: string, origin: string) => {
+  const secret = await helloSecret(built, keyId, origin);
+  const redirectUri = `${origin}/auth/sso/callback`;
+  const { code, verifier } = await authorizationCode(built, token, keyId, redirectUri);
+  const issued = await redeem(built.app, keyId, secret, code, verifier, redirectUri);
   expect(issued.status).toBe(200);
   return (await issued.json<{ id_token: string }>()).id_token;
 };
 
+describe("Mattrax SSO clients", () => {
+  it("hands each key its own client secret in hello, the same on every connection", async () => {
+    const built = build();
+    const first = await helloSecret(built, SELF_HOSTED_KEY, SERVER);
+    expect(first.length).toBeGreaterThanOrEqual(32);
+    expect(await helloSecret(built, SELF_HOSTED_KEY, CLOUD)).toBe(first);
+    expect(await helloSecret(built, SQUATTER_KEY, SERVER)).not.toBe(first);
+  });
+
+  it("redirects only to the origin the key's live connection announced", async () => {
+    const built = build();
+    const { app, signIn, server } = built;
+    const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    const authorize = async (keyId: string, redirectUri: string) => {
+      const { query } = await authorizeQuery(keyId, redirectUri);
+      const response = await app.handle(new Request(`${BASE}/services/auth/oauth2/authorize?${query}`, { headers: bearer(token), redirect: "manual" }));
+      return new URL(response.headers.get("location") ?? "", BASE);
+    };
+    server(SELF_HOSTED_KEY, SERVER);
+    expect((await authorize(SELF_HOSTED_KEY, `${SERVER}/auth/sso/callback`)).pathname).toBe("/services/consent");
+    expect((await authorize(SELF_HOSTED_KEY, `${CLOUD}/auth/sso/callback`)).pathname).not.toBe("/services/consent");
+    server(SELF_HOSTED_KEY, null);
+    expect((await authorize(SELF_HOSTED_KEY, `${SERVER}/auth/sso/callback`)).pathname).not.toBe("/services/consent");
+  });
+
+  it("redeems a code only for the key it was issued to, with that key's secret", async () => {
+    const built = build();
+    const { app, signIn } = built;
+    const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
+    const secret = await helloSecret(built, SELF_HOSTED_KEY, SERVER);
+    const squatterSecret = await helloSecret(built, SQUATTER_KEY, SERVER);
+    const redirectUri = `${SERVER}/auth/sso/callback`;
+    const { code, verifier } = await authorizationCode(built, token, SELF_HOSTED_KEY, redirectUri);
+    expect((await redeem(app, SELF_HOSTED_KEY, squatterSecret, code, verifier, redirectUri)).status).toBe(401);
+    expect((await redeem(app, SQUATTER_KEY, squatterSecret, code, verifier, redirectUri)).status).not.toBe(200);
+    expect((await redeem(app, SELF_HOSTED_KEY, secret, code, verifier, redirectUri)).status).toBe(200);
+  });
+});
+
 describe("routes", () => {
-  it("records the server's origin when the browser flow issues an ID token to its discovered client", async () => {
+  it("records the server key when the browser flow issues an ID token to its client", async () => {
     const built = build();
     const { signIn, routes } = built;
     const ada = await signIn({ email: "ada@example.com", emailVerified: true });
     const grace = await signIn({ email: "grace@example.com", emailVerified: true });
-    expect((await verify(built.app.handle, await browserSignIn(built, ada.token, SERVER))).claims).toMatchObject({ aud: SERVER, sub: ada.userId });
-    await browserSignIn(built, grace.token, SERVER);
-    await browserSignIn(built, ada.token, CLOUD);
-    expect(routes(ada.userId)).toEqual([CLOUD, SERVER]);
-    expect(routes(grace.userId)).toEqual([SERVER]);
+    expect((await verify(built.app.handle, await browserSignIn(built, ada.token, SELF_HOSTED_KEY, SERVER))).claims).toMatchObject({ aud: SELF_HOSTED_KEY, sub: ada.userId });
+    await browserSignIn(built, grace.token, SELF_HOSTED_KEY, SERVER);
+    await browserSignIn(built, ada.token, HOSTED_KEY, CLOUD);
+    expect(routes(ada.userId)).toEqual([SELF_HOSTED_KEY, HOSTED_KEY]);
+    expect(routes(grace.userId)).toEqual([SELF_HOSTED_KEY]);
   });
 
-  it("records the audience origin each time Cloud issues an ID token, and forgets it at the daily cron 90 days after the last one", async () => {
+  it("records the audience key each time Cloud issues an ID token, and forgets it at the daily cron 90 days after the last one", async () => {
     const built = build();
     const { app, signIn, routes, advance } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const session = async () => (await (await app.auth.$context).internalAdapter.createSession(userId)).token;
     expect(routes(userId)).toEqual([]);
-    await idTokenFor(built, token, `${SERVER}/`);
-    await idTokenFor(built, token, CLOUD);
-    expect(routes(userId)).toEqual([CLOUD, SERVER]);
+    await idTokenFor(built, token, SELF_HOSTED_KEY);
+    await idTokenFor(built, token, HOSTED_KEY);
+    expect(routes(userId)).toEqual([SELF_HOSTED_KEY, HOSTED_KEY]);
     advance(60 * DAY);
-    await idTokenFor(built, await session(), SERVER);
+    await idTokenFor(built, await session(), SELF_HOSTED_KEY);
     advance(89 * DAY);
     await app.dailyCron();
-    expect(routes(userId)).toEqual([SERVER]);
+    expect(routes(userId)).toEqual([SELF_HOSTED_KEY]);
     advance(2 * DAY);
     await app.dailyCron();
     expect(routes(userId)).toEqual([]);
@@ -322,50 +385,43 @@ describe("my tenants", () => {
   const tenant = (tenant_id: string, name: string, permissions: string[]) => ({ tenant_id, name, permissions });
   const EMPTY = "https://empty.example.com";
   const SLOW = "https://slow.example.com";
-  const SILENT = "https://silent.example.com";
-  const CONTESTED = "https://contested.example.com";
-  const MOVED_KEY = `sha256:${"6".repeat(64)}`;
-  const RIVAL_KEY = `sha256:${"7".repeat(64)}`;
 
-  it("asks the one live key that announced each routed origin, shows a contested origin as a conflict without asking, and forgets a route only when its server answers with no tenants", async () => {
+  it("asks each routed key over its own connection, never a key that only shares an origin, and forgets a route only when its server answers with no tenants", async () => {
+    const EMPTY_KEY = `sha256:${"6".repeat(64)}`;
     const answers: Record<string, RequestOutcome> = {
       [SELF_HOSTED_KEY]: { ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } },
       [HOSTED_KEY]: { ok: { tenants: [tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"]), tenant(TENANT, "Acme", ["devices:self-enroll"])] } },
-      [SQUATTER_KEY]: { ok: { tenants: [] } },
+      [EMPTY_KEY]: { ok: { tenants: [] } },
       [OTHER_KEY]: { error: { code: "timeout", message: "The server did not answer in time." } },
     };
     const built = build({ answer: (keyId) => answers[keyId] ?? { ok: { tenants: [tenant(TENANT, "Rogue", ["tenants:write"])] } } });
-    const { app, asked, signIn, announce, server, routes } = built;
+    const { app, asked, signIn, announce, routes } = built;
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const stranger = await signIn({ email: "grace@example.com", emailVerified: true });
-    for (const origin of [SERVER, CLOUD, EMPTY, SLOW, SILENT, CONTESTED]) await idTokenFor(built, token, origin);
-    await idTokenFor(built, stranger.token, SERVER);
+    for (const key of [SELF_HOSTED_KEY, HOSTED_KEY, EMPTY_KEY, OTHER_KEY, SILENT_KEY]) await idTokenFor(built, token, key);
+    await idTokenFor(built, stranger.token, SQUATTER_KEY);
     for (const [key, origin] of [
       [SELF_HOSTED_KEY, SERVER],
       [HOSTED_KEY, CLOUD],
-      [SQUATTER_KEY, EMPTY],
+      [EMPTY_KEY, EMPTY],
       [OTHER_KEY, SLOW],
-      [SILENT_KEY, CONTESTED],
-      [RIVAL_KEY, CONTESTED],
-      [MOVED_KEY, SERVER],
+      [SQUATTER_KEY, SERVER],
     ] as const) {
       expect(await announce(key, origin)).toMatchObject({ ok: {} });
     }
-    server(MOVED_KEY, SLOW);
 
     const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
     expect(response.status).toBe(200);
     expect(response.body).toEqual([
-      { status: "conflict", origin: CONTESTED },
-      { status: "connected", origin: CLOUD, server_key: HOSTED_KEY, hosted: true, tenants: [tenant(TENANT, "Acme", ["devices:self-enroll"]), tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"])] },
-      { status: "connected", origin: SERVER, server_key: SELF_HOSTED_KEY, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] },
-      { status: "offline", origin: SILENT },
-      { status: "offline", origin: SLOW },
+      { status: "connected", server_key: SELF_HOSTED_KEY, origin: SERVER, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] },
+      { status: "connected", server_key: HOSTED_KEY, origin: CLOUD, hosted: true, tenants: [tenant(TENANT, "Acme", ["devices:self-enroll"]), tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"])] },
+      { status: "offline", server_key: OTHER_KEY, origin: SLOW },
+      { status: "offline", server_key: SILENT_KEY, origin: null },
     ]);
-    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY].sort());
+    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, EMPTY_KEY, OTHER_KEY].sort());
     expect(asked.every((entry) => JSON.stringify(entry.request) === JSON.stringify({ type: "access", body: { account: { ...ACCESS.account, sub: userId } } }))).toBe(true);
-    expect(routes(userId)).toEqual([CONTESTED, CLOUD, SERVER, SILENT, SLOW]);
-    expect(routes(stranger.userId)).toEqual([SERVER]);
+    expect(routes(userId)).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, OTHER_KEY, SILENT_KEY]);
+    expect(routes(stranger.userId)).toEqual([SQUATTER_KEY]);
   });
 });
 
@@ -395,7 +451,7 @@ describe("CLI device sign-in", () => {
     expect(issued.body.token_type).toBe("Bearer");
     const accessToken = issued.body.access_token as string;
 
-    const idToken = await json(await app.handle(post("/services/api/id-token", { audience: SERVER }, await bound(now(), accessToken))));
+    const idToken = await json(await app.handle(post("/services/api/id-token", { audience: SELF_HOSTED_KEY }, await bound(now(), accessToken))));
     expect(idToken.status).toBe(200);
     expect((await verify(app.handle, idToken.body.id_token as string)).claims.sub).toBe(userId);
   });

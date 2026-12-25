@@ -52,11 +52,20 @@ pub enum ServerContext {
     Unknown,
     /// The server is known.
     Known {
-        /// The server's origin. It is the default token audience and Mattrax SSO's client ID.
+        /// The server's origin. It is the default token audience.
         public_url: String,
-        /// Cloud Services' URL, or `None` when `MATTRAX_SERVICES=off` and `mattrax` is unavailable.
-        services_url: Option<String>,
+        /// Mattrax SSO on this server, or `None` when `MATTRAX_SERVICES=off` and `mattrax` is unavailable.
+        mattrax: Option<MattraxSso>,
     },
+}
+
+/// Mattrax SSO as one server signs in with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MattraxSso {
+    /// Cloud Services' URL, the issuer.
+    pub services_url: String,
+    /// The server key's ID, the client ID and the audience of its ID tokens.
+    pub key_id: String,
 }
 
 impl ServerContext {
@@ -64,9 +73,8 @@ impl ServerContext {
     pub fn mattrax_identity(&self) -> Option<String> {
         match self {
             Self::Known {
-                public_url,
-                services_url: Some(services_url),
-            } => Some(mattrax_identity(services_url, public_url)),
+                mattrax: Some(sso), ..
+            } => Some(mattrax_identity(&sso.services_url, &sso.key_id)),
             _ => None,
         }
     }
@@ -75,9 +83,9 @@ impl ServerContext {
 /// The built-in provider every tenant may name when Cloud Services is on: Mattrax SSO.
 pub const MATTRAX_PROVIDER: &str = "mattrax";
 
-/// The identity key of Mattrax SSO on a server: issuer `services_url`, client ID `public_url`.
-pub fn mattrax_identity(services_url: &str, public_url: &str) -> String {
-    oidc_identity(services_url, public_url)
+/// The identity key of Mattrax SSO on a server: issuer `services_url`, client ID the server key's ID.
+pub fn mattrax_identity(services_url: &str, key_id: &str) -> String {
+    oidc_identity(services_url, key_id)
 }
 
 /// An OIDC issuer as every comparison and identity key uses it: trimmed, without a trailing `/`.
@@ -174,13 +182,7 @@ impl ResolvedConfig {
             ServerContext::Known { public_url, .. } => Some(public_url.as_str()),
             ServerContext::Unknown => None,
         };
-        let mattrax_available = !matches!(
-            server,
-            ServerContext::Known {
-                services_url: None,
-                ..
-            }
-        );
+        let mattrax_available = !matches!(server, ServerContext::Known { mattrax: None, .. });
 
         // Providers.
         let providers = self.tenant.providers.as_slice();
@@ -274,11 +276,10 @@ impl ResolvedConfig {
                 );
             }
         }
-        let services_url = match server {
+        let mattrax = match server {
             ServerContext::Known {
-                services_url: Some(services_url),
-                ..
-            } => Some(services_url.as_str()),
+                mattrax: Some(sso), ..
+            } => Some(sso),
             _ => None,
         };
         let sign_in_audiences: Vec<(Option<&str>, Option<&str>)> = providers
@@ -302,9 +303,9 @@ impl ResolvedConfig {
                     None => public_url.map(Some),
                 };
                 let Some(audience) = audience else { continue };
-                if let (Some(services_url), Some(public_url)) = (services_url, public_url)
-                    && could_be_equal(issuer, Some(services_url))
-                    && could_be_equal(audience, Some(public_url))
+                if let Some(sso) = mattrax
+                    && could_be_equal(issuer, Some(&sso.services_url))
+                    && could_be_equal(audience, Some(&sso.key_id))
                 {
                     issue(
                         "token-provider-overlaps-sign-in",
@@ -320,9 +321,9 @@ impl ResolvedConfig {
                         "this token provider's issuer and audience could match a sign-in provider's issuer and client, so sign-in tokens would be accepted as bearer tokens".to_owned(),
                     );
                 }
-            } else if let (Some(services_url), Some(public_url)) = (services_url, public_url)
-                && provider.identity_key(Some(public_url)).as_deref()
-                    == Some(mattrax_identity(services_url, public_url).as_str())
+            } else if let Some(sso) = mattrax
+                && provider.identity_key(public_url).as_deref()
+                    == Some(mattrax_identity(&sso.services_url, &sso.key_id).as_str())
             {
                 issue(
                     "provider-is-mattrax",

@@ -167,10 +167,11 @@ async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
         .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
     let config = ci_config(
         &tenant,
         &owner,
-        github_provider("https://idp.test"),
+        services_audience_provider("https://idp.test", &key_id),
         json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
     );
     let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
@@ -178,6 +179,17 @@ async fn a_token_provider_on_the_sign_in_issuer_with_its_audience_is_refused() {
         issues.contains(&"token-provider-overlaps-sign-in"),
         "{issues:?}"
     );
+    let origin = ci_config(
+        &tenant,
+        &owner,
+        github_provider("https://idp.test"),
+        json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
+    );
+    assert!(compile_codes(&server, &origin).is_ok());
+}
+
+fn services_audience_provider(issuer: &str, audience: &str) -> Value {
+    json!([{ "id": "github", "name": "GitHub", "oidc": { "issuer": issuer, "audience": audience } }])
 }
 
 #[tokio::test]
@@ -188,11 +200,12 @@ async fn a_token_provider_on_the_services_issuer_with_a_trailing_slash_is_refuse
         .await;
     let tenant = new_id::<TenantId>();
     let owner = unique_email("owner").to_string();
+    let key_id = server.server_key_id().await;
     for issuer in ["https://idp.test/", " https://idp.test// "] {
         let config = ci_config(
             &tenant,
             &owner,
-            github_provider(issuer),
+            services_audience_provider(issuer, &key_id),
             json!([{ "provider": "github", "subject": "repo:acme/fleet:ref:refs/heads/main", "role": "ci" }]),
         );
         let issues = compile_codes(&server, &config).expect_err("overlapping issuer and audience");
@@ -238,7 +251,6 @@ async fn a_creation_grant_is_never_a_bearer_credential() {
     server.activate_config(&tenant.id, &config).await;
     let grants = [
         server.mattrax_idp().services_grant(
-            PUBLIC_URL,
             &server.server_key_id().await,
             &tenant.id,
             "user-1",

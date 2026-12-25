@@ -63,7 +63,7 @@ const checks: Record<string, () => void | Promise<void>> = {
   },
   "hello.response.json": () => {
     const frame = reply("hello.response.json");
-    expect(okFrame(frame.id, helloReplyBody({ hosted: (frame.ok as { hosted: boolean }).hosted }))).toEqual(fixture("hello.response.json"));
+    expect(okFrame(frame.id, helloReplyBody(frame.ok as { hosted: boolean; client_secret: string }))).toEqual(fixture("hello.response.json"));
   },
   "purged.request.json": () => {
     const frame = request("purged.request.json");

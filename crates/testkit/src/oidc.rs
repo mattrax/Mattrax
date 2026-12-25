@@ -13,6 +13,8 @@ use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
 use crate::server::PUBLIC_URL;
 
 const KID: &str = "test-key";
+/// The client secret a test server with the fake issuer as Mattrax SSO authenticates with.
+pub const CLIENT_SECRET: &str = "test-client-secret";
 const EC_KID: &str = "test-ec-key";
 
 const SIGNING_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
@@ -55,6 +57,8 @@ struct Responses {
     token_disconnects: usize,
     /// Bodies of the token requests the issuer received.
     token_forms: Vec<String>,
+    /// The `Authorization` header of each token request.
+    token_authorizations: Vec<Option<String>>,
     /// Whether refresh-token grants are answered with an ID token.
     refresh_id_token: bool,
     /// The UserInfo response body and status.
@@ -116,6 +120,7 @@ impl OidcIssuer {
             token_status: 200,
             token_disconnects: 0,
             token_forms: Vec::new(),
+            token_authorizations: Vec::new(),
             refresh_id_token: true,
             userinfo: json!({}),
             userinfo_status: 200,
@@ -158,6 +163,9 @@ impl OidcIssuer {
                     let form = String::from_utf8_lossy(&request.body).into_owned();
                     let refreshing = form.contains("grant_type=refresh_token");
                     responses.token_forms.push(form);
+                    responses
+                        .token_authorizations
+                        .push(request.header("authorization").map(str::to_owned));
                     if responses.token_disconnects > 0 {
                         responses.token_disconnects -= 1;
                         return FakeResponse::disconnect();
@@ -212,11 +220,10 @@ impl OidcIssuer {
         )
     }
 
-    /// A services grant for `tenant` on the server at `audience` whose server key
-    /// ID is `server_key`, naming the Mattrax account `subject` with a verified `email`.
+    /// A services grant for `tenant` on the server whose key ID is `server_key`,
+    /// naming the Mattrax account `subject` with a verified `email`.
     pub fn services_grant(
         &self,
-        audience: &str,
         server_key: &str,
         tenant: &mttx_domain::TenantId,
         subject: &str,
@@ -227,8 +234,7 @@ impl OidcIssuer {
             crate::creator::GRANT_TYPE,
             &json!({
                 "iss": self.issuer(),
-                "aud": audience,
-                "server_key": server_key,
+                "aud": server_key,
                 "tenant_id": tenant.as_str(),
                 "sub": subject,
                 "email": email,
@@ -239,7 +245,7 @@ impl OidcIssuer {
         )
     }
 
-    /// A Mattrax SSO ID token for the server at `audience`, bound to the key
+    /// A Mattrax SSO ID token for the server whose key ID is `audience`, bound to the key
     /// whose thumbprint is `jkt`, as Cloud Services mints it for `mttx`.
     pub fn id_token(&self, audience: &str, subject: &str, email: &str, jkt: &str) -> String {
         let now = self.clock.now().unix_timestamp();
@@ -334,6 +340,15 @@ impl OidcIssuer {
 
     pub fn set_discovery_status(&self, status: u16) {
         self.responses.lock().expect("issuer lock").discovery_status = status;
+    }
+
+    /// The `Authorization` header of every token request received so far.
+    pub fn token_authorizations(&self) -> Vec<Option<String>> {
+        self.responses
+            .lock()
+            .expect("issuer lock")
+            .token_authorizations
+            .clone()
     }
 
     /// The bodies of every token request received so far.

@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { Forbidden, Unauthorized } from "./api";
 import { AuthInstance } from "./auth-instance";
-import { invalidRequest, normaliseOrigin, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
+import { invalidRequest, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
 import { BurstLimit, ServicesConfig } from "./platform";
 import { isKeyId } from "./signing";
 import { Connections } from "./connections";
@@ -56,8 +56,8 @@ const sign = (token: SignedTokenRequest) =>
 const issuer = Effect.map(ServicesConfig, (config) => new URL(config.publicUrl).origin);
 
 export const issueIdToken = Effect.fn("tokens.idToken")(function* (account: Account, input: typeof IdTokenRequest.Type) {
-  const audience = normaliseOrigin(input.audience);
-  if (!audience) return yield* invalidRequest("The audience must be a Mattrax server origin.");
+  const audience = input.audience;
+  if (!isKeyId(audience)) return yield* invalidRequest("The audience must be a server key ID like sha256:<hex>.");
   const now = yield* nowSeconds;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const config = yield* ServicesConfig;
@@ -86,6 +86,6 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
     return yield* notFound("This server isn't connected to Mattrax Cloud Services. Start it with Mattrax Cloud Services on, then try again.");
   }
   const now = yield* nowSeconds;
-  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server: origin, serverKey: input.server_key, tenantId, account, now }));
+  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, serverKey: input.server_key, tenantId, account, now }));
   return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS, origin };
 });

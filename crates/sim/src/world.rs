@@ -472,7 +472,11 @@ pub(crate) struct Shared {
 impl Shared {
     /// A replica's state. With `services` off, the replica runs with
     /// `MATTRAX_SERVICES=off` whatever the world's config says.
-    pub(crate) fn state(&self, replica: usize, services: bool) -> Result<Arc<ApiState>, Failure> {
+    pub(crate) async fn state(
+        &self,
+        replica: usize,
+        services: bool,
+    ) -> Result<Arc<ApiState>, Failure> {
         let seams = Seams {
             clock: Arc::clone(&self.clock),
             entropy: Arc::clone(&self.entropy),
@@ -498,6 +502,7 @@ impl Shared {
             SecretCrypto::new(CRYPTO_KEY, Arc::clone(&self.entropy)),
             seams,
         )
+        .await
         .map_err(|error| Failure::new("setup", error))?;
         crate::apple::trust_device_ca(&mut state)?;
         Ok(state)
@@ -607,9 +612,8 @@ impl World {
                 net.register(idp::HOST, Arc::clone(&idp) as Arc<dyn mttx_egress::Egress>);
                 idp
             }
-            Provider::Mattrax => Arc::new(SimIdp::with_issuer(
+            Provider::Mattrax => Arc::new(SimIdp::mattrax_sso(
                 SERVICES_URL,
-                PUBLIC_URL,
                 Arc::clone(&clock),
                 Arc::clone(&entropy),
             )),
@@ -644,7 +648,7 @@ impl World {
         let mut built = Vec::new();
         let routers = Arc::new(Routers::default());
         for index in 0..replicas.max(1) {
-            let replica = Replica::new(shared.state(index, services_on)?, services_on);
+            let replica = Replica::new(shared.state(index, services_on).await?, services_on);
             routers.set(index, Arc::clone(&replica.router));
             built.push(replica);
         }
@@ -721,7 +725,11 @@ impl World {
     pub(crate) fn people_identity(&self) -> String {
         match self.config().provider {
             Provider::Tenant => mttx_config_schema::oidc_identity(idp::ISSUER, idp::CLIENT_ID),
-            Provider::Mattrax => mttx_config_schema::oidc_identity(SERVICES_URL, PUBLIC_URL),
+            Provider::Mattrax => self
+                .replicas
+                .iter()
+                .find_map(|replica| replica.state.mattrax_identity())
+                .unwrap_or_default(),
         }
     }
 
@@ -822,14 +830,32 @@ impl World {
                 .unwrap_or(i64::MIN / 2)
     }
 
-    /// Whether the server accepts this session now: young enough, and either
-    /// fresh or refreshable at an IdP that still knows the user.
+    /// Whether the server accepts this session now on every replica: young enough,
+    /// and either fresh or refreshable at an IdP that still knows the user.
     pub(crate) fn usable(&self, actor: Actor, session: &Session) -> bool {
         let age = self.age(session);
         age <= MAX_SESSION_AGE
             && !self.refreshing(session)
             && (!self.needs_refresh(session)
-                || (!self.shared.idp.is_down() && self.shared.idp.is_active(&actor.email())))
+                || (!self.idp_down_anywhere() && self.shared.idp.is_active(&actor.email())))
+    }
+
+    /// Whether `replica` can't reach the people's IdP: it is down, or the people sign
+    /// in through Mattrax SSO and the replica hasn't had its client secret from Cloud
+    /// Services' `hello` since it started.
+    pub(crate) fn idp_down_for(&self, replica: usize) -> bool {
+        self.shared.idp.is_down()
+            || (self.config().provider == Provider::Mattrax
+                && self.replicas[self.replica(replica)]
+                    .state
+                    .services
+                    .client_secret()
+                    .is_none())
+    }
+
+    /// Whether some replica can't reach the people's IdP.
+    pub(crate) fn idp_down_anywhere(&self) -> bool {
+        (0..self.replicas.len()).any(|replica| self.idp_down_for(replica))
     }
 
     /// Whether the server will refresh this session's claims on its next
@@ -1007,9 +1033,12 @@ impl World {
             .and_then(|body| body.get("code").and_then(Value::as_str).map(str::to_owned));
         let outage = (status == 502 || status == 503)
             && (self.outage
-                || (self.shared.idp.is_down() && code.as_deref() == Some("idp-unavailable")));
+                || (self.idp_down_anywhere() && code.as_deref() == Some("idp-unavailable")));
+        let ungreeted = self.replicas.iter().any(|replica| {
+            replica.state.services_enabled() && replica.state.services.client_secret().is_none()
+        });
         let outage = outage
-            || (self.services.unverifiable()
+            || ((self.services.unverifiable() || ungreeted)
                 && status == 503
                 && text.contains("\"services-unavailable\""))
             || (status == 503 && code.as_deref() == Some("session-refreshing"));
@@ -1063,7 +1092,7 @@ impl World {
             )
             .await?;
         if start.status != 303 {
-            if self.shared.idp.is_down() {
+            if self.idp_down_for(replica) {
                 return Ok(None);
             }
             return Err(Failure::new(
@@ -1266,7 +1295,7 @@ impl World {
     /// Whether anything outside the server would make a CLI step fail: an
     /// outage, or an IdP that no longer knows the actor.
     fn cli_disturbed(&self, actor: Actor) -> bool {
-        self.shared.idp.is_down()
+        self.idp_down_anywhere()
             || self.services.is_down()
             || !self.shared.idp.is_active(&actor.email())
             || self.cli_refreshing(actor)
@@ -1277,7 +1306,7 @@ impl World {
         let errors = self.routers.take_errors();
         let unexplained: Vec<&String> = errors
             .iter()
-            .filter(|error| !(self.shared.idp.is_down() && error.contains("idp-unavailable")))
+            .filter(|error| !(self.idp_down_anywhere() && error.contains("idp-unavailable")))
             .collect();
         if unexplained.is_empty() {
             Ok(())
@@ -1865,7 +1894,7 @@ impl World {
             }
             Action::RunJob { replica, job } => self.run_job(*replica, *job).await?,
             Action::RestartWithEnv { replica, services } => {
-                self.restart_with_env(*replica, *services)?
+                self.restart_with_env(*replica, *services).await?
             }
             Action::Csrf {
                 actor,
@@ -1934,7 +1963,7 @@ impl World {
                 self.refresh_race(*actor, *index, *replicas).await?
             }
             Action::Restart { replica } => {
-                self.restart_replica(*replica)?;
+                self.restart_replica(*replica).await?;
                 self.coverage.insert("restart");
                 Outcome::Applied
             }
@@ -1950,10 +1979,10 @@ impl World {
     }
 
     /// Rebuilds a replica with empty caches, on the same depot.
-    pub(crate) fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
+    pub(crate) async fn restart_replica(&mut self, replica: usize) -> Result<(), Failure> {
         let index = self.replica(replica);
         let services = self.replicas[index].services;
-        let state = self.shared.state(index, services)?;
+        let state = self.shared.state(index, services).await?;
         self.replicas[index] = Replica::new(state, services);
         self.routers
             .set(index, Arc::clone(&self.replicas[index].router));
@@ -1992,14 +2021,10 @@ impl World {
         };
         let age = self.age(&session);
         let refresh = self.needs_refresh(&session);
-        let down = self.shared.idp.is_down();
         let held = self.refreshing(&session);
-        let expected = match (
-            refresh,
-            held,
-            down,
-            self.shared.idp.is_active(&actor.email()),
-        ) {
+        let active = self.shared.idp.is_active(&actor.email());
+        let expected_on = |replica: usize| match (refresh, held, self.idp_down_for(replica), active)
+        {
             (false, ..) => 200,
             (true, true, ..) => 503,
             (true, false, true, _) => 503,
@@ -2007,6 +2032,8 @@ impl World {
             (true, false, false, false) => 401,
         };
         let (a, b) = (self.replica(replicas.0), self.replica(replicas.1));
+        let expected = [expected_on(a), expected_on(b)];
+        let down = self.idp_down_for(a) || self.idp_down_for(b);
         let replies = self
             .sched
             .run(vec![
@@ -2033,7 +2060,7 @@ impl World {
             ])
             .await?;
         let mut answered = false;
-        for reply in replies {
+        for (reply, expected) in replies.into_iter().zip(expected) {
             let reply = reply?;
             let lost = refresh && refreshing(&reply);
             if lost {
@@ -2063,7 +2090,7 @@ impl World {
         if refresh && !down {
             self.coverage.insert("refresh-race");
         }
-        if expected == 401
+        if expected.contains(&401)
             && !held
             && let Some(sessions) = self.actors.get_mut(&actor)
         {

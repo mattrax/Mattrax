@@ -115,8 +115,10 @@ impl Default for MdmConfig {
 }
 
 impl ApiState {
-    /// Builds the state from settings, storage, the depot and the seams.
-    pub fn new(
+    /// Builds the state from settings, storage, the depot and the seams. With Cloud
+    /// Services on, it loads the server key first (creating it the first time), whose
+    /// ID is Mattrax SSO's client ID.
+    pub async fn new(
         settings: &Settings,
         storage: Arc<dyn Storage>,
         depot: Arc<dyn Depot>,
@@ -127,7 +129,18 @@ impl ApiState {
             settings.tenant_creators.as_deref(),
             settings.services_url.is_some(),
         )?;
-        let mattrax = sso::mattrax_runtime(settings);
+        let services = crate::services::Services::default();
+        let mattrax = match &settings.services_url {
+            Some(services_url) => {
+                let key =
+                    crate::services::load_key(&*depot, &crypto, &*seams.entropy, seams.clock.now())
+                        .await?;
+                let runtime = sso::mattrax_runtime(services_url, &key.fingerprint());
+                services.set_key(key);
+                Some(runtime)
+            }
+            None => None,
+        };
         let management_key = ManagementKey::new(
             Arc::clone(&depot),
             crypto.clone(),
@@ -160,7 +173,7 @@ impl ApiState {
             configs: ConfigCache::new(),
             apns_url: settings.apns_url.clone(),
             mdm: MdmConfig::default(),
-            services: crate::services::Services::default(),
+            services,
         }))
     }
 
@@ -255,7 +268,14 @@ impl ApiState {
     pub fn server_context(&self) -> mttx_config_schema::ServerContext {
         mttx_config_schema::ServerContext::Known {
             public_url: self.public_url.clone(),
-            services_url: self.settings.services_url.clone(),
+            mattrax: self
+                .mattrax
+                .as_ref()
+                .and_then(|runtime| runtime.oidc.as_ref())
+                .map(|oidc| mttx_config_schema::MattraxSso {
+                    services_url: oidc.issuer.clone(),
+                    key_id: oidc.client_id.clone(),
+                }),
         }
     }
 

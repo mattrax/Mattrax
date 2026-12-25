@@ -1,8 +1,8 @@
 //! Cloud Services' side of the server connection, in process: the Durable
-//! Object every replica's WebSocket reaches through the `Egress::connect` seam, the
-//! origin each key announced, and Stripe's subscriptions. Its rules mirror
-//! `apps/landing`: the signed upgrade, routing requests to the most recently active socket,
-//! answering `ping` with `pong`, `hello` with whether the key is hosted, `usage` with
+//! Object every replica's WebSocket reaches through the `Egress::connect` seam, and
+//! Stripe's subscriptions. Its rules mirror `apps/landing`: the signed upgrade, routing
+//! requests to the most recently active socket, answering `ping` with `pong`, `hello`
+//! with whether the key is hosted and its Mattrax SSO client secret, `usage` with
 //! the tenant's device allowance, and `purged` by cancelling that tenant's subscription. It sends
 //! the server only what landing sends.
 
@@ -108,8 +108,6 @@ pub(crate) struct Cloud {
     pub blocked: BTreeSet<usize>,
     /// Stripe's customers, by server key and tenant ID.
     pub tenants: BTreeMap<(String, String), TenantRow>,
-    /// The origin each key last announced in `hello`, landing's `server_origins`.
-    announced: BTreeMap<String, String>,
     /// How many requests Cloud Services sent each key.
     pub requests: BTreeMap<String, u64>,
     /// The tenants whose `purged` a server delivered, by server key.
@@ -319,27 +317,6 @@ impl Cloud {
             .and_then(|index| self.sockets[index].origin.clone())
     }
 
-    /// The keys the dashboard counts for `origin`, as landing's `announcingKeys`: those
-    /// whose last `hello` announced it and whose connection still reports it.
-    pub(crate) fn announcing(&self, origin: &str) -> BTreeSet<String> {
-        self.announced
-            .iter()
-            .filter(|(key, announced)| {
-                *announced == origin && self.origin(key).as_deref() == Some(origin)
-            })
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
-
-    /// The connected keys whose requests go to a socket that announced `origin`.
-    pub(crate) fn claimants(&self, origin: &str) -> BTreeSet<String> {
-        self.sockets
-            .iter()
-            .map(|socket| socket.key_id.clone())
-            .filter(|key| self.origin(key).as_deref() == Some(origin))
-            .collect()
-    }
-
     /// Whether the tenant has a live subscription on the server `key`.
     pub(crate) fn subscribed(&self, key: &str, tenant: &str) -> bool {
         self.tenants
@@ -474,10 +451,10 @@ impl ServicesFake {
         let now = self.clock.now().to_offset_date_time().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
-                cloud.announced.insert(key.to_owned(), origin.clone());
                 cloud.sockets[index].origin = Some(origin);
                 Outcome::Ok(json!(HelloReply {
-                    hosted: cloud.hosted(key)
+                    hosted: cloud.hosted(key),
+                    client_secret: self.mattrax.client_secret(key),
                 }))
             }
             ServerRequest::Usage(Usage {

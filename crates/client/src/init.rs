@@ -184,7 +184,10 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("{error}"));
         let server = ServerContext::Known {
             public_url: "https://mdm.example.com".to_owned(),
-            services_url: (!oidc).then(|| "https://mattrax.app".to_owned()),
+            mattrax: (!oidc).then(|| mttx_config_schema::MattraxSso {
+                services_url: "https://mattrax.app".to_owned(),
+                key_id: "sha256:aa".to_owned(),
+            }),
         };
         let errors: Vec<_> = config
             .validate(&server)

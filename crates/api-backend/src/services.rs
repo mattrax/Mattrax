@@ -62,6 +62,7 @@ pub struct Services {
     calls: mpsc::UnboundedSender<Call>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<Call>>>,
     key: OnceCell<SigningKey>,
+    client_secret: watch::Sender<Option<String>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -80,6 +81,7 @@ impl Default for Services {
             calls,
             receiver: Mutex::new(Some(receiver)),
             key: OnceCell::new(),
+            client_secret: watch::Sender::new(None),
         }
     }
 }
@@ -87,6 +89,21 @@ impl Default for Services {
 impl Services {
     pub fn status(&self) -> Status {
         *self.status.borrow()
+    }
+
+    /// The secret this server authenticates with as its Mattrax SSO client, from
+    /// Cloud Services' last `hello` reply on this replica.
+    pub fn client_secret(&self) -> Option<String> {
+        self.client_secret.borrow().clone()
+    }
+
+    pub(crate) fn set_key(&self, key: SigningKey) {
+        let _ = self.key.set(key);
+    }
+
+    /// Keeps the Mattrax SSO client secret a `hello` reply carried.
+    pub fn set_client_secret(&self, secret: String) {
+        self.client_secret.send_replace(Some(secret));
     }
 
     /// Waits until the connection's status satisfies `ready`.
@@ -107,29 +124,36 @@ pub async fn server_key(state: &ApiState) -> Result<SigningKey, String> {
 }
 
 async fn load_or_create_key(state: &ApiState) -> Result<SigningKey, String> {
-    let stored = match state
-        .depot
+    load_key(&*state.depot, &state.crypto, &*state.entropy, state.now()).await
+}
+
+/// The server key, loaded or created before the state is built, so Mattrax SSO
+/// knows its client ID.
+pub async fn load_key(
+    depot: &dyn mttx_depot::Depot,
+    crypto: &crate::crypto::SecretCrypto,
+    entropy: &dyn mttx_domain::Entropy,
+    now: mttx_domain::Timestamp,
+) -> Result<SigningKey, String> {
+    let stored = match depot
         .pki_state_get(SERVER_KEY_STATE)
         .await
         .map_err(|error| error.to_string())?
     {
         Some(record) => record.value,
         None => {
-            let key = SigningKey::generate(&*state.entropy);
+            let key = SigningKey::generate(entropy);
             let der = key.to_pkcs8_der().map_err(|error| error.to_string())?;
-            let sealed = state
-                .crypto
+            let sealed = crypto
                 .encrypt_bytes(SERVER_KEY_PURPOSE, &der)
                 .map_err(|error| error.to_string())?;
-            state
-                .depot
-                .pki_state_insert_if_absent(SERVER_KEY_STATE, &sealed, state.now())
+            depot
+                .pki_state_insert_if_absent(SERVER_KEY_STATE, &sealed, now)
                 .await
                 .map_err(|error| error.to_string())?
         }
     };
-    let der = state
-        .crypto
+    let der = crypto
         .decrypt_bytes(SERVER_KEY_PURPOSE, &stored)
         .map_err(|error| format!("could not decrypt the server key: {error}"))?;
     SigningKey::from_pkcs8_der(&der).map_err(|error| error.to_string())
@@ -442,7 +466,12 @@ async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<Web
         .egress
         .connect(Policy::Trusted, request)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error.status() {
+            Some(http::StatusCode::UNAUTHORIZED) => format!(
+                "{error}: Cloud Services refuses an upgrade signed more than 5 minutes from its time, so check this server's clock is right and synchronised with NTP"
+            ),
+            _ => error.to_string(),
+        })
 }
 
 /// One connection, from the upgrade until it closes. Says whether Cloud Services
@@ -526,6 +555,7 @@ async fn session(
                         match hello_reply(outcome) {
                             Ok(reply) => {
                                 greeted = true;
+                                state.services.set_client_secret(reply.client_secret);
                                 state.services.status.send_replace(Status {
                                     connected: true,
                                     hosted: reply.hosted,

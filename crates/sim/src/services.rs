@@ -80,18 +80,14 @@ fn invalid(message: &str) -> Answer {
     error(StatusCode::BAD_REQUEST, "invalid_request", message)
 }
 
-/// A bare `http` or `https` origin. The Worker allows `http` only on loopback,
-/// but the world's server answers on `http://mattrax.test`.
-fn server_origin(value: &str) -> Option<String> {
-    let url = url::Url::parse(value).ok()?;
-    let bare = url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && (url.path() == "/" || url.path().is_empty())
-        && matches!(url.scheme(), "http" | "https");
-    let origin = url.origin().ascii_serialization();
-    (bare && origin == value.trim_end_matches('/')).then_some(origin)
+/// A server key ID, `sha256:` and 64 lowercase hex digits, as landing's `isKeyId`.
+fn is_key_id(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
@@ -137,9 +133,8 @@ impl ServicesFake {
     fn new(ctx: &Ctx<'_>) -> Arc<Self> {
         let mattrax = match ctx.config.provider {
             Provider::Mattrax => Arc::clone(ctx.idp),
-            Provider::Tenant => Arc::new(SimIdp::with_issuer(
+            Provider::Tenant => Arc::new(SimIdp::mattrax_sso(
                 SERVICES_URL,
-                PUBLIC_URL,
                 Arc::clone(ctx.clock),
                 Arc::clone(ctx.entropy),
             )),
@@ -301,9 +296,8 @@ impl ServicesFake {
                 let Some(user) = user else {
                     return unauthorized();
                 };
-                let Some(audience) = field("audience").and_then(|value| server_origin(&value))
-                else {
-                    return invalid("The audience must be a Mattrax server origin.");
+                let Some(audience) = field("audience").filter(|value| is_key_id(value)) else {
+                    return invalid("The audience must be a server key ID like sha256:<hex>.");
                 };
                 let Some(proof) = header(request, "dpop").and_then(|proof| {
                     mttx_api_backend::dpop::verify(
@@ -375,12 +369,12 @@ impl ServicesFake {
         self.state().accounts.get(token).cloned()
     }
 
-    /// Landing's `issueTenantGrant`: a creation grant for `tenant` on the
-    /// server whose key is `key`, with that key's reported origin as audience. Cloud
-    /// Services grants any verified account; the server decides whether to accept it.
+    /// Landing's `issueTenantGrant`: a creation grant for `tenant` whose audience is
+    /// the connected server key `key`. Cloud Services grants any verified account; the
+    /// server decides whether to accept it.
     fn grant_for(&self, user: &str, key: &str, tenant: &str) -> Result<String, GrantRefused> {
-        let origin = self.cloud().origin(key).ok_or(GrantRefused::Unknown)?;
-        Ok(self.mattrax.creation_grant(user, &origin, key, tenant))
+        self.cloud().origin(key).ok_or(GrantRefused::Unknown)?;
+        Ok(self.mattrax.creation_grant(user, key, tenant))
     }
 
     /// A creation grant for `tenant` on the server key `key`, as the browser
@@ -498,7 +492,7 @@ pub enum ServicesAction {
     /// A hosted server reports its tenants' usage from the replica.
     Usage { replica: usize },
     /// A server key that isn't the world's connects and announces the world's origin,
-    /// or disconnects. While both keys announce it, the dashboard asks neither.
+    /// or disconnects. The dashboard never asks it about the world's accounts.
     Squat { on: bool },
     /// The actor has the server ask Cloud Services to sign an APNs request.
     SignApns {
@@ -560,16 +554,14 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     }))
 }
 
-/// One origin a dashboard lists for an account.
+/// One server key a dashboard lists for an account.
 #[derive(Clone, Debug)]
 pub(crate) struct DashboardEntry {
-    pub origin: String,
-    /// The connected keys whose requests go to a socket that announced the origin.
-    pub claimants: BTreeSet<String>,
-    /// The keys the dashboard asked about this origin.
+    pub key: String,
+    /// The keys the dashboard asked about the account while listing this one.
     pub asked: Vec<String>,
-    /// The key that answered `access`, with the tenants it gave.
-    pub answer: Option<(String, Vec<TenantAccess>)>,
+    /// The tenants the key answered `access` with.
+    pub answer: Option<Vec<TenantAccess>>,
 }
 
 /// Whether a Cloud Services request failed only because the server or the
@@ -804,69 +796,51 @@ impl World {
         Ok(())
     }
 
-    /// The dashboard mattrax.app shows `actor`: every origin Cloud Services issued the
-    /// account an ID token for. The one connected key that announced an origin answers
-    /// `access` live, and an answer with no tenants forgets the route. An origin no
-    /// connected key announced is offline; one more than one key announced is a
-    /// conflict, and no key is asked.
+    /// The dashboard mattrax.app shows `actor`: every server key Cloud Services issued
+    /// the account an ID token for, asked `access` live over its connection. An answer
+    /// with no tenants forgets the route; a key that isn't connected is offline.
     pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
         let subject = actor.email();
-        let origins = self.services.fake.mattrax.routes_of(&subject);
+        let keys = self.services.fake.mattrax.routes_of(&subject);
         let mut entries = Vec::new();
-        for origin in origins {
-            let (announcing, claimants, before) = {
-                let cloud = self.services.fake.cloud();
-                (
-                    cloud.announcing(&origin),
-                    cloud.claimants(&origin),
-                    cloud.requests.clone(),
-                )
-            };
-            let mut answer = None;
-            if let (Some(key), 1) = (announcing.first(), announcing.len()) {
-                let key = key.clone();
-                let request = CloudRequest::Access(AccessRequest {
-                    account: account(&subject),
-                });
-                match self.cloud_request_for(&key, request).await? {
-                    Some((_, CloudOutcome::Ok(body))) => {
-                        let reply: AccessReply =
-                            serde_json::from_value(body.clone()).map_err(|error| {
-                                Failure::new(
-                                    "access",
-                                    format!("the server answered access with {body}: {error}"),
-                                )
-                            })?;
-                        if reply.tenants.is_empty() {
-                            self.services.fake.mattrax.unroute(&subject, &origin);
-                        }
-                        answer = Some((key, reply.tenants));
+        for key in keys {
+            let before = self.services.fake.cloud().requests.clone();
+            let request = CloudRequest::Access(AccessRequest {
+                account: account(&subject),
+            });
+            let answer = match self.cloud_request_for(&key, request).await? {
+                Some((_, CloudOutcome::Ok(body))) => {
+                    let reply: AccessReply =
+                        serde_json::from_value(body.clone()).map_err(|error| {
+                            Failure::new(
+                                "access",
+                                format!("the server answered access with {body}: {error}"),
+                            )
+                        })?;
+                    if reply.tenants.is_empty() {
+                        self.services.fake.mattrax.unroute(&subject, &key);
                     }
-                    None => {}
-                    Some((_, CloudOutcome::Error(error))) if unanswered(&error.code) => {}
-                    Some((_, CloudOutcome::Error(error))) => {
-                        return Err(Failure::new(
-                            "access",
-                            format!(
-                                "the server couldn't answer access: {} {}",
-                                error.code, error.message
-                            ),
-                        ));
-                    }
+                    Some(reply.tenants)
                 }
-            }
+                None => None,
+                Some((_, CloudOutcome::Error(error))) if unanswered(&error.code) => None,
+                Some((_, CloudOutcome::Error(error))) => {
+                    return Err(Failure::new(
+                        "access",
+                        format!(
+                            "the server couldn't answer access: {} {}",
+                            error.code, error.message
+                        ),
+                    ));
+                }
+            };
             let after = self.services.fake.cloud().requests.clone();
             let asked = after
                 .iter()
                 .filter(|(key, count)| before.get(*key) != Some(count))
                 .map(|(key, _)| key.clone())
                 .collect();
-            entries.push(DashboardEntry {
-                origin,
-                claimants,
-                asked,
-                answer,
-            });
+            entries.push(DashboardEntry { key, asked, answer });
         }
         Ok(entries)
     }
@@ -884,16 +858,13 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let entries = self.dashboard(actor).await?;
-        self.check_dashboard_routing(&entries)?;
+        self.check_dashboard_routing(actor, &entries)?;
         for entry in entries {
             match entry.answer {
-                None if entry.claimants.len() > 1 => {
-                    self.coverage.insert("dashboard-conflict");
-                }
                 None => {
                     self.coverage.insert("dashboard-offline");
                 }
-                Some((answered, tenants)) if answered == key => {
+                Some(tenants) if entry.key == key => {
                     self.judge_access(actor, &tenants)?;
                     self.coverage.insert("dashboard-answered");
                 }

@@ -1,6 +1,8 @@
 //! Cloud Services and the server's connection to it. Checked at every dashboard:
-//! it asks exactly the one key that announced a routed origin, and no key when
-//! more than one does. Checked after every step: a delivered purge leaves its
+//! it asks a server key about an account only if Cloud Services issued that
+//! account an ID token for that key, so a key announcing the world's origin is
+//! never asked about accounts that only signed in to the world's server. Checked
+//! after every step: a delivered purge leaves its
 //! tenant with no live subscription; a hosted tenant never has more active devices
 //! than the allowance in force when they were admitted, so it passes its free
 //! devices only while an unlimited (subscribed) allowance is valid, and when Cloud
@@ -46,24 +48,25 @@ impl World {
         Ok(())
     }
 
-    /// The dashboard asks about a routed origin only the one connected key that
-    /// announced it, and no key at all while more than one does.
+    /// The dashboard asks only the key each entry lists, and only a key Cloud Services
+    /// issued the account an ID token for: never a key that merely announced the
+    /// origin of a server the account signed in to.
     pub(crate) fn check_dashboard_routing(
         &self,
+        actor: Actor,
         entries: &[DashboardEntry],
     ) -> Result<(), Failure> {
+        let subject = actor.email();
         for entry in entries {
-            let expected: Vec<String> = if entry.claimants.len() == 1 {
-                entry.claimants.iter().cloned().collect()
-            } else {
-                Vec::new()
-            };
-            if entry.asked != expected {
+            if let Some(asked) = entry.asked.iter().find(|asked| {
+                **asked != entry.key || !self.services.fake.mattrax.issued(&subject, asked)
+            }) {
                 return Err(Failure::new(
                     "dashboard-routing",
                     format!(
-                        "the dashboard asked {:?} about {}, which {:?} announced",
-                        entry.asked, entry.origin, entry.claimants
+                        "the dashboard asked {asked} about {actor:?} while listing {}, but Cloud Services issued {actor:?} ID tokens only for {:?}",
+                        entry.key,
+                        self.services.fake.mattrax.routes_of(&subject)
                     ),
                 ));
             }

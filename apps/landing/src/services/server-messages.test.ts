@@ -12,16 +12,20 @@ const world = (options: { readonly burst?: (key: string) => boolean } = {}) => {
   const layer = testServices(migratedDatabase(), { hostedServerKeys: [HOSTED], ...(options.burst ? { burst: options.burst } : null) });
   return (key: string, type: string, body: unknown, context: { readonly reserve?: boolean; readonly ip?: string } = {}): Promise<MessageResult> =>
     Effect.runPromise(
-      handleServerRequest(key, type, body, { reserveApns: Effect.succeed(context.reserve ?? true), ip: context.ip ?? null }).pipe(Effect.provide(layer)),
+      handleServerRequest(key, type, body, {
+        reserveApns: Effect.succeed(context.reserve ?? true),
+        clientSecret: Effect.succeed(`secret-for-${key}`),
+        ip: context.ip ?? null,
+      }).pipe(Effect.provide(layer)),
     );
 };
 
 describe("server requests", () => {
-  it("answers hello with whether the key is hosted and hands back the announced origin", async () => {
+  it("answers hello with whether the key is hosted and its client secret, and hands back the announced origin", async () => {
     const send = world();
     const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
-    expect(await send(KEY, "hello", hello)).toEqual({ reply: { ok: { hosted: false } }, origin: "https://mdm.acme.com" });
-    expect(await send(HOSTED, "hello", hello)).toEqual({ reply: { ok: { hosted: true } }, origin: "https://mdm.acme.com" });
+    expect(await send(KEY, "hello", hello)).toEqual({ reply: { ok: { hosted: false, client_secret: `secret-for-${KEY}` } }, origin: "https://mdm.acme.com" });
+    expect(await send(HOSTED, "hello", hello)).toEqual({ reply: { ok: { hosted: true, client_secret: `secret-for-${HOSTED}` } }, origin: "https://mdm.acme.com" });
     expect(await send(KEY, "hello", { origin: "https://mdm.acme.com/path", version: "0.1.0" })).toMatchObject({ reply: { error: { code: "invalid_request" } } });
   });
 

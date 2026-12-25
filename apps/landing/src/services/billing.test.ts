@@ -106,7 +106,7 @@ const setup = (server: Server = answers(["billing:manage"])) => {
   const send = async (keyId: string, type: string, body: unknown) =>
     (
       await Effect.runPromise(
-        handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), ip: null }).pipe(
+        handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), clientSecret: Effect.succeed("secret"), ip: null }).pipe(
           Effect.provide(layer),
           Effect.provideService(Clock.Clock, clock),
         ) as Effect.Effect<MessageResult>,

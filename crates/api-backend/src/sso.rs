@@ -41,7 +41,6 @@ use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_co
 use crate::crypto;
 use crate::oidc::{self, BearerError};
 use crate::sessions::identity_from_claims;
-use crate::settings::Settings;
 use crate::state::ApiState;
 
 /// How long a sign-in may take from start to callback.
@@ -103,26 +102,25 @@ impl ProviderRuntime {
 }
 
 /// Mattrax SSO, the built-in `mattrax` provider: issuer Cloud Services' URL,
-/// client ID `MATTRAX_PUBLIC_URL`. `None` when Cloud Services is off.
-pub fn mattrax_runtime(settings: &Settings) -> Option<ProviderRuntime> {
-    let services_url = settings.services_url.as_deref()?;
-    let public_url = settings.public_url.trim_end_matches('/').to_owned();
+/// client ID the server key's ID. Its client secret comes from Cloud Services'
+/// `hello` reply, so it isn't part of the runtime.
+pub fn mattrax_runtime(services_url: &str, key_id: &str) -> ProviderRuntime {
     let runtime = OidcRuntime {
         issuer: services_url.to_owned(),
-        client_id: public_url.clone(),
+        client_id: key_id.to_owned(),
         client_secret: None,
         authorization_params: BTreeMap::new(),
     };
-    Some(ProviderRuntime {
+    ProviderRuntime {
         id: MATTRAX_PROVIDER.to_owned(),
         name: "Mattrax SSO".to_owned(),
-        identity: mattrax_identity(services_url, &public_url),
+        identity: mattrax_identity(services_url, key_id),
         max_session_age: DEFAULT_MAX_SESSION_AGE,
         policy: Policy::Trusted,
         protocol: Protocol::Oidc(runtime.clone()),
         tenant: None,
         oidc: Some(runtime),
-    })
+    }
 }
 
 /// The parsed metadata of inline SAML XML and its identity key:
@@ -559,6 +557,8 @@ pub async fn start(
     };
     let redirect = match &provider.protocol {
         Protocol::Oidc(runtime) => {
+            let runtime =
+                &client_credentials(state, provider, runtime).map_err(services_unavailable)?;
             let metadata = oidc_metadata(state, provider, runtime)
                 .await
                 .map_err(|error| {
@@ -1055,6 +1055,7 @@ pub async fn callback(
             "this provider doesn't use OpenID Connect",
         ));
     };
+    let runtime = &client_credentials(state, &provider, runtime).map_err(services_unavailable)?;
     let metadata = oidc_metadata(state, &provider, runtime)
         .await
         .map_err(|error| problem(StatusCode::BAD_GATEWAY, "idp-unavailable", describe(error)))?;
@@ -1152,6 +1153,34 @@ fn describe(error: BearerError) -> String {
             "the identity provider's discovery document is invalid".to_owned()
         }
     }
+}
+
+/// The OIDC client `provider` signs in and refreshes with. Mattrax SSO's secret is
+/// the one Cloud Services' last `hello` reply gave this replica; until one has,
+/// Mattrax SSO can't redeem codes or refresh.
+fn client_credentials(
+    state: &ApiState,
+    provider: &ProviderRuntime,
+    runtime: &OidcRuntime,
+) -> Result<OidcRuntime, String> {
+    if provider.tenant.is_some() {
+        return Ok(runtime.clone());
+    }
+    let secret = state.services.client_secret().ok_or_else(|| {
+        "Mattrax Cloud Services is having an issue, try again: this server hasn't connected to it yet".to_owned()
+    })?;
+    Ok(OidcRuntime {
+        client_secret: Some(secret),
+        ..runtime.clone()
+    })
+}
+
+fn services_unavailable(message: String) -> Errors<()> {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "services-unavailable",
+        message,
+    )
 }
 
 fn id_token_verifier(
@@ -1291,6 +1320,8 @@ pub async fn refresh_claims(
     let Some(runtime) = &provider.oidc else {
         return Err(RefreshError::Refused);
     };
+    let runtime =
+        &client_credentials(state, provider, runtime).map_err(RefreshError::Unreachable)?;
     let metadata = oidc_metadata(state, provider, runtime)
         .await
         .map_err(|error| RefreshError::Unreachable(describe(error)))?;

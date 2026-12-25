@@ -95,7 +95,7 @@ async fn finish(
     let binding = cookie_value(&set_cookie(started, SIGNIN_COOKIE).expect("binding cookie"));
     let nonce = location_param(started, "nonce");
     let state = location_param(started, "state");
-    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": email, "name": "Person" }));
+    fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -138,6 +138,18 @@ async fn the_sign_in_page_form_post_signs_a_browser_in() {
     let finished = finish(&server, &fake, &started, email.as_str(), true)
         .await
         .assert_status(StatusCode::SEE_OTHER);
+    let client = format!(
+        "{}:{}",
+        server.server_key_id().await.replace(':', "%3A"),
+        mttx_testkit::CLIENT_SECRET
+    );
+    assert_eq!(
+        fake.token_authorizations(),
+        [Some(format!(
+            "Basic {}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, client)
+        ))]
+    );
     let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
     session_request(&server, &secret)
         .send()
@@ -155,7 +167,7 @@ async fn a_mattrax_sign_in_starts_at_cloud_services_with_pkce_state_and_nonce() 
         location.starts_with(&format!("{}/authorize?", fake.issuer())),
         "{location}"
     );
-    assert_eq!(query(location, "client_id"), PUBLIC_URL);
+    assert_eq!(query(location, "client_id"), server.server_key_id().await);
     assert_eq!(query(location, "response_type"), "code");
     assert_eq!(
         query(location, "redirect_uri"),
@@ -266,7 +278,7 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
     let owner = unique_email("owner");
     let started = start(&server).await;
     let state = location_param(&started, "state");
-    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
     fake.set_identity(
         Some(&location_param(&started, "nonce")),
         owner.as_str(),
@@ -294,7 +306,7 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
     let started = start(&server).await;
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
     let state = location_param(&started, "state");
-    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
     fake.set_identity(
         Some(&location_param(&started, "nonce")),
         owner.as_str(),
@@ -361,7 +373,7 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     fake.set_token_status(200);
 
     let started = start(&server).await;
-    let nonce_mismatch = json!({ "aud": PUBLIC_URL, "sub": owner.as_str() });
+    let nonce_mismatch = json!({ "aud": server.server_key_id().await, "sub": owner.as_str() });
     fake.set_claims(nonce_mismatch);
     fake.set_identity(Some("some-other-nonce"), owner.as_str(), true);
     let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());

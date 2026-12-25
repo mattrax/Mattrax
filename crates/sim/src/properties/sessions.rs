@@ -61,7 +61,7 @@ impl World {
                     ));
                 }
                 self.coverage.insert("session-refreshing");
-            } else if self.shared.idp.is_down() {
+            } else if self.idp_down_for(replica) {
                 if reply.status != 503 || code != Some("idp-unavailable") {
                     return Err(Failure::new(
                         "idp-outage",
@@ -72,6 +72,16 @@ impl World {
                     ));
                 }
                 self.coverage.insert("idp-unavailable");
+            } else if self.shared.idp.is_active(&actor.email()) {
+                if reply.status != 200 {
+                    return Err(Failure::new(
+                        "sessions-follow-idp",
+                        format!(
+                            "a session of {actor:?} needing a refresh ({age}s) that replica {replica} can make returned {} {}",
+                            reply.status, reply.body
+                        ),
+                    ));
+                }
             } else {
                 if reply.status != 401 {
                     return Err(Failure::new(

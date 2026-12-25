@@ -31,30 +31,27 @@ pub enum Choice {
     SignIn { mattrax: bool },
 }
 
-/// Whether the Mattrax account of `services_url` can sign in to `server`
-/// through a `mattrax` provider with `identity`: its issuer must be the
-/// account's Cloud Services and its audience the server's origin, so an ID
-/// token is never minted for a server that names another issuer.
-pub fn account_serves(identity: &str, services_url: &str, server: &str) -> bool {
-    let Some((issuer, audience)) = identity
-        .strip_prefix("oidc:")
-        .and_then(|rest| rest.rsplit_once('#'))
-    else {
-        return false;
-    };
-    mttx_config_schema::normalise_issuer(issuer)
+/// The audience of the ID token the Mattrax account of `services_url` signs in
+/// with through a `mattrax` provider with `identity`: the server key ID that is
+/// its client ID. `None` unless its issuer is the account's Cloud Services, so
+/// an ID token is never minted for a server that names another issuer. A server
+/// that names another key only gets a token for that key, bound to this
+/// command's key.
+pub fn account_audience<'a>(identity: &'a str, services_url: &str) -> Option<&'a str> {
+    let (issuer, audience) = identity.strip_prefix("oidc:")?.rsplit_once('#')?;
+    (mttx_config_schema::normalise_issuer(issuer)
         == mttx_config_schema::normalise_issuer(services_url)
-        && audience.trim_end_matches('/') == normalise_server(server)
+        && !audience.is_empty())
+    .then_some(audience)
 }
 
-/// Chooses the credential for a tenant on `server` that offers `offered`,
-/// given the identities of the sessions stored on it and the Cloud Services
-/// URL of the Mattrax account, when it's signed in.
+/// Chooses the credential for a tenant that offers `offered`, given the
+/// identities of the sessions stored on its server and the Cloud Services URL
+/// of the Mattrax account, when it's signed in.
 pub fn choose(
     offered: &[SignInProvider],
     stored: &BTreeSet<String>,
     account: Option<&str>,
-    server: &str,
 ) -> Choice {
     if let Some(provider) = offered
         .iter()
@@ -66,7 +63,9 @@ pub fn choose(
         .iter()
         .find(|provider| provider.id == MATTRAX_PROVIDER);
     let serves = |provider: &&SignInProvider| {
-        account.is_some_and(|services_url| account_serves(&provider.identity, services_url, server))
+        account.is_some_and(|services_url| {
+            account_audience(&provider.identity, services_url).is_some()
+        })
     };
     match mattrax {
         Some(provider) if serves(&provider) => Choice::Account(provider.identity.clone()),
@@ -99,7 +98,7 @@ pub async fn tenant_client(
         .account
         .as_ref()
         .map(|account| account.services_url.as_str());
-    let credential = match choose(&offered, &stored, account, &server) {
+    let credential = match choose(&offered, &stored, account) {
         Choice::Stored(identity) => credentials.get(&server, &identity).cloned(),
         Choice::Account(identity) => Some(account_credential(context, &server, &identity).await?),
         Choice::SignIn { mattrax } => {
@@ -134,7 +133,7 @@ pub async fn renew(context: &Context, client: &Client) -> Result<Option<Client>,
     let server = client.server();
     if !credentials
         .account
-        .is_some_and(|account| account_serves(&stored.provider, &account.services_url, server))
+        .is_some_and(|account| account_audience(&stored.provider, &account.services_url).is_some())
     {
         return Ok(None);
     }
@@ -157,15 +156,15 @@ pub async fn account_credential(
     let server = normalise_server(server);
     let credentials = Credentials::load(context).map_err(Error::Credentials)?;
     let account = credentials.account.ok_or(Error::AccountSignedOut)?;
-    if !account_serves(identity, &account.services_url, &server) {
+    let Some(audience) = account_audience(identity, &account.services_url) else {
         return Err(Error::Other(format!(
             "{server} signs in to Mattrax with another Cloud Services than your account's ({}); run `mttx auth login --server {server}`",
             account.services_url
         )));
-    }
+    };
     let key = DpopKey::generate(&*context.entropy).map_err(Error::Credentials)?;
     let token = Services::new(&account.services_url, context.clone())
-        .id_token(&account.token, &key, &server)
+        .id_token(&account.token, &key, audience)
         .await?;
     let subject = subject_of(&token).ok_or_else(|| {
         Error::Other("Mattrax Cloud Services returned a malformed ID token".to_owned())
@@ -191,21 +190,19 @@ mod tests {
 
     use super::*;
 
-    const SERVER: &str = "https://mdm.example";
     const SERVICES: [&str; 3] = [
         "https://mattrax.app",
         "https://mattrax.app/",
         "https://evil.example",
     ];
-    const AUDIENCES: [&str; 3] = [SERVER, "https://mdm.example/", "https://other.example"];
+    const AUDIENCES: [&str; 3] = ["sha256:aa", "sha256:bb", ""];
 
     fn matches(identity: &str, services: &str) -> bool {
         let (issuer, audience) = identity
             .strip_prefix("oidc:")
             .and_then(|rest| rest.rsplit_once('#'))
             .expect("an OIDC identity");
-        issuer.trim_end_matches('/') == services.trim_end_matches('/')
-            && audience.trim_end_matches('/') == SERVER
+        issuer.trim_end_matches('/') == services.trim_end_matches('/') && !audience.is_empty()
     }
 
     fn provider(seed: u8) -> SignInProvider {
@@ -252,7 +249,7 @@ mod tests {
         let any_stored = offered
             .iter()
             .any(|provider| stored.contains(&provider.identity));
-        match choose(&offered, &stored, account, SERVER) {
+        match choose(&offered, &stored, account) {
             Choice::Stored(identity) => {
                 assert!(identities.contains(identity.as_str()));
                 assert!(stored.contains(&identity));

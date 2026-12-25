@@ -102,7 +102,7 @@ async fn sign_in(
     let binding = start.cookie(SIGNIN_COOKIE).expect("binding cookie");
     let nonce = location_param(&start, "nonce");
     let state = location_param(&start, "state");
-    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": email, "name": "Person" }));
+    fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -381,7 +381,7 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     let owner = unique_email("owner");
     let nonce = location_param(&start, "nonce");
     let state = location_param(&start, "state");
-    fake.set_claims(json!({ "aud": PUBLIC_URL, "sub": owner.as_str() }));
+    fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -442,7 +442,12 @@ async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
     let key = DpopKey::generate();
     let owner = tenant.owner.as_str();
     let credential = Credential {
-        secret: fake.id_token(PUBLIC_URL, owner, owner, &key.thumbprint()),
+        secret: fake.id_token(
+            &server.server_key_id().await,
+            owner,
+            owner,
+            &key.thumbprint(),
+        ),
         key,
     };
     let session = server
@@ -497,17 +502,18 @@ async fn only_a_mattrax_id_token_for_this_server_and_key_signs_in() {
     let jkt = key.thumbprint();
     let tenant_id = mttx_testkit::new_id::<mttx_domain::TenantId>();
     let now = mttx_testkit::now().unix_timestamp();
+    let key_id = server.server_key_id().await;
     let refused = [
-        fake.id_token("https://another.example.test", "user-1", "user@example.test", &jkt),
-        other.id_token(PUBLIC_URL, "user-1", "user@example.test", &jkt),
+        fake.id_token("sha256:00", "user-1", "user@example.test", &jkt),
+        fake.id_token(PUBLIC_URL, "user-1", "user@example.test", &jkt),
+        other.id_token(&key_id, "user-1", "user@example.test", &jkt),
         fake.id_token(
-            PUBLIC_URL,
+            &key_id,
             "user-1",
             "user@example.test",
             &DpopKey::generate().thumbprint(),
         ),
         fake.services_grant(
-            PUBLIC_URL,
             "sha256:00",
             &tenant_id,
             "user-1",
@@ -515,11 +521,11 @@ async fn only_a_mattrax_id_token_for_this_server_and_key_signs_in() {
         ),
         fake.sign_es256(
             "JWT",
-            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "iat": now, "exp": now + 300 }),
+            &json!({ "iss": fake.issuer(), "aud": key_id, "sub": "user-1", "iat": now, "exp": now + 300 }),
         ),
         fake.sign_es256(
             "JWT",
-            &json!({ "iss": fake.issuer(), "aud": PUBLIC_URL, "sub": "user-1", "cnf": { "jkt": jkt }, "iat": now - 600, "exp": now - 1 }),
+            &json!({ "iss": fake.issuer(), "aud": key_id, "sub": "user-1", "cnf": { "jkt": jkt }, "iat": now - 600, "exp": now - 1 }),
         ),
     ];
     for token in refused {
@@ -535,7 +541,7 @@ async fn only_a_mattrax_id_token_for_this_server_and_key_signs_in() {
     let off = TestServer::builder().services_off().build().await;
     let response = session_with(
         &off,
-        fake.id_token(PUBLIC_URL, "user-1", "user@example.test", &jkt),
+        fake.id_token(&key_id, "user-1", "user@example.test", &jkt),
         key,
     )
     .await;

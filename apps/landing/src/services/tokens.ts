@@ -43,7 +43,6 @@ export interface SignedTokenRequest {
 
 export function tenantGrantToken(input: {
   readonly issuer: string;
-  readonly server: string;
   readonly serverKey: string;
   readonly tenantId: string;
   readonly account: Account;
@@ -53,8 +52,7 @@ export function tenantGrantToken(input: {
     typ: TENANT_GRANT_TYP,
     claims: {
       iss: input.issuer,
-      aud: input.server,
-      server_key: input.serverKey,
+      aud: input.serverKey,
       tenant_id: input.tenantId,
       sub: input.account.id,
       email: input.account.email,

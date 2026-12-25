@@ -22,15 +22,15 @@ const keyId = stringMatching(/^[0-9a-f]{64}$/).map((value) => `sha256:${value}`)
 const now = integer({ min: 1_600_000_000, max: 2_000_000_000 });
 
 describe("tenant grants", () => {
-  it("always bind the grant typ, the server, the tenant and a ten-minute lifetime", async () => {
+  it("always bind the grant typ, the server key as audience, the tenant and a ten-minute lifetime", async () => {
     await assert(
-      property(server, server, keyId, tenantId, account, now, (issuer, aud, serverKey, tenant, who, at) => {
-        const token = tenantGrantToken({ issuer, server: aud, serverKey, tenantId: tenant, account: who, now: at });
+      property(server, keyId, tenantId, account, now, (issuer, serverKey, tenant, who, at) => {
+        const token = tenantGrantToken({ issuer, serverKey, tenantId: tenant, account: who, now: at });
         return (
           token.typ === TENANT_GRANT_TYP &&
           token.claims.iss === issuer &&
-          token.claims.aud === aud &&
-          token.claims.server_key === serverKey &&
+          token.claims.aud === serverKey &&
+          !("server_key" in token.claims) &&
           token.claims.tenant_id === tenant &&
           token.claims.sub === who.id &&
           token.claims.email === who.email &&

@@ -8,6 +8,7 @@ import { dailyCron } from "./cron";
 import type { Connections } from "./connections";
 import type { Handled, SocketContext } from "./connection";
 import { handleServerRequest } from "./server-messages";
+import { serverClientSecret } from "./sso";
 import { TenantStore } from "./tenant-store";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
@@ -68,7 +69,13 @@ export function createServicesApp(options: ServicesAppOptions) {
 
   const server = {
     handle: (keyId: string, type: string, body: unknown, context: SocketContext & { readonly reserveApns: () => Promise<boolean> }): Promise<Handled> =>
-      run(handleServerRequest(keyId, type, body, { ...context, reserveApns: Effect.promise(context.reserveApns) })),
+      run(
+        handleServerRequest(keyId, type, body, {
+          ...context,
+          reserveApns: Effect.promise(context.reserveApns),
+          clientSecret: Effect.promise(() => serverClientSecret(options.secret, keyId)),
+        }),
+      ),
   };
 
   return { auth, run, handle, server, dailyCron: () => run(dailyCron()) };

@@ -5,7 +5,7 @@ use mttx_api_backend::creation::SETUP_SECRET_PROVIDER;
 use mttx_domain::TenantId;
 
 use crate::creators::{CreatedBy, operator_subject};
-use crate::world::{Failure, PUBLIC_URL, SERVICES_URL, World};
+use crate::world::{Failure, World};
 
 impl World {
     /// Every tenant the depot holds, deleted or not, was created with a credential
@@ -17,7 +17,11 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?;
         let secret = operator_subject();
-        let account = mttx_config_schema::oidc_identity(SERVICES_URL, PUBLIC_URL);
+        let account = self
+            .replicas
+            .iter()
+            .find_map(|replica| replica.state.mattrax_identity())
+            .unwrap_or_default();
         for (id,) in ids {
             let expected = if self.home.as_deref() == Some(id.as_str()) {
                 CreatedBy::Secret

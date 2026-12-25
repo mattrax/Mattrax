@@ -624,7 +624,9 @@ impl SimModel {
             world.outage = false;
             if report.crashed {
                 world.coverage.insert("crash-after-commit");
-                world.restart_replica(destination(&msg).unwrap_or(0))?;
+                world
+                    .restart_replica(destination(&msg).unwrap_or(0))
+                    .await?;
                 world.resync(&msg).await?;
                 world.load_refresh_claims().await?;
                 return Ok(true);

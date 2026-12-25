@@ -1,12 +1,11 @@
 import { Effect } from "effect";
 import type { ApiError } from "./api";
 import { endTenantBilling, isHosted, tenantUsage } from "./billing";
-import { decodeBase64, nowSeconds } from "./common";
+import { decodeBase64 } from "./common";
 import type { RequestOutcome } from "./connections";
 import { BurstLimit } from "./platform";
 import { allowanceBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseUsage } from "./protocol";
 import type { AppServices } from "./runtime";
-import { TenantStore } from "./tenant-store";
 import { signPushCsr } from "./vendor";
 
 export const APNS_SIGNS_PER_DAY = 20;
@@ -18,6 +17,7 @@ export interface MessageResult {
 
 export interface MessageContext {
   readonly reserveApns: Effect.Effect<boolean>;
+  readonly clientSecret: Effect.Effect<string>;
   readonly ip: string | null;
 }
 
@@ -34,13 +34,11 @@ const allowIp = (prefix: string, ip: string | null) =>
     return yield* limiter.allow(`${prefix}:${ip}`);
   });
 
-const hello = (keyId: string, body: unknown) =>
+const hello = (keyId: string, body: unknown, context: MessageContext) =>
   Effect.gen(function* () {
     const input = parseHello(body);
     if (!input) return invalid("hello");
-    const store = yield* TenantStore;
-    yield* store.announce(keyId, input.origin, yield* nowSeconds);
-    return { ...ok(helloReplyBody({ hosted: yield* isHosted(keyId) })), origin: input.origin };
+    return { ...ok(helloReplyBody({ hosted: yield* isHosted(keyId), client_secret: yield* context.clientSecret })), origin: input.origin };
   });
 
 const purged = (keyId: string, body: unknown) =>
@@ -74,7 +72,7 @@ export const handleServerRequest = (keyId: string, type: string, body: unknown, 
   Effect.gen(function* () {
     switch (type) {
       case "hello":
-        return yield* hello(keyId, body);
+        return yield* hello(keyId, body, context);
       case "purged":
         return yield* purged(keyId, body);
       case "usage":

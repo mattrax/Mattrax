@@ -7,7 +7,7 @@ use crate::client::{Client, normalise_server};
 use crate::context::Context;
 use crate::credentials::Credentials;
 use crate::error::Error;
-use crate::select::{account_credential, account_serves, mattrax_identity};
+use crate::select::{account_audience, account_credential, mattrax_identity};
 
 /// Merges tenant lists: one entry per tenant ID, with every list's
 /// permissions in it, in the order the tenants first appear.
@@ -57,7 +57,7 @@ pub async fn list_all(context: &Context, server: &str, deleted: bool) -> Result<
     let mattrax = match &credentials.account {
         Some(account) => mattrax_identity(context, &server)
             .await?
-            .filter(|identity| account_serves(identity, &account.services_url, &server)),
+            .filter(|identity| account_audience(identity, &account.services_url).is_some()),
         None => None,
     };
     let mut sessions: Vec<_> = credentials

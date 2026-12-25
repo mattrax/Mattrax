@@ -6,9 +6,9 @@ import { bearer, deviceAuthorization, emailOTP, jwt, signJWT } from "better-auth
 import type { JwtOptions } from "better-auth/plugins";
 import { passkey } from "@better-auth/passkey";
 import { oauthProvider } from "@better-auth/oauth-provider";
-import { Schema } from "effect";
-import type { Effect } from "effect";
-import { isServerOrigin } from "./common";
+import { Effect, Schema } from "effect";
+import { Connections } from "./connections";
+import { isKeyId } from "./signing";
 import { mattraxServerDiscovery } from "./sso";
 import { recordRoute } from "./tenants";
 import { sendSignInCode } from "./identity";
@@ -111,10 +111,16 @@ export function createAuth(deps: AuthDeps) {
         allowInsecureRedirectUri: (url) => url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]",
         extensions: [
           {
-            clientDiscovery: mattraxServerDiscovery,
+            clientDiscovery: mattraxServerDiscovery({
+              secret: deps.secret,
+              originOf: (keyId) => deps.run(Effect.gen(function* () {
+                  const connections = yield* Connections;
+                  return yield* connections.origin(keyId);
+                })),
+            }),
             claims: {
               idToken: async (input) => {
-                if (input.user && isServerOrigin(input.client.clientId)) await deps.run(recordRoute(input.user.id, input.client.clientId));
+                if (input.user && isKeyId(input.client.clientId)) await deps.run(recordRoute(input.user.id, input.client.clientId));
                 return {
                   email: input.user?.email,
                   email_verified: input.user?.emailVerified ?? false,

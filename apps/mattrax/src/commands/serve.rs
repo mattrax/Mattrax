@@ -316,7 +316,7 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             };
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
-            let state = ApiState::new(&settings, storage, depot, crypto, seams)?;
+            let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
             tokio::spawn(purge::run(Arc::clone(&state)));
             tokio::spawn(mttx_api_backend::services::run(Arc::clone(&state)));
             tokio::spawn(worker::run(Arc::clone(&state)));

@@ -207,13 +207,13 @@ impl Services {
             .map(str::to_owned))
     }
 
-    /// An ID token for the account whose audience is the server at `server`,
-    /// bound to `key`, which signs the request's DPoP proof.
+    /// An ID token for the account whose audience is the server key ID
+    /// `audience`, bound to `key`, which signs the request's DPoP proof.
     pub async fn id_token(
         &self,
         token: &str,
         key: &DpopKey,
-        server: &str,
+        audience: &str,
     ) -> Result<String, Error> {
         let url = format!("{}/services/api/id-token", self.url);
         let mut request = json_request(Method::POST, &url)?;
@@ -231,7 +231,7 @@ impl Services {
             (AUTHORIZATION, header_value(&format!("Bearer {token}"))?),
             (http::HeaderName::from_static("dpop"), header_value(&proof)?),
         ]);
-        request.body = serde_json::to_vec(&json!({ "audience": normalise_server(server) }))?.into();
+        request.body = serde_json::to_vec(&json!({ "audience": audience }))?.into();
         let response = self.send(request).await?;
         decode::<IdToken>(&response).map(|token| token.id_token)
     }
