@@ -92,6 +92,40 @@
         "email_verified": true
       },
       "permissions": []
+    },
+    {
+      "access": [
+        {
+          "email": "émile@y.com",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_5",
+        "email": "ÉMILE@Y.COM",
+        "email_verified": true
+      },
+      "permissions": []
+    },
+    {
+      "access": [
+        {
+          "email": "Émile@y.com",
+          "permissions": [
+            "a"
+          ]
+        }
+      ],
+      "account": {
+        "id": "usr_5",
+        "email": "Émile@Y.COM",
+        "email_verified": true
+      },
+      "permissions": [
+        "a"
+      ]
     }
   ]
 }

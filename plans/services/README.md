@@ -149,3 +149,13 @@ Fake Durable Object behind the `Egress` WebSocket seam. Actions: connect and dis
 - Billing self-hosted tenants.
 - Remote access over the same connection.
 - Losing the depot loses the server key: the server reappears as a new identity, and a hosted server must never lose it because subscriptions are keyed on it.
+## Review hardening (2026-12-25)
+
+- **Grants are bound to a server key.** Services tenant grants carry `server_key` (the key ID). Cloud issues a grant when some key that reported the origin satisfies the creation rule, and binds the grant to that key. The server refuses a grant whose `server_key` isn't its own key ID. A rogue key reporting another server's origin can neither get grants for it nor block it.
+- **Origins are confirmed.** After `hello`, Cloud fetches `<origin>/api/v1/health` and marks the origin confirmed when `services.key_id` equals the connecting key. Servers that Cloud can't reach stay unconfirmed: the dashboard labels them, and their tenants are shown only to accounts matched by `subject` or `email`, never by `email_domain`.
+- **Limits are versioned.** Every limit (`hello` reply and `set_limit`) carries `version`, a per-tenant counter Cloud bumps on each subscription change. The server stores a limit only when its version is newer than the stored one. The server applies limits only while its latest `hello` reply said `hosted`.
+- **Keepalive.** The server sends the text frame `ping` every 30 s; the Durable Object auto-responds `pong`. A connection with no frames for 75 s is lost. The dashboard shows a server as connected only if `last_seen_at` is within 2 minutes.
+- **`authorize` tokens** have `typ: mattrax-authorize+jwt`. `authorize` accepts only that type, and sessions and bearer checks refuse it.
+- **Email folding** is ASCII-only on both sides.
+- **Purge ends billing.** When a tenant disappears from a snapshot (purged), Cloud cancels its subscription. A snapshot is only published when every tenant in it was read successfully.
+- **Rate limits.** Claims: per account and per IP, and claim codes are 12 characters. New keys and APNs signing: per IP as well as per key.

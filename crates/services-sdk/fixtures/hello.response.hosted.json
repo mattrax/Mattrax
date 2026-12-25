@@ -6,11 +6,13 @@
     "limits": [
       {
         "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
-        "limit": 5
+        "limit": 5,
+        "version": 3
       },
       {
         "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XD",
-        "limit": null
+        "limit": null,
+        "version": 7
       }
     ]
   }
