@@ -436,7 +436,7 @@ async fn session_with(server: &TestServer, token: String, key: DpopKey) -> TestR
 #[tokio::test]
 async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
     let clock = TestClock::start();
-    let fake = OidcIssuer::start().await;
+    let fake = OidcIssuer::start_with_clock(clock.clone()).await;
     let server = builder(&fake).clock(clock.clone()).build().await;
     let tenant = server.tenant().await;
     let key = DpopKey::generate();

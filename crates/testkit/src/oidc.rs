@@ -7,8 +7,9 @@ use p256::elliptic_curve::Generate as _;
 use pkcs1::der::Decode as _;
 use serde_json::{Value, json};
 
+use mttx_domain::{Clock, SystemClock};
+
 use crate::fake_http::{FakeHttp, FakeResponse, RecordedRequest};
-use crate::now;
 use crate::server::PUBLIC_URL;
 
 const KID: &str = "test-key";
@@ -64,7 +65,9 @@ struct Responses {
 /// A fake OpenID Connect issuer. It serves discovery and a JWKS, answers the
 /// token endpoint with an ID token built from [`OidcIssuer::set_claims`] (and a
 /// refresh token when one is set), and signs any claims with
-/// [`OidcIssuer::sign`], for CI tokens and other callers.
+/// [`OidcIssuer::sign`], for CI tokens and other callers. Tokens it issues are
+/// stamped with its clock: the wall clock, or the one given to
+/// [`OidcIssuer::start_with_clock`].
 ///
 /// The issuer is the server's base URL. Point a provider at
 /// [`OidcIssuer::issuer`] and its JWKS at [`OidcIssuer::jwks_url`].
@@ -73,10 +76,15 @@ pub struct OidcIssuer {
     key: Arc<apple_certs::PrivateKey>,
     ec_key: p256::ecdsa::SigningKey,
     responses: Arc<Mutex<Responses>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl OidcIssuer {
     pub async fn start() -> Self {
+        Self::start_with_clock(Arc::new(SystemClock)).await
+    }
+
+    pub async fn start_with_clock(clock: Arc<dyn Clock>) -> Self {
         let key =
             Arc::new(apple_certs::PrivateKey::from_pem(SIGNING_KEY_PEM).expect("signing key"));
         let ec_key = p256::ecdsa::SigningKey::generate_from_rng(&mut mttx_domain::EntropyRng::new(
@@ -114,6 +122,7 @@ impl OidcIssuer {
         }));
         let shared = Arc::clone(&responses);
         let signer = Arc::clone(&key);
+        let issued = Arc::clone(&clock);
         http.route(move |request: &RecordedRequest| {
             let mut responses = shared.lock().expect("issuer lock");
             match (request.method.as_str(), request.path.as_str()) {
@@ -160,7 +169,7 @@ impl OidcIssuer {
                         );
                     }
                     let mut claims = responses.claims.clone();
-                    let now = now().unix_timestamp();
+                    let now = issued.now().unix_timestamp();
                     let object = claims.as_object_mut().expect("claims are an object");
                     object.insert("iss".to_owned(), json!(base));
                     object.insert("iat".to_owned(), json!(now));
@@ -189,6 +198,7 @@ impl OidcIssuer {
             key,
             ec_key,
             responses,
+            clock,
         }
     }
 
@@ -212,7 +222,7 @@ impl OidcIssuer {
         subject: &str,
         email: &str,
     ) -> String {
-        let now = now().unix_timestamp();
+        let now = self.clock.now().unix_timestamp();
         self.sign_es256(
             crate::creator::GRANT_TYPE,
             &json!({
@@ -232,7 +242,7 @@ impl OidcIssuer {
     /// A Mattrax SSO ID token for the server at `audience`, bound to the key
     /// whose thumbprint is `jkt`, as Cloud Services mints it for `mttx`.
     pub fn id_token(&self, audience: &str, subject: &str, email: &str, jkt: &str) -> String {
-        let now = now().unix_timestamp();
+        let now = self.clock.now().unix_timestamp();
         self.sign_es256(
             "JWT",
             &json!({
@@ -425,7 +435,7 @@ impl GithubActions {
 
     /// A signed OIDC token for `job`, as `mttx` requests it inside a workflow.
     pub fn token(&self, job: &GithubJob) -> String {
-        let now = now().unix_timestamp();
+        let now = self.issuer.clock.now().unix_timestamp();
         self.issuer.sign(&json!({
             "iss": "https://token.actions.githubusercontent.com",
             "aud": PUBLIC_URL,
