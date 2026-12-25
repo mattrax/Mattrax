@@ -17,9 +17,9 @@ partway because of access:
 - the local tools (`cargo`, `cargo-zigbuild`, `zig`, `pnpm`, `aws`, `ssh`) and
   the `aarch64-unknown-linux-musl` Rust target
 - SSH to the server with passwordless `sudo`, the `mattrax` user and
-  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_PUBLIC_URL`,
-  `MATTRAX_SECRET_KEY` and `MATTRAX_CLOUD_PLATFORM_KEY` (see "Mattrax Cloud
-  (hosted)" in `docs/self-hosting.md`)
+  `/etc/mattrax/mattrax.env`, which must set `MATTRAX_PUBLIC_URL` and
+  `MATTRAX_SECRET_KEY` (see "Mattrax Cloud (hosted)" in
+  `docs/self-hosting.md`)
 - AWS credentials for the `mattrax` profile (`aws sso login --profile mattrax`)
   and read access to the distribution
 
@@ -48,23 +48,35 @@ instead of handing off. `mattrax.service` is the unit started on boot.
 systemd and holds:
 
 - `MATTRAX_PUBLIC_URL=https://manage.mattrax.app`
-- `MATTRAX_CLOUD_PLATFORM_KEY`, which turns on Cloud mode
-- `MATTRAX_SECRET_KEY`
+- `MATTRAX_SECRET_KEY`, which also encrypts the server key
+- `MATTRAX_ANALYTICS=on` (see [Analytics](#analytics))
 - the database URL (`MATTRAX_DATABASE_URL`) and the storage URL
   (`MATTRAX_STORAGE_URL`, see [Storage and tracing](#storage-and-tracing))
 
 Everything else takes its default. `MATTRAX_TENANT_CREATORS` is unset, so it
 defaults to `services` and any Mattrax account can create tenants. Mattrax SSO is available to every tenant as
-`provider: mattrax` because Cloud Services is on. The server sends no email, so there's no mail or SES configuration. The key ID is derived
-from the platform key, so there's no separate key ID to set.
+`provider: mattrax` because Cloud Services is on. The server sends no email, so there's no mail or SES configuration.
+
+## Server key
+
+The server's ML-DSA-65 server key is generated on first use and stored in the
+database, encrypted with `MATTRAX_SECRET_KEY`. Its key ID must be in the Cloud
+Services Worker's `HOSTED_SERVER_KEYS` (a JSON array), which makes this
+server's tenants hosted: metered, and limited to 5 active devices without a
+subscription. Get the key ID from `services.key_id` in
+`https://manage.mattrax.app/api/v1/health`, or with `mttx services status`.
+
+Never lose the database or `MATTRAX_SECRET_KEY`. Either loses the server key,
+and the server would reappear to Cloud Services as a new server, cut off from
+every tenant's subscription.
 
 ## Analytics
 
-In Cloud mode the web UI sends web analytics, web vitals and exceptions to
-PostHog, in the same project as the landing site. Self-hosted servers send
-nothing: the server embeds `analytics: false` in the web UI's document, so
+With `MATTRAX_ANALYTICS=on` the web UI sends web analytics, web vitals and exceptions to
+PostHog, in the same project as the landing site. Servers without it
+send nothing: the server embeds `analytics: false` in the web UI's document, so
 the browser never downloads PostHog's lazily loaded chunks, and the server
-only mounts its `/ph_4DkU/*` proxy in Cloud mode.
+only mounts its `/ph_4DkU/*` proxy when `MATTRAX_ANALYTICS=on`.
 
 The browser sends each PostHog request to `/ph_4DkU/<base64url path>` on the
 same origin, so it stays within the `connect-src 'self'` CSP and filter lists

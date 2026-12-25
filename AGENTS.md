@@ -21,19 +21,21 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Device agents**: Android app (`apps/android`, Kotlin shell over `crates/android-dm-engine`); `apps/mattraxd` daemon (early).
 - **Mattrax Cloud** (`apps/mattrax/cloud`, `https://manage.mattrax.app`): Mattrax Server we host, many tenants.
 - **Mattrax Cloud Services** (`apps/landing` under `/services`, `https://mattrax.app`, Cloudflare Worker + D1, not open source, only run by us): optional for self-hosted, required by Mattrax Cloud.
-  - Mattrax accounts and organisations (Better Auth). Mattrax SSO: OIDC provider for any server.
-  - Billing: one Stripe subscription per organisation covering its tenant links.
-  - APNs: holds Apple MDM vendor certificate; signs tenants' APNs CSRs.
-  - Dashboard: linked tenants' status from heartbeats; emails organisation owners and admins.
+  - Mattrax accounts (Better Auth). Mattrax SSO: OIDC provider for any server.
+  - Tenants: each server publishes its tenants over its connection, with what their `provider: mattrax` access entries grant; mattrax.app shows each account the tenants that match it.
+  - Billing: one Stripe subscription per hosted (Mattrax Cloud) tenant; the tenant is the Stripe customer.
+  - APNs: holds Apple MDM vendor certificate; signs connected servers' APNs CSRs.
+  - Claim: an unclaimed self-hosted server logs a claim URL; the Mattrax account that opens it claims the server and may create tenants on it.
 
 ## Architecture rules
 
 - **Server is stateless.** Many replicas behind a load balancer (MySQL + S3). Durable state only in the depot and file storage. Anything that must hold across requests, restarts or replicas (challenges, replay markers, pending approvals, run-once cursors) goes in the depot. Run-once periodic work runs under a depot lease. Memory only for self-rebuilding caches.
-- **Server is provider-agnostic.** Knows SAML, OIDC, access rules and signed Cloud Services calls. No code specific to Entra, Google, GitHub, AWS or any IdP; those live in configuration and `mttx`. The one built-in provider is Mattrax SSO (`mattrax`), a tenant provider every tenant may use when Cloud Services is on.
+- **Server is provider-agnostic.** Knows SAML, OIDC, access rules and its Cloud Services connection. No code specific to Entra, Google, GitHub, AWS or any IdP; those live in configuration and `mttx`. The one built-in provider is Mattrax SSO (`mattrax`), a tenant provider every tenant may use when Cloud Services is on.
 - **Server stores no credentials and sends no email.**
-- **Mattrax Cloud is just a server.** Same binary and code paths. Cloud leaves `MATTRAX_TENANT_CREATORS` at its default (`services`), and its platform key (`MATTRAX_CLOUD_PLATFORM_KEY`) attests its link completions. Don't add Cloud-specific behaviour without explicit approval; prefer a generic mechanism.
+- **Mattrax Cloud is just a server.** Same binary and code paths. Cloud leaves `MATTRAX_TENANT_CREATORS` at its default (`services`), and its server key is listed in Cloud Services' `HOSTED_SERVER_KEYS`, which makes its tenants hosted. Don't add Cloud-specific behaviour without explicit approval; prefer a generic mechanism.
 - **Server settings are environment variables only** (`.env` is loaded in development). No server config file and no setting arguments. Tenant configuration is YAML in the tenant's repository and never holds server settings.
-- **Cloud Services is optional.** Everything works with `MATTRAX_SERVICES_URL=off` except what Cloud Services provides. Calls are synchronous; failures go straight back to the user ("Mattrax Cloud Services is having an issue, try again"); no queued retries.
+- **Cloud Services is optional.** Everything works with `MATTRAX_SERVICES=off` except what Cloud Services provides. Calls are synchronous; failures go straight back to the user ("Mattrax Cloud Services is having an issue, try again"); no queued retries.
+- **Cloud Services never evaluates `tenant.access`; servers publish what their `mattrax` entries grant.** Nothing Cloud Services sends changes access on a server.
 
 ## Concepts
 
@@ -42,8 +44,8 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Configuration**: files in the tenant repo; desired state: settings, providers, roles and access, policies, software, groups.
 - **Provider**: SAML or OIDC identity provider. Mattrax SSO (`mattrax`) is built in when Cloud Services is on and signs in at `/login` without a tenant. Tenant providers (`tenant.providers`): sign-in providers (SAML, or OIDC with `client_id`) at `/login/:tenant`, and token providers (OIDC without `client_id`) whose bearer tokens CI presents (GitHub Actions, AWS, any issuer). Identified by natural identity (OIDC issuer + audience; SAML metadata URL or entity ID + certificate); a session through one works in every tenant that declares the same identity. Every caller is just an identity from a provider; there's no person/workload distinction.
 - **Session**: one sign-in on a server through one provider. Not tied to a tenant; each tenant's access rules decide permissions on every request. OIDC sessions rechecked with the IdP every 5 min and last as long as the IdP grant; SAML sessions last `max_session_age`, enforced by each tenant for its own provider. Browser: cookie. CLI: DPoP-bound token from the device flow, or from exchanging a Mattrax SSO ID token. Server stores no IdP passwords and only hashes of session secrets.
-- **Permission**: one capability (`deployments:approve`, `devices:manage`, `devices:self-enroll`…). Granted only by roles.
-- **Role**: named set of permissions. Built in: `administrator` (all), `self-enrollment` (`devices:self-enroll`). Custom roles in `tenant.roles`. `tenant.access` grants roles by `provider`, narrowed by subject, claims, email or email domain; permissions are the union of matching entries. Every tenant keeps at least one `administrator` entry on a sign-in provider.
+- **Permission**: one capability (`deployments:approve`, `devices:manage`, `devices:self-enroll`, `billing:manage`…). Granted only by roles.
+- **Role**: named set of permissions. Built in: `administrator` (all), `self-enrollment` (`devices:self-enroll`). Custom roles in `tenant.roles`. `tenant.access` grants roles by `provider`, narrowed by subject, claims, email or email domain; `mattrax` entries by exactly one of subject, email or email domain, never claims. Permissions are the union of matching entries. Every tenant keeps at least one `administrator` entry on a sign-in provider.
 - **Administrator**: person whose permissions include anything besides `devices:self-enroll`.
 - **User**: person whose only permission is `devices:self-enroll`; enrolls their own devices.
 - **Device**: managed endpoint. Records its user, or none for shared devices.
@@ -57,8 +59,7 @@ Open-source device management for Windows, Apple and Android, using each platfor
 - **Secret**: sensitive value referenced as `!Secret name@version`; never in the repo; stored encrypted. Versions immutable; new deployments may only use the latest. Delete is soft; referenced versions kept until unused.
 - **Deployment**: immutable snapshot of configuration, files and secrets. Created, then approved, which activates it. Risky changes record warnings; approval needs `force` to acknowledge. Rollback = approve an earlier deployment. Every activation is logged.
 - **Mattrax account**: a person's identity on mattrax.app (passkey or email code). Signs in to servers through Mattrax SSO; `mttx` keeps one account sign-in for every server.
-- **Organisation**: group of Mattrax accounts (owner, admin, member) on mattrax.app. Stripe customer; owns tenant links. Members get tenant roles via an access entry on the `https://mattrax.app/orgs` claim (`<org>/<role>`).
-- **Tenant link**: connects a tenant to an organisation. ID `tl_...`; server calls signed with the link's ML-DSA-65 key, held only by the server. Self-hosted links need the organisation's subscription; Mattrax Cloud links are metered and can't be unlinked.
+- **Server key**: a server's ML-DSA-65 key, stored in the depot, which identifies it to Cloud Services. On Cloud Services a tenant is identified by server key and tenant ID.
 
 Only add concepts here after approval.
 

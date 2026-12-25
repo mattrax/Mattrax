@@ -15,10 +15,10 @@ Every setting comes from environment variables. A `.env` file in the working dir
 | Storage URL | `MATTRAX_STORAGE_URL` | `fs://<data-dir>/storage` |
 | Secret key | `MATTRAX_SECRET_KEY` (base64 of 32 bytes, or `@/path`) | Debug: generated at `<data-dir>/secret.key`. Release: required. |
 | Restart handoff directory | `MATTRAX_RESTART_STATE_DIR` | `<data-dir>/run` |
-| Cloud Services | `MATTRAX_SERVICES_URL` | `https://mattrax.app`. `off` disables it. |
+| Cloud Services | `MATTRAX_SERVICES` (`on` or `off`) | `on`. The URL is `https://mattrax.app`; only debug builds read `MATTRAX_SERVICES_URL`. |
 | APNs endpoint | `MATTRAX_APNS_URL` | Apple production. For testing only. |
-| Cloud platform key | `MATTRAX_CLOUD_PLATFORM_KEY` (or `@/path`) | Unset. Setting it turns on Cloud mode. |
-| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated, or `none`) | `services` with Cloud Services on. Required with `MATTRAX_SERVICES_URL=off`. |
+| Web analytics | `MATTRAX_ANALYTICS` (`on` or `off`) | `off`. `on` loads PostHog in the web UI through the server's proxy. |
+| Tenant creators | `MATTRAX_TENANT_CREATORS` (`services` and `p256:<key>`, comma-separated, or `none`) | `services` with Cloud Services on. Required with `MATTRAX_SERVICES=off`. |
 
 `mattrax serve` takes no arguments, and there is no server config file. See
 [Self-hosting](../../docs/self-hosting.md#configuration) for every variable and
