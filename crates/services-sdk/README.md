@@ -5,7 +5,9 @@ WebSocket message types and frames, and the server key (ML-DSA-65) whose
 signature over the upgrade (public key, timestamp, nonce and Cloud Services'
 origin) authenticates the connection.
 
-The server sends `hello`, `usage` (answered with the tenant's device
+The server sends `hello` (answered with whether it is hosted and the
+secret it authenticates with as the Mattrax SSO client whose `client_id` is
+its key ID), `usage` (answered with the tenant's device
 allowance: `{}` for a self-hosted server, otherwise `allowed_devices`,
 `free_devices` and `valid_until`), `purged` and `apns_sign`. Cloud Services
 sends `access`. Unknown fields are ignored.

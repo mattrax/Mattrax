@@ -129,30 +129,35 @@ Prerendering imports the built Worker in Node, which has no
 use it; the Durable Object only runs on Workers.
 
 The server sends `hello` (origin and version; the reply says whether the key is
-hosted), `usage` (a tenant's active devices; the reply is its device
+hosted and gives its Mattrax SSO client secret), `usage` (a tenant's active devices; the reply is its device
 allowance), `purged` (a tenant it purged) and `apns_sign` (20 per key per day).
 Cloud Services sends `access` (`server-messages.ts`, `connections.ts`).
 
 ### Dashboard routing
 
-Cloud Services never evaluates or caches `tenant.access`. Whenever it issues a
-Mattrax SSO ID token to a server origin, through the OIDC token endpoint or
-`POST /services/api/id-token` (for `mttx`, DPoP-bound), it records
-`(account, origin)` in `account_servers` (`tenants.ts`, `tenant-store.ts`).
-Each key's `hello` records its origin in `server_origins`. Server origins are OIDC
-clients discovered on first use (`sso.ts`), stored in `oauthClient`.
+Cloud Services never evaluates or caches `tenant.access`, and identifies servers
+only by server key, never by origin. Every server key is an OIDC client
+discovered on first use (`sso.ts`, stored in `oauthClient` for foreign keys):
+its client ID is the key ID, its secret is an HMAC of `BETTER_AUTH_SECRET` and
+the key ID, handed to the server in `hello` and checked with
+`client_secret_basic`, and its only redirect URI is under the origin the key's
+live connection announced (none while it is offline). Whenever Cloud Services
+issues a Mattrax SSO ID token (audience: the key ID) to an authenticated key,
+through the OIDC token endpoint or `POST /services/api/id-token` (for `mttx`,
+DPoP-bound), it records `(account, server_key)` in `account_servers`
+(`tenants.ts`, `tenant-store.ts`).
 
-`GET /services/api/me/tenants` asks, for each of the account's origins, the one
-connected key that announced it, sending `access` with the account's subject,
-email, `email_verified` and name, 3 seconds each. An origin announced by more
-than one key is listed as a conflict and no key is asked; a server that isn't
-connected, times out or errs is listed offline; one that answers with no tenants
-loses its route. Routes and announcements unused for 90 days are deleted.
+`GET /services/api/me/tenants` asks each of the account's keys over its own
+connection, sending `access` with the account's subject, email,
+`email_verified` and name, 3 seconds each. The origin the key announced is
+shown only as a label, with a short key fingerprint. A key that isn't connected,
+times out or errs is listed offline; one that answers with no tenants loses its
+route. Routes unused for 90 days are deleted.
 
 Tenant grants (`POST /services/api/tenant-grants`, and the browser flow at
 `/services/tenant-grant`) go to any account with a verified email, for any
-server key that announced an origin, bound to that key (`server_key`) and its
-origin (`aud`). The server decides whether it accepts them
+connected server key, with that key as audience (`aud`); the reply carries the
+key's announced origin for the redirect. The server decides whether it accepts them
 (`MATTRAX_TENANT_CREATORS`).
 
 ### Billing
@@ -209,8 +214,8 @@ The routes are plain Effect `HttpRouter` routes under `/services/api`
 Bindings are declared in `cloudflare.config.ts`:
 
 - `DB`: the D1 database, which enforces foreign keys. Its schema is
-  `migrations/0001_init.sql`: the Better Auth tables, `account_servers`,
-  `server_origins` and the vendor certificate tables.
+  `migrations/0001_init.sql`: the Better Auth tables, `account_servers` and
+  the vendor certificate tables.
 - `ServerConnection`: the Durable Object, one per server key.
 - `AWS` and `VENDOR_KEY_ARN`: the KMS vendor key, signed outside the Worker
   (set up in `infra/`, see `infra/README.md`).

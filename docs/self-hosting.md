@@ -306,19 +306,31 @@ only firewall rule it needs is outbound port 443 to mattrax.app. If the
 connection drops, the replica reconnects with backoff.
 
 On connecting, the server proves its [server key](#server-key) and tells
-Cloud Services its public URL and version. It sends no tenant list. The proof
-is signed with the current time, so the server's clock must be within 5 minutes
-of Cloud Services'.
+Cloud Services its public URL and version. It sends no tenant list. Cloud
+Services answers with the server's Mattrax SSO client secret, which the replica
+keeps in memory. Until a replica has connected once, Mattrax SSO sign-ins on it
+fail with "Mattrax Cloud Services is having an issue, try again".
 
-Cloud Services issues every Mattrax SSO ID token, so when it issues one for
-your server's URL it remembers that the account signs in there. When the
-account opens mattrax.app, Cloud Services asks the server connected with that
-URL which tenants the account has access to, at that moment, over the server's
-connection. The server answers from each tenant's access, as if the account had
-signed in through `provider: mattrax`, with the tenant's ID, name and the
-account's permissions. A URL no connected server announces is listed as
-offline, with no tenants. If more than one server key announces the same URL,
-Cloud Services asks none of them and lists it as a conflict.
+The server key is the server's Mattrax SSO client: its key ID is the client ID
+and the audience of every Mattrax SSO ID token issued to it, and sign-ins
+redirect back only to the public URL its connection announced. Cloud Services
+issues every Mattrax SSO ID token, so when it issues one to your server key it
+remembers that the account signs in there. When the account opens mattrax.app,
+Cloud Services asks that key, over its connection, which tenants the account has
+access to at that moment. The server answers from each tenant's access, as if
+the account had signed in through `provider: mattrax`, with the tenant's ID,
+name and the account's permissions. A key that isn't connected is listed as
+offline, with no tenants. The public URL is shown only as a label, beside a
+short form of the key ID, so another server announcing your URL is never asked
+about your accounts.
+
+#### Keep the clock right
+
+The connection proof is signed with the current time, and Cloud Services
+refuses an upgrade signed more than 5 minutes from its own time with `401`.
+The server logs the refusal and asks you to check its clock. Run NTP (for
+example `chrony` or `systemd-timesyncd`) on the host so the clock stays
+within 5 minutes of real time.
 
 Cloud Services never stores or evaluates `tenant.access`, and nothing it sends
 changes access on your server. When a tenant is purged, the server tells Cloud
@@ -364,7 +376,8 @@ Self-hosted tenants aren't billed yet, and Cloud Services never limits their dev
 
 The server key is in the database. Move the database, keep the same
 `MATTRAX_SECRET_KEY` and the server keeps its identity. Set the new
-`MATTRAX_PUBLIC_URL`, and the next connection tells Services the new origin.
+`MATTRAX_PUBLIC_URL`, and the next connection tells Services the new URL, which
+Mattrax SSO then redirects to.
 Without the database, the new server has a new key, and Cloud Services sees it
 as a new server.
 
