@@ -233,15 +233,40 @@ impl SimIdp {
         self.sign_es256("JWT", &claims)
     }
 
-    /// A creation grant for `tenant` on the server at `audience`, naming the
-    /// Mattrax account `subject`, as Cloud Services signs it.
-    pub fn creation_grant(&self, subject: &str, audience: &str, tenant: &str) -> String {
+    /// A token for `subject` whose audience is the server at `audience`, as
+    /// Cloud Services sends it in `authorize`.
+    pub fn authorize_token(&self, subject: &str, audience: &str) -> String {
+        let now = self.now();
+        self.sign_es256(
+            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
+            &json!({
+                "iss": self.issuer,
+                "aud": audience,
+                "sub": subject,
+                "email": subject,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + EXCHANGE_TOKEN_LIFETIME,
+            }),
+        )
+    }
+
+    /// A creation grant for `tenant` on the server at `audience` whose key ID is
+    /// `server_key`, naming the Mattrax account `subject`, as Cloud Services signs it.
+    pub fn creation_grant(
+        &self,
+        subject: &str,
+        audience: &str,
+        server_key: &str,
+        tenant: &str,
+    ) -> String {
         let now = self.now();
         self.sign_es256(
             mttx_testkit::GRANT_TYPE,
             &json!({
                 "iss": self.issuer,
                 "aud": audience,
+                "server_key": server_key,
                 "tenant_id": tenant,
                 "sub": subject,
                 "email": subject,

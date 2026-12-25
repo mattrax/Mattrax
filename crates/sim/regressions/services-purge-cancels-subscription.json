@@ -1,0 +1,98 @@
+{
+  "seed": 8,
+  "property": null,
+  "actions": [
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "services",
+      "kind": "billing",
+      "actor": "alice",
+      "tenant": 0
+    },
+    {
+      "op": "delete_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "advance",
+      "seconds": 172800
+    },
+    {
+      "op": "run_job",
+      "replica": 0,
+      "job": "purge"
+    },
+    {
+      "op": "services",
+      "kind": "confirm_origin"
+    }
+  ]
+}

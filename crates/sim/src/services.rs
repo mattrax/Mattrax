@@ -8,7 +8,7 @@
     reason = "the lock guards plain data and is never held across an await"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use base64::Engine as _;
@@ -311,17 +311,17 @@ impl ServicesFake {
                 ) else {
                     return invalid("The server and tenant ID are required.");
                 };
-                if !self.cloud().may_create(&account(&user), &server) {
+                let Some(key) = self.cloud().grant_key(&account(&user), &server) else {
                     return error(
                         StatusCode::FORBIDDEN,
                         "not_allowed",
                         "Only the account that claimed this server, or an account with tenants:write on one of its tenants, can create tenants on it.",
                     );
-                }
+                };
                 (
                     StatusCode::OK,
                     json!({
-                        "grant": self.mattrax.creation_grant(&user, &server, &tenant),
+                        "grant": self.mattrax.creation_grant(&user, &server, &key, &tenant),
                         "expires_at": now + MINTED_TTL_SECONDS,
                     }),
                 )
@@ -360,18 +360,30 @@ impl ServicesFake {
     /// A creation grant for `tenant` on the world's server, as the browser
     /// flow hands it to the person signed in as `user`, if Cloud Services'
     /// rule lets them create tenants there.
-    pub(crate) fn creation_grant(&self, user: &str, tenant: &str) -> Result<String, GrantRefused> {
+    pub(crate) fn creation_grant(
+        &self,
+        user: &str,
+        tenant: &str,
+    ) -> Result<(String, String), GrantRefused> {
         if self.is_down() {
             return Err(GrantRefused::Down);
         }
-        if !self.cloud().may_create(&account(user), PUBLIC_URL) {
-            return Err(GrantRefused::NotAllowed);
-        }
-        Ok(self.mattrax.creation_grant(user, PUBLIC_URL, tenant))
+        let key = self
+            .cloud()
+            .grant_key(&account(user), PUBLIC_URL)
+            .ok_or(GrantRefused::NotAllowed)?;
+        let grant = self.mattrax.creation_grant(user, PUBLIC_URL, &key, tenant);
+        Ok((grant, key))
+    }
+
+    /// A token for `user`'s Mattrax account with `audience`, as Cloud
+    /// Services mints it for `authorize`.
+    pub(crate) fn authorize_token(&self, user: &str, audience: &str) -> String {
+        self.mattrax.authorize_token(user, audience)
     }
 
     /// An ID token for `user`'s Mattrax account with `audience`, as Cloud
-    /// Services mints it for `authorize`.
+    /// Services mints it for `mttx` to exchange.
     pub(crate) fn id_token(&self, user: &str, audience: &str) -> String {
         self.mattrax.exchange_token(user, audience)
     }
@@ -484,9 +496,21 @@ pub enum ServicesAction {
     Lapse { tenant: usize },
     /// The daily cron asks a hosted server for its usage.
     Usage,
-    /// Cloud Services asks the server to authorize the actor with an ID token
-    /// minted for another origin, which the server must refuse.
-    ForgedAuthorize { actor: Actor, tenant: usize },
+    /// Cloud Services asks the server to authorize the actor with a token
+    /// minted for another origin or, with `id_token`, with an ID token minted
+    /// for `mttx` to exchange. The server must refuse both.
+    ForgedAuthorize {
+        actor: Actor,
+        tenant: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        id_token: bool,
+    },
+    /// Cloud Services fetches the origin's health endpoint and confirms the
+    /// key that reported it.
+    ConfirmOrigin,
+    /// A misbehaving Cloud Services sends a self-hosted server a limit, which
+    /// the server must ignore.
+    StrayLimit { tenant: usize, limit: u32 },
     /// The actor has the server ask Cloud Services to sign an APNs request.
     SignApns {
         actor: Actor,
@@ -533,7 +557,19 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         46..=61 => ServicesAction::Billing { actor, tenant },
         62..=69 => ServicesAction::Lapse { tenant },
         70..=76 => ServicesAction::Usage,
-        77..=80 => ServicesAction::ForgedAuthorize { actor, tenant },
+        77..=79 => ServicesAction::ForgedAuthorize {
+            actor,
+            tenant,
+            id_token: prng.chance(50),
+        },
+        80..=82 if world.config().services == ServicesMode::SelfHosted => {
+            ServicesAction::StrayLimit {
+                tenant,
+                limit: if prng.chance(50) { 1 } else { 2 },
+            }
+        }
+        80..=82 => ServicesAction::ConfirmOrigin,
+        83..=85 => ServicesAction::ConfirmOrigin,
         _ => ServicesAction::SignApns {
             actor,
             replica,
@@ -603,9 +639,13 @@ impl World {
             ServicesAction::Billing { actor, tenant } => self.billing(*actor, *tenant).await,
             ServicesAction::Lapse { tenant } => self.lapse(*tenant).await,
             ServicesAction::Usage => self.usage().await,
-            ServicesAction::ForgedAuthorize { actor, tenant } => {
-                self.forged_authorize(*actor, *tenant).await
-            }
+            ServicesAction::ForgedAuthorize {
+                actor,
+                tenant,
+                id_token,
+            } => self.forged_authorize(*actor, *tenant, *id_token).await,
+            ServicesAction::ConfirmOrigin => self.confirm_origin().await,
+            ServicesAction::StrayLimit { tenant, limit } => self.stray_limit(*tenant, *limit).await,
             ServicesAction::SignApns {
                 actor,
                 replica,
@@ -661,68 +701,79 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// Whether Cloud Services' grant rule lets `actor` create tenants on the
-    /// world's server, from the world's own record: who claimed it, whether an
-    /// impostor reports its origin, and the access it last published.
-    pub(crate) fn grant_expected(&self, actor: Actor) -> bool {
+    /// The server keys reporting this server's origin on which Cloud Services'
+    /// grant rule lets `actor` create tenants, from the world's own record:
+    /// who claimed the server, whether an impostor reports its origin, and the
+    /// access the server last published.
+    pub(crate) fn grant_keys(&self, actor: Actor) -> BTreeSet<String> {
         let cloud = self.services.fake.cloud();
-        let impostor_only = self.services.impostor && actor == Actor::Mallory;
+        let mut keys = BTreeSet::new();
+        if self.services.impostor && actor == Actor::Mallory {
+            keys.insert(crate::cloud::IMPOSTOR_KEY.to_owned());
+        }
         let Some(key) = cloud.server_key.clone() else {
-            return impostor_only;
+            return keys;
         };
         let known = cloud
             .servers
             .get(&key)
             .is_some_and(|server| server.origin.as_deref() == Some(PUBLIC_URL));
         if !known {
-            return impostor_only;
-        }
-        if self.config().services == ServicesMode::Cloud {
-            return true;
+            return keys;
         }
         let account = account(&actor.email());
         let writable = cloud.published.get(&key).is_some_and(|tenants| {
             tenants.iter().any(|tenant| {
                 !tenant.deleted
-                    && mttx_services_sdk::account_permissions(&tenant.access, &account)
+                    && cloud
+                        .permissions_on(&account, &key, tenant.id.as_str())
                         .contains(crate::cloud::TENANTS_WRITE)
             })
         });
-        (self.services.claimer == Some(actor) || writable)
-            && (!self.services.impostor || actor == Actor::Mallory)
+        if self.config().services == ServicesMode::Cloud
+            || self.services.claimer == Some(actor)
+            || writable
+        {
+            keys.insert(key);
+        }
+        keys
     }
 
-    /// A services grant for `actor`, judged against Cloud Services' rule.
+    /// A services grant for `actor`, judged against Cloud Services' rule, and
+    /// whether it is bound to the world's server key.
     pub(crate) fn services_grant(
         &mut self,
         actor: Actor,
         tenant: &str,
-    ) -> Result<Option<String>, Failure> {
-        let expected = self.grant_expected(actor);
+    ) -> Result<Option<(String, bool)>, Failure> {
+        let keys = self.grant_keys(actor);
         match self.services.fake.creation_grant(&actor.email(), tenant) {
             Err(GrantRefused::Down) => {
                 self.coverage.insert("services-outage");
                 Ok(None)
             }
-            Err(GrantRefused::NotAllowed) if expected => Err(Failure::new(
+            Err(GrantRefused::NotAllowed) if !keys.is_empty() => Err(Failure::new(
                 "cloud-grant-policy",
-                format!("Cloud Services refused {actor:?} a grant its rule allows"),
+                format!("Cloud Services refused {actor:?} a grant its rule allows on {keys:?}"),
             )),
             Err(GrantRefused::NotAllowed) => {
                 self.coverage.insert("grant-not-allowed");
                 Ok(None)
             }
-            Ok(_) if !expected => Err(Failure::new(
+            Ok((_, key)) if !keys.contains(&key) => Err(Failure::new(
                 "cloud-grant-policy",
                 format!(
-                    "Cloud Services granted {actor:?} creation on a self-hosted server they neither claimed nor hold tenants:write on"
+                    "Cloud Services bound {actor:?}'s grant to {key}, a server key they neither claimed nor hold tenants:write on"
                 ),
             )),
-            Ok(grant) => {
-                if self.config().services == ServicesMode::SelfHosted {
+            Ok((grant, key)) => {
+                let bound = self.services.server_key().as_deref() == Some(key.as_str());
+                if !bound {
+                    self.coverage.insert("grant-bound-to-impostor");
+                } else if self.config().services == ServicesMode::SelfHosted {
                     self.coverage.insert("self-hosted-grant");
                 }
-                Ok(Some(grant))
+                Ok(Some((grant, bound)))
             }
         }
     }
@@ -764,6 +815,7 @@ impl World {
         let Some(replica) = sent else {
             return Ok(None);
         };
+        self.settle_connections().await;
         let outcome = match tokio::time::timeout(crate::cloud::REQUEST_TIMEOUT, answer).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => CloudOutcome::error("disconnected", "the socket closed"),
@@ -788,9 +840,9 @@ impl World {
     /// Landing's `pushLimit`: a hosted tenant's limit, sent after its
     /// subscription changed.
     async fn push_limit(&mut self, key: &str, tenant: &str) -> Result<(), Failure> {
-        let (hosted, limit) = {
+        let (hosted, (limit, version)) = {
             let cloud = self.services.fake.cloud();
-            (cloud.hosted(key), cloud.tenant_limit(key, tenant))
+            (cloud.hosted(key), cloud.versioned_limit(key, tenant))
         };
         if !hosted {
             return Ok(());
@@ -798,7 +850,11 @@ impl World {
         let tenant_id = mttx_domain::TenantId::parse(tenant)
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
         let answered = self
-            .cloud_request(CloudRequest::SetLimit(SetLimit { tenant_id, limit }))
+            .cloud_request(CloudRequest::SetLimit(SetLimit {
+                tenant_id,
+                limit,
+                version,
+            }))
             .await?;
         if answered.is_none() {
             self.coverage.insert("limit-push-not-connected");
@@ -866,7 +922,7 @@ impl World {
                 let tenant_id = mttx_domain::TenantId::parse(&id)
                     .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
                 let request = CloudRequest::Authorize(Authorize {
-                    id_token: self.services.fake.id_token(&actor.email(), &origin),
+                    id_token: self.services.fake.authorize_token(&actor.email(), &origin),
                     tenant_id,
                     permission: crate::cloud::BILLING_PERMISSION.to_owned(),
                     action: if checkout {
@@ -940,7 +996,7 @@ impl World {
                 .tenants
                 .get_mut(&(key.clone(), id.clone()))
             {
-                row.subscription = Some("active");
+                row.subscribe("active");
             }
             self.coverage.insert("subscribed");
             self.push_limit(&key, &id).await?;
@@ -950,19 +1006,27 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// An `authorize` whose ID token names another audience: the server
-    /// must refuse it whatever access the account has.
-    async fn forged_authorize(&mut self, actor: Actor, tenant: usize) -> Result<Outcome, Failure> {
+    /// An `authorize` whose token names another audience, or is an ID token
+    /// for `mttx` to exchange: the server must refuse it whatever access the
+    /// account has.
+    async fn forged_authorize(
+        &mut self,
+        actor: Actor,
+        tenant: usize,
+        id_token: bool,
+    ) -> Result<Outcome, Failure> {
         let Some(index) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
         };
         let tenant_id = mttx_domain::TenantId::parse(&self.tenants[index].id)
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        let fake = &self.services.fake;
         let request = CloudRequest::Authorize(Authorize {
-            id_token: self
-                .services
-                .fake
-                .id_token(&actor.email(), crate::world::EVIL_ORIGIN),
+            id_token: if id_token {
+                fake.id_token(&actor.email(), PUBLIC_URL)
+            } else {
+                fake.authorize_token(&actor.email(), crate::world::EVIL_ORIGIN)
+            },
             tenant_id,
             permission: crate::cloud::BILLING_PERMISSION.to_owned(),
             action: "billing.portal".to_owned(),
@@ -990,6 +1054,63 @@ impl World {
         Ok(Outcome::Applied)
     }
 
+    /// Landing's origin check: Cloud Services fetches `<origin>/api/v1/health`
+    /// from the world's server and confirms the key it reports. An impostor
+    /// reporting the same origin is never confirmed.
+    async fn confirm_origin(&mut self) -> Result<Outcome, Failure> {
+        if self.services.server_key().is_none() {
+            return Ok(Outcome::Skipped);
+        }
+        let Some(replica) = (0..self.replicas.len())
+            .find(|replica| self.replicas[*replica].state.services_enabled())
+        else {
+            return Ok(Outcome::Skipped);
+        };
+        let reply = self
+            .browser(replica, Method::GET, "/api/v1/health", &[], None)
+            .await?;
+        let Some(key_id) = reply.body["services"]["key_id"].as_str() else {
+            return Ok(Outcome::Skipped);
+        };
+        let confirmed = self.services.fake.cloud().confirm(PUBLIC_URL, key_id);
+        if key_id == crate::cloud::IMPOSTOR_KEY {
+            return Err(Failure::new(
+                "origin-confirmed",
+                "the server's health reported the impostor's key".to_owned(),
+            ));
+        }
+        if confirmed {
+            self.coverage.insert("origin-confirmed");
+        }
+        Ok(Outcome::Applied)
+    }
+
+    /// A misbehaving Cloud Services sends a self-hosted server a limit. The
+    /// server stores limits only while its last `hello` said hosted.
+    async fn stray_limit(&mut self, tenant: usize, limit: u32) -> Result<Outcome, Failure> {
+        let Some(index) = self.tenant(tenant) else {
+            return Ok(Outcome::Skipped);
+        };
+        if self.services.fake.cloud().hosted_world {
+            return Ok(Outcome::Skipped);
+        }
+        let tenant_id = mttx_domain::TenantId::parse(&self.tenants[index].id)
+            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+        self.services.fake.cloud().misbehaving = true;
+        let answered = self
+            .cloud_request(CloudRequest::SetLimit(SetLimit {
+                tenant_id,
+                limit: Some(limit),
+                version: u64::MAX,
+            }))
+            .await;
+        self.services.fake.cloud().misbehaving = false;
+        if answered?.is_some() {
+            self.coverage.insert("stray-limit-ignored");
+        }
+        Ok(Outcome::Applied)
+    }
+
     /// Stripe ends a subscription: landing's webhook stores it and pushes
     /// the limit.
     async fn lapse(&mut self, tenant: usize) -> Result<Outcome, Failure> {
@@ -1008,7 +1129,7 @@ impl World {
             if !row.subscribed() {
                 return Ok(Outcome::Skipped);
             }
-            row.subscription = Some("canceled");
+            row.subscribe("canceled");
         }
         self.coverage.insert("subscription-lapsed");
         self.push_limit(&key, &id).await?;

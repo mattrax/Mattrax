@@ -1,15 +1,18 @@
 //! Cloud Services and the server's connection to it. Checked after every
 //! step: an account sees exactly the tenants whose last published access
-//! matches it, Cloud Services never sends a self-hosted server a limit, and
-//! billing happens only on the server's word or, while it is disconnected,
-//! on its last published access. Checked after healing: a connected server's
+//! matches it (by email domain only once the origin is confirmed), Cloud
+//! Services never sends a self-hosted server a limit and the server never
+//! stores one, every stored limit is the one Cloud Services sent with its
+//! version, a purged tenant has no live subscription, and billing happens
+//! only on the server's word or, while it is disconnected, on its last
+//! published access. Checked after healing: a connected server's
 //! published access, as Cloud Services holds it, is the server's own, and
 //! its enrollment limits are Cloud Services'.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mttx_domain::TenantId;
-use mttx_services_sdk::account_permissions;
+use mttx_services_sdk::{Narrowing, PublishedEntry, account_permissions};
 
 use crate::actions::{Actor, Role};
 use crate::cloud::BILLING_PERMISSION;
@@ -24,6 +27,8 @@ impl World {
         }
         self.check_account_view()?;
         self.check_self_hosted_limits().await?;
+        self.check_limit_versions().await?;
+        self.check_purge_ends_billing()?;
         let connected = self.services.fake.cloud().connected_replicas();
         let replicas: BTreeSet<usize> = (0..self.replicas.len())
             .filter(|replica| self.replicas[*replica].state.services_enabled())
@@ -53,15 +58,25 @@ impl World {
                 .filter(|((owner, _), _)| *owner == key)
                 .map(|((_, tenant), permissions)| (tenant, permissions))
                 .collect();
+            let confirmed = cloud
+                .servers
+                .get(&key)
+                .is_some_and(|server| server.confirmed);
             let expected: BTreeMap<String, BTreeSet<String>> = published
                 .iter()
-                .filter(|tenant| tenant.access.iter().any(|entry| entry.matches(&account)))
                 .map(|tenant| {
-                    (
-                        tenant.id.as_str().to_owned(),
-                        account_permissions(&tenant.access, &account),
-                    )
+                    let access: Vec<PublishedEntry> = tenant
+                        .access
+                        .iter()
+                        .filter(|entry| {
+                            confirmed || !matches!(entry.narrowing, Narrowing::EmailDomain(_))
+                        })
+                        .cloned()
+                        .collect();
+                    (tenant.id.as_str().to_owned(), access)
                 })
+                .filter(|(_, access)| access.iter().any(|entry| entry.matches(&account)))
+                .map(|(tenant, access)| (tenant, account_permissions(&access, &account)))
                 .collect();
             if seen != expected {
                 return Err(Failure::new(
@@ -78,16 +93,16 @@ impl World {
     /// Cloud Services never sends a self-hosted server a limit, so none of its
     /// tenants is limited.
     async fn check_self_hosted_limits(&self) -> Result<(), Failure> {
-        let sent: Vec<(String, TenantId, Option<u32>)> = {
+        let sent: Vec<(String, TenantId, Option<u32>, u64)> = {
             let cloud = self.services.fake.cloud();
             cloud
                 .limits_sent
                 .iter()
-                .filter(|(key, _, _)| !cloud.hosted(key))
+                .filter(|(key, _, _, _)| !cloud.hosted(key))
                 .cloned()
                 .collect()
         };
-        if let Some((key, tenant, limit)) = sent.first() {
+        if let Some((key, tenant, limit, _)) = sent.first() {
             return Err(Failure::new(
                 "self-hosted-no-limit",
                 format!(
@@ -108,6 +123,64 @@ impl World {
                     format!("a self-hosted server's tenants hold enrollment limits: {limited:?}"),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// A stored enrollment limit is the one Cloud Services sent with the
+    /// stored version: a stale `set_limit` or `hello` never overwrites a newer
+    /// one, and nothing but Cloud Services' versioned limits is stored.
+    async fn check_limit_versions(&self) -> Result<(), Failure> {
+        let stored: Vec<(String, Option<i64>, i64)> = mttx_sql::query_as(
+            "SELECT id, enrollment_limit, enrollment_limit_version FROM tenants",
+        )
+        .fetch_all(self.sqlite.pool())
+        .await
+        .map_err(|error| Failure::new("setup", error.to_string()))?;
+        let cloud = self.services.fake.cloud();
+        let Some(key) = cloud.server_key.clone() else {
+            return Ok(());
+        };
+        for (tenant, limit, version) in stored {
+            let version = u64::try_from(version).unwrap_or_default();
+            let sent = cloud
+                .limit_history
+                .get(&(key.clone(), tenant.clone(), version))
+                .map(|limit| limit.map(i64::from));
+            let consistent = match sent {
+                Some(sent) => sent == limit,
+                None => version == 0 && limit.is_none(),
+            };
+            if !consistent {
+                return Err(Failure::new(
+                    "limit-versions",
+                    format!(
+                        "tenant {tenant} holds limit {limit:?} at version {version}, but Cloud Services sent {sent:?} with it"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// When purge removes a tenant from the server's snapshot, Cloud Services
+    /// cancels its subscription.
+    fn check_purge_ends_billing(&self) -> Result<(), Failure> {
+        let cloud = self.services.fake.cloud();
+        let Some(key) = cloud.server_key.clone() else {
+            return Ok(());
+        };
+        let Some(published) = cloud.published.get(&key) else {
+            return Ok(());
+        };
+        let listed: BTreeSet<&str> = published.iter().map(|tenant| tenant.id.as_str()).collect();
+        if let Some(((_, tenant), _)) = cloud.tenants.iter().find(|((owner, tenant), row)| {
+            *owner == key && !listed.contains(tenant.as_str()) && row.subscribed()
+        }) {
+            return Err(Failure::new(
+                "purge-ends-billing",
+                format!("purged tenant {tenant} still has a live subscription"),
+            ));
         }
         Ok(())
     }

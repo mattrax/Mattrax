@@ -319,7 +319,7 @@ impl Drop for Replica {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServicesMode {
-    /// `MATTRAX_SERVICES_URL=off`.
+    /// `MATTRAX_SERVICES=off`.
     Off,
     /// A self-hosted server connected to Cloud Services.
     SelfHosted,
@@ -473,7 +473,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     /// A replica's state. With `services` off, the replica runs with
-    /// `MATTRAX_SERVICES_URL=off` whatever the world's config says.
+    /// `MATTRAX_SERVICES=off` whatever the world's config says.
     pub(crate) fn state(&self, replica: usize, services: bool) -> Result<Arc<ApiState>, Failure> {
         let seams = Seams {
             clock: Arc::clone(&self.clock),
@@ -2151,7 +2151,11 @@ impl World {
             Creator::ExpiredKey => CreatorKey::operator().grant(PUBLIC_URL, id, now, true),
             Creator::RogueKey => CreatorKey::rogue().grant(PUBLIC_URL, id, now, false),
             Creator::Services => match self.services_grant(actor, id)? {
-                Some(grant) => grant,
+                Some((grant, true)) => grant,
+                Some((grant, false)) => {
+                    let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
+                    return Ok(Some((body, None)));
+                }
                 None => return Ok(None),
             },
         };

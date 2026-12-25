@@ -1,0 +1,52 @@
+{
+  "seed": 2,
+  "property": null,
+  "actions": [
+    {
+      "op": "services",
+      "kind": "claim",
+      "actor": "alice"
+    },
+    {
+      "op": "services",
+      "kind": "impostor"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "alice",
+      "replica": 0,
+      "tenant": 0,
+      "creator": "services"
+    },
+    {
+      "op": "create_tenant",
+      "actor": "mallory",
+      "replica": 1,
+      "tenant": 1,
+      "creator": "services"
+    },
+    {
+      "op": "services",
+      "kind": "forged_authorize",
+      "actor": "alice",
+      "tenant": 0,
+      "id_token": true
+    },
+    {
+      "op": "services",
+      "kind": "stray_limit",
+      "tenant": 0,
+      "limit": 1
+    },
+    {
+      "op": "services",
+      "kind": "confirm_origin"
+    },
+    {
+      "op": "services",
+      "kind": "forged_authorize",
+      "actor": "alice",
+      "tenant": 0
+    }
+  ]
+}
