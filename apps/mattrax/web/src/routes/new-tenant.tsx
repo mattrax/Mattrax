@@ -1,10 +1,11 @@
-import { Button, Input, cn } from "@mattrax/ui";
+import { Alert, Button, Input, cn } from "@mattrax/ui";
 import { createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import DashboardShell from "~/components/dashboard-shell";
 import { ErrorText, EmptyState, Field, Page, PageHeader, Panel } from "~/components/layout";
 import CopyValue from "~/components/ui/copy-value";
 import { api, isCode } from "~/lib/api";
+import type { ServicesHealth } from "~/lib/api";
 import { firstSearchValue } from "~/lib/auth";
 import { renderGenesisConfig } from "~/lib/genesis";
 import { loadShell, shell } from "~/lib/shell";
@@ -89,7 +90,29 @@ function creationError(error: unknown): Error {
   return error instanceof Error ? error : new Error("Something went wrong. Try again.");
 }
 
-function ContinueWithMattrax(props: { services: string | null }) {
+function ServicesNotice(props: { health: ServicesHealth }) {
+  return (
+    <Switch>
+      <Match when={props.health.state === "disconnected"}>
+        <Alert tone="warning">
+          This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't approve
+          a new tenant until it reconnects.
+        </Alert>
+      </Match>
+      <Match
+        when={props.health.state === "connected" && !props.health.claimed && !props.health.hosted}
+      >
+        <Alert tone="info" title="This server hasn't been claimed yet">
+          Whoever runs this server claims it with the link printed in the server's logs, opened
+          while signed in to their Mattrax account. After that, only the account that claimed it, or
+          an administrator who can create tenants in one of its tenants, can create tenants here.
+        </Alert>
+      </Match>
+    </Switch>
+  );
+}
+
+function ContinueWithMattrax(props: { services: string | null; health: ServicesHealth }) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
   const [error, setError] = createSignal<unknown>(null);
@@ -157,6 +180,7 @@ function ContinueWithMattrax(props: { services: string | null }) {
       description="A tenant is one organisation's devices, configuration and deployments. Mattrax asks you to confirm, then makes you its first administrator."
     >
       <form class="space-y-4" novalidate onSubmit={submit}>
+        <ServicesNotice health={props.health} />
         <Field label="Tenant name">
           <Input
             class="h-9"
@@ -217,7 +241,10 @@ export default function NewTenantPage() {
               {(current) => (
                 <Switch>
                   <Match when={current().tenantCreation.services}>
-                    <ContinueWithMattrax services={current().servicesUrl} />
+                    <ContinueWithMattrax
+                      services={current().servicesUrl}
+                      health={current().services}
+                    />
                   </Match>
                   <Match when={canCreateTenants(current().tenantCreation)}>
                     <CreateWithCli />

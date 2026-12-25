@@ -1,16 +1,23 @@
 import { renewFields } from "~/lib/reauth";
 import type { SignInAgain } from "~/lib/reauth";
 
-export type ServicesMode = "off" | "self-hosted" | "cloud";
-
 export type HealthStatus = "ok" | "unavailable";
 
 export type Health = {
   version: string;
   storage: HealthStatus;
   depot: HealthStatus;
-  services: ServicesMode;
+  services: ServicesHealth;
   tenant_creation: TenantCreation;
+};
+
+export type ServicesState = "off" | "connected" | "disconnected";
+
+export type ServicesHealth = {
+  state: ServicesState;
+  key_id: string | null;
+  claimed: boolean;
+  hosted: boolean;
 };
 
 export type TenantCreation = {
@@ -55,13 +62,11 @@ type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
 
 export type Issue = { code: string; pointer: string; message: string };
 
-export type TenantLink = {
-  id: string;
-  status: "active" | "revoked";
-  billing_status?: "free" | "active" | "none" | "lapsed";
-  billing_url?: string;
-  last_heartbeat_at?: string;
-  last_error?: { code: string; message: string; at: string };
+export type TenantServices = {
+  state: ServicesState;
+  key_id: string | null;
+  enrollment_limit: number | null;
+  active_devices: number;
 };
 
 export type TenantDetail = {
@@ -70,7 +75,7 @@ export type TenantDetail = {
   permissions: string[];
   warnings: Issue[];
   enrollment_url: string | null;
-  link: TenantLink | null;
+  services: TenantServices;
 };
 
 export type ApprovalKind = "cli" | "android";
@@ -109,7 +114,6 @@ type ProblemBody = {
   title?: string;
   detail?: string;
   issues?: Issue[];
-  billing_url?: string;
   tenant?: string;
   provider?: string;
 };
@@ -118,7 +122,6 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
   readonly issues: Issue[];
-  readonly billingUrl: string | undefined;
   /** On `401 session-expired`, where to sign in again. */
   readonly signIn: SignInAgain | undefined;
 
@@ -127,7 +130,6 @@ export class ApiError extends Error {
     this.status = status;
     this.code = problem.code;
     this.issues = problem.issues ?? [];
-    this.billingUrl = problem.billing_url;
     this.signIn = problem.provider
       ? { provider: problem.provider, tenant: problem.tenant ?? undefined }
       : undefined;
@@ -246,11 +248,6 @@ export const api = {
     request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
-  startServiceLink: (id: string) =>
-    request<{ approve_url: string; expires_at: string }>(`${tenantPath(id)}/services/link`, {
-      method: "POST",
-      body: { return_to: `/t/${id}` },
-    }),
   rotateEnrollmentToken: (id: string) =>
     request<{ url: string }>(`${tenantPath(id)}/enrollment-token`, { method: "POST" }),
   approval: (id: string) => request<Approval>(`/auth/approvals/${encodeURIComponent(id)}`),

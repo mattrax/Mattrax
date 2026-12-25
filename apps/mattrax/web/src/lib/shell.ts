@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { api, isStatus } from "~/lib/api";
 import type {
   ProviderOption,
-  ServicesMode,
+  ServicesHealth,
   Session,
   TenantCreation,
   TenantSummary,
@@ -13,7 +13,7 @@ import { installTheme } from "~/lib/theme";
 export type Shell = {
   session: Session;
   tenants: TenantSummary[];
-  services: ServicesMode;
+  services: ServicesHealth;
   tenantCreation: TenantCreation;
   mattrax: ProviderOption | null;
   servicesUrl: string | null;

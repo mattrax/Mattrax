@@ -24,6 +24,13 @@ export function servicesUrl(mattrax: ProviderOption | null): string | null {
   }
 }
 
+export function servicesTenantUrl(services: string, keyId: string, tenantId: string): string {
+  return new URL(
+    `/services/t/${encodeURIComponent(keyId)}/${encodeURIComponent(tenantId)}`,
+    services,
+  ).toString();
+}
+
 export function tenantGrantUrl(input: {
   services: string;
   server: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { readTenantGrant, servicesUrl, tenantGrantUrl } from "~/lib/creation";
+import { readTenantGrant, servicesTenantUrl, servicesUrl, tenantGrantUrl } from "~/lib/creation";
 
 const mattrax = (identity: string) => ({
   id: "mattrax",
@@ -21,6 +21,18 @@ describe("servicesUrl", () => {
   it("is absent without Mattrax SSO or with an identity that isn't OIDC", () => {
     expect(servicesUrl(null)).toBeNull();
     expect(servicesUrl(mattrax("saml:https://idp.example.com"))).toBeNull();
+  });
+});
+
+describe("servicesTenantUrl", () => {
+  it("names the tenant by server key ID and tenant ID, as Cloud Services' tenant page reads them", () => {
+    const url = new URL(
+      servicesTenantUrl("https://mattrax.app", "sha256:ab/cd", "tnt_01J00000000000000000000000"),
+    );
+    const [, , , server, tenant] = url.pathname.split("/");
+    expect(url.origin).toBe("https://mattrax.app");
+    expect(decodeURIComponent(server ?? "")).toBe("sha256:ab/cd");
+    expect(tenant).toBe("tnt_01J00000000000000000000000");
   });
 });
 
