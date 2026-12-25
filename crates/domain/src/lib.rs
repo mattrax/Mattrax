@@ -173,6 +173,8 @@ impl FromStr for DeploymentVersion {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let parsed = value
+            .strip_prefix('v')
+            .unwrap_or(value)
             .parse::<u32>()
             .map_err(|_| ParseError::new(format!("invalid deployment version '{value}'")))?;
         Self::new(parsed)
@@ -923,6 +925,18 @@ mod tests {
             epoch.add_seconds(i64::MIN).add_seconds(-1),
             epoch.add_seconds(i64::MIN)
         );
+    }
+
+    #[test]
+    fn deployment_versions_parse_with_or_without_the_v_prefix() {
+        for value in (1..=1_000).chain([u32::MAX]) {
+            let version = DeploymentVersion::new(value).expect("version");
+            assert_eq!(version.to_string().parse(), Ok(version));
+            assert_eq!(format!("v{version}").parse(), Ok(version));
+        }
+        for invalid in ["", "v", "0", "v0", "vv1", "V1", "1v", "-1"] {
+            assert!(invalid.parse::<DeploymentVersion>().is_err(), "{invalid}");
+        }
     }
 
     #[test]

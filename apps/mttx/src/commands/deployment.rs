@@ -263,7 +263,7 @@ fn approve(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), E
             } else {
                 format!("Approve deployment v{version} and make it active?")
             };
-            if !prompt::confirm(&question, true)? {
+            if !prompt::confirm(&question, true, "--yes")? {
                 println!("Cancelled.");
                 return Ok(());
             }

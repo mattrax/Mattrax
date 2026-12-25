@@ -17,7 +17,7 @@ pub const COMMAND: Command = Command {
 
 const SHOW: Action = Action {
     name: "show",
-    about: "Show the tenant, your permissions, its warnings and its links",
+    about: "Show the tenant, your permissions and its warnings",
     usage: "mttx tenant show",
     run: show,
 };

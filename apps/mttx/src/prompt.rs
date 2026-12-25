@@ -18,7 +18,12 @@ pub fn ask(prompt: &str) -> Result<String, String> {
     Ok(line.trim().to_owned())
 }
 
-pub fn confirm(prompt: &str, default: bool) -> Result<bool, String> {
+pub fn confirm(prompt: &str, default: bool, skip_flag: &str) -> Result<bool, String> {
+    if !stdin_is_terminal() {
+        return Err(format!(
+            "{prompt} Cannot ask without a terminal; pass {skip_flag} to proceed"
+        ));
+    }
     let suffix = if default { "[Y/n]" } else { "[y/N]" };
     let answer = ask(&format!("{prompt} {suffix} "))?;
     if answer.is_empty() {
