@@ -117,7 +117,7 @@ export default function ServicesAccountPage() {
 
       <Section
         title="Profile"
-        description="Your name is shown to administrators of the organisations you belong to."
+        description="Your name is shown to the Mattrax servers you sign in to."
         footer={
           <Button type="button" size="sm" pending={busy() === "name"} disabled={busy() !== null || !name().trim()} onClick={() => void saveName()}>
             Save
@@ -218,7 +218,7 @@ export default function ServicesAccountPage() {
       </Section>
 
       <p class="text-xs leading-5 text-subtle-foreground">
-        To leave an organisation, transfer its ownership first. Accounts can't be deleted from here.
+        Accounts can't be deleted from here.
       </p>
     </ServicesShell>
     </>

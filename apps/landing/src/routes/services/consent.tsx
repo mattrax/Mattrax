@@ -18,7 +18,7 @@ const scopeLabels: Record<string, string> = {
 
 /**
  * Mattrax SSO consent: a server asks to sign its administrators in with the
- * Mattrax Services account. Names of tenants or organisations from the server
+ * Mattrax Services account. Names of tenants from the server
  * are never shown, because a self-hosted origin is unverified. Rendered on
  * demand, never prerendered.
  */

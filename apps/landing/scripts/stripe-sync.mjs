@@ -7,10 +7,8 @@
  *              flat per-unit metered price. The price carries a stable lookup
  *              key, which the Worker resolves at runtime
  *              (src/services/stripe.ts), so no price ID is passed to the build.
- *   webhook  - ensure the production webhook endpoint at
- *              /services/api/stripe/webhook, which receives the tenant
- *              subscription events; when it is created its signing secret is
- *              written to $GITHUB_OUTPUT (masked).
+ *   webhook  - ensure the production webhook endpoint; when it is created its
+ *              signing secret is written to $GITHUB_OUTPUT (masked).
  *
  * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices,
  * Billing Meters and Webhook Endpoints write access. The Worker's own runtime

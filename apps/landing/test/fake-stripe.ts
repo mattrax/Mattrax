@@ -143,6 +143,7 @@ export class FakeStripe {
   readonly portals: string[] = [];
   readonly events: FakeEvent[] = [];
   readonly unknownRequests: string[] = [];
+  readonly requests: string[] = [];
   outage = false;
   private counter = 0;
   private sequence = 0;
@@ -279,6 +280,7 @@ export class FakeStripe {
     const params = method === "GET" || method === "DELETE" ? parseForm(url.search.slice(1)) : parseForm(typeof init?.body === "string" ? init.body : "");
     const path = url.pathname;
     const route = `${method} ${path}`;
+    this.requests.push(route);
     let match: RegExpMatchArray | null;
 
     if (route === "GET /v1/prices") {

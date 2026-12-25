@@ -12,13 +12,17 @@ export interface MattraxAccount {
   readonly emailVerified: boolean;
 }
 
+export function foldAscii(value: string): string {
+  return value.replaceAll(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+
 export function accessValue(kind: AccessKind, value: string): string {
-  return kind === "subject" ? value : value.toLowerCase();
+  return kind === "subject" ? value : foldAscii(value);
 }
 
 export function emailDomain(email: string): string | null {
   const at = email.lastIndexOf("@");
-  return at < 0 ? null : email.slice(at + 1).toLowerCase();
+  return at < 0 ? null : foldAscii(email.slice(at + 1));
 }
 
 export interface AccountKeys {
@@ -28,7 +32,7 @@ export interface AccountKeys {
 }
 
 export function accountKeys(account: MattraxAccount): AccountKeys {
-  const email = account.emailVerified ? account.email.toLowerCase() : null;
+  const email = account.emailVerified ? foldAscii(account.email) : null;
   return { subject: account.id, email, emailDomain: email === null ? null : emailDomain(email) };
 }
 

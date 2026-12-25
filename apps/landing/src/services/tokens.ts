@@ -1,4 +1,5 @@
 export const TENANT_GRANT_TYP = "mattrax-tenant-grant+jwt";
+export const AUTHORIZE_TYP = "mattrax-authorize+jwt";
 export const TENANT_GRANT_TTL_SECONDS = 600;
 export const ID_TOKEN_TTL_SECONDS = 300;
 export const MTTX_CLIENT_ID = "mttx";
@@ -41,6 +42,7 @@ export interface SignedTokenRequest {
 export function tenantGrantToken(input: {
   readonly issuer: string;
   readonly server: string;
+  readonly serverKey: string;
   readonly tenantId: string;
   readonly account: Account;
   readonly now: number;
@@ -50,6 +52,7 @@ export function tenantGrantToken(input: {
     claims: {
       iss: input.issuer,
       aud: input.server,
+      server_key: input.serverKey,
       tenant_id: input.tenantId,
       sub: input.account.id,
       email: input.account.email,
@@ -65,8 +68,10 @@ export function idToken(input: {
   readonly audience: string;
   readonly account: Account;
   readonly now: number;
+  readonly typ?: string;
 }): SignedTokenRequest {
   return {
+    ...(input.typ === undefined ? null : { typ: input.typ }),
     claims: {
       iss: input.issuer,
       aud: input.audience,

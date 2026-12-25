@@ -11,11 +11,14 @@ const services = () => import("./worker").then((module) => module.servicesApp())
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+const SWEEP_EVERY_MS = 60_000;
+
 export class ServerConnection extends DurableObject<Env> {
   private readonly core: ConnectionCore<WebSocket>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.core = new ConnectionCore<WebSocket>({
       sockets: () => ctx.getWebSockets(),
       now: () => Date.now(),
@@ -25,9 +28,11 @@ export class ServerConnection extends DurableObject<Env> {
         const timer = setTimeout(run, ms);
         return { cancel: () => clearTimeout(timer) };
       },
-      connected: async (keyId, publicKey) => (await services()).server.connected(keyId, publicKey),
+      pongAt: (socket) => ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null,
+      connected: async (keyId, publicKey, ip) => (await services()).server.connected(keyId, publicKey, ip),
       disconnected: async (keyId) => (await services()).server.disconnected(keyId),
-      handle: async (keyId, type, body) => (await services()).server.handle(keyId, type, body, () => this.reserveApns()),
+      seen: async (keyId) => (await services()).server.seen(keyId),
+      handle: async (keyId, type, body, ip) => (await services()).server.handle(keyId, type, body, { reserveApns: () => this.reserveApns(), ip }),
     });
   }
 
@@ -44,8 +49,13 @@ export class ServerConnection extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);
-    this.core.open(server, keyId);
+    this.core.open(server, keyId, request.headers.get("cf-connecting-ip")?.trim() || null);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SWEEP_EVERY_MS);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async alarm() {
+    if (await this.core.sweep()) await this.ctx.storage.setAlarm(Date.now() + SWEEP_EVERY_MS);
   }
 
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {

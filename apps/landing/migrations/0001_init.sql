@@ -11,13 +11,6 @@ DROP TABLE IF EXISTS audit_events;
 DROP TABLE IF EXISTS invitation;
 DROP TABLE IF EXISTS member;
 DROP TABLE IF EXISTS organization;
-DROP TABLE IF EXISTS account_login_codes;
-DROP TABLE IF EXISTS account_sessions;
-DROP TABLE IF EXISTS accounts;
-DROP TABLE IF EXISTS services_apns_links;
-DROP TABLE IF EXISTS services_apns_codes;
-DROP TABLE IF EXISTS services_apns_sessions;
-DROP TABLE IF EXISTS services_apns_rate_limits;
 
 create table "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null);
 create table "session" ("id" text not null primary key, "expiresAt" date not null, "token" text not null unique, "createdAt" date not null, "updatedAt" date not null, "ipAddress" text, "userAgent" text, "userId" text not null references "user" ("id") on delete cascade);
@@ -82,7 +75,8 @@ CREATE TABLE servers (
     last_seen_at INTEGER NOT NULL,
     owner_user_id TEXT REFERENCES user(id) ON DELETE SET NULL,
     claim_code TEXT UNIQUE,
-    claim_expires_at INTEGER
+    claim_expires_at INTEGER,
+    origin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (origin_confirmed IN (0, 1))
 );
 
 CREATE INDEX servers_origin ON servers (origin);
@@ -92,10 +86,12 @@ CREATE TABLE tenants (
     tenant_id TEXT NOT NULL,
     name TEXT NOT NULL,
     deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+    purged INTEGER NOT NULL DEFAULT 0 CHECK (purged IN (0, 1)),
     updated_at INTEGER NOT NULL,
     stripe_customer_id TEXT UNIQUE,
     stripe_subscription_id TEXT,
     subscription_status TEXT,
+    limit_version INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (server_key, tenant_id)
 );
 

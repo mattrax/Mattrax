@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
-import { array, assert, asyncProperty, boolean, constantFrom, property, record, tuple, uniqueArray } from "fast-check";
+import { array, assert, asyncProperty, boolean, constantFrom, property, record, string, tuple, uniqueArray } from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import type { MattraxAccount, PublishedAccess } from "./matching";
-import { matchPermissions } from "./matching";
+import { foldAscii, matchPermissions } from "./matching";
 import { parseTenants } from "./protocol";
 import type { JsonObject } from "./protocol";
 import { TenantStore } from "./tenant-store";
@@ -25,8 +25,8 @@ const toAccess = (entry: JsonObject): PublishedAccess => {
 };
 
 const subjects = constantFrom("usr_1", "usr_2", "USR_1");
-const locals = constantFrom("ada", "Ada", "grace");
-const domains = constantFrom("acme.com", "ACME.com", "sub.acme.com", "contoso.com");
+const locals = constantFrom("ada", "Ada", "grace", "émile", "Émile", "ÉMILE");
+const domains = constantFrom("acme.com", "ACME.com", "sub.acme.com", "contoso.com", "zürich.ch", "ZÜRICH.ch");
 const emails = tuple(locals, domains).map(([local, domain]) => `${local}@${domain}`);
 const permissions = uniqueArray(constantFrom("a", "b", "billing:manage", "tenants:write"), { maxLength: 3 });
 const entry = record({ kind: constantFrom("subject" as const, "email" as const, "email_domain" as const), subject: subjects, email: emails, domain: domains, permissions }).map(
@@ -38,15 +38,17 @@ const entry = record({ kind: constantFrom("subject" as const, "email" as const, 
 );
 const account = record({ id: subjects, email: emails, emailVerified: boolean() });
 
+const asciiLower = (value: string) => Array.from(value, (character) => (character >= "A" && character <= "Z" ? String.fromCharCode(character.charCodeAt(0) + 32) : character)).join("");
+
 const mirror = (access: readonly PublishedAccess[], who: MattraxAccount) => {
-  const email = who.email.toLowerCase();
+  const email = asciiLower(who.email);
   const domain = email.split("@")[1] ?? "";
   const granted = new Set<string>();
   for (const item of access) {
     const matches =
       (item.kind === "subject" && item.value === who.id) ||
-      (who.emailVerified && item.kind === "email" && item.value.toLowerCase() === email) ||
-      (who.emailVerified && item.kind === "email_domain" && item.value.toLowerCase() === domain);
+      (who.emailVerified && item.kind === "email" && asciiLower(item.value) === email) ||
+      (who.emailVerified && item.kind === "email_domain" && asciiLower(item.value) === domain);
     if (matches) item.permissions.forEach((permission) => granted.add(permission));
   }
   return [...granted].sort();
@@ -67,9 +69,20 @@ describe("published access matching", () => {
     }));
   });
 
+  it("folds only ASCII letters", async () => {
+    await assert(
+      property(string({ unit: "grapheme" }), (value) => {
+        const folded = foldAscii(value);
+        expect(folded).toBe(asciiLower(value));
+        expect(foldAscii(folded)).toBe(folded);
+        expect(folded.length).toBe(value.length);
+      }),
+    );
+  });
+
   it("finds the same permissions in D1 as the matcher finds in the published snapshot", async () => {
     await assert(
-      asyncProperty(array(array(entry, { maxLength: 4 }), { minLength: 1, maxLength: 3 }), account, async (tenants, who) => {
+      asyncProperty(array(array(entry, { maxLength: 4 }), { minLength: 1, maxLength: 3 }), account, boolean(), async (tenants, who, confirmed) => {
         const db = migratedDatabase();
         const key = `sha256:${"a".repeat(64)}`;
         const snapshot = parseTenants({
@@ -85,13 +98,19 @@ describe("published access matching", () => {
           Effect.gen(function* () {
             const store = yield* TenantStore;
             yield* store.recordConnected(key, "public", 0);
+            yield* store.recordHello(key, "https://mdm.acme.com", "1.0.0", 0);
+            yield* store.setOriginConfirmed(key, "https://mdm.acme.com", confirmed);
             yield* store.replaceTenants(key, snapshot, 0);
             return yield* store.accessFor(who);
           }).pipe(Effect.provide(testServices(db))),
         );
         db.close();
         const expected = snapshot
-          .map((tenant) => ({ server_key: key, tenant_id: tenant.id, permissions: matchPermissions(tenant.access, who) }))
+          .map((tenant) => ({
+            server_key: key,
+            tenant_id: tenant.id,
+            permissions: matchPermissions(confirmed ? tenant.access : tenant.access.filter((item) => item.kind !== "email_domain"), who),
+          }))
           .filter((tenant) => tenant.permissions.length > 0);
         expect(found).toEqual(expected);
       }),

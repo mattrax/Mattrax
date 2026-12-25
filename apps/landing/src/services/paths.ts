@@ -9,7 +9,6 @@ export const VENDOR_CSR_PATH = "/services/vendor/csr";
 /** Needs an upload token in the body. */
 export const VENDOR_CERTIFICATE_PATH = "/services/vendor/certificate";
 
-/** Stripe sends subscription events here. */
 export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/stripe/webhook`;
 
 export const LOGIN_PAGE_PATH = "/services/login";

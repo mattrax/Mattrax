@@ -1,4 +1,4 @@
-import { describe, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { ServicesWorld } from "./services-world";
 import type { Action } from "./services-world";
 
@@ -10,6 +10,7 @@ const replay = async (actions: readonly Action[]) => {
       await world.apply(action);
       world.checkInvariants();
     }
+    return world.labels;
   } finally {
     world.close();
   }
@@ -43,5 +44,27 @@ describe("Cloud Services regressions", () => {
       { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
       { kind: "publish", server: HOSTED },
     ]);
+  });
+
+  it("cancels a hosted tenant's subscription when its server purges it", async () => {
+    const labels = await replay([
+      ...subscribed,
+      { kind: "webhook", event: "evt_000005", mode: "deliver" },
+      { kind: "setTenant", server: HOSTED, slot: 0, state: "absent" },
+      { kind: "publish", server: HOSTED },
+    ]);
+    expect(labels).toContain("purge-cancelled");
+  });
+
+  it("binds a grant to the squatting key it was issued for, never to the confirmed server", async () => {
+    const labels = await replay([
+      { kind: "connect", server: 0 },
+      { kind: "connect", server: 1 },
+      { kind: "claim", user: "bob", server: 1 },
+      { kind: "grant", user: "bob", origin: 0 },
+      { kind: "claim", user: "alice", server: 0 },
+      { kind: "grant", user: "alice", origin: 0 },
+    ]);
+    expect(labels).toContain("grant-bound-to-squatter");
   });
 });

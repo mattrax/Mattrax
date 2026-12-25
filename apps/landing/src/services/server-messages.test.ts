@@ -3,6 +3,8 @@ import { array, assert, asyncProperty, boolean, constantFrom, record, uniqueArra
 import { describe, expect, it } from "vite-plus/test";
 import type { JsonObject } from "./protocol";
 import type { RequestOutcome } from "./connections";
+import { MAX_SERVER_ACCESS_ENTRIES } from "./protocol";
+import type { MessageResult } from "./server-messages";
 import { APNS_SIGNS_PER_DAY, handleServerRequest, serverConnected } from "./server-messages";
 import { migratedDatabase, testServices } from "./test-d1";
 
@@ -20,15 +22,22 @@ const clockAt = (now: () => number): Clock.Clock => ({
   sleep: () => Effect.void,
 });
 
-const world = () => {
+interface WorldOptions {
+  readonly probe?: (origin: string) => string | null;
+  readonly burst?: (key: string) => boolean;
+  readonly roundTrip?: () => Promise<void>;
+}
+
+const world = (options: WorldOptions = {}) => {
   const db = migratedDatabase();
   let now = 1_800_000_000;
-  const layer = testServices(db, { hostedServerKeys: [HOSTED] });
+  const layer = testServices(db, { hostedServerKeys: [HOSTED], ...options });
   const run = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(Effect.provideService(effect, Clock.Clock, clockAt(() => now)));
-  const send = (key: string, type: string, body: unknown, reserve: Effect.Effect<boolean> = Effect.succeed(true)) =>
-    run(handleServerRequest(key, type, body, reserve).pipe(Effect.provide(layer)));
-  const connect = (key: string) => run(serverConnected(key, "public").pipe(Effect.provide(layer)));
-  return { db, send, connect, advance: (seconds: number) => (now += seconds) };
+  const send = (key: string, type: string, body: unknown, reserve: Effect.Effect<boolean> = Effect.succeed(true), ip: string | null = null) =>
+    run(handleServerRequest(key, type, body, { reserveApns: reserve, ip }).pipe(Effect.provide(layer)));
+  const after = (result: MessageResult) => (result.after ? run(result.after.pipe(Effect.provide(layer))) : Promise.resolve());
+  const connect = (key: string, ip: string | null = null) => run(serverConnected(key, "public", ip).pipe(Effect.provide(layer)));
+  return { db, send, after, connect, advance: (seconds: number) => (now += seconds) };
 };
 
 const ok = (outcome: RequestOutcome) => {
@@ -127,14 +136,14 @@ describe("server requests", () => {
     await connect(HOSTED);
     await connect(KEY);
     const first = await send(HOSTED, "tenants", { tenants: [{ id: TENANT_IDS[0], name: "A", deleted: false, access: [] }] });
-    expect(first.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[0], limit: 5 } }]);
+    expect(first.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[0], limit: 5, version: 1 } }]);
     const again = await send(HOSTED, "tenants", {
       tenants: [
         { id: TENANT_IDS[0], name: "A", deleted: false, access: [] },
         { id: TENANT_IDS[1], name: "B", deleted: false, access: [] },
       ],
     });
-    expect(again.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[1], limit: 5 } }]);
+    expect(again.followUps).toEqual([{ type: "set_limit", body: { tenant_id: TENANT_IDS[1], limit: 5, version: 1 } }]);
     const selfHosted = await send(KEY, "tenants", { tenants: [{ id: TENANT_IDS[0], name: "A", deleted: false, access: [] }] });
     expect(selfHosted.followUps).toEqual([]);
   });
@@ -146,7 +155,7 @@ describe("server requests", () => {
     const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
     const first = ok((await send(KEY, "hello", hello)).reply);
     expect(first).toMatchObject({ hosted: false, claimed: false, limits: [] });
-    expect(String(first.claim_url)).toMatch(/^https:\/\/mattrax\.app\/services\/claim\?code=[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(String(first.claim_url)).toMatch(/^https:\/\/mattrax\.app\/services\/claim\?code=[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     advance(23 * 3600);
     expect(ok((await send(KEY, "hello", hello)).reply).claim_url).toBe(first.claim_url);
     advance(3600);
@@ -167,5 +176,66 @@ describe("server requests", () => {
     expect((await send(KEY, "apns_sign", { tenant_id: "contoso", csr: "MIIB" })).reply).toMatchObject({ error: { code: "invalid_request" } });
     expect((await send(KEY, "nope", {})).reply).toMatchObject({ error: { code: "unknown_type" } });
     expect(APNS_SIGNS_PER_DAY).toBe(20);
+  });
+
+  it("logs the same claim link from replicas that say hello at the same time", async () => {
+    const yieldTurn = () =>
+      new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    const { send, connect } = world({ roundTrip: yieldTurn });
+    await connect(KEY);
+    const hello = { origin: "https://mdm.acme.com", version: "0.1.0" };
+    const replies = await Promise.all([send(KEY, "hello", hello), send(KEY, "hello", hello), send(KEY, "hello", hello)]);
+    const urls = new Set(replies.map((result) => ok(result.reply).claim_url));
+    expect(urls.size).toBe(1);
+  });
+
+  it("confirms an origin only when its health endpoint reports the connecting key, and forgets it when the origin changes", async () => {
+    const health = new Map<string, string>([["https://mdm.acme.com", KEY]]);
+    const { db, send, after, connect } = world({ probe: (origin) => health.get(origin) ?? null });
+    const OTHER = `sha256:${"d".repeat(64)}`;
+    await connect(KEY);
+    await connect(OTHER);
+    const confirmed = () => db.prepare("SELECT key_id, origin_confirmed FROM servers ORDER BY key_id").all();
+    await after(await send(KEY, "hello", { origin: "https://mdm.acme.com", version: "0.1.0" }));
+    await after(await send(OTHER, "hello", { origin: "https://mdm.acme.com", version: "0.1.0" }));
+    expect(confirmed()).toEqual([
+      { key_id: KEY, origin_confirmed: 1 },
+      { key_id: OTHER, origin_confirmed: 0 },
+    ]);
+    await send(KEY, "hello", { origin: "https://unreachable.acme.com", version: "0.1.0" });
+    expect(confirmed()[0]).toEqual({ key_id: KEY, origin_confirmed: 0 });
+    health.set("https://unreachable.acme.com", KEY);
+    await after(await send(KEY, "tenants", { tenants: [] }));
+    expect(confirmed()[0]).toEqual({ key_id: KEY, origin_confirmed: 1 });
+  });
+
+  it("refuses a snapshot with more access entries than a server may publish, keeping the previous one", async () => {
+    const { db, send, connect } = world();
+    await connect(KEY);
+    const entry = (index: number) => ({ email: `user${index}@acme.com`, permissions: ["devices:self-enroll"] });
+    ok((await send(KEY, "tenants", { tenants: [{ id: TENANT_IDS[0], name: "A", deleted: false, access: [entry(0)] }] })).reply);
+    const perTenant = 1000;
+    const ids = Array.from({ length: Math.ceil((MAX_SERVER_ACCESS_ENTRIES + 1) / perTenant) }, (_, index) => `tnt_01ARZ3NDEKTSV4RRFFQ69G5F${"BCDEFGHJKMNPQRST"[index]}0`);
+    const tenants = ids.map((id, tenant) => ({
+      id,
+      name: id,
+      deleted: false,
+      access: Array.from({ length: perTenant }, (_, index) => entry(tenant * perTenant + index)),
+    }));
+    expect((await send(KEY, "tenants", { tenants })).reply).toMatchObject({ error: { code: "too_many_access_entries" } });
+    expect(rows(db, KEY).access).toHaveLength(1);
+  });
+
+  it("limits new server keys and APNs signing per IP, but lets a known key reconnect", async () => {
+    const denied = new Set(["server-key-ip:198.51.100.9", "apns-sign-ip:198.51.100.9"]);
+    const { db, send, connect } = world({ burst: (key) => !denied.has(key) });
+    expect(await connect(KEY, "198.51.100.9")).toBe(false);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM servers").get()).toEqual({ count: 0 });
+    expect(await connect(KEY, "203.0.113.7")).toBe(true);
+    expect(await connect(KEY, "198.51.100.9")).toBe(true);
+    const body = { tenant_id: TENANT_IDS[0], csr: "MIIBfake" };
+    expect((await send(KEY, "apns_sign", body, Effect.succeed(true), "198.51.100.9")).reply).toMatchObject({ error: { code: "rate_limited" } });
   });
 });

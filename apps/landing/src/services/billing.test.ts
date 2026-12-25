@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { FakeStripe } from "../../test/fake-stripe";
 import type { BillingAction } from "./billing";
 import { authorizeBilling, enrollmentLimit, handleStripeWebhook, startBilling } from "./billing";
+import { handleServerRequest } from "./server-messages";
 import type { RequestOutcome } from "./connections";
 import { Connections } from "./connections";
 import type { CloudRequest } from "./protocol";
@@ -30,7 +31,7 @@ const setup = (options: { readonly server: Server; readonly published: readonly 
   const asked: CloudRequest[] = [];
   let server = options.server;
   for (const key of [HOSTED, SELF_HOSTED]) {
-    db.prepare("INSERT INTO servers (key_id, public_key, origin, connected, last_seen_at) VALUES (?1, 'public', ?2, 1, 0)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com");
+    db.prepare("INSERT INTO servers (key_id, public_key, origin, connected, last_seen_at, origin_confirmed) VALUES (?1, 'public', ?2, 1, 0, 1)").run(key, key === HOSTED ? "https://manage.mattrax.app" : "https://mdm.acme.com");
     db.prepare("INSERT INTO tenants (server_key, tenant_id, name, deleted, updated_at) VALUES (?1, ?2, 'Acme', 0, 0)").run(key, TENANT);
     db.prepare("INSERT INTO tenant_access (server_key, tenant_id, kind, value, permissions) VALUES (?1, ?2, 'email_domain', 'acme.com', ?3)").run(key, TENANT, JSON.stringify(options.published));
   }
@@ -58,7 +59,14 @@ const setup = (options: { readonly server: Server; readonly published: readonly 
       subscription_status: string | null;
     };
   const limits = () => asked.flatMap((request) => (request.type === "set_limit" ? [request.body.limit] : []));
-  return { db, fake, asked, decide, billing, deliver, tenant, limits, answer: (next: Server) => (server = next) };
+  const versions = () => asked.flatMap((request) => (request.type === "set_limit" ? [request.body.version] : []));
+  const storedVersion = () => (db.prepare("SELECT limit_version FROM tenants WHERE server_key = ?1 AND tenant_id = ?2").get(HOSTED, TENANT) as { limit_version: number }).limit_version;
+  const publish = async (tenants: readonly unknown[]) => {
+    const result = value(await run(handleServerRequest(HOSTED, "tenants", { tenants }, { reserveApns: Effect.succeed(true), ip: null })));
+    if (result.after) value(await run(result.after));
+    return result;
+  };
+  return { db, fake, asked, decide, billing, deliver, tenant, limits, versions, storedVersion, publish, answer: (next: Server) => (server = next) };
 };
 
 const value = <A, E>(result: { _tag: "Success"; success: A } | { _tag: "Failure"; failure: E }) => {
@@ -125,6 +133,7 @@ describe("tenant billing", () => {
     expect(world.asked.filter((request) => request.type === "authorize").map((request) => (request.body as { action: string }).action)).toEqual([
       "billing.checkout",
       "billing.checkout",
+      "billing.checkout",
       "billing.portal",
     ]);
   });
@@ -147,6 +156,53 @@ describe("tenant billing", () => {
     for (const index of [2, 0, 3, 1, 3, 0]) value(await world.deliver(index));
     expect(world.tenant()).toEqual({ stripe_customer_id: session?.customer, stripe_subscription_id: subscription?.id, subscription_status: "canceled" });
     expect(world.limits()).toEqual([5, 5, 5, 5, 5, 5]);
+    expect(world.versions()).toEqual(world.versions().toSorted((a, b) => a - b));
+    expect(world.versions().at(-1)).toBe(world.storedVersion());
+    expect(world.storedVersion()).toBeGreaterThan(1);
+  });
+
+  it("bumps the limit version on every subscription change and only then", async () => {
+    const world = setup({ server: answers(true), published: [] });
+    value(await world.billing());
+    const [session] = [...world.fake.checkouts.values()];
+    const subscription = world.fake.completeCheckout(session?.id ?? "");
+    const start = world.storedVersion();
+    value(await world.deliver(0));
+    const afterStart = world.storedVersion();
+    value(await world.deliver(0));
+    expect([afterStart, world.storedVersion()]).toEqual([start + 1, start + 1]);
+    world.fake.setStatus(subscription?.id ?? "", "past_due");
+    value(await world.deliver(world.fake.events.length - 1));
+    expect(world.storedVersion()).toBe(start + 2);
+  });
+
+  it("asks the server before making any Stripe call", async () => {
+    const world = setup({ server: answers(true), published: [] });
+    value(await world.billing());
+    const [session] = [...world.fake.checkouts.values()];
+    world.fake.completeCheckout(session?.id ?? "");
+    world.answer(answers(false));
+    world.fake.requests.length = 0;
+    expect(await world.billing()).toMatchObject({ _tag: "Failure", failure: { code: "not_allowed" } });
+    world.answer(slow);
+    expect(await world.billing()).toMatchObject({ _tag: "Failure", failure: { _tag: "ServiceUnavailable" } });
+    expect(world.fake.requests).toEqual([]);
+    expect(world.tenant().subscription_status).toBeNull();
+  });
+
+  it("cancels the subscription of a tenant its server purged, and keeps the billing columns of tenants it still publishes", async () => {
+    const world = setup({ server: answers(true), published: [] });
+    value(await world.billing());
+    const [session] = [...world.fake.checkouts.values()];
+    const subscription = world.fake.completeCheckout(session?.id ?? "");
+    value(await world.deliver(0));
+    const live = world.tenant();
+    await world.publish([{ id: TENANT, name: "Acme", deleted: true, access: [] }]);
+    expect(world.tenant()).toEqual(live);
+    expect(world.fake.subscriptions.get(subscription?.id ?? "")?.status).toBe("trialing");
+    await world.publish([]);
+    expect(world.fake.subscriptions.get(subscription?.id ?? "")?.status).toBe("canceled");
+    expect(world.tenant()).toMatchObject({ stripe_subscription_id: subscription?.id, subscription_status: "canceled" });
   });
 
   it("refuses events without a valid signature", async () => {

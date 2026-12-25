@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { bytesToBase64 } from "./apple";
 import { decodeBase64 } from "./common";
 import type { ConnectionSocket, Handled, SocketState } from "./connection";
-import { CLOSE_AUTH_FAILED, CLOSE_PROTOCOL_ERROR, ConnectionCore } from "./connection";
+import { CLOSE_AUTH_FAILED, CLOSE_LOST, CLOSE_PROTOCOL_ERROR, CLOSE_RATE_LIMITED, ConnectionCore, LOST_AFTER_MS } from "./connection";
 import type { JsonObject } from "./protocol";
 import { connectMessage, keyFingerprint } from "./signing";
 
@@ -51,8 +51,21 @@ const sign = async (key: ServerKey, nonce: string) => {
   return bytesToBase64(new Uint8Array(await crypto.subtle.sign({ name: "ML-DSA-65" }, key.pair.privateKey, connectMessage(bytes))));
 };
 
-const harness = (handle: (keyId: string, type: string, body: unknown) => Promise<Handled> = async () => ({ reply: { ok: {} }, followUps: [] })) => {
+const flush = () =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+interface HarnessOptions {
+  readonly connected?: (keyId: string, ip: string | null) => Promise<boolean>;
+}
+
+const harness = (
+  handle: (keyId: string, type: string, body: unknown, ip: string | null) => Promise<Handled> = async () => ({ reply: { ok: {} }, followUps: [] }),
+  options: HarnessOptions = {},
+) => {
   const sockets: FakeSocket[] = [];
+  const pongs = new Map<FakeSocket, number>();
   const timers = new Map<number, { readonly at: number; readonly run: () => void }>();
   const events: string[] = [];
   let now = 1000;
@@ -69,11 +82,17 @@ const harness = (handle: (keyId: string, type: string, body: unknown) => Promise
       const id = nextTimer;
       return { cancel: () => timers.delete(id) };
     },
-    connected: async (keyId) => {
-      events.push(`connected ${keyId.slice(0, 12)}`);
+    pongAt: (socket) => pongs.get(socket) ?? null,
+    connected: async (keyId, _publicKey, ip) => {
+      const allowed = (await options.connected?.(keyId, ip)) ?? true;
+      if (allowed) events.push(`connected ${keyId.slice(0, 12)}`);
+      return allowed;
     },
     disconnected: async (keyId) => {
       events.push(`disconnected ${keyId.slice(0, 12)}`);
+    },
+    seen: async (keyId) => {
+      events.push(`seen ${keyId.slice(0, 12)}`);
     },
     handle,
   });
@@ -85,14 +104,14 @@ const harness = (handle: (keyId: string, type: string, body: unknown) => Promise
       timer.run();
     }
   };
-  const open = (keyId: string) => {
+  const open = (keyId: string, ip: string | null = null) => {
     const socket = new FakeSocket();
     sockets.push(socket);
-    core.open(socket, keyId);
+    core.open(socket, keyId, ip);
     return socket;
   };
-  const connect = async (key: ServerKey) => {
-    const socket = open(key.keyId);
+  const connect = async (key: ServerKey, ip: string | null = null) => {
+    const socket = open(key.keyId, ip);
     const nonce = String(socket.last().nonce);
     await core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, nonce) }));
     return socket;
@@ -102,7 +121,8 @@ const harness = (handle: (keyId: string, type: string, body: unknown) => Promise
     await core.closed(socket);
     sockets.splice(sockets.indexOf(socket), 1);
   };
-  return { core, sockets, events, advance, open, connect, close, tick: (ms: number) => (now += ms) };
+  const pong = (socket: FakeSocket) => pongs.set(socket, now);
+  return { core, sockets, events, advance, open, connect, close, pong, tick: (ms: number) => (now += ms) };
 };
 
 describe("server connection", () => {
@@ -161,10 +181,10 @@ describe("server connection", () => {
     const key = await serverKey();
     const world = harness();
     const socket = await world.connect(key);
-    const first = world.core.request({ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5 } });
+    const first = world.core.request({ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5, version: 2 } });
     const second = world.core.request({ type: "usage", body: {} });
     const [firstFrame, secondFrame] = socket.sent.slice(-2);
-    expect(firstFrame).toMatchObject({ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5 } });
+    expect(firstFrame).toMatchObject({ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5, version: 2 } });
     expect(secondFrame).toMatchObject({ type: "usage", body: {} });
     expect(firstFrame?.id).not.toBe(secondFrame?.id);
     await world.core.message(socket, JSON.stringify({ id: secondFrame?.id, ok: { tenants: [] } }));
@@ -216,13 +236,131 @@ describe("server connection", () => {
     const key = await serverKey();
     const world = harness(async () => ({
       reply: { ok: {} },
-      followUps: [{ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5 } }],
+      followUps: [{ type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5, version: 2 } }],
     }));
     const socket = await world.connect(key);
     await world.core.message(socket, JSON.stringify({ id: "2", type: "tenants", body: { tenants: [] } }));
     expect(socket.sent.slice(-2)).toEqual([
       { id: "2", ok: {} },
-      { id: expect.any(String), type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5 } },
+      { id: expect.any(String), type: "set_limit", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", limit: 5, version: 2 } },
     ]);
+  });
+
+  it("handles each socket's frames strictly in order, so a request waits for the handshake to be recorded", async () => {
+    const key = await serverKey();
+    const log: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const world = harness(
+      async (_keyId, type) => {
+        log.push(`handle ${type}`);
+        return { reply: { ok: {} }, followUps: [] };
+      },
+      {
+        connected: async () => {
+          await gate;
+          log.push("connected");
+          return true;
+        },
+      },
+    );
+    const socket = world.open(key.keyId);
+    const auth = world.core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, String(socket.last().nonce)) }));
+    const hello = world.core.message(socket, JSON.stringify({ id: "1", type: "hello", body: {} }));
+    const tenants = world.core.message(socket, JSON.stringify({ id: "2", type: "tenants", body: {} }));
+    await flush();
+    expect(log).toEqual([]);
+    release();
+    await Promise.all([auth, hello, tenants]);
+    expect(log).toEqual(["connected", "handle hello", "handle tenants"]);
+    expect(socket.sent.slice(-2)).toEqual([{ id: "1", ok: {} }, { id: "2", ok: {} }]);
+  });
+
+  it("keeps processing a socket's frames after one handler fails", async () => {
+    const key = await serverKey();
+    let calls = 0;
+    const world = harness(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("boom");
+      return { reply: { ok: {} }, followUps: [] };
+    });
+    const socket = await world.connect(key);
+    await expect(world.core.message(socket, JSON.stringify({ id: "1", type: "tenants", body: {} }))).rejects.toThrow("boom");
+    await world.core.message(socket, JSON.stringify({ id: "2", type: "tenants", body: {} }));
+    expect(socket.last()).toEqual({ id: "2", ok: {} });
+  });
+
+  it("closes a new key's socket when its IP may not add keys, and passes the connecting IP to handlers", async () => {
+    const key = await serverKey();
+    const ips: (string | null)[] = [];
+    const world = harness(
+      async (_keyId, _type, _body, ip) => {
+        ips.push(ip);
+        return { reply: { ok: {} }, followUps: [] };
+      },
+      { connected: async (_keyId, ip) => ip !== "198.51.100.9" },
+    );
+    const refused = await world.connect(key, "198.51.100.9");
+    expect(refused.closed?.code).toBe(CLOSE_RATE_LIMITED);
+    const socket = await world.connect(key, "203.0.113.7");
+    expect(socket.closed).toBeNull();
+    await world.core.message(socket, JSON.stringify({ id: "1", type: "tenants", body: {} }));
+    expect(ips).toEqual(["203.0.113.7"]);
+  });
+
+  it("retries a timed-out request once on the next open socket", async () => {
+    const key = await serverKey();
+    const world = harness();
+    const older = await world.connect(key);
+    world.tick(5);
+    const newer = await world.connect(key);
+    const pending = world.core.request({ type: "usage", body: {} });
+    expect(newer.last()).toMatchObject({ type: "usage" });
+    world.advance(10_000);
+    await flush();
+    const retried = older.last();
+    expect(retried).toMatchObject({ type: "usage" });
+    await world.core.message(older, JSON.stringify({ id: retried.id, ok: { tenants: [] } }));
+    expect(await pending).toEqual({ ok: { tenants: [] } });
+  });
+
+  it("gives up after the retry times out too, and does not retry other failures", async () => {
+    const key = await serverKey();
+    const world = harness();
+    const older = await world.connect(key);
+    world.tick(5);
+    const newer = await world.connect(key);
+    const timedOut = world.core.request({ type: "usage", body: {} });
+    world.advance(10_000);
+    await flush();
+    world.advance(10_000);
+    expect(await timedOut).toMatchObject({ error: { code: "timeout" } });
+    const refused = world.core.request({ type: "usage", body: {} });
+    const frame = newer.last();
+    await world.core.message(newer, JSON.stringify({ id: frame.id, error: { code: "unknown", message: "no" } }));
+    expect(await refused).toMatchObject({ error: { code: "unknown" } });
+    expect(older.sent.filter((sent) => sent.type === "usage")).toHaveLength(1);
+  });
+
+  it("counts auto-responded pings as frames, marks the key seen while a socket is alive, and drops sockets silent for 75 seconds", async () => {
+    const key = await serverKey();
+    const world = harness();
+    const quiet = await world.connect(key);
+    const pinging = await world.connect(key);
+    world.tick(LOST_AFTER_MS - 1000);
+    world.pong(pinging);
+    world.tick(2000);
+    expect(await world.core.sweep()).toBe(true);
+    expect(quiet.closed?.code).toBe(CLOSE_LOST);
+    expect(pinging.closed).toBeNull();
+    expect(world.events.at(-1)).toBe(`seen ${key.keyId.slice(0, 12)}`);
+    world.sockets.splice(world.sockets.indexOf(quiet), 1);
+    world.tick(LOST_AFTER_MS);
+    const before = world.events.length;
+    await world.core.sweep();
+    expect(pinging.closed?.code).toBe(CLOSE_LOST);
+    expect(world.events.slice(before)).toEqual([`disconnected ${key.keyId.slice(0, 12)}`]);
   });
 });

@@ -1,15 +1,19 @@
 import { Effect } from "effect";
 import { Forbidden } from "./api";
 import { isHosted, tenantLimit } from "./billing";
-import { invalidRequest, normaliseCode, notFound, nowSeconds } from "./common";
+import { invalidRequest, MINUTE, normaliseCode, notFound, nowSeconds, tooManyRequests } from "./common";
 import type { MattraxAccount } from "./matching";
-import { ServicesConfig } from "./platform";
+import { BurstLimit, ServicesConfig } from "./platform";
 import type { ServerRow, TenantPermissions } from "./tenant-store";
 import { TenantStore } from "./tenant-store";
 import { parseTenantId } from "./tokens";
 import { isKeyId } from "./signing";
 
 export const TENANTS_WRITE = "tenants:write";
+export const CONNECTED_WITHIN_SECONDS = 2 * MINUTE;
+export const CLAIM_CODE_LENGTH = 12;
+
+export const isConnected = (server: ServerRow, now: number) => server.connected === 1 && server.last_seen_at >= now - CONNECTED_WITHIN_SECONDS;
 
 export interface TenantView {
   readonly server_key: string;
@@ -17,6 +21,7 @@ export interface TenantView {
   readonly name: string;
   readonly deleted: boolean;
   readonly origin: string | null;
+  readonly origin_confirmed: boolean;
   readonly connected: boolean;
   readonly hosted: boolean;
   readonly permissions: readonly string[];
@@ -41,7 +46,8 @@ const view = (entry: TenantPermissions) =>
       name: tenant.name,
       deleted: tenant.deleted === 1,
       origin: server.origin,
-      connected: server.connected === 1,
+      origin_confirmed: server.origin_confirmed === 1,
+      connected: isConnected(server, yield* nowSeconds),
       hosted: yield* isHosted(entry.server_key),
       permissions: entry.permissions,
       subscription_status: tenant.subscription_status,
@@ -78,17 +84,20 @@ export const tenantDetail = (account: MattraxAccount, keyId: string, tenant: str
     return detail;
   });
 
-const CLAIM_CODE = /^[A-Z0-9]{8}$/;
+const CLAIM_CODE = new RegExp(`^[A-Z0-9]{${CLAIM_CODE_LENGTH}}$`);
 
-export const formatClaimCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
+export const formatClaimCode = (code: string) => (code.match(/.{1,4}/g) ?? []).join("-");
 
-export const claimServer = (account: MattraxAccount, input: { readonly code: string }) =>
+export const claimServer = (account: MattraxAccount, input: { readonly code: string }, ip: string | null) =>
   Effect.gen(function* () {
     if (!account.emailVerified) {
       return yield* new Forbidden({ code: "email_unverified", message: "Verify your email address before claiming a server." });
     }
+    const limiter = yield* BurstLimit;
+    const allowed = (yield* limiter.allow(`claim:${account.id}`)) && (ip === null || (yield* limiter.allow(`claim-ip:${ip}`)));
+    if (!allowed) return yield* tooManyRequests("Too many claim attempts. Try again in a minute.");
     const code = normaliseCode(input.code);
-    if (!CLAIM_CODE.test(code)) return yield* invalidRequest("A claim code is eight letters and digits, like ABCD-EFGH.");
+    if (!CLAIM_CODE.test(code)) return yield* invalidRequest("A claim code is twelve letters and digits, like ABCD-EFGH-JKLM.");
     const store = yield* TenantStore;
     const claimed = yield* store.claim(formatClaimCode(code), account.id, yield* nowSeconds);
     if (!claimed) {
@@ -107,17 +116,26 @@ export interface GrantServer {
   readonly writable: boolean;
 }
 
-export function mayCreateTenant(servers: readonly GrantServer[], accountId: string): boolean {
-  if (servers.some((server) => server.hosted)) return true;
-  return servers.length > 0 && servers.every((server) => server.owner === accountId || server.writable);
+export const mayCreateOn = (server: GrantServer, accountId: string) => server.hosted || server.owner === accountId || server.writable;
+
+export function grantKey(servers: readonly GrantServer[], accountId: string): string | null {
+  return servers.find((server) => mayCreateOn(server, accountId))?.keyId ?? null;
 }
 
 export const grantServers = (account: MattraxAccount, servers: readonly ServerRow[]) =>
   Effect.gen(function* () {
     const store = yield* TenantStore;
     const access = yield* store.accessFor(account);
+    const now = yield* nowSeconds;
+    const ordered = servers.toSorted(
+      (a, b) =>
+        b.origin_confirmed - a.origin_confirmed ||
+        Number(isConnected(b, now)) - Number(isConnected(a, now)) ||
+        b.last_seen_at - a.last_seen_at ||
+        a.key_id.localeCompare(b.key_id),
+    );
     const result: GrantServer[] = [];
-    for (const server of servers) {
+    for (const server of ordered) {
       const live = new Set((yield* store.tenantsOf(server.key_id)).filter((tenant) => tenant.deleted === 0).map((tenant) => tenant.tenant_id));
       result.push({
         keyId: server.key_id,

@@ -53,24 +53,33 @@ export const tenantLimit = (keyId: string, tenantId: string) =>
     return enrollmentLimit(yield* isHosted(keyId), isLive(tenant?.subscription_status ?? null));
   });
 
+const limitOf = (tenant: TenantRow): TenantLimit => ({
+  tenant_id: tenant.tenant_id,
+  limit: enrollmentLimit(true, isLive(tenant.subscription_status)),
+  version: tenant.limit_version,
+});
+
+export const hostedLimit = (keyId: string, tenantId: string) =>
+  Effect.gen(function* () {
+    if (!(yield* isHosted(keyId))) return null;
+    const store = yield* TenantStore;
+    const tenant = yield* store.tenant(keyId, tenantId);
+    return tenant && !tenant.deleted ? limitOf(tenant) : null;
+  });
+
 export const hostedLimits = (keyId: string) =>
   Effect.gen(function* () {
     if (!(yield* isHosted(keyId))) return [];
     const store = yield* TenantStore;
-    const limits: TenantLimit[] = [];
-    for (const tenant of yield* store.tenantsOf(keyId)) {
-      if (tenant.deleted) continue;
-      limits.push({ tenant_id: tenant.tenant_id, limit: enrollmentLimit(true, isLive(tenant.subscription_status)) });
-    }
-    return limits;
+    return (yield* store.tenantsOf(keyId)).filter((tenant) => !tenant.deleted).map(limitOf);
   });
 
 export const pushLimit = (keyId: string, tenantId: string) =>
   Effect.gen(function* () {
-    if (!(yield* isHosted(keyId))) return;
+    const limit = yield* hostedLimit(keyId, tenantId);
+    if (!limit) return;
     const connections = yield* Connections;
-    const limit = yield* tenantLimit(keyId, tenantId);
-    yield* connections.request(keyId, { type: "set_limit", body: { tenant_id: tenantId, limit } });
+    yield* connections.request(keyId, { type: "set_limit", body: limit });
   }).pipe(Effect.catchTag("ServerRequestFailed", (error) => Effect.logInfo("Could not send set_limit", { keyId, tenantId, error: error.error })));
 
 const byCreated = (a: Stripe.Subscription, b: Stripe.Subscription) => a.created - b.created || a.id.localeCompare(b.id);
@@ -83,14 +92,20 @@ export const syncTenantBilling = (tenant: TenantRow) =>
     const listed = (yield* stripe((client) => client.subscriptions.list({ customer, status: "all", limit: 100 }))).data.toSorted(byCreated);
     const current = listed.find((subscription) => subscription.id === tenant.stripe_subscription_id);
     const live = listed.filter((subscription) => isLive(subscription.status));
-    const kept = current && isLive(current.status) ? current : (live[0] ?? current ?? listed.at(-1));
-    for (const duplicate of live) {
-      if (duplicate === kept) continue;
-      yield* stripe((client) => client.subscriptions.cancel(duplicate.id));
-      yield* Effect.logWarning("Cancelled a duplicate Stripe subscription", { tenant: tenant.tenant_id, subscription: duplicate.id });
+    const kept = tenant.purged ? undefined : current && isLive(current.status) ? current : live[0];
+    const cancelled = new Map<string, Stripe.Subscription>();
+    for (const extra of live) {
+      if (extra === kept) continue;
+      cancelled.set(extra.id, yield* stripe((client) => client.subscriptions.cancel(extra.id)));
+      yield* Effect.logWarning(tenant.purged ? "Cancelled a purged tenant's Stripe subscription" : "Cancelled a duplicate Stripe subscription", {
+        tenant: tenant.tenant_id,
+        subscription: extra.id,
+      });
     }
-    const status = kept?.status ?? null;
-    const id = kept?.id ?? null;
+    const shown = kept ?? current ?? listed.at(-1);
+    const final = shown ? (cancelled.get(shown.id) ?? shown) : undefined;
+    const status = final?.status ?? null;
+    const id = final?.id ?? null;
     const changed = id !== tenant.stripe_subscription_id || status !== tenant.subscription_status;
     if (changed) yield* store.setSubscription(tenant.server_key, tenant.tenant_id, id, status);
     return { status, changed };
@@ -155,14 +170,20 @@ export const startBilling = <E, R>(account: MattraxAccount, server: string, tena
     if (!(yield* isHosted(server))) {
       return yield* new Forbidden({ code: "not_billed", message: "Only tenants hosted on Mattrax Cloud are billed." });
     }
-    const synced = yield* syncTenantBilling(row);
+    const authorize = (action: BillingAction) =>
+      Effect.gen(function* () {
+        const decision = yield* authorizeBilling({ account, keyId: server, tenantId, action, idToken });
+        if (decision === "unreachable") return yield* servicesUnavailable(UNREACHABLE_MESSAGE);
+        if (decision === "refused") {
+          return yield* new Forbidden({ code: "not_allowed", message: "You need the billing:manage permission on this tenant to manage its billing." });
+        }
+      });
+    const stored: BillingAction = isLive(row.subscription_status) ? "portal" : "checkout";
+    yield* authorize(stored);
+    const synced = yield* syncTenantBilling((yield* store.tenant(server, tenantId)) ?? row);
     if (synced.changed) yield* pushLimit(server, tenantId);
     const action: BillingAction = isLive(synced.status) ? "portal" : "checkout";
-    const decision = yield* authorizeBilling({ account, keyId: server, tenantId, action, idToken });
-    if (decision === "unreachable") return yield* servicesUnavailable(UNREACHABLE_MESSAGE);
-    if (decision === "refused") {
-      return yield* new Forbidden({ code: "not_allowed", message: "You need the billing:manage permission on this tenant to manage its billing." });
-    }
+    if (action !== stored) yield* authorize(action);
     const config = yield* ServicesConfig;
     const returnUrl = `${config.publicUrl}/services/t/${encodeURIComponent(server)}/${encodeURIComponent(tenantId)}`;
     const current = (yield* store.tenant(server, tenantId)) ?? row;
@@ -224,6 +245,16 @@ export const handleStripeWebhook = (payload: string, signature: string | undefin
     yield* syncTenantBilling(tenant);
     yield* pushLimit(tenant.server_key, tenant.tenant_id);
     return { received: true };
+  });
+
+export const endPurgedBilling = (keyId: string, tenantIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const store = yield* TenantStore;
+    for (const tenantId of tenantIds) {
+      const tenant = yield* store.tenant(keyId, tenantId);
+      if (!tenant?.purged || !tenant.stripe_customer_id) continue;
+      yield* syncTenantBilling(tenant).pipe(Effect.catch((error) => Effect.logWarning("Could not cancel a purged tenant's Stripe subscription", error)));
+    }
   });
 
 export const resyncBilling = Effect.gen(function* () {

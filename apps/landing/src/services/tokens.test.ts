@@ -1,6 +1,7 @@
 import { assert, boolean, constantFrom, integer, property, record, string, stringMatching } from "fast-check";
 import { describe, it } from "vite-plus/test";
 import {
+  AUTHORIZE_TYP,
   ID_TOKEN_TTL_SECONDS,
   idToken,
   parseTenantId,
@@ -20,17 +21,19 @@ const account = record({
   email: stringMatching(/^[a-z]{1,10}@[a-z]{1,10}\.[a-z]{2,4}$/),
   emailVerified: boolean(),
 });
+const keyId = stringMatching(/^[0-9a-f]{64}$/).map((value) => `sha256:${value}`);
 const now = integer({ min: 1_600_000_000, max: 2_000_000_000 });
 
 describe("tenant grants", () => {
   it("always bind the grant typ, the server, the tenant and a ten-minute lifetime", async () => {
     await assert(
-      property(server, server, tenantId, account, now, (issuer, aud, tenant, who, at) => {
-        const token = tenantGrantToken({ issuer, server: aud, tenantId: tenant, account: who, now: at });
+      property(server, server, keyId, tenantId, account, now, (issuer, aud, serverKey, tenant, who, at) => {
+        const token = tenantGrantToken({ issuer, server: aud, serverKey, tenantId: tenant, account: who, now: at });
         return (
           token.typ === TENANT_GRANT_TYP &&
           token.claims.iss === issuer &&
           token.claims.aud === aud &&
+          token.claims.server_key === serverKey &&
           token.claims.tenant_id === tenant &&
           token.claims.sub === who.id &&
           token.claims.email === who.email &&
@@ -59,6 +62,22 @@ describe("ID tokens", () => {
           !("https://mattrax.app/orgs" in token.claims) &&
           token.claims.exp === at + ID_TOKEN_TTL_SECONDS &&
           ID_TOKEN_TTL_SECONDS === 300
+        );
+      }),
+    );
+  });
+});
+
+describe("authorize tokens", () => {
+  it("are ID tokens for the server's origin that always carry the authorize typ and never the grant typ", async () => {
+    await assert(
+      property(server, server, account, now, (issuer, aud, who, at) => {
+        const plain = idToken({ issuer, audience: aud, account: who, now: at });
+        const token = idToken({ issuer, audience: aud, account: who, now: at, typ: AUTHORIZE_TYP });
+        return (
+          token.typ === AUTHORIZE_TYP &&
+          plain.typ === undefined &&
+          JSON.stringify(token.claims) === JSON.stringify(plain.claims)
         );
       }),
     );

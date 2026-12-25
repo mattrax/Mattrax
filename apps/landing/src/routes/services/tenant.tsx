@@ -69,7 +69,17 @@ export default function TenantPage() {
                 description={current().hosted ? "Hosted by Mattrax Cloud." : "A self-hosted Mattrax server."}
               >
                 <DetailList>
-                  <Show when={current().origin}>{(origin) => <DetailRow label="Address">{origin()}</DetailRow>}</Show>
+                  <Show when={current().origin}>
+                    {(origin) => (
+                      <DetailRow label="Address">
+                        {origin()}
+                        <Show when={!current().hosted && !current().origin_confirmed}>
+                          {" "}
+                          <Badge variant="subtle">Unconfirmed</Badge>
+                        </Show>
+                      </DetailRow>
+                    )}
+                  </Show>
                   <DetailRow label="Tenant ID" mono copy={current().tenant_id}>
                     {current().tenant_id}
                   </DetailRow>

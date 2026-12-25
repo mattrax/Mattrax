@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import Stripe from "stripe";
-import { Entropy, BurstLimit, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { Entropy, BurstLimit, KeyAudit, Mailer, OriginProbe, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { Connections } from "./connections";
 import { TenantStore } from "./tenant-store";
 import { StripeClient } from "./stripe";
@@ -103,12 +103,19 @@ export const notConnected = Connections.layer(() => ({ request: async () => ({ e
 
 export const testServices = (
   db: DatabaseSync,
-  options: { readonly hostedServerKeys?: readonly string[]; readonly connections?: Layer.Layer<Connections>; readonly stripe?: Stripe } = {},
+  options: {
+    readonly hostedServerKeys?: readonly string[];
+    readonly connections?: Layer.Layer<Connections>;
+    readonly stripe?: Stripe;
+    readonly probe?: (origin: string) => string | null;
+    readonly burst?: (key: string) => boolean;
+    readonly roundTrip?: () => Promise<void>;
+  } = {},
 ) =>
   Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        Layer.succeed(Database, sqliteD1(db)),
+        Layer.succeed(Database, sqliteD1(db, options.roundTrip === undefined ? {} : { roundTrip: options.roundTrip })),
         Layer.succeed(ServicesConfig, { ...testConfig, hostedServerKeys: options.hostedServerKeys ?? [] }),
         options.connections ?? notConnected,
         Layer.succeed(Entropy, {
@@ -116,7 +123,8 @@ export const testServices = (
         }),
         Layer.succeed(StripeClient, options.stripe ?? new Stripe("sk_test_unused")),
         Layer.succeed(Mailer, { send: () => Effect.succeed("message") }),
-        Layer.succeed(BurstLimit, { allow: () => Effect.succeed(true) }),
+        Layer.succeed(BurstLimit, { allow: (key: string) => Effect.sync(() => options.burst?.(key) ?? true) }),
+        Layer.succeed(OriginProbe, { keyIdAt: (origin: string) => Effect.sync(() => options.probe?.(origin) ?? null) }),
         KeyAudit.layerNone,
         VendorTrust.layerApple,
         Vendor.layerGenerated,

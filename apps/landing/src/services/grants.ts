@@ -5,8 +5,8 @@ import { AuthInstance } from "./auth-instance";
 import { invalidRequest, normaliseOrigin, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
 import { BurstLimit, ServicesConfig } from "./platform";
 import { TenantStore } from "./tenant-store";
-import { grantServers, mayCreateTenant } from "./tenants";
-import { ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
+import { grantKey, grantServers } from "./tenants";
+import { AUTHORIZE_TYP, ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
 import type { Account, SignedTokenRequest } from "./tokens";
 
 export const IdTokenRequest = Schema.Struct({ audience: Schema.String });
@@ -59,6 +59,11 @@ export const signIdToken = (account: Account) => (audience: string) =>
     return yield* sign(idToken({ issuer: yield* issuer, audience, account, now: yield* nowSeconds }));
   });
 
+export const signAuthorizeToken = (account: Account) => (audience: string) =>
+  Effect.gen(function* () {
+    return yield* sign(idToken({ issuer: yield* issuer, audience, account, now: yield* nowSeconds, typ: AUTHORIZE_TYP }));
+  });
+
 export const issueIdToken = Effect.fn("tokens.idToken")(function* (account: Account, input: typeof IdTokenRequest.Type) {
   const audience = normaliseOrigin(input.audience);
   if (!audience) return yield* invalidRequest("The audience must be a Mattrax server origin.");
@@ -81,7 +86,8 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
   }
   const store = yield* TenantStore;
   const servers = yield* grantServers(account, yield* store.serversByOrigin(server));
-  if (!mayCreateTenant(servers, account.id)) {
+  const serverKey = grantKey(servers, account.id);
+  if (serverKey === null) {
     return yield* new Forbidden({
       code: "not_allowed",
       message:
@@ -91,6 +97,6 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
     });
   }
   const now = yield* nowSeconds;
-  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server, tenantId, account, now }));
+  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server, serverKey, tenantId, account, now }));
   return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS };
 });

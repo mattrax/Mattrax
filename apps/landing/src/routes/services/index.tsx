@@ -31,6 +31,9 @@ function TenantRow(props: { tenant: Tenant }) {
           <Badge variant={props.tenant.connected ? "success" : "subtle"} dot={props.tenant.connected ? "success" : "neutral"}>
             {props.tenant.connected ? "Connected" : "Offline"}
           </Badge>
+          <Show when={!props.tenant.hosted && !props.tenant.origin_confirmed}>
+            <Badge variant="subtle">Unconfirmed address</Badge>
+          </Show>
           <Show when={props.tenant.hosted}>
             <BillingBadge status={props.tenant.subscription_status ?? "none"} />
           </Show>

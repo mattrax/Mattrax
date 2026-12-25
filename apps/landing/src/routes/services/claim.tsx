@@ -44,7 +44,7 @@ export default function ClaimPage() {
                 <Input
                   id="claim-code"
                   autocomplete="off"
-                  placeholder="ABCD-EFGH"
+                  placeholder="ABCD-EFGH-JKLM"
                   value={code()}
                   onInput={(event) => setCode(event.currentTarget.value)}
                 />

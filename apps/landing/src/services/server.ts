@@ -18,7 +18,7 @@ import {
 import { claimServer, myTenants, tenantDetail } from "./tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { ServicesConfig } from "./platform";
-import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, signIdToken, TenantGrantRequest } from "./grants";
+import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, signAuthorizeToken, TenantGrantRequest } from "./grants";
 import { handleStripeWebhook, startBilling } from "./billing";
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -98,7 +98,8 @@ function AccountTokenRoutes() {
         yield* requireSameOrigin;
         const account = yield* sessionAccount;
         const input = yield* jsonBody(ClaimRequest);
-        return HttpServerResponse.jsonUnsafe(yield* claimServer(account, input));
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        return HttpServerResponse.jsonUnsafe(yield* claimServer(account, input, request.headers["cf-connecting-ip"]?.trim() || null));
       }),
     ),
     route(
@@ -125,7 +126,7 @@ function AccountTokenRoutes() {
         yield* requireSameOrigin;
         const account = yield* sessionAccount;
         const params = yield* HttpRouter.params;
-        return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? "", signIdToken(account)));
+        return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? "", signAuthorizeToken(account)));
       }),
     ),
     route(

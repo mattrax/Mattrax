@@ -1,7 +1,8 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Data, Effect, Layer } from "effect";
 import type { MattraxAccount } from "./matching";
 import { accountKeys } from "./matching";
 import type { PublishedTenant } from "./protocol";
+import { MAX_SERVER_ACCESS_ENTRIES } from "./protocol";
 import { Database } from "./store";
 
 export interface ServerRow {
@@ -14,6 +15,7 @@ export interface ServerRow {
   readonly owner_user_id: string | null;
   readonly claim_code: string | null;
   readonly claim_expires_at: number | null;
+  readonly origin_confirmed: number;
 }
 
 export interface TenantRow {
@@ -21,18 +23,21 @@ export interface TenantRow {
   readonly tenant_id: string;
   readonly name: string;
   readonly deleted: number;
+  readonly purged: number;
   readonly updated_at: number;
   readonly stripe_customer_id: string | null;
   readonly stripe_subscription_id: string | null;
   readonly subscription_status: string | null;
+  readonly limit_version: number;
 }
+
+export class TooManyAccessEntries extends Data.TaggedError("TooManyAccessEntries")<{ readonly count: number }> {}
 
 export interface TenantPermissions {
   readonly server_key: string;
   readonly tenant_id: string;
   readonly permissions: readonly string[];
 }
-
 
 const make = Effect.gen(function* () {
   const db = yield* Database;
@@ -61,10 +66,25 @@ const make = Effect.gen(function* () {
   const touch = (keyId: string, now: number) => run("UPDATE servers SET last_seen_at = ?2 WHERE key_id = ?1", keyId, now);
 
   const recordHello = (keyId: string, origin: string, version: string, now: number) =>
-    run("UPDATE servers SET origin = ?2, version = ?3, last_seen_at = ?4 WHERE key_id = ?1", keyId, origin, version, now);
+    run(
+      "UPDATE servers SET origin_confirmed = CASE WHEN origin IS ?2 THEN origin_confirmed ELSE 0 END, origin = ?2, version = ?3, last_seen_at = ?4 WHERE key_id = ?1",
+      keyId,
+      origin,
+      version,
+      now,
+    );
 
-  const setClaimCode = (keyId: string, code: string, expiresAt: number) =>
-    run("UPDATE servers SET claim_code = ?2, claim_expires_at = ?3 WHERE key_id = ?1 AND owner_user_id IS NULL", keyId, code, expiresAt);
+  const setOriginConfirmed = (keyId: string, origin: string, confirmed: boolean) =>
+    run("UPDATE servers SET origin_confirmed = ?3 WHERE key_id = ?1 AND origin = ?2", keyId, origin, confirmed ? 1 : 0);
+
+  const issueClaimCode = (keyId: string, code: string, now: number, expiresAt: number) =>
+    run(
+      "UPDATE servers SET claim_code = ?2, claim_expires_at = ?4 WHERE key_id = ?1 AND owner_user_id IS NULL AND (claim_code IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= ?3)",
+      keyId,
+      code,
+      now,
+      expiresAt,
+    );
 
   const claim = (code: string, userId: string, now: number) =>
     first<{ key_id: string; origin: string | null }>(
@@ -80,30 +100,37 @@ const make = Effect.gen(function* () {
     first<TenantRow>("SELECT * FROM tenants WHERE server_key = ?1 AND tenant_id = ?2", keyId, tenantId);
 
   const replaceTenants = (keyId: string, tenants: readonly PublishedTenant[], now: number) =>
-    query(() =>
-      db.batch([
-        db.prepare("DELETE FROM tenant_access WHERE server_key = ?1").bind(keyId),
-        db.prepare("UPDATE tenants SET deleted = 1, updated_at = ?2 WHERE server_key = ?1 AND deleted = 0").bind(keyId, now),
-        ...tenants.flatMap((published) => [
-          db
-            .prepare(
-              "INSERT INTO tenants (server_key, tenant_id, name, deleted, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (server_key, tenant_id) DO UPDATE SET name = excluded.name, deleted = excluded.deleted, updated_at = excluded.updated_at",
-            )
-            .bind(keyId, published.id, published.name, published.deleted ? 1 : 0, now),
-          ...published.access.map((entry) =>
+    Effect.gen(function* () {
+      const count = tenants.reduce((sum, tenant) => sum + tenant.access.length, 0);
+      if (count > MAX_SERVER_ACCESS_ENTRIES) return yield* new TooManyAccessEntries({ count });
+      const before = yield* all<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE server_key = ?1 AND purged = 0", keyId);
+      const published = new Set(tenants.map((tenant) => tenant.id));
+      yield* query(() =>
+        db.batch([
+          db.prepare("DELETE FROM tenant_access WHERE server_key = ?1").bind(keyId),
+          db.prepare("UPDATE tenants SET deleted = 1, purged = 1, updated_at = ?2 WHERE server_key = ?1 AND purged = 0").bind(keyId, now),
+          ...tenants.flatMap((tenant) => [
             db
-              .prepare("INSERT INTO tenant_access (server_key, tenant_id, kind, value, permissions) VALUES (?1, ?2, ?3, ?4, ?5)")
-              .bind(keyId, published.id, entry.kind, entry.value, JSON.stringify(entry.permissions)),
-          ),
+              .prepare(
+                "INSERT INTO tenants (server_key, tenant_id, name, deleted, purged, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5) ON CONFLICT (server_key, tenant_id) DO UPDATE SET name = excluded.name, deleted = excluded.deleted, purged = 0, updated_at = excluded.updated_at",
+              )
+              .bind(keyId, tenant.id, tenant.name, tenant.deleted ? 1 : 0, now),
+            db
+              .prepare(
+                "INSERT INTO tenant_access (server_key, tenant_id, kind, value, permissions) SELECT ?1, ?2, json_extract(entry.value, '$.kind'), json_extract(entry.value, '$.value'), json(json_extract(entry.value, '$.permissions')) FROM json_each(?3) AS entry",
+              )
+              .bind(keyId, tenant.id, JSON.stringify(tenant.access.map((entry) => ({ kind: entry.kind, value: entry.value, permissions: entry.permissions })))),
+          ]),
         ]),
-      ]),
-    ).pipe(Effect.asVoid);
+      );
+      return before.map((row) => row.tenant_id).filter((tenantId) => !published.has(tenantId));
+    });
 
   const accessFor = (account: MattraxAccount) =>
     Effect.gen(function* () {
       const keys = accountKeys(account);
       const rows = yield* all<{ server_key: string; tenant_id: string; permissions: string }>(
-        "SELECT server_key, tenant_id, permissions FROM tenant_access WHERE (kind = 'subject' AND value = ?1) OR (kind = 'email' AND value = ?2) OR (kind = 'email_domain' AND value = ?3) ORDER BY server_key, tenant_id",
+        "SELECT access.server_key, access.tenant_id, access.permissions FROM tenant_access AS access JOIN servers ON servers.key_id = access.server_key WHERE (access.kind = 'subject' AND access.value = ?1) OR (access.kind = 'email' AND access.value = ?2) OR (access.kind = 'email_domain' AND access.value = ?3 AND servers.origin_confirmed = 1) ORDER BY access.server_key, access.tenant_id",
         keys.subject,
         keys.email,
         keys.emailDomain,
@@ -132,7 +159,7 @@ const make = Effect.gen(function* () {
 
   const setSubscription = (keyId: string, tenantId: string, subscriptionId: string | null, status: string | null) =>
     run(
-      "UPDATE tenants SET stripe_subscription_id = ?3, subscription_status = ?4 WHERE server_key = ?1 AND tenant_id = ?2",
+      "UPDATE tenants SET stripe_subscription_id = ?3, subscription_status = ?4, limit_version = limit_version + 1 WHERE server_key = ?1 AND tenant_id = ?2",
       keyId,
       tenantId,
       subscriptionId,
@@ -149,7 +176,8 @@ const make = Effect.gen(function* () {
     recordDisconnected,
     touch,
     recordHello,
-    setClaimCode,
+    setOriginConfirmed,
+    issueClaimCode,
     claim,
     tenantsOf,
     tenant,

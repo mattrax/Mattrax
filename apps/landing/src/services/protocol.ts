@@ -7,6 +7,7 @@ export const REQUEST_TIMEOUT_MS = 10_000;
 export const MAX_TENANTS = 1000;
 export const MAX_ACCESS_ENTRIES = 1000;
 export const MAX_PERMISSIONS = 64;
+export const MAX_SERVER_ACCESS_ENTRIES = 10_000;
 
 export type Json = null | boolean | number | string | readonly Json[] | JsonObject;
 
@@ -59,6 +60,7 @@ export interface Hello {
 export interface TenantLimit {
   readonly tenant_id: string;
   readonly limit: number | null;
+  readonly version: number;
 }
 
 export interface HelloReply {
@@ -84,10 +86,7 @@ export interface ApnsSignReply {
   readonly plist: string;
 }
 
-export interface SetLimit {
-  readonly tenant_id: string;
-  readonly limit: number | null;
-}
+export type SetLimit = TenantLimit;
 
 export interface Authorize {
   readonly id_token: string;
@@ -241,7 +240,7 @@ export function helloReplyBody(reply: HelloReply): JsonObject {
     hosted: reply.hosted,
     claimed: reply.claimed,
     ...(reply.claim_url === undefined ? null : { claim_url: reply.claim_url }),
-    limits: reply.limits.map((limit) => ({ tenant_id: limit.tenant_id, limit: limit.limit })),
+    limits: reply.limits.map((limit) => ({ tenant_id: limit.tenant_id, limit: limit.limit, version: limit.version })),
   };
 }
 

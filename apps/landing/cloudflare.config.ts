@@ -30,7 +30,6 @@ export default defineConfig((ctx) => ({
     // requests that do not match an asset. src/entry.ts wraps it to add the
     // daily cron.
     entrypoint,
-    // One ServerConnection per server key holds that server's WebSockets (/services/connect).
     exports: {
       ServerConnection: exports.durableObject({ storage: "sqlite" }),
     },
@@ -40,7 +39,6 @@ export default defineConfig((ctx) => ({
       notFoundHandling: ctx.mode === "development" ? "none" : "404-page",
       runWorkerFirst: ["/ph_4DkU/*", "/services", "/services/*", "/.well-known/openid-configuration"],
     },
-    // Vendor certificate renewal (see src/services/vendor.ts), subscription resync, enrollment limits and hosted usage.
     triggers: [triggers.scheduled({ schedule: "17 8 * * *" })],
     env: {
       // Hosted services (/services/api). Tables are created by the SQL files
@@ -63,13 +61,10 @@ export default defineConfig((ctx) => ({
       ),
       // Stripe billing for hosted tenants. Set as Worker secrets, or in .dev.vars
       // for development. STRIPE_API_KEY is the runtime restricted key;
-      // STRIPE_WEBHOOK_SECRET signs the tenant subscription events Stripe sends to /services/api/stripe/webhook.
-      // Each hosted tenant is its own Stripe customer; no account is ever a customer.
+      // STRIPE_WEBHOOK_SECRET is the webhook signing secret.
       // Prices are found at runtime by their lookup keys (src/services/stripe.ts).
       STRIPE_API_KEY: bindings.secret(),
       STRIPE_WEBHOOK_SECRET: bindings.secret(),
-      // JSON array of the key IDs of the servers Mattrax hosts (Mattrax Cloud's
-      // key ID is on its /api/v1/health). Their tenants are billed.
       HOSTED_SERVER_KEYS: bindings.text(JSON.stringify([])),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),

@@ -19,7 +19,6 @@ const BASE32 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const randomBase32 = (length: number) =>
   Effect.map(randomBytes(length), (bytes) => Array.from(bytes, (byte) => BASE32[byte % BASE32.length]).join(""));
 
-/** Codes are typed in groups of four, in any case and with any separators. */
 export function normaliseCode(value: string): string {
   return value.toUpperCase().replaceAll(/[^A-Z0-9]/g, "");
 }

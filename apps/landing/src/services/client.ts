@@ -29,6 +29,7 @@ export interface Tenant {
   readonly name: string;
   readonly deleted: boolean;
   readonly origin: string | null;
+  readonly origin_confirmed: boolean;
   readonly connected: boolean;
   readonly hosted: boolean;
   readonly permissions: readonly string[];
