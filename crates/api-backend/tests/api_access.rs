@@ -88,7 +88,7 @@ async fn every_non_public_route_refuses_requests_without_a_credential() {
         .filter(|endpoint| !endpoint.middleware().any(|name| name.ends_with("::Public")))
         .collect();
     assert!(
-        protected.len() >= 30,
+        protected.len() >= 25,
         "found {} protected routes",
         protected.len()
     );

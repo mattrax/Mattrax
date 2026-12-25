@@ -345,8 +345,7 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             let active = active_record(&records).and_then(summary);
             let mut warnings = Vec::new();
             if let Some(active) = &active
-                && let Some(warning) =
-                    crate::warnings::apns_expiry_warning(active.not_after, now)
+                && let Some(warning) = crate::warnings::apns_expiry_warning(active.not_after, now)
             {
                 warnings.push(format!(
                     "{} (Apple ID {})",

@@ -5,7 +5,9 @@
 //! I/O the machine asks for. Handlers reach the shell through `Services`.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future as _;
 use std::sync::Arc;
+use std::task::Poll;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -13,10 +15,10 @@ use mttx_domain::{Permission, TenantId};
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
 use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
-    ApnsSign, ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, Connection,
-    ConnectionEffect, ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply,
-    Outcome, PublishedTenant, RequestKind, ServerRequest, SetLimit, SigningKey, TenantUsage,
-    Tenants, UsageReply, decode_server_inbound, encode,
+    ApnsSign, ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, Connection, ConnectionEffect,
+    ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply, Outcome,
+    PublishedTenant, RequestKind, ServerRequest, SetLimit, SigningKey, TenantUsage, Tenants,
+    UsageReply, decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
@@ -51,7 +53,10 @@ pub enum SignError {
     /// This replica isn't connected to Cloud Services.
     NotConnected,
     /// Cloud Services refused, or didn't answer in time.
-    Refused { code: String, message: String },
+    Refused {
+        code: String,
+        message: String,
+    },
     Internal(String),
 }
 
@@ -165,6 +170,9 @@ pub async fn sign_apns(
     tenant: &TenantId,
     csr_der: &[u8],
 ) -> Result<Vec<u8>, SignError> {
+    if !state.services.status().connected {
+        return Err(SignError::NotConnected);
+    }
     let (reply, answer) = oneshot::channel();
     let request = ApnsSign {
         tenant_id: tenant.clone(),
@@ -204,7 +212,10 @@ pub async fn snapshot(state: &ApiState) -> Result<Tenants, String> {
         .map_err(|error| error.to_string())?;
     let mut published = Vec::with_capacity(tenants.len());
     for tenant in tenants {
-        let access = match (&identity, state.active_config_and_version(&tenant.id).await?) {
+        let access = match (
+            &identity,
+            state.active_config_and_version(&tenant.id).await?,
+        ) {
             (Some(identity), Some((config, _))) => match state.cached_access(&config).await {
                 Ok(access) => access.published(identity),
                 Err(_) => Vec::new(),
@@ -497,7 +508,9 @@ impl Shell {
                     request: ServerRequest::Tenants(tenants),
                 });
             }
-            Err(error) => tracing::error!(%error, "services: could not list the tenants to publish"),
+            Err(error) => {
+                tracing::error!(%error, "services: could not list the tenants to publish")
+            }
         }
     }
 
@@ -572,6 +585,30 @@ enum Wake {
     Timer,
 }
 
+/// Waits for the next thing to do: a frame first, then a command, then a timer.
+async fn wake(
+    state: &ApiState,
+    socket: &mut Option<WebSocket>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    deadline: Option<time::OffsetDateTime>,
+) -> Wake {
+    let mut frame = std::pin::pin!(next_frame(socket));
+    let mut timer = std::pin::pin!(until(state, deadline));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(frame) = frame.as_mut().poll(cx) {
+            return Poll::Ready(Wake::Frame(frame));
+        }
+        if let Poll::Ready(command) = commands.poll_recv(cx) {
+            return Poll::Ready(Wake::Command(command));
+        }
+        if let Poll::Ready(()) = timer.as_mut().poll(cx) {
+            return Poll::Ready(Wake::Timer);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// This replica's connection to Cloud Services. Returns at once when Cloud Services is off,
 /// or when another `run` already owns the connection.
 pub async fn run(state: Arc<ApiState>) {
@@ -603,17 +640,7 @@ pub async fn run(state: Arc<ApiState>) {
             .machine
             .as_ref()
             .and_then(ConnectionState::next_deadline);
-        #[expect(
-            clippy::disallowed_macros,
-            reason = "biased: frames first, then commands, then timers, in a fixed order"
-        )]
-        let wake = tokio::select! {
-            biased;
-            frame = next_frame(&mut shell.socket) => Wake::Frame(frame),
-            command = commands.recv() => Wake::Command(command),
-            () = until(&state, deadline) => Wake::Timer,
-        };
-        match wake {
+        match wake(&state, &mut shell.socket, &mut commands, deadline).await {
             Wake::Frame(Some(Ok(text))) => {
                 let event = match decode_server_inbound(&text) {
                     Ok(frame) => ConnectionEvent::Frame(frame),

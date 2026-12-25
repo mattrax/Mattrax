@@ -120,7 +120,11 @@ impl Settings {
                 .unwrap_or_else(|| data_dir.join("run")),
             data_dir,
             secret_key,
-            services_url: services_url(debug, on_off("MATTRAX_SERVICES", var("MATTRAX_SERVICES"), true)?, var("MATTRAX_SERVICES_URL"))?,
+            services_url: services_url(
+                debug,
+                on_off("MATTRAX_SERVICES", var("MATTRAX_SERVICES"), true)?,
+                var("MATTRAX_SERVICES_URL"),
+            )?,
             apns_url: var("MATTRAX_APNS_URL")
                 .unwrap_or_else(|| "https://api.push.apple.com".to_owned())
                 .trim_end_matches('/')

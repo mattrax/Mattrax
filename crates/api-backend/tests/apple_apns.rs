@@ -12,8 +12,8 @@
 use mttx_api::AppleApnsStatus;
 use mttx_domain::{Email, Permission};
 use mttx_testkit::{
-    APPLE_TOPIC, ApnsIdentity, AppleTenant, StatusCode, TestResponse, TestResponseExt,
-    TestServer, unique_email,
+    APPLE_TOPIC, ApnsIdentity, AppleTenant, StatusCode, TestResponse, TestResponseExt, TestServer,
+    unique_email,
 };
 
 async fn with_services() -> (TestServer, AppleTenant) {

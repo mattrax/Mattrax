@@ -30,6 +30,7 @@ mod admin;
 mod android;
 mod apple;
 mod auth;
+mod cloud;
 mod creator;
 mod dpop;
 mod fake_http;
@@ -38,7 +39,6 @@ mod response;
 mod saml;
 mod server;
 mod util;
-mod cloud;
 
 pub use admin::{config_json, file_ref, secret_ref};
 pub use android::{

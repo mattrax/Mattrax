@@ -54,7 +54,10 @@ async fn tenants(socket: &mut CloudSocket) -> Tenants {
     let ServerRequest::Tenants(tenants) = request.request else {
         panic!("expected tenants, got {:?}", request.request);
     };
-    socket.respond(&request.id, Outcome::ok(&mttx_services_sdk::Empty {}).unwrap());
+    socket.respond(
+        &request.id,
+        Outcome::ok(&mttx_services_sdk::Empty {}).unwrap(),
+    );
     tenants
 }
 
@@ -96,7 +99,11 @@ async fn the_server_proves_its_key_says_hello_and_publishes_every_tenant() {
         entry.access[0].narrowing,
         Narrowing::Email(tenant.owner.as_str().to_ascii_lowercase())
     );
-    assert!(entry.access[0].permissions.contains(&"billing:manage".to_owned()));
+    assert!(
+        entry.access[0]
+            .permissions
+            .contains(&"billing:manage".to_owned())
+    );
 
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
@@ -213,7 +220,9 @@ async fn authorize(socket: &mut CloudSocket, request: Authorize) -> bool {
     let Outcome::Ok(body) = socket.call(CloudRequest::Authorize(request)).await else {
         panic!("authorize failed");
     };
-    serde_json::from_value::<AuthorizeReply>(body).unwrap().allowed
+    serde_json::from_value::<AuthorizeReply>(body)
+        .unwrap()
+        .allowed
 }
 
 #[tokio::test]
@@ -315,4 +324,3 @@ async fn health_reports_services_off() {
     assert_eq!(health.services.state, ServicesState::Off);
     assert_eq!(health.services.key_id, None);
 }
-

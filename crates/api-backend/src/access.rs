@@ -596,10 +596,7 @@ mod tests {
         };
         let (name, domain, has_email, shout) = account;
         let subject = NAMES[usize::from(name) % NAMES.len()];
-        let address = format!(
-            "{subject}@{}",
-            DOMAINS[usize::from(domain) % DOMAINS.len()]
-        );
+        let address = format!("{subject}@{}", DOMAINS[usize::from(domain) % DOMAINS.len()]);
         let address = if shout {
             address.to_ascii_uppercase()
         } else {
@@ -619,7 +616,8 @@ mod tests {
             email: address,
             email_verified: has_email,
         };
-        let published = mttx_services_sdk::account_permissions(&access.published(MATTRAX), &account);
+        let published =
+            mttx_services_sdk::account_permissions(&access.published(MATTRAX), &account);
         let evaluated: BTreeSet<String> = access
             .permissions(&who)
             .iter()
