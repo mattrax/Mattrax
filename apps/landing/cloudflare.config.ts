@@ -59,7 +59,9 @@ export default defineConfig((ctx) => ({
           : "arn:aws:kms:us-east-1:101829795063:key/mrk-70e91f38548f49bb922092f035768c23",
       ),
       STRIPE_API_KEY: bindings.secret(),
-      HOSTED_SERVER_KEYS: bindings.text(JSON.stringify([])),
+      HOSTED_SERVER_KEYS: bindings.text(
+        JSON.stringify(["sha256:a81bd7c589e90c8a22966d09a6967a9ef3c6c0162fca97ca6b4642d7c7d819d6"]),
+      ),
       FREE_DEVICES: bindings.text("5"),
       // Per-IP bursts on open endpoints, such as the vendor certificate upload.
       BURST_LIMIT: bindings.rateLimit({ namespace: "1001", simple: { limit: 10, period: 60 } }),
