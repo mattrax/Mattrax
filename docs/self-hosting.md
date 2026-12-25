@@ -156,7 +156,13 @@ is `none`:
 | `none` | Tenant creation is off. Can't be combined with other entries. |
 
 The variable is required: the server doesn't start when it's unset or empty.
-`services` and `mattrax:` entries need Cloud Services on.
+`services` and `mattrax:` entries need Cloud Services on. With `none`, creating a
+tenant is refused with `403 tenant-creation-off`.
+
+`GET /api/v1/health` reports the setting as `tenant_creation`: `services` (creation
+grants are accepted for some Mattrax account), `any_account` (for every one) and
+`secret` (a setup secret is listed). Creation is off when `services` and `secret`
+are both false.
 
 Cloud Services issues a creation grant to any signed-in Mattrax account; your
 server decides. A grant for an account the variable doesn't allow is refused
