@@ -317,6 +317,7 @@ fn health(keys: &[&str], services: bool) -> Health {
             },
             key_id: services.then(|| "sha256:00".to_owned()),
             claimed: false,
+            hosted: false,
         },
         tenant_creation: TenantCreation {
             services,

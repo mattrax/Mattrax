@@ -52,6 +52,7 @@ fn health(state: Arc<ApiState>) -> Handled<System> {
                     state: crate::services::api_state(&state),
                     key_id,
                     claimed: state.services.status().claimed,
+                    hosted: state.services.status().hosted,
                 },
                 tenant_creation: TenantCreation {
                     services: state.tenant_creators.services,

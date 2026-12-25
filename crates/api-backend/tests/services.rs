@@ -108,6 +108,7 @@ async fn the_server_proves_its_key_says_hello_and_publishes_every_tenant() {
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
     assert!(!health.services.claimed);
+    assert!(!health.services.hosted);
 }
 
 #[tokio::test]

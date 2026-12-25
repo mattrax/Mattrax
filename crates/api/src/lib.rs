@@ -229,6 +229,8 @@ pub struct ServicesHealth {
     pub key_id: Option<String>,
     /// Whether a Mattrax account has claimed this server on Cloud Services, as of the last connection.
     pub claimed: bool,
+    /// Whether Cloud Services hosts this server (Mattrax Cloud), as of the last connection. Hosted servers are never claimed.
+    pub hosted: bool,
 }
 
 /// A tenant's use of Mattrax Cloud Services.

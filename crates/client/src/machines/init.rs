@@ -71,7 +71,7 @@ pub struct Facts {
     pub creation: TenantCreation,
     /// Whether Cloud Services is on at the server, so tenants can name `mattrax`.
     pub mattrax: bool,
-    /// Whether the server is connected to Cloud Services and no Mattrax account has claimed it.
+    /// Whether the server is self-hosted, connected to Cloud Services, and no Mattrax account has claimed it.
     pub unclaimed: bool,
 }
 
@@ -591,7 +591,8 @@ impl Machine for Init {
                     creation: health.tenant_creation,
                     mattrax: health.services.state != ServicesState::Off,
                     unclaimed: health.services.state == ServicesState::Connected
-                        && !health.services.claimed,
+                        && !health.services.claimed
+                        && !health.services.hosted,
                 };
                 after_health(context, pending.clone(), facts)
             }
