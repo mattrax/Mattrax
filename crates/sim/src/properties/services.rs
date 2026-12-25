@@ -1,22 +1,21 @@
 //! Cloud Services and the server's connection to it. Checked after every
-//! step: an account sees exactly the tenants whose last published access
-//! matches it (by email domain only once the origin is confirmed), Cloud
-//! Services never sends a self-hosted server a limit and the server never
-//! stores one, every stored limit is the one Cloud Services sent with its
-//! version, a purged tenant has no live subscription, and billing happens
-//! only on the server's word or, while it is disconnected, on its last
-//! published access. Checked after healing: a connected server's
-//! published access, as Cloud Services holds it, is the server's own, and
-//! its enrollment limits are Cloud Services'.
+//! step: a routing row exists only for a server that forwarded a fresh ID
+//! token Cloud issued for that server's origin; a delivered purge leaves its
+//! tenant with no live subscription; Cloud Services never sends a self-hosted
+//! server a limit and the server never stores one; every stored limit is the
+//! one Cloud Services sent with its version. Checked after healing: a
+//! connected server answers every account's access as its active
+//! configurations say, and its enrollment limits are Cloud Services'.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use mttx_services_sdk::{Limits, Narrowing, PublishedEntry, account_permissions};
+use mttx_services_sdk::{
+    AccessReply, AccessRequest, CloudRequest, Limits, Outcome as CloudOutcome,
+};
 
-use crate::actions::{Actor, Role};
-use crate::cloud::BILLING_PERMISSION;
-use crate::services::{BillingBasis, account};
-use crate::world::{Failure, Provider, ServicesMode, World};
+use crate::actions::Actor;
+use crate::services::account;
+use crate::world::{Failure, ServicesMode, World};
 
 impl World {
     /// The properties checked after every step.
@@ -24,7 +23,7 @@ impl World {
         if self.config().services == ServicesMode::Off {
             return Ok(());
         }
-        self.check_account_view()?;
+        self.check_routing()?;
         self.check_self_hosted_limits().await?;
         self.check_limit_versions().await?;
         self.check_purge_ends_billing()?;
@@ -40,48 +39,33 @@ impl World {
         Ok(())
     }
 
-    /// An account sees a tenant on mattrax.app exactly when the access its
-    /// server last published matches the account, with the permissions those
-    /// entries give.
-    fn check_account_view(&self) -> Result<(), Failure> {
+    /// Every routing row was made by a `signed_in` that Cloud Services accepted, and
+    /// every accepted one carried a token it issued, fresh, for the origin
+    /// its server announced. Nothing else routes an account.
+    fn check_routing(&self) -> Result<(), Failure> {
         let cloud = self.services.fake.cloud();
-        let Some(key) = cloud.server_key.clone() else {
-            return Ok(());
-        };
-        let published = cloud.published.get(&key).cloned().unwrap_or_default();
-        for actor in Actor::ALL {
-            let account = account(&actor.email());
-            let seen: BTreeMap<String, BTreeSet<String>> = cloud
-                .access_for(&account)
-                .into_iter()
-                .filter(|((owner, _), _)| *owner == key)
-                .map(|((_, tenant), permissions)| (tenant, permissions))
-                .collect();
-            let confirmed = cloud
-                .servers
-                .get(&key)
-                .is_some_and(|server| server.confirmed);
-            let expected: BTreeMap<String, BTreeSet<String>> = published
-                .iter()
-                .map(|tenant| {
-                    let access: Vec<PublishedEntry> = tenant
-                        .access
-                        .iter()
-                        .filter(|entry| {
-                            confirmed || !matches!(entry.narrowing, Narrowing::EmailDomain(_))
-                        })
-                        .cloned()
-                        .collect();
-                    (tenant.id.as_str().to_owned(), access)
-                })
-                .filter(|(_, access)| access.iter().any(|entry| entry.matches(&account)))
-                .map(|(tenant, access)| (tenant, account_permissions(&access, &account)))
-                .collect();
-            if seen != expected {
+        for sign_in in cloud.sign_ins.iter().filter(|sign_in| sign_in.accepted) {
+            if !(sign_in.genuine && sign_in.fresh) {
                 return Err(Failure::new(
-                    "cloud-account-view",
+                    "routing-genuine",
                     format!(
-                        "{actor:?} sees {seen:?} on mattrax.app, but the last published access gives {expected:?}"
+                        "Cloud Services routed {sign_in:?}, which isn't a fresh token it issued for its origin"
+                    ),
+                ));
+            }
+        }
+        for ((subject, key), origin) in &cloud.routes {
+            let forwarded = cloud.sign_ins.iter().any(|sign_in| {
+                sign_in.accepted
+                    && sign_in.key == *key
+                    && sign_in.subject == *subject
+                    && sign_in.origin == *origin
+            });
+            if !forwarded {
+                return Err(Failure::new(
+                    "routing-genuine",
+                    format!(
+                        "{subject} is routed to {key} at {origin}, but no accepted sign-in made that row"
                     ),
                 ));
             }
@@ -157,74 +141,25 @@ impl World {
         Ok(())
     }
 
-    /// When purge removes a tenant from the server's snapshot, Cloud Services
-    /// cancels its subscription.
+    /// A purge Cloud Services received cancels its tenant's subscription.
     fn check_purge_ends_billing(&self) -> Result<(), Failure> {
         let cloud = self.services.fake.cloud();
-        let Some(key) = cloud.server_key.clone() else {
-            return Ok(());
-        };
-        let Some(published) = cloud.published.get(&key) else {
-            return Ok(());
-        };
-        let listed: BTreeSet<&str> = published.iter().map(|tenant| tenant.id.as_str()).collect();
-        if let Some(((_, tenant), _)) = cloud.tenants.iter().find(|((owner, tenant), row)| {
-            *owner == key && !listed.contains(tenant.as_str()) && row.subscribed()
-        }) {
+        if let Some((key, tenant)) = cloud
+            .purges
+            .iter()
+            .find(|(key, tenant)| cloud.subscribed(key, tenant))
+        {
             return Err(Failure::new(
                 "purge-ends-billing",
-                format!("purged tenant {tenant} still has a live subscription"),
+                format!("purged tenant {tenant} on {key} still has a live subscription"),
             ));
         }
         Ok(())
     }
 
-    /// A billing action happens only after the server answered `authorize`
-    /// with `allowed`, or, while the server is disconnected, for an account
-    /// the last published access gives `billing:manage`.
-    pub(crate) fn judge_billing(
-        &self,
-        actor: Actor,
-        key: &str,
-        tenant: &str,
-        allowed: bool,
-        basis: &BillingBasis,
-    ) -> Result<(), Failure> {
-        let account = account(&actor.email());
-        let published = self
-            .services
-            .fake
-            .cloud()
-            .published
-            .get(key)
-            .and_then(|tenants| {
-                tenants
-                    .iter()
-                    .find(|published| published.id.as_str() == tenant)
-                    .map(|published| account_permissions(&published.access, &account))
-            })
-            .unwrap_or_default();
-        let may = match basis {
-            BillingBasis::Authorized { allowed } => *allowed,
-            BillingBasis::Fallback { connected } => {
-                !connected && published.contains(BILLING_PERMISSION)
-            }
-        };
-        if allowed && !may {
-            return Err(Failure::new(
-                "billing-authorized",
-                format!(
-                    "{actor:?} managed tenant {tenant}'s billing on {basis:?}, with published permissions {published:?}"
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Liveness: once every replica is connected again, Cloud Services holds
-    /// the access the server publishes, that access is what each tenant's
-    /// active configuration grants through `mattrax`, and every tenant's
-    /// enrollment limit is Cloud Services'.
+    /// Liveness: once every replica is connected again, the server answers
+    /// each account's access as its active configurations give it, and every
+    /// tenant's enrollment limit is Cloud Services'.
     pub(crate) async fn converged_services(&mut self) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off {
             return Ok(());
@@ -246,46 +181,24 @@ impl World {
                 )));
             }
         }
-        let snapshot = mttx_api_backend::services::snapshot(&self.replicas[0].state)
-            .await
-            .map_err(fail)?;
-        let held = self.services.fake.cloud().published.get(&key).cloned();
-        if held.as_ref() != Some(&snapshot.tenants) {
-            return Err(fail(format!(
-                "Cloud Services holds {held:?} for the server, which publishes {:?}",
-                snapshot.tenants
-            )));
-        }
-        for tenant in self.tenants.iter().filter(|tenant| !tenant.purged) {
-            let Some(published) = snapshot
-                .tenants
-                .iter()
-                .find(|published| published.id.as_str() == tenant.id)
-            else {
-                return Err(fail(format!("tenant {} isn't published", tenant.id)));
-            };
-            if published.deleted != tenant.deleted_at.is_some() {
-                return Err(fail(format!(
-                    "tenant {} is published with deleted {}",
-                    tenant.id, published.deleted
-                )));
-            }
-            for actor in Actor::ALL {
-                let role = match self.config().provider {
-                    Provider::Mattrax => tenant
-                        .active_access()
-                        .and_then(|access| access.get(&actor))
-                        .copied(),
-                    Provider::Tenant => None,
-                };
-                let permissions = account_permissions(&published.access, &account(&actor.email()));
-                let billing = permissions.contains(BILLING_PERMISSION);
-                if permissions.is_empty() != role.is_none()
-                    || billing != (role == Some(Role::Administrator))
-                {
+        let enabled = self
+            .replicas
+            .iter()
+            .any(|replica| replica.state.services_enabled());
+        for actor in Actor::ALL.into_iter().filter(|_| enabled) {
+            let request = CloudRequest::Access(AccessRequest {
+                account: account(&actor.email()),
+            });
+            match self.cloud_request(request).await? {
+                Some((_, CloudOutcome::Ok(body))) => {
+                    let reply: AccessReply = serde_json::from_value(body.clone())
+                        .map_err(|error| fail(format!("access answered {body}: {error}")))?;
+                    self.judge_access(actor, &reply.tenants)
+                        .map_err(|failure| fail(failure.to_string()))?;
+                }
+                other => {
                     return Err(fail(format!(
-                        "tenant {} publishes {permissions:?} for {actor:?}, whose role is {role:?}",
-                        tenant.id
+                        "the connected server couldn't answer access for {actor:?}: {other:?}"
                     )));
                 }
             }

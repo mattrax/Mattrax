@@ -118,28 +118,22 @@ pub(crate) fn trusts_key(services: ServicesMode) -> bool {
     services != ServicesMode::Cloud
 }
 
-/// Whether a world's server lets Cloud Services grant creation.
+/// Whether a world's server lets Cloud Services grant creation at all.
 pub(crate) fn trusts_services(services: ServicesMode) -> bool {
     services != ServicesMode::Off
 }
 
-/// `MATTRAX_TENANT_CREATORS` for a world's replica. Mattrax Cloud leaves it
-/// unset, so Cloud Services is the default; with Cloud Services off a replica
-/// must name a key or `none`.
-pub(crate) fn creators_setting(services: ServicesMode, replica_services: bool) -> Option<String> {
-    let mut items = Vec::new();
-    if trusts_services(services) && replica_services {
-        if !trusts_key(services) {
-            return None;
+/// `MATTRAX_TENANT_CREATORS` for a world's replica. The setting is never unset: Mattrax Cloud
+/// names `services` with Cloud Services on and `none` with it off; a self-hosted server
+/// names the operator's key, and with Cloud Services on, the Mattrax account Alice.
+pub(crate) fn creators_setting(services: ServicesMode, replica_services: bool) -> String {
+    let key = CreatorKey::operator().creators_value();
+    match (services, replica_services) {
+        (ServicesMode::Off, _) | (ServicesMode::SelfHosted, false) => key,
+        (ServicesMode::SelfHosted, true) => {
+            format!("{key},mattrax:email={}", Actor::Alice.email())
         }
-        items.push("services".to_owned());
+        (ServicesMode::Cloud, true) => "services".to_owned(),
+        (ServicesMode::Cloud, false) => "none".to_owned(),
     }
-    if trusts_key(services) {
-        items.push(CreatorKey::operator().creators_value());
-    }
-    Some(if items.is_empty() {
-        "none".to_owned()
-    } else {
-        items.join(",")
-    })
 }

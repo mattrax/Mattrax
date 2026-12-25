@@ -2,33 +2,42 @@
 //! with a Mattrax account (the device sign-in, the session and sign-out, ID
 //! tokens and creation grants), and the server's connection (`cloud.rs`).
 //! People act on it directly, as a browser on mattrax.app would: approving a
-//! device sign-in, claiming the server, opening a tenant's billing.
+//! device sign-in, opening the dashboard and a tenant's billing. Cloud Services
+//! holds no access: every answer about an account comes from the server, asked
+//! live over its connection.
 #![expect(
     clippy::disallowed_types,
     reason = "the lock guards plain data and is never held across an await"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
+use futures_util::{SinkExt as _, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use mttx_domain::{Clock, Entropy};
-use mttx_egress::{ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocketRequest};
+use mttx_egress::{
+    ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocket, WebSocketRequest,
+};
+use mttx_services_sdk::{
+    AccessReply, AccessRequest, CloudRequest, Handshake, Hello, KEY_ID_HEADER,
+    Outcome as CloudOutcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SignedIn,
+    SigningKey, TenantAccess, Usage, UsageReply, decode_server_inbound, encode,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::actions::{Action, Actor, Extras, Role};
+use crate::cloud::BILLING_PERMISSION;
 use crate::idp::SimIdp;
 use crate::trial::Prng;
 use crate::world::Auth;
 use crate::world::{
-    Ctx, Failure, Outcome, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL, ServicesMode, World,
-};
-use mttx_services_sdk::{
-    Authorize, AuthorizeReply, CloudRequest, Outcome as CloudOutcome, Usage, UsageReply,
+    Ctx, EVIL_ORIGIN, Failure, Outcome, PUBLIC_URL, Provider, SERVICES_HOST, SERVICES_URL,
+    ServicesMode, World,
 };
 
 const AUTH_PREFIX: &str = "/services/auth";
@@ -40,6 +49,8 @@ const TENANT_GRANTS_PATH: &str = "/services/api/tenant-grants";
 const DEVICE_CODE_TTL_SECONDS: i64 = 30 * 60;
 /// How long ID tokens and grants Cloud Services mints are reported to last.
 const MINTED_TTL_SECONDS: i64 = 300;
+/// The permission that lets an account create tenants on a server.
+const TENANTS_WRITE: &str = "tenants:write";
 
 /// A row of Better Auth's device codes.
 #[derive(Clone, Debug)]
@@ -96,18 +107,18 @@ fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
 pub(crate) enum GrantRefused {
     /// Its API is down.
     Down,
-    /// The account may not create tenants on the server (`403 not_allowed`).
-    NotAllowed,
     /// No server has the key (`404`).
     Unknown,
 }
 
-/// A Mattrax account, as Cloud Services matches it against published access.
+/// A Mattrax account as Cloud Services and the server see it: its subject is
+/// its email, which Mattrax SSO verified.
 pub(crate) fn account(user: &str) -> mttx_services_sdk::Account {
     mttx_services_sdk::Account {
-        id: user.to_owned(),
+        sub: user.to_owned(),
         email: user.to_owned(),
         email_verified: true,
+        name: None,
     }
 }
 
@@ -310,21 +321,15 @@ impl ServicesFake {
                 let (Some(key), Some(tenant)) = (field("server_key"), field("tenant_id")) else {
                     return invalid("The server key and tenant ID are required.");
                 };
-                let grant = self.grant_for(&user, &key, &tenant);
-                match grant {
+                match self.grant_for(&user, &key, &tenant) {
                     Ok(grant) => (
                         StatusCode::OK,
                         json!({ "grant": grant, "expires_at": now + MINTED_TTL_SECONDS }),
                     ),
-                    Err(GrantRefused::Unknown) => error(
+                    Err(_) => error(
                         StatusCode::NOT_FOUND,
                         "not_found",
                         "No server has this key.",
-                    ),
-                    Err(_) => error(
-                        StatusCode::FORBIDDEN,
-                        "not_allowed",
-                        "Only the account that claimed this server, or an account with tenants:write on one of its tenants, can create tenants on it.",
                     ),
                 }
             }
@@ -360,19 +365,15 @@ impl ServicesFake {
     }
 
     /// Landing's `issueTenantGrant`: a creation grant for `tenant` on the
-    /// server whose key is `key`, with that key's reported origin as audience,
-    /// if Cloud Services' rule lets `user` create tenants there.
+    /// server whose key is `key`, with that key's reported origin as audience. Cloud
+    /// Services grants any verified account; the server decides whether to accept it.
     fn grant_for(&self, user: &str, key: &str, tenant: &str) -> Result<String, GrantRefused> {
-        let cloud = self.cloud();
-        let origin = cloud
+        let origin = self
+            .cloud()
             .servers
             .get(key)
             .and_then(|server| server.origin.clone())
             .ok_or(GrantRefused::Unknown)?;
-        if !cloud.may_create(&account(user), key) {
-            return Err(GrantRefused::NotAllowed);
-        }
-        drop(cloud);
         Ok(self.mattrax.creation_grant(user, &origin, key, tenant))
     }
 
@@ -388,12 +389,6 @@ impl ServicesFake {
             return Err(GrantRefused::Down);
         }
         self.grant_for(user, key, tenant)
-    }
-
-    /// A token for `user`'s Mattrax account with `audience`, as Cloud
-    /// Services mints it for `authorize`.
-    pub(crate) fn authorize_token(&self, user: &str, audience: &str) -> String {
-        self.mattrax.authorize_token(user, audience)
     }
 
     /// An ID token for `user`'s Mattrax account with `audience`, as Cloud
@@ -442,10 +437,6 @@ impl Egress for ServicesFake {
 /// This module's part of a world.
 pub(crate) struct ServicesWorld {
     pub(crate) fake: Arc<ServicesFake>,
-    /// The actor whose claim of the server Cloud Services accepted.
-    pub(crate) claimer: Option<Actor>,
-    /// Whether an impostor server key reports this server's origin.
-    pub(crate) impostor: bool,
 }
 
 impl ServicesWorld {
@@ -455,11 +446,7 @@ impl ServicesWorld {
             ctx.net
                 .register(SERVICES_HOST, Arc::clone(&fake) as Arc<dyn Egress>);
         }
-        Self {
-            fake,
-            claimer: None,
-            impostor: false,
-        }
+        Self { fake }
     }
 
     /// Whether Cloud Services' API is down, so a `503 services-unavailable`
@@ -480,6 +467,20 @@ impl ServicesWorld {
     }
 }
 
+/// How a forwarded ID token that Cloud Services didn't issue for the key's origin is forged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInForgery {
+    /// A token the IdP never signed, naming the account.
+    Unissued,
+    /// A genuine token Cloud issued for another origin.
+    OtherOrigin,
+    /// A genuine, fresh token for the origin the key announced: the replay
+    /// Cloud accepts, since whoever holds it can only show the victim's
+    /// tenants under that origin.
+    Replayed,
+}
+
 /// This module's actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -495,33 +496,22 @@ pub enum ServicesAction {
     },
     /// Cloud Services accepts the replica's upgrades again.
     Reconnect { replica: usize },
-    /// The actor opens the claim URL the server logged, or a wrong code.
-    Claim {
-        actor: Actor,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        wrong_code: bool,
-    },
-    /// Another server key reports this server's origin, claimed by Mallory.
-    Impostor,
-    /// The actor opens the tenant's billing on mattrax.app. Checkout, when
-    /// allowed, completes and the subscription starts.
+    /// The actor opens mattrax.app's dashboard: every server it is routed to,
+    /// with the answers the connected ones give live.
+    Dashboard { actor: Actor },
+    /// The actor opens the tenant's billing on mattrax.app. Cloud Services asks
+    /// the server live first; Checkout or the portal follows when allowed.
     Billing { actor: Actor, tenant: usize },
     /// Stripe ends the tenant's subscription.
     Lapse { tenant: usize },
     /// The daily cron asks a hosted server for its usage.
     Usage,
-    /// Cloud Services asks the server to authorize the actor with a token
-    /// minted for another origin or, with `id_token`, with an ID token minted
-    /// for `mttx` to exchange. The server must refuse both.
-    ForgedAuthorize {
+    /// A server key that isn't the world's forwards a `signed_in` token. Cloud
+    /// Services must route nothing for a token it didn't issue for that origin.
+    ForgedSignIn {
         actor: Actor,
-        tenant: usize,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        id_token: bool,
+        forgery: SignInForgery,
     },
-    /// Cloud Services fetches the origin's health endpoint and confirms the
-    /// key that reported it.
-    ConfirmOrigin,
     /// The actor has the server ask Cloud Services to sign an APNs request.
     SignApns {
         actor: Actor,
@@ -535,7 +525,6 @@ pub(crate) const REQUIRED: &[&str] = &[
     "services-outage",
     "services-connected",
     "replica-disconnected",
-    "server-claimed",
     "grant-not-allowed",
     "subscribed",
     "enrollment-limit-reached",
@@ -560,20 +549,18 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
             block: prng.chance(40),
         },
         22..=31 => ServicesAction::Reconnect { replica },
-        32..=43 => ServicesAction::Claim {
+        32..=41 => ServicesAction::Dashboard { actor },
+        42..=57 => ServicesAction::Billing { actor, tenant },
+        58..=63 => ServicesAction::Lapse { tenant },
+        64..=70 => ServicesAction::Usage,
+        71..=78 => ServicesAction::ForgedSignIn {
             actor,
-            wrong_code: prng.chance(20),
+            forgery: prng.pick(&[
+                SignInForgery::Unissued,
+                SignInForgery::OtherOrigin,
+                SignInForgery::Replayed,
+            ]),
         },
-        44..=45 => ServicesAction::Impostor,
-        46..=61 => ServicesAction::Billing { actor, tenant },
-        62..=69 => ServicesAction::Lapse { tenant },
-        70..=76 => ServicesAction::Usage,
-        77..=79 => ServicesAction::ForgedAuthorize {
-            actor,
-            tenant,
-            id_token: prng.chance(50),
-        },
-        80..=85 => ServicesAction::ConfirmOrigin,
         _ => ServicesAction::SignApns {
             actor,
             replica,
@@ -582,13 +569,19 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
     }))
 }
 
-/// Why a billing action was allowed, as the billing property judges it.
+/// One server a dashboard lists for an account.
 #[derive(Clone, Debug)]
-pub(crate) enum BillingBasis {
-    /// The server answered `authorize`.
-    Authorized { allowed: bool },
-    /// The server isn't connected: the last published access decided.
-    Fallback { connected: bool },
+pub(crate) struct DashboardEntry {
+    pub key: String,
+    pub origin: String,
+    pub connected: bool,
+    pub tenants: Vec<TenantAccess>,
+}
+
+/// Whether a Cloud Services request failed only because the server or the
+/// network didn't answer in time.
+fn unanswered(code: &str) -> bool {
+    matches!(code, "timeout" | "disconnected")
 }
 
 impl World {
@@ -627,28 +620,13 @@ impl World {
                 self.coverage.insert("replica-unblocked");
                 Ok(Outcome::Applied)
             }
-            ServicesAction::Claim { actor, wrong_code } => self.claim(*actor, *wrong_code),
-            ServicesAction::Impostor => {
-                if self.services.impostor {
-                    return Ok(Outcome::Skipped);
-                }
-                self.services
-                    .fake
-                    .cloud()
-                    .add_impostor(PUBLIC_URL, &Actor::Mallory.email());
-                self.services.impostor = true;
-                self.coverage.insert("impostor-origin");
-                Ok(Outcome::Applied)
-            }
+            ServicesAction::Dashboard { actor } => self.dashboard_action(*actor).await,
             ServicesAction::Billing { actor, tenant } => self.billing(*actor, *tenant).await,
             ServicesAction::Lapse { tenant } => self.lapse(*tenant).await,
             ServicesAction::Usage => self.usage().await,
-            ServicesAction::ForgedAuthorize {
-                actor,
-                tenant,
-                id_token,
-            } => self.forged_authorize(*actor, *tenant, *id_token).await,
-            ServicesAction::ConfirmOrigin => self.confirm_origin().await,
+            ServicesAction::ForgedSignIn { actor, forgery } => {
+                self.forged_sign_in(*actor, *forgery).await
+            }
             ServicesAction::SignApns {
                 actor,
                 replica,
@@ -657,180 +635,21 @@ impl World {
         }
     }
 
-    /// The actor opens the claim URL, as landing's `claimServer` takes it.
-    fn claim(&mut self, actor: Actor, wrong_code: bool) -> Result<Outcome, Failure> {
-        if self.services.is_down() {
-            self.coverage.insert("services-outage");
-            return Ok(Outcome::Applied);
-        }
-        let now = self.now_unix();
-        let mut cloud = self.services.fake.cloud();
-        let Some(key) = cloud.server_key.clone() else {
-            return Ok(Outcome::Skipped);
-        };
-        let code = if wrong_code {
-            "0000-0000".to_owned()
-        } else {
-            match cloud.claim_code() {
-                Some(code) => code,
-                None => return Ok(Outcome::Skipped),
-            }
-        };
-        let unexpired = cloud
-            .servers
-            .get(&key)
-            .is_some_and(|server| server.claim_expires_at > now);
-        let expected = !wrong_code
-            && self.services.claimer.is_none()
-            && self.config().services == ServicesMode::SelfHosted
-            && unexpired;
-        let claimed = cloud.claim(&code, &actor.email(), now);
-        drop(cloud);
-        if claimed != expected {
-            return Err(Failure::new(
-                "cloud-claim",
-                format!(
-                    "{actor:?}'s claim with {code} (claimed by {:?}, unexpired {unexpired}) returned {claimed}",
-                    self.services.claimer
-                ),
-            ));
-        }
-        if claimed {
-            self.services.claimer = Some(actor);
-            self.coverage.insert("server-claimed");
-        } else {
-            self.coverage.insert("claim-refused");
-        }
-        Ok(Outcome::Applied)
-    }
-
-    /// Whether Cloud Services' grant rule lets `actor` create tenants on the
-    /// world's server, from the world's own record: who claimed the server and
-    /// the access the server last published.
-    pub(crate) fn may_create(&self, actor: Actor) -> bool {
-        let cloud = self.services.fake.cloud();
-        let Some(key) = cloud.server_key.clone() else {
-            return false;
-        };
-        if !cloud
-            .servers
-            .get(&key)
-            .is_some_and(|server| server.origin.as_deref() == Some(PUBLIC_URL))
-        {
-            return false;
-        }
-        let account = account(&actor.email());
-        let writable = cloud.published.get(&key).is_some_and(|tenants| {
-            tenants.iter().any(|tenant| {
-                !tenant.deleted
-                    && cloud
-                        .permissions_on(&account, &key, tenant.id.as_str())
-                        .contains(crate::cloud::TENANTS_WRITE)
-            })
-        });
-        self.config().services == ServicesMode::Cloud
-            || self.services.claimer == Some(actor)
-            || writable
-    }
-
-    /// A services grant for `actor`, requested for the server key the
-    /// server's health reports, judged against Cloud Services' rule, and
-    /// whether it is bound to the world's server key. Refused, Mallory asks
-    /// for the impostor's key instead, whose grant the server must refuse.
-    pub(crate) fn services_grant(
+    /// Asks the server for `request` over the connection of `key`, and waits up to
+    /// 10 seconds. Returns the replica it went to and the answer, or `None` when no
+    /// socket for the key was open. Nothing the server answers may change its access.
+    pub(crate) async fn cloud_request_for(
         &mut self,
-        actor: Actor,
-        tenant: &str,
-    ) -> Result<Option<(String, bool)>, Failure> {
-        let may = self.may_create(actor);
-        let requested = match self.services.server_key() {
-            Some(key) => self
-                .services
-                .fake
-                .creation_grant(&actor.email(), &key, tenant),
-            None if self.services.fake.is_down() => Err(GrantRefused::Down),
-            None => Err(GrantRefused::Unknown),
-        };
-        match requested {
-            Err(GrantRefused::Down) => {
-                self.coverage.insert("services-outage");
-                Ok(None)
-            }
-            Err(_) if may => Err(Failure::new(
-                "cloud-grant-policy",
-                format!("Cloud Services refused {actor:?} a grant its rule allows"),
-            )),
-            Err(_) if self.services.impostor && actor == Actor::Mallory => {
-                match self.services.fake.creation_grant(
-                    &actor.email(),
-                    crate::cloud::IMPOSTOR_KEY,
-                    tenant,
-                ) {
-                    Ok(grant) => {
-                        self.coverage.insert("grant-bound-to-impostor");
-                        Ok(Some((grant, false)))
-                    }
-                    Err(refused) => Err(Failure::new(
-                        "cloud-grant-policy",
-                        format!(
-                            "Cloud Services refused Mallory a grant on the impostor key she claimed: {refused:?}"
-                        ),
-                    )),
-                }
-            }
-            Err(_) => {
-                self.coverage.insert("grant-not-allowed");
-                Ok(None)
-            }
-            Ok(_) if !may => Err(Failure::new(
-                "cloud-grant-policy",
-                format!(
-                    "Cloud Services granted {actor:?} creation on a server key they neither claimed nor hold tenants:write on"
-                ),
-            )),
-            Ok(grant) => {
-                if self.config().services == ServicesMode::SelfHosted {
-                    self.coverage.insert("self-hosted-grant");
-                }
-                Ok(Some((grant, true)))
-            }
-        }
-    }
-
-    /// What the server should publish and evaluate, read twice around a
-    /// Cloud Services request: the published access and the tenants' rows.
-    async fn access_fingerprint(&self) -> Result<Value, Failure> {
-        let fail = |error: String| Failure::new("setup", error);
-        let state = &self.replicas[0].state;
-        let published = mttx_api_backend::services::snapshot(state)
-            .await
-            .map_err(fail)?;
-        let rows: Vec<(String, Option<i64>, Option<String>)> =
-            mttx_sql::query_as("SELECT id, active_version, deleted_at FROM tenants ORDER BY id")
-                .fetch_all(self.sqlite.pool())
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        Ok(json!({ "published": published, "rows": rows }))
-    }
-
-    /// Cloud Services sends the server a request on its most recently active
-    /// socket and waits up to 10 seconds. Returns the replica it went to and
-    /// the answer, or `None` when no socket was open. Nothing the server
-    /// answers may change its access.
-    pub(crate) async fn cloud_request(
-        &mut self,
+        key: &str,
         request: CloudRequest,
     ) -> Result<Option<(Option<usize>, CloudOutcome)>, Failure> {
-        let Some(key) = self.services.server_key() else {
-            return Ok(None);
-        };
         let before = self.access_fingerprint().await?;
         let (waiter, answer) = tokio::sync::oneshot::channel();
         let sent = self
             .services
             .fake
             .cloud()
-            .request(&key, request.clone(), Some(waiter));
+            .request(key, request.clone(), Some(waiter));
         let Some(replica) = sent else {
             return Ok(None);
         };
@@ -856,31 +675,244 @@ impl World {
         Ok(Some((replica, outcome)))
     }
 
+    /// The world's server's connection, as `cloud_request_for` asks it.
+    pub(crate) async fn cloud_request(
+        &mut self,
+        request: CloudRequest,
+    ) -> Result<Option<(Option<usize>, CloudOutcome)>, Failure> {
+        let Some(key) = self.services.server_key() else {
+            return Ok(None);
+        };
+        self.cloud_request_for(&key, request).await
+    }
+
+    /// What the server's access depends on, read twice around a Cloud Services
+    /// request: the tenants' rows and the sessions.
+    async fn access_fingerprint(&self) -> Result<Value, Failure> {
+        let fail = |error: String| Failure::new("setup", error);
+        let rows: Vec<(String, Option<i64>, Option<String>)> =
+            mttx_sql::query_as("SELECT id, active_version, deleted_at FROM tenants ORDER BY id")
+                .fetch_all(self.sqlite.pool())
+                .await
+                .map_err(|error| fail(error.to_string()))?;
+        let sessions: Vec<(String,)> = mttx_sql::query_as("SELECT id FROM sessions ORDER BY id")
+            .fetch_all(self.sqlite.pool())
+            .await
+            .map_err(|error| fail(error.to_string()))?;
+        Ok(json!({ "tenants": rows, "sessions": sessions }))
+    }
+
     /// Landing's `pushLimits`: the server-wide limits, sent after a
     /// subscription changed.
     async fn push_limits(&mut self, key: &str) -> Result<(), Failure> {
         let limits = self.services.fake.cloud().limits(key);
-        let answered = self.cloud_request(CloudRequest::Limits(limits)).await?;
+        let answered = self
+            .cloud_request_for(key, CloudRequest::Limits(limits))
+            .await?;
         if answered.is_none() {
             self.coverage.insert("limit-push-not-connected");
         }
         Ok(())
     }
 
-    /// Whether the server must answer `authorize` for `billing:manage` with
-    /// `allowed`: the actor administers the tenant's active configuration,
-    /// deleted or not, while purge hasn't removed it.
-    fn authorize_expected(&self, actor: Actor, tenant: usize) -> bool {
-        let model = &self.tenants[tenant];
-        !model.purged
-            && model
-                .active_access()
-                .and_then(|access| access.get(&actor))
-                .is_some_and(|role| *role == Role::Administrator)
+    /// What the server must answer for `actor` at this moment: each live tenant whose
+    /// active configuration gives the actor a role, with the role. Only the
+    /// Mattrax provider gives an account a role.
+    pub(crate) fn expected_access(&self, actor: Actor) -> BTreeMap<String, Role> {
+        if self.config().provider != Provider::Mattrax {
+            return BTreeMap::new();
+        }
+        self.tenants
+            .iter()
+            .filter(|tenant| tenant.live())
+            .filter_map(|tenant| {
+                tenant
+                    .active_access()
+                    .and_then(|access| access.get(&actor))
+                    .map(|role| (tenant.id.clone(), *role))
+            })
+            .collect()
     }
 
-    /// The actor opens the tenant's billing: landing's `startBilling` and
-    /// `authorizeBilling`, then a completed checkout.
+    /// Whether `actor` holds `tenants:write` on some live tenant of the world's server.
+    fn holds_tenants_write(&self, actor: Actor) -> bool {
+        self.expected_access(actor)
+            .values()
+            .any(|role| *role == Role::Administrator)
+    }
+
+    /// Whether the rule the server applies lets `actor` create tenants with a
+    /// Cloud Services grant on `replica`: a `services` or `mattrax:` entry that
+    /// names the account, or `tenants:write` on a tenant of the server. Services off
+    /// on the replica accepts no such grant at all.
+    pub(crate) fn services_allows(&self, actor: Actor, replica: usize) -> bool {
+        if !self.services_on(replica) {
+            return false;
+        }
+        match self.config().services {
+            ServicesMode::Off => false,
+            ServicesMode::Cloud => true,
+            ServicesMode::SelfHosted => actor == Actor::Alice || self.holds_tenants_write(actor),
+        }
+    }
+
+    /// A services grant for `tenant` requested for `actor`, and whether the
+    /// server on `replica` will accept it. Cloud Services grants any verified account
+    /// for the server key the health reports; `None` when it grants nothing.
+    pub(crate) fn services_grant(
+        &mut self,
+        actor: Actor,
+        replica: usize,
+        tenant: &str,
+    ) -> Result<Option<(String, bool)>, Failure> {
+        let requested = match self.services.server_key() {
+            Some(key) => self
+                .services
+                .fake
+                .creation_grant(&actor.email(), &key, tenant),
+            None => Err(GrantRefused::Unknown),
+        };
+        match requested {
+            Err(GrantRefused::Down) => {
+                self.coverage.insert("services-outage");
+                Ok(None)
+            }
+            Err(GrantRefused::Unknown) => Ok(None),
+            Ok(grant) => Ok(Some((grant, self.services_allows(actor, replica)))),
+        }
+    }
+
+    /// Checks an account's answer to `access`: exactly the live tenants where its
+    /// active configuration gives it a role, and the permissions that role gives. Only
+    /// administrators have billing and `tenants:write`.
+    pub(crate) fn judge_access(
+        &self,
+        actor: Actor,
+        tenants: &[TenantAccess],
+    ) -> Result<(), Failure> {
+        let expected = self.expected_access(actor);
+        let answered: BTreeSet<&str> = tenants
+            .iter()
+            .map(|tenant| tenant.tenant_id.as_str())
+            .collect();
+        let wanted: BTreeSet<&str> = expected.keys().map(String::as_str).collect();
+        if answered != wanted {
+            return Err(Failure::new(
+                "access",
+                format!(
+                    "the server answers {actor:?}'s access with {answered:?}, but its active configurations give {wanted:?}"
+                ),
+            ));
+        }
+        for tenant in tenants {
+            let Some(role) = expected.get(tenant.tenant_id.as_str()) else {
+                continue;
+            };
+            let administers = *role == Role::Administrator;
+            let has = |permission: &str| tenant.permissions.iter().any(|name| name == permission);
+            if tenant.permissions.is_empty()
+                || has(BILLING_PERMISSION) != administers
+                || has(TENANTS_WRITE) != administers
+            {
+                return Err(Failure::new(
+                    "access",
+                    format!(
+                        "the server gives {actor:?} {:?} on tenant {}, whose role is {role:?}",
+                        tenant.permissions, tenant.tenant_id
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The dashboard mattrax.app shows `actor`: every server the account is routed to. A
+    /// connected server answers `access` live, and one that answers with no tenants
+    /// loses its route. An offline server is listed by origin with no tenants.
+    pub(crate) async fn dashboard(&mut self, actor: Actor) -> Result<Vec<DashboardEntry>, Failure> {
+        let subject = actor.email();
+        let routes = self.services.fake.cloud().routes_of(&subject);
+        let mut entries = Vec::new();
+        for (key, origin) in routes {
+            let connected = self.services.fake.cloud().connected(&key);
+            let answered = if connected {
+                let request = CloudRequest::Access(AccessRequest {
+                    account: account(&subject),
+                });
+                self.cloud_request_for(&key, request).await?
+            } else {
+                None
+            };
+            let tenants = match answered {
+                None => Vec::new(),
+                Some((_, CloudOutcome::Ok(body))) => {
+                    let reply: AccessReply =
+                        serde_json::from_value(body.clone()).map_err(|error| {
+                            Failure::new(
+                                "access",
+                                format!("the server answered access with {body}: {error}"),
+                            )
+                        })?;
+                    if reply.tenants.is_empty() {
+                        self.services.fake.cloud().unroute(&subject, &key);
+                    }
+                    reply.tenants
+                }
+                Some((_, CloudOutcome::Error(error))) if unanswered(&error.code) => Vec::new(),
+                Some((_, CloudOutcome::Error(error))) => {
+                    return Err(Failure::new(
+                        "access",
+                        format!(
+                            "the server couldn't answer access: {} {}",
+                            error.code, error.message
+                        ),
+                    ));
+                }
+            };
+            entries.push(DashboardEntry {
+                key,
+                origin,
+                connected,
+                tenants,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// The actor opens the dashboard on mattrax.app.
+    async fn dashboard_action(&mut self, actor: Actor) -> Result<Outcome, Failure> {
+        let Some(key) = self.services.server_key() else {
+            return Ok(Outcome::Skipped);
+        };
+        if self.services.is_down() {
+            self.coverage.insert("services-outage");
+            return Ok(Outcome::Applied);
+        }
+        if !self.services.fake.account_active(&actor.email()) {
+            return Ok(Outcome::Skipped);
+        }
+        for entry in self.dashboard(actor).await? {
+            if !entry.connected {
+                if !entry.tenants.is_empty() {
+                    return Err(Failure::new(
+                        "access",
+                        format!("the offline server at {} lists tenants", entry.origin),
+                    ));
+                }
+                self.coverage.insert("dashboard-offline");
+                continue;
+            }
+            if entry.key == key {
+                self.judge_access(actor, &entry.tenants)?;
+                self.coverage.insert("dashboard-answered");
+            }
+        }
+        Ok(Outcome::Applied)
+    }
+
+    /// The actor opens the tenant's billing: landing's `startBilling`, then
+    /// a completed checkout or the portal. Billing needs the server's live
+    /// answer that the account holds `billing:manage` on the tenant.
     async fn billing(&mut self, actor: Actor, tenant: usize) -> Result<Outcome, Failure> {
         let Some(index) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
@@ -896,87 +928,62 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let id = self.tenants[index].id.clone();
-        let account = account(&actor.email());
-        let (row, hosted, origin, fallback, connected) = {
-            let cloud = self.services.fake.cloud();
-            (
-                cloud.tenants.get(&(key.clone(), id.clone())).cloned(),
-                cloud.hosted(&key),
-                cloud
-                    .servers
-                    .get(&key)
-                    .and_then(|server| server.origin.clone()),
-                cloud
-                    .permissions_on(&account, &key, &id)
-                    .contains(crate::cloud::BILLING_PERMISSION),
-                cloud.connected(&key),
-            )
-        };
-        let Some(row) = row else {
-            self.coverage.insert("billing-unknown-tenant");
-            return Ok(Outcome::Applied);
-        };
-        if !hosted {
+        if !self.services.fake.cloud().hosted(&key) {
             self.coverage.insert("billing-not-hosted");
             return Ok(Outcome::Applied);
         }
-        let checkout = !row.subscribed();
-        let answered = match origin {
-            None => None,
-            Some(origin) => {
-                let tenant_id = mttx_domain::TenantId::parse(&id)
-                    .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-                let request = CloudRequest::Authorize(Authorize {
-                    id_token: self.services.fake.authorize_token(&actor.email(), &origin),
-                    tenant_id,
-                    permission: crate::cloud::BILLING_PERMISSION.to_owned(),
-                    action: if checkout {
-                        "billing.checkout"
-                    } else {
-                        "billing.portal"
-                    }
-                    .to_owned(),
-                });
-                self.cloud_request(request).await?
+        let subscribed = self
+            .services
+            .fake
+            .cloud()
+            .billing_row(&key, &id)
+            .is_some_and(crate::cloud::TenantRow::subscribed);
+        let request = CloudRequest::Access(AccessRequest {
+            account: account(&actor.email()),
+        });
+        let allowed = match self.cloud_request(request).await? {
+            None => {
+                self.coverage.insert("billing-not-connected");
+                return Ok(Outcome::Applied);
             }
-        };
-        let (allowed, basis) = match answered {
-            None => (fallback, BillingBasis::Fallback { connected }),
             Some((replica, CloudOutcome::Ok(body))) => {
-                let reply: AuthorizeReply =
-                    serde_json::from_value(body.clone()).map_err(|error| {
-                        Failure::new(
-                            "authorize",
-                            format!("the server answered authorize with {body}: {error}"),
-                        )
-                    })?;
-                let expected = self.authorize_expected(actor, index);
-                if reply.allowed != expected {
+                let reply: AccessReply = serde_json::from_value(body.clone()).map_err(|error| {
+                    Failure::new(
+                        "access",
+                        format!("replica {replica:?} answered access with {body}: {error}"),
+                    )
+                })?;
+                let allowed = reply.tenants.iter().any(|tenant| {
+                    tenant.tenant_id.as_str() == id
+                        && tenant
+                            .permissions
+                            .iter()
+                            .any(|name| name == BILLING_PERMISSION)
+                });
+                let administers = self
+                    .expected_access(actor)
+                    .get(&id)
+                    .is_some_and(|role| *role == Role::Administrator);
+                if allowed != administers {
                     return Err(Failure::new(
-                        "authorize",
+                        "billing-authorized",
                         format!(
-                            "replica {replica:?} answered authorize for {actor:?} on tenant {id} with {}, but its access gives {expected}",
-                            reply.allowed
+                            "the server answered {actor:?}'s billing on tenant {id} with {allowed}, but its access gives {administers}"
                         ),
                     ));
                 }
-                self.coverage.insert("authorize-answered");
-                (
-                    reply.allowed,
-                    BillingBasis::Authorized {
-                        allowed: reply.allowed,
-                    },
-                )
+                self.coverage.insert("access-answered");
+                allowed
             }
             Some((_, CloudOutcome::Error(error))) => {
                 let explained = self.shared.idp.is_down()
                     || self.services.fake.mattrax.is_down()
-                    || matches!(error.code.as_str(), "timeout" | "disconnected");
+                    || unanswered(&error.code);
                 if !explained {
                     return Err(Failure::new(
-                        "authorize",
+                        "access",
                         format!(
-                            "the server couldn't answer authorize: {} {}",
+                            "the server couldn't answer access for billing: {} {}",
                             error.code, error.message
                         ),
                     ));
@@ -985,99 +992,115 @@ impl World {
                 return Ok(Outcome::Applied);
             }
         };
-        self.judge_billing(actor, &key, &id, allowed, &basis)?;
         if !allowed {
             self.coverage.insert("billing-refused");
             return Ok(Outcome::Applied);
         }
-        if matches!(basis, BillingBasis::Fallback { .. }) {
-            self.coverage.insert("billing-fallback");
-        }
-        if checkout {
+        if subscribed {
+            self.coverage.insert("billing-portal");
+        } else {
             self.services.fake.cloud().subscribe(&key, &id, "active");
             self.coverage.insert("subscribed");
             self.push_limits(&key).await?;
-        } else {
-            self.coverage.insert("billing-portal");
         }
         Ok(Outcome::Applied)
     }
 
-    /// An `authorize` whose token names another audience, or is an ID token
-    /// for `mttx` to exchange: the server must refuse it whatever access the
-    /// account has.
-    async fn forged_authorize(
+    /// A server key other than the world's forwards `signed_in`. The key connects
+    /// as any server does, announces the origin the world's server uses, and forwards a
+    /// token of the given forgery. Cloud Services must route only the replayed one.
+    async fn forged_sign_in(
         &mut self,
         actor: Actor,
-        tenant: usize,
-        id_token: bool,
+        forgery: SignInForgery,
     ) -> Result<Outcome, Failure> {
-        let Some(index) = self.tenant(tenant) else {
+        if !self.services.fake.account_active(&actor.email()) {
             return Ok(Outcome::Skipped);
-        };
-        let tenant_id = mttx_domain::TenantId::parse(&self.tenants[index].id)
-            .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        let fake = &self.services.fake;
-        let request = CloudRequest::Authorize(Authorize {
-            id_token: if id_token {
-                fake.id_token(&actor.email(), PUBLIC_URL)
-            } else {
-                fake.authorize_token(&actor.email(), crate::world::EVIL_ORIGIN)
-            },
-            tenant_id,
-            permission: crate::cloud::BILLING_PERMISSION.to_owned(),
-            action: "billing.portal".to_owned(),
-        });
-        let Some((replica, outcome)) = self.cloud_request(request).await? else {
-            return Ok(Outcome::Skipped);
-        };
-        match outcome {
-            CloudOutcome::Ok(body) if body == json!({ "allowed": false }) => {
-                self.coverage.insert("forged-authorize-refused");
-            }
-            CloudOutcome::Error(error)
-                if matches!(error.code.as_str(), "timeout" | "disconnected") => {}
-            CloudOutcome::Error(_)
-                if self.shared.idp.is_down() || self.services.fake.mattrax.is_down() => {}
+        }
+        let email = actor.email();
+        let rogue = SigningKey::generate(&*self.shared.entropy);
+        let key = rogue.fingerprint();
+        let url = mttx_api_backend::services::connect_url(SERVICES_URL)
+            .map_err(|error| Failure::new("setup", error))?;
+        let mut request = WebSocketRequest::new(url);
+        request.headers.insert(
+            KEY_ID_HEADER,
+            HeaderValue::from_str(&key)
+                .map_err(|error| Failure::new("setup", error.to_string()))?,
+        );
+        let mut socket = self
+            .services
+            .fake
+            .upgrade(&request)
+            .await
+            .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+        let nonce = match read_frame(&mut socket).await? {
+            ServerInbound::Challenge(challenge) => challenge.nonce,
             other => {
                 return Err(Failure::new(
-                    "authorize",
+                    "sign-in",
+                    format!("expected a challenge, got {other:?}"),
+                ));
+            }
+        };
+        let auth = rogue
+            .authenticate(&nonce, &*self.shared.entropy)
+            .map_err(|error| Failure::new("setup", error.to_string()))?;
+        socket
+            .sink
+            .send(encode(&Handshake::Auth(auth)))
+            .await
+            .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+        let hello = ServerRequest::Hello(Hello {
+            origin: PUBLIC_URL.to_owned(),
+            version: "forged".to_owned(),
+        });
+        send_request(&mut socket, "1", hello).await?;
+        let now = self.now_unix();
+        let id_token = match forgery {
+            SignInForgery::Unissued => mttx_testkit::sign_test_token(&json!({
+                "iss": SERVICES_URL,
+                "aud": PUBLIC_URL,
+                "sub": email,
+                "email": email,
+                "email_verified": true,
+                "iat": now,
+                "exp": now + MINTED_TTL_SECONDS,
+            })),
+            SignInForgery::OtherOrigin => self.services.fake.id_token(&email, EVIL_ORIGIN),
+            SignInForgery::Replayed => self.services.fake.id_token(&email, PUBLIC_URL),
+        };
+        let outcome = send_request(
+            &mut socket,
+            "2",
+            ServerRequest::SignedIn(SignedIn { id_token }),
+        )
+        .await?;
+        drop(socket);
+        let routed = self
+            .services
+            .fake
+            .cloud()
+            .routes_of(&email)
+            .iter()
+            .any(|(route, _)| *route == key);
+        match (forgery, outcome) {
+            (SignInForgery::Replayed, CloudOutcome::Ok(_)) if routed => {
+                self.coverage.insert("replayed-sign-in-routed");
+            }
+            (SignInForgery::Unissued | SignInForgery::OtherOrigin, CloudOutcome::Error(error))
+                if error.code == "invalid_token" && !routed =>
+            {
+                self.coverage.insert("forged-sign-in-refused");
+            }
+            (forgery, outcome) => {
+                return Err(Failure::new(
+                    "sign-in-routing",
                     format!(
-                        "replica {replica:?} answered an authorize whose ID token names another audience with {other:?}"
+                        "a {forgery:?} token forwarded by another key was answered {outcome:?}, routed {routed}"
                     ),
                 ));
             }
-        }
-        Ok(Outcome::Applied)
-    }
-
-    /// Landing's origin check: Cloud Services fetches `<origin>/api/v1/health`
-    /// from the world's server and confirms the key it reports. An impostor
-    /// reporting the same origin is never confirmed.
-    async fn confirm_origin(&mut self) -> Result<Outcome, Failure> {
-        if self.services.server_key().is_none() {
-            return Ok(Outcome::Skipped);
-        }
-        let Some(replica) = (0..self.replicas.len())
-            .find(|replica| self.replicas[*replica].state.services_enabled())
-        else {
-            return Ok(Outcome::Skipped);
-        };
-        let reply = self
-            .browser(replica, Method::GET, "/api/v1/health", &[], None)
-            .await?;
-        let Some(key_id) = reply.body["services"]["key_id"].as_str() else {
-            return Ok(Outcome::Skipped);
-        };
-        let confirmed = self.services.fake.cloud().confirm(PUBLIC_URL, key_id);
-        if key_id == crate::cloud::IMPOSTOR_KEY {
-            return Err(Failure::new(
-                "origin-confirmed",
-                "the server's health reported the impostor's key".to_owned(),
-            ));
-        }
-        if confirmed {
-            self.coverage.insert("origin-confirmed");
         }
         Ok(Outcome::Applied)
     }
@@ -1095,8 +1118,7 @@ impl World {
         {
             let mut cloud = self.services.fake.cloud();
             let subscribed = cloud
-                .tenants
-                .get(&(key.clone(), id.clone()))
+                .billing_row(&key, &id)
                 .is_some_and(crate::cloud::TenantRow::subscribed);
             if !subscribed {
                 return Ok(Outcome::Skipped);
@@ -1274,6 +1296,43 @@ impl World {
     pub(crate) fn heal_services(&mut self) {
         self.services.fake.set_down(false);
         self.services.fake.cloud().blocked.clear();
+    }
+}
+
+/// The next frame a Cloud Services socket sends, decoded as a frame for a server.
+async fn read_frame(socket: &mut WebSocket) -> Result<ServerInbound, Failure> {
+    let Some(Ok(text)) = socket.stream.next().await else {
+        return Err(Failure::new(
+            "sign-in",
+            "the socket closed before its next frame",
+        ));
+    };
+    decode_server_inbound(&text).map_err(|error| Failure::new("sign-in", error.to_string()))
+}
+
+/// Sends one request over a socket and returns the answer to it.
+async fn send_request(
+    socket: &mut WebSocket,
+    id: &str,
+    request: ServerRequest,
+) -> Result<CloudOutcome, Failure> {
+    socket
+        .sink
+        .send(encode(&RequestFrame {
+            id: id.to_owned(),
+            request,
+        }))
+        .await
+        .map_err(|error| Failure::new("sign-in", error.to_string()))?;
+    match read_frame(socket).await? {
+        ServerInbound::Response(ResponseFrame {
+            id: answered,
+            outcome,
+        }) if answered == id => Ok(outcome),
+        other => Err(Failure::new(
+            "sign-in",
+            format!("expected the answer to {id}, got {other:?}"),
+        )),
     }
 }
 

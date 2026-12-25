@@ -3,22 +3,11 @@
   "property": null,
   "actions": [
     {
-      "op": "services",
-      "kind": "claim",
-      "actor": "mallory",
-      "wrong_code": true
-    },
-    {
       "op": "create_tenant",
       "actor": "bob",
       "replica": 0,
       "tenant": 0,
       "creator": "services"
-    },
-    {
-      "op": "services",
-      "kind": "claim",
-      "actor": "alice"
     },
     {
       "op": "create_tenant",
@@ -56,11 +45,6 @@
     },
     {
       "op": "services",
-      "kind": "claim",
-      "actor": "bob"
-    },
-    {
-      "op": "services",
       "kind": "billing",
       "actor": "alice",
       "tenant": 0
@@ -85,10 +69,6 @@
     {
       "op": "advance",
       "seconds": 400
-    },
-    {
-      "op": "services",
-      "kind": "impostor"
     },
     {
       "op": "create_tenant",

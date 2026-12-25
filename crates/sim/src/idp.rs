@@ -45,8 +45,18 @@ struct Grant {
     confirmed_at: i64,
 }
 
+/// An ID token the IdP signed, as Cloud Services records it.
+#[derive(Clone, Debug)]
+pub struct Issued {
+    pub subject: String,
+    pub audience: String,
+    pub issued_at: i64,
+}
+
 #[derive(Debug, Default)]
 struct State {
+    /// Every ID token the IdP signed, by its serialization.
+    issued: BTreeMap<String, Issued>,
     /// Claims added to every ID token for a subject.
     extra: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
@@ -229,25 +239,9 @@ impl SimIdp {
                 claims[key] = value;
             }
         }
-        self.sign_es256("JWT", &claims)
-    }
-
-    /// A token for `subject` whose audience is the server at `audience`, as
-    /// Cloud Services sends it in `authorize`.
-    pub fn authorize_token(&self, subject: &str, audience: &str) -> String {
-        let now = self.now();
-        self.sign_es256(
-            mttx_services_sdk::AUTHORIZE_TOKEN_TYPE,
-            &json!({
-                "iss": self.issuer,
-                "aud": audience,
-                "sub": subject,
-                "email": subject,
-                "email_verified": true,
-                "iat": now,
-                "exp": now + EXCHANGE_TOKEN_LIFETIME,
-            }),
-        )
+        let token = self.sign_es256("JWT", &claims);
+        self.issue(&token, subject, audience, now);
+        token
     }
 
     /// A creation grant for `tenant` on the server at `audience` whose key ID is
@@ -295,7 +289,28 @@ impl SimIdp {
                 claims[key] = value;
             }
         }
-        mttx_testkit::sign_test_token(&claims)
+        let token = mttx_testkit::sign_test_token(&claims);
+        self.issue(&token, subject, &self.client_id, now);
+        token
+    }
+
+    /// Records a token the IdP signed, so Cloud Services can tell its own
+    /// ID tokens from any other.
+    fn issue(&self, token: &str, subject: &str, audience: &str, issued_at: i64) {
+        self.state().issued.insert(
+            token.to_owned(),
+            Issued {
+                subject: subject.to_owned(),
+                audience: audience.to_owned(),
+                issued_at,
+            },
+        );
+    }
+
+    /// Who an ID token the IdP signed names, and when it was issued. `None`
+    /// for any token the IdP never signed, forged or altered ones included.
+    pub fn issued(&self, token: &str) -> Option<Issued> {
+        self.state().issued.get(token).cloned()
     }
 
     fn token(&self, form: &BTreeMap<String, String>) -> (StatusCode, Value) {

@@ -99,12 +99,6 @@
     },
     {
       "op": "services",
-      "kind": "forged_authorize",
-      "actor": "alice",
-      "tenant": 0
-    },
-    {
-      "op": "services",
       "kind": "disconnect",
       "replica": 1,
       "block": true

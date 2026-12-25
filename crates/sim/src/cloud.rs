@@ -1,13 +1,12 @@
 //! Cloud Services' side of the server connection, in process: the Durable
-//! Object every replica's WebSocket reaches through the `Egress::connect`
-//! seam, and the rows Cloud Services keeps for the server (`servers`,
-//! `tenants`, `tenant_access`). Its rules mirror `apps/landing`: the
-//! handshake, routing requests to the most recently active socket, answering
-//! `ping` with `pong`, `hello` with the claim code and the server-wide
-//! versioned limits, `tenants` replacing every row and cancelling purged
-//! tenants' subscriptions, origin confirmation, the
-//! creation grant rule for one server key, and the enrollment limit. It sends
-//! the server only what landing sends.
+//! Object every replica's WebSocket reaches through the `Egress::connect` seam, and
+//! the rows Cloud Services keeps for it: the servers it has heard from, the
+//! account routes their `signed_in` messages made, the purges they delivered and
+//! billing. Its rules mirror `apps/landing`: the handshake, routing requests to the
+//! most recently active socket, answering `ping` with `pong`, `hello` with the
+//! versioned limits, `signed_in` only for a fresh ID token Cloud issued for the origin
+//! the key announced, and `purged` by cancelling that tenant's subscription. It sends the
+//! server only what landing sends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -21,35 +20,29 @@ use mttx_domain::TenantId;
 use mttx_egress::{ConnectFuture, WebSocket, WebSocketRequest};
 use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
-    Account, ApnsSign, ApnsSignReply, Challenge, CloudInbound, CloudRequest, Empty, Handshake,
-    Hello, HelloReply, Limits, Narrowing, Outcome, PublishedTenant, RequestFrame, ResponseFrame,
-    ServerRequest, Tenants, decode_cloud_inbound, encode,
+    ApnsSign, ApnsSignReply, Challenge, CloudInbound, CloudRequest, Empty, Handshake, Hello,
+    HelloReply, Limits, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, SignedIn,
+    decode_cloud_inbound, encode,
 };
 use serde_json::json;
 use tokio::sync::oneshot;
 
 use crate::net::REPLICA_HEADER;
 use crate::services::ServicesFake;
-use crate::world::SERVICES_URL;
 
 /// The devices a hosted tenant without a live subscription may have. Landing
 /// allows 5; the simulation allows 1 so a short trial can reach the limit.
 pub(crate) const FREE_DEVICES: u32 = 1;
 /// APNs signings per server key per day, as landing allows.
 pub(crate) const APNS_SIGNS_PER_DAY: u32 = 20;
-/// How long a claim code lasts.
-const CLAIM_CODE_TTL_SECONDS: i64 = 24 * 3600;
+/// How old an ID token can be and still route its account to a server.
+pub(crate) const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// How long Cloud Services waits for the server to answer a request.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Subscription statuses that lift the enrollment limit.
 const LIVE_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 /// The permission billing needs.
 pub(crate) const BILLING_PERMISSION: &str = "billing:manage";
-/// The permission that lets an account create tenants on a self-hosted server.
-pub(crate) const TENANTS_WRITE: &str = "tenants:write";
-/// The impostor's server key ID: not any replica's key.
-pub(crate) const IMPOSTOR_KEY: &str =
-    "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 /// One WebSocket the Durable Object accepted.
 #[derive(Debug)]
@@ -77,21 +70,15 @@ impl Socket {
 /// A `servers` row.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ServerRow {
+    /// The origin the key announced in `hello`.
     pub origin: Option<String>,
     /// The limits' version, bumped on every subscription change of the server's tenants.
     pub limits_version: u64,
-    /// The account that claimed the server.
-    pub owner: Option<String>,
-    pub claim_code: Option<String>,
-    pub claim_expires_at: i64,
-    /// Whether the origin's health endpoint reported this key.
-    pub confirmed: bool,
 }
 
-/// A `tenants` row.
+/// A tenant's billing row, keyed by its server key and tenant ID.
 #[derive(Clone, Debug)]
 pub(crate) struct TenantRow {
-    pub deleted: bool,
     pub subscription: Option<&'static str>,
 }
 
@@ -102,14 +89,19 @@ impl TenantRow {
     }
 }
 
-/// A `tenant_access` row.
+/// What a server forwarded in `signed_in`, and whether Cloud Services took it.
 #[derive(Clone, Debug)]
-struct AccessRow {
-    key: String,
-    tenant: String,
-    kind: &'static str,
-    value: String,
-    permissions: Vec<String>,
+pub(crate) struct SignIn {
+    pub key: String,
+    /// The account the token names: empty when Cloud Services never issued it.
+    pub subject: String,
+    /// The origin the key had announced when the token arrived.
+    pub origin: String,
+    /// Whether Cloud Services issued the token.
+    pub genuine: bool,
+    /// Whether the token was at most `SIGN_IN_TTL_SECONDS` old and named that origin.
+    pub fresh: bool,
+    pub accepted: bool,
 }
 
 /// A request Cloud Services sent the server that is waiting for its answer.
@@ -130,10 +122,15 @@ pub(crate) struct Cloud {
     /// Replicas whose upgrades Cloud Services refuses: a partition.
     pub blocked: BTreeSet<usize>,
     pub servers: BTreeMap<String, ServerRow>,
+    /// Billing rows, by server key and tenant ID.
     pub tenants: BTreeMap<(String, String), TenantRow>,
-    access: Vec<AccessRow>,
-    /// The last `tenants` snapshot each server key sent.
-    pub published: BTreeMap<String, Vec<PublishedTenant>>,
+    /// Routing rows: the account's `sub` and the server key, with the origin
+    /// the key announced. Visibility only: every answer comes from the server.
+    pub routes: BTreeMap<(String, String), String>,
+    /// Every `signed_in` a server forwarded.
+    pub sign_ins: Vec<SignIn>,
+    /// The tenants whose `purged` a server delivered, by server key.
+    pub purges: BTreeSet<(String, String)>,
     waiting: BTreeMap<String, Waiting>,
     /// APNs signings by server key and day.
     apns: BTreeMap<(String, i64), u32>,
@@ -142,11 +139,6 @@ pub(crate) struct Cloud {
     pub limits_sent: Vec<(String, Limits)>,
     /// Every limits Cloud Services sent, by server key and version.
     pub limit_history: BTreeMap<(String, u64), Limits>,
-    /// Subscriptions Cloud Services cancelled because purge removed the tenant.
-    pub purge_cancelled: u64,
-    /// While set, Cloud Services misbehaves: the limits it sends aren't
-    /// landing's, so they aren't recorded as sent.
-    pub misbehaving: bool,
     /// The key the world's replicas proved.
     pub server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
@@ -255,9 +247,7 @@ impl Cloud {
         waiter: Option<oneshot::Sender<Outcome>>,
     ) -> Option<Option<usize>> {
         let index = self.target(key)?;
-        if let CloudRequest::Limits(limits) = &request
-            && !self.misbehaving
-        {
+        if let CloudRequest::Limits(limits) = &request {
             self.record_limits(key, limits);
         }
         self.next_request += 1;
@@ -318,177 +308,62 @@ impl Cloud {
     }
 
     /// Changes a tenant's subscription and bumps its server's limits version,
-    /// as landing's webhook does. `false` when there is no such tenant.
-    pub(crate) fn subscribe(&mut self, key: &str, tenant: &str, status: &'static str) -> bool {
-        let Some(row) = self.tenants.get_mut(&(key.to_owned(), tenant.to_owned())) else {
-            return false;
-        };
-        row.subscription = Some(status);
+    /// as landing's webhook does.
+    pub(crate) fn subscribe(&mut self, key: &str, tenant: &str, status: &'static str) {
+        self.tenants
+            .entry((key.to_owned(), tenant.to_owned()))
+            .or_insert(TenantRow { subscription: None })
+            .subscription = Some(status);
         self.servers
             .entry(key.to_owned())
             .or_default()
             .limits_version += 1;
-        true
     }
 
-    /// Replaces every row for `key` with a snapshot, as landing's
-    /// `replaceTenants` does: tenants it leaves out were purged, so they are
-    /// kept as deleted and their subscriptions are cancelled.
-    fn replace_tenants(&mut self, key: &str, tenants: &[PublishedTenant]) {
-        let listed: BTreeSet<&str> = tenants.iter().map(|tenant| tenant.id.as_str()).collect();
-        let mut purged = Vec::new();
-        for ((owner, tenant), row) in &mut self.tenants {
-            if owner != key {
-                continue;
-            }
-            row.deleted = true;
-            if !listed.contains(tenant.as_str()) && row.subscribed() {
-                purged.push(tenant.clone());
-            }
+    /// Cancels a tenant's subscription when its purge is delivered, as landing's
+    /// `endTenantBilling` does. Reports whether a live one ended.
+    fn end_subscription(&mut self, key: &str, tenant: &str) -> bool {
+        let live = self
+            .tenants
+            .get(&(key.to_owned(), tenant.to_owned()))
+            .is_some_and(TenantRow::subscribed);
+        if live {
+            self.subscribe(key, tenant, "canceled");
         }
-        for tenant in purged {
-            self.subscribe(key, &tenant, "canceled");
-            self.purge_cancelled += 1;
-        }
-        self.access.retain(|row| row.key != key);
-        for tenant in tenants {
-            let entry = self
-                .tenants
-                .entry((key.to_owned(), tenant.id.as_str().to_owned()))
-                .or_insert(TenantRow {
-                    deleted: tenant.deleted,
-                    subscription: None,
-                });
-            entry.deleted = tenant.deleted;
-            for published in &tenant.access {
-                let (kind, value) = match &published.narrowing {
-                    Narrowing::Subject(value) => ("subject", value.clone()),
-                    Narrowing::Email(value) => ("email", value.clone()),
-                    Narrowing::EmailDomain(value) => ("email_domain", value.clone()),
-                };
-                self.access.push(AccessRow {
-                    key: key.to_owned(),
-                    tenant: tenant.id.as_str().to_owned(),
-                    kind,
-                    value,
-                    permissions: published.permissions.clone(),
-                });
-            }
-        }
-        self.published.insert(key.to_owned(), tenants.to_vec());
+        live
     }
 
-    /// The tenants an account sees on mattrax.app, with its permissions on
-    /// each, by landing's `accessFor`: `tenant_access` rows looked up by the
-    /// account's subject, verified email and its domain.
-    pub(crate) fn access_for(
-        &self,
-        account: &Account,
-    ) -> BTreeMap<(String, String), BTreeSet<String>> {
-        let email = account
-            .email_verified
-            .then(|| account.email.to_ascii_lowercase());
-        let confirmed = |key: &str| self.servers.get(key).is_some_and(|server| server.confirmed);
-        let domain = email
-            .as_deref()
-            .and_then(|email| email.rsplit_once('@'))
-            .map(|(_, domain)| domain.to_owned());
-        let mut found: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-        for row in &self.access {
-            let hit = match row.kind {
-                "subject" => row.value == account.id,
-                "email" => email.as_deref() == Some(row.value.as_str()),
-                _ => confirmed(&row.key) && domain.as_deref() == Some(row.value.as_str()),
-            };
-            if hit
-                && self
-                    .tenants
-                    .contains_key(&(row.key.clone(), row.tenant.clone()))
-                && self.servers.contains_key(&row.key)
-            {
-                found
-                    .entry((row.key.clone(), row.tenant.clone()))
-                    .or_default()
-                    .extend(row.permissions.iter().cloned());
-            }
-        }
-        found
-    }
-
-    /// The permissions `account` has on one tenant by `tenant_access`.
-    pub(crate) fn permissions_on(
-        &self,
-        account: &Account,
-        key: &str,
-        tenant: &str,
-    ) -> BTreeSet<String> {
-        self.access_for(account)
-            .remove(&(key.to_owned(), tenant.to_owned()))
-            .unwrap_or_default()
-    }
-
-    /// Whether Cloud Services grants the account tenant creation on `key`:
-    /// any hosted key, and one the account claimed or holds `tenants:write`
-    /// on a live tenant of.
-    pub(crate) fn may_create(&self, account: &Account, key: &str) -> bool {
-        let Some(server) = self.servers.get(key) else {
-            return false;
-        };
-        self.hosted(key)
-            || server.owner.as_deref() == Some(account.id.as_str())
-            || self
-                .access_for(account)
-                .iter()
-                .any(|((owner, tenant), permissions)| {
-                    owner == key
-                        && permissions.contains(TENANTS_WRITE)
-                        && self
-                            .tenants
-                            .get(&(owner.clone(), tenant.clone()))
-                            .is_some_and(|row| !row.deleted)
-                })
-    }
-
-    /// Landing's origin check: `<origin>/api/v1/health` reported `key_id`, so
-    /// the key that reported that origin and has that ID is confirmed.
-    pub(crate) fn confirm(&mut self, origin: &str, key_id: &str) -> bool {
-        let mut confirmed = false;
-        for (key, server) in &mut self.servers {
-            if server.origin.as_deref() == Some(origin) && key == key_id {
-                server.confirmed = true;
-                confirmed = true;
-            }
-        }
-        confirmed
-    }
-
-    /// Claims the server whose unexpired code `code` is, for `user`.
-    pub(crate) fn claim(&mut self, code: &str, user: &str, now: i64) -> bool {
-        let Some(server) = self.servers.values_mut().find(|server| {
-            server.owner.is_none()
-                && server.claim_code.as_deref() == Some(code)
-                && server.claim_expires_at > now
-        }) else {
-            return false;
-        };
-        server.owner = Some(user.to_owned());
-        server.claim_code = None;
-        true
-    }
-
-    /// The world's server's current claim code.
-    pub(crate) fn claim_code(&self) -> Option<String> {
+    /// The origin the server announced, when Cloud Services has heard from it.
+    fn origin(&self, key: &str) -> Option<String> {
         self.servers
-            .get(self.server_key.as_deref()?)?
-            .claim_code
-            .clone()
+            .get(key)
+            .and_then(|server| server.origin.clone())
     }
 
-    /// Another server key that reports `origin` and is claimed by `owner`.
-    pub(crate) fn add_impostor(&mut self, origin: &str, owner: &str) {
-        let server = self.servers.entry(IMPOSTOR_KEY.to_owned()).or_default();
-        server.origin = Some(origin.to_owned());
-        server.owner = Some(owner.to_owned());
+    /// The servers an account is routed to, as `(server key, origin)` pairs.
+    pub(crate) fn routes_of(&self, subject: &str) -> Vec<(String, String)> {
+        self.routes
+            .iter()
+            .filter(|((sub, _), _)| sub == subject)
+            .map(|((_, key), origin)| (key.clone(), origin.clone()))
+            .collect()
+    }
+
+    /// Removes an account's route to a server.
+    pub(crate) fn unroute(&mut self, subject: &str, key: &str) {
+        self.routes.remove(&(subject.to_owned(), key.to_owned()));
+    }
+
+    /// Whether the tenant has a live subscription on the server `key`.
+    pub(crate) fn subscribed(&self, key: &str, tenant: &str) -> bool {
+        self.tenants
+            .get(&(key.to_owned(), tenant.to_owned()))
+            .is_some_and(TenantRow::subscribed)
+    }
+
+    /// The billing row for `tenant` on the server `key`, if one exists.
+    pub(crate) fn billing_row(&self, key: &str, tenant: &str) -> Option<&TenantRow> {
+        self.tenants.get(&(key.to_owned(), tenant.to_owned()))
     }
 }
 
@@ -501,16 +376,6 @@ impl ServicesFake {
         let mut bytes = [0_u8; N];
         self.entropy.fill_bytes(&mut bytes);
         bytes
-    }
-
-    fn new_claim_code(&self) -> String {
-        const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let letters: String = self
-            .random_bytes::<8>()
-            .iter()
-            .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
-            .collect();
-        format!("{}-{}", &letters[..4], &letters[4..])
     }
 
     /// The Worker's upgrade route and the Durable Object's `fetch`: accepts the
@@ -643,36 +508,51 @@ impl ServicesFake {
         let now = self.clock.now().to_offset_date_time().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
-                let hosted = cloud.hosted(key);
-                let server = cloud.servers.entry(key.to_owned()).or_default();
-                server.origin = Some(origin);
-                let claimed = server.owner.is_some();
-                let current = server
-                    .claim_code
-                    .clone()
-                    .filter(|_| server.claim_expires_at > now);
-                let mut claim_url = None;
-                if !hosted && !claimed {
-                    let code = match current {
-                        Some(code) => code,
-                        None => {
-                            let code = self.new_claim_code();
-                            let server = cloud.servers.entry(key.to_owned()).or_default();
-                            server.claim_code = Some(code.clone());
-                            server.claim_expires_at = now + CLAIM_CODE_TTL_SECONDS;
-                            code
-                        }
-                    };
-                    claim_url = Some(format!("{SERVICES_URL}/services/claim?code={code}"));
-                }
+                cloud.servers.entry(key.to_owned()).or_default().origin = Some(origin);
                 let limits = cloud.limits(key);
                 cloud.record_limits(key, &limits);
-                let reply = HelloReply { claim_url, limits };
+                let reply = HelloReply { limits };
                 (Outcome::Ok(json!(reply)), Vec::new())
             }
-            ServerRequest::Tenants(Tenants { tenants }) => {
+            ServerRequest::SignedIn(SignedIn { id_token }) => {
+                let issued = self.mattrax.issued(&id_token);
+                let origin = cloud.origin(key);
+                let genuine = issued.is_some();
+                let fresh = issued.as_ref().is_some_and(|issued| {
+                    let age = now - issued.issued_at;
+                    (0..=SIGN_IN_TTL_SECONDS).contains(&age)
+                        && origin.as_deref() == Some(issued.audience.as_str())
+                });
+                let accepted = fresh;
+                let (subject, audience) = issued
+                    .map(|issued| (issued.subject, issued.audience))
+                    .unwrap_or_default();
+                let origin_text = origin.clone().unwrap_or_default();
+                cloud.sign_ins.push(SignIn {
+                    key: key.to_owned(),
+                    subject: subject.clone(),
+                    origin: origin_text.clone(),
+                    genuine,
+                    fresh,
+                    accepted,
+                });
+                if accepted {
+                    cloud.routes.insert((subject, key.to_owned()), audience);
+                    return (Outcome::Ok(json!({})), Vec::new());
+                }
+                (
+                    Outcome::error(
+                        "invalid_token",
+                        "The ID token is not a fresh Mattrax SSO ID token for this server's origin.",
+                    ),
+                    Vec::new(),
+                )
+            }
+            ServerRequest::Purged(Purged { tenant_id }) => {
+                let tenant = tenant_id.as_str().to_owned();
                 let before = cloud.limits(key).version;
-                cloud.replace_tenants(key, &tenants);
+                cloud.end_subscription(key, &tenant);
+                cloud.purges.insert((key.to_owned(), tenant));
                 let limits = cloud.limits(key);
                 let follow_ups = if limits.version == before {
                     Vec::new()

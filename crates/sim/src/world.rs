@@ -489,8 +489,10 @@ impl Shared {
         if !services {
             settings.services_url = None;
         }
-        settings.tenant_creators =
-            crate::creators::creators_setting(self.config.services, services);
+        settings.tenant_creators = Some(crate::creators::creators_setting(
+            self.config.services,
+            services,
+        ));
         let mut state = ApiState::new(
             &settings,
             Arc::clone(&self.storage),
@@ -2150,7 +2152,7 @@ impl World {
             Creator::Key => CreatorKey::operator().grant(PUBLIC_URL, id, now, false),
             Creator::ExpiredKey => CreatorKey::operator().grant(PUBLIC_URL, id, now, true),
             Creator::RogueKey => CreatorKey::rogue().grant(PUBLIC_URL, id, now, false),
-            Creator::Services => match self.services_grant(actor, id)? {
+            Creator::Services => match self.services_grant(actor, replica, id)? {
                 Some((grant, true)) => grant,
                 Some((grant, false)) => {
                     let body = json!({ "tenant_id": id, "name": TENANT_NAME, "grant": grant });
@@ -2179,10 +2181,24 @@ impl World {
         let services = self.config().services;
         match creator {
             Creator::Key => crate::creators::trusts_key(services).then_some(CreatedBy::Key),
-            Creator::Services => (crate::creators::trusts_services(services)
-                && self.services_on(replica))
-            .then_some(CreatedBy::Account(actor)),
+            Creator::Services => self
+                .services_allows(actor, replica)
+                .then_some(CreatedBy::Account(actor)),
             Creator::RogueKey | Creator::ExpiredKey => None,
+        }
+    }
+
+    /// The status and code the server refuses a creation with, when it must
+    /// refuse the grant: `tenant-creation-off` on a replica with Cloud Services off
+    /// under Mattrax Cloud, `creator-not-allowed` for a services grant its rule
+    /// refuses, and `invalid-grant` otherwise.
+    pub(crate) fn refusal_of(&self, creator: Creator, replica: usize) -> (u16, &'static str) {
+        if self.config().services == ServicesMode::Cloud && !self.services_on(replica) {
+            (403, "tenant-creation-off")
+        } else if creator == Creator::Services && self.services_on(replica) {
+            (403, "creator-not-allowed")
+        } else {
+            (401, "invalid-grant")
         }
     }
 
@@ -2214,7 +2230,7 @@ impl World {
         let reply = self
             .browser(replica, Method::POST, "/api/v1/tenants", &[], Some(body))
             .await?;
-        self.judge_creation(existing, &id, actor, created_by, &reply)
+        self.judge_creation(existing, &id, (actor, creator, replica), created_by, &reply)
             .await?;
         Ok(Outcome::Applied)
     }
@@ -2226,7 +2242,7 @@ impl World {
         &mut self,
         existing: Option<usize>,
         id: &str,
-        actor: Actor,
+        (actor, creator, replica): (Actor, Creator, usize),
         created_by: Option<CreatedBy>,
         reply: &Reply,
     ) -> Result<(), Failure> {
@@ -2244,13 +2260,14 @@ impl World {
             return Ok(());
         }
         let Some(created_by) = created_by else {
-            if reply.status != 401
-                || reply.body.get("code").and_then(Value::as_str) != Some("invalid-grant")
+            let (status, code) = self.refusal_of(creator, replica);
+            if reply.status != status
+                || reply.body.get("code").and_then(Value::as_str) != Some(code)
             {
                 return Err(Failure::new(
                     "tenant-creators",
                     format!(
-                        "a creation grant the server doesn't trust returned {} {}",
+                        "a creation grant the server doesn't trust returned {} {}, expected {status} {code}",
                         reply.status, reply.body
                     ),
                 ));
@@ -2262,6 +2279,9 @@ impl World {
                 ));
             }
             self.coverage.insert("grant-refused");
+            if code == "creator-not-allowed" {
+                self.coverage.insert("grant-not-allowed");
+            }
             return Ok(());
         };
         match existing {
@@ -2276,6 +2296,13 @@ impl World {
             }
             Some(index) if self.tenants[index].purged => {
                 expect(reply, "tenant-create", |status| status == 201)?;
+                if let Some(key) = self.services.server_key() {
+                    self.services
+                        .fake
+                        .cloud()
+                        .purges
+                        .remove(&(key, id.to_owned()));
+                }
                 self.tenants[index] = TenantModel::genesis(id.to_owned(), actor, created_by);
                 self.coverage.insert("purged-id-reused");
             }

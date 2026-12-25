@@ -23,13 +23,8 @@
       "tenant": 1
     },
     {
-      "op": "services",
-      "kind": "claim",
-      "actor": "bob"
-    },
-    {
       "op": "create_tenant",
-      "actor": "bob",
+      "actor": "alice",
       "replica": 1,
       "tenant": 1,
       "creator": "services"

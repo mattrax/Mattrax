@@ -89,10 +89,6 @@
       "op": "run_job",
       "replica": 0,
       "job": "purge"
-    },
-    {
-      "op": "services",
-      "kind": "confirm_origin"
     }
   ]
 }
