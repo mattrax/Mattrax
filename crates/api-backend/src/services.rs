@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
+use mttx_depot::machines::DomainEntropy;
 use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
+use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use mttx_services_sdk::{
     AccessReply, AccessRequest, Allowance, ApnsSign, ApnsSignReply, CloudRequest, Hello,
     HelloReply, Outcome, PING, Purged, RequestFrame, ResponseFrame, ServerInbound, ServerRequest,
@@ -26,7 +28,8 @@ const USAGE_EVERY_SECONDS: i64 = 60 * 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PONG_TIMEOUT_SECONDS: i64 = 45;
-const BACKOFF_MAX_SECONDS: u64 = 300;
+const BACKOFF_MIN: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(300);
 const HELLO_ID: &str = "hello";
 
 /// What this replica last learnt from Cloud Services.
@@ -436,18 +439,134 @@ async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
     })
 }
 
-/// How long to wait before reconnecting after `failures` connections in a row closed
+/// This replica's connection to Cloud Services.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
+pub enum Connection {
+    /// Opening the signed upgrade, after `attempt` connections in a row closed before
+    /// Cloud Services answered `hello`.
+    Connecting { attempt: u32 },
+    /// Open, waiting for Cloud Services to answer `hello`.
+    Greeting { attempt: u32 },
+    /// Cloud Services answered `hello`.
+    Serving,
+    /// Closed, waiting to reconnect.
+    Waiting { attempt: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Kind)]
+pub enum ConnectionEvent {
+    Start,
+    Connected,
+    HelloReplied,
+    Closed,
+    TimerFired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionEffect {
+    Connect,
+    SendHello,
+    Wait(Duration),
+}
+
+/// An event the connection's state doesn't expect.
+#[derive(Debug)]
+pub struct Unexpected;
+
+pub struct Reconnect;
+
+transitions! {
+    Reconnect {
+        _ : Start => Connecting,
+        Connecting : Connected => Greeting,
+        Connecting : Closed => Waiting,
+        Greeting : HelloReplied => Serving,
+        Greeting : Closed => Waiting,
+        Serving : Closed => Waiting,
+        Waiting : TimerFired => Connecting,
+    }
+}
+
+impl Machine for Reconnect {
+    type State = Connection;
+    type Event = ConnectionEvent;
+    type Effect = ConnectionEffect;
+    type Error = Unexpected;
+
+    fn step(
+        state: Option<&Connection>,
+        event: ConnectionEvent,
+        cx: &Cx<'_>,
+    ) -> Result<Next<Self>, Unexpected> {
+        let wait = |attempt: u32| {
+            (
+                Connection::Waiting { attempt },
+                ConnectionEffect::Wait(backoff(attempt, cx)),
+            )
+        };
+        let (next, effect) = match (state, event) {
+            (None, ConnectionEvent::Start) => (
+                Connection::Connecting { attempt: 0 },
+                ConnectionEffect::Connect,
+            ),
+            (Some(&Connection::Connecting { attempt }), ConnectionEvent::Connected) => (
+                Connection::Greeting { attempt },
+                ConnectionEffect::SendHello,
+            ),
+            (Some(Connection::Greeting { .. }), ConnectionEvent::HelloReplied) => {
+                return Ok(Next::new(Some(Connection::Serving), Vec::new()));
+            }
+            (Some(Connection::Serving), ConnectionEvent::Closed) => wait(0),
+            (
+                Some(&(Connection::Connecting { attempt } | Connection::Greeting { attempt })),
+                ConnectionEvent::Closed,
+            ) => wait(attempt.saturating_add(1)),
+            (Some(&Connection::Waiting { attempt }), ConnectionEvent::TimerFired) => (
+                Connection::Connecting { attempt },
+                ConnectionEffect::Connect,
+            ),
+            _ => return Err(Unexpected),
+        };
+        Ok(Next::new(Some(next), vec![effect]))
+    }
+}
+
+/// How long to wait before reconnecting after `attempt` connections in a row closed
 /// before Cloud Services answered `hello`: doubling from 1 s to 5 min, with jitter.
-pub fn backoff(failures: u32, entropy: &dyn mttx_domain::Entropy) -> Duration {
-    let base = 1_u64
-        .checked_shl(failures.min(16))
-        .unwrap_or(BACKOFF_MAX_SECONDS)
-        .min(BACKOFF_MAX_SECONDS)
-        * 1000;
+fn backoff(attempt: u32, cx: &Cx<'_>) -> Duration {
+    let base = BACKOFF_MIN
+        .saturating_mul(1 << attempt.min(16))
+        .min(BACKOFF_MAX);
     let mut bytes = [0u8; 2];
-    entropy.fill_bytes(&mut bytes);
-    let fraction = u64::from(u16::from_le_bytes(bytes));
-    Duration::from_millis(base / 2 + base / 2 * fraction / u64::from(u16::MAX))
+    cx.entropy.fill_bytes(&mut bytes);
+    let jitter = base / 2 * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX);
+    (base / 2 + jitter).clamp(BACKOFF_MIN, BACKOFF_MAX)
+}
+
+fn advance(
+    state: &ApiState,
+    connection: &mut Option<Connection>,
+    event: ConnectionEvent,
+) -> Option<ConnectionEffect> {
+    let entropy = DomainEntropy(&*state.entropy);
+    let cx = Cx {
+        now: state.now().to_offset_date_time(),
+        entropy: &entropy,
+    };
+    let (_, next) = mttx_machine::run::<Reconnect>(connection.as_ref(), event, &cx)
+        .ok()?
+        .into_parts();
+    *connection = next.state;
+    next.effects.into_iter().next()
+}
+
+fn closed(state: &ApiState, reason: &str) -> ConnectionEvent {
+    state
+        .services
+        .status
+        .send_modify(|status| status.connected = false);
+    tracing::warn!(%reason, "services: the connection to Cloud Services closed");
+    ConnectionEvent::Closed
 }
 
 async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<WebSocket, String> {
@@ -474,18 +593,13 @@ async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<Web
         })
 }
 
-/// One connection, from the upgrade until it closes. Says whether Cloud Services
-/// answered `hello`, and why the connection ended.
-async fn session(
+/// Says `hello` and serves requests both ways until the connection closes, and why.
+async fn serve(
     state: &Arc<ApiState>,
-    url: &url::Url,
-    audience: &str,
+    mut socket: WebSocket,
     calls: &mut mpsc::UnboundedReceiver<Call>,
-) -> (bool, String) {
-    let mut socket = match connect(state, url, audience).await {
-        Ok(socket) => socket,
-        Err(reason) => return (false, reason),
-    };
+    connection: &mut Option<Connection>,
+) -> String {
     let hello = ServerRequest::Hello(Hello {
         origin: state.base_url().to_owned(),
         version: mttx_version::version!().to_owned(),
@@ -495,17 +609,17 @@ async fn session(
         request: hello,
     });
     if let Err(error) = socket.sink.send(hello).await {
-        return (false, error.to_string());
+        return error.to_string();
     }
     let (responses, mut answered) = mpsc::unbounded_channel::<ResponseFrame>();
     let mut waiting: BTreeMap<String, oneshot::Sender<Outcome>> = BTreeMap::new();
     let mut next_id = 0_u64;
-    let mut greeted = false;
     let mut unanswered: Option<i64> = None;
     let mut hello_timeout = std::pin::pin!(tokio::time::sleep(REQUEST_TIMEOUT));
     let mut ping =
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     loop {
+        let greeted = *connection == Some(Connection::Serving);
         let wake = std::future::poll_fn(|cx| {
             if let Poll::Ready(frame) = socket.stream.poll_next_unpin(cx) {
                 return Poll::Ready(Wake::Frame(frame));
@@ -526,18 +640,13 @@ async fn session(
         })
         .await;
         let write = match wake {
-            Wake::Frame(None) => {
-                return (greeted, "Cloud Services closed the connection".to_owned());
-            }
-            Wake::Frame(Some(Err(error))) => return (greeted, error.to_string()),
+            Wake::Frame(None) => return "Cloud Services closed the connection".to_owned(),
+            Wake::Frame(Some(Err(error))) => return error.to_string(),
             Wake::Frame(Some(Ok(text))) => {
                 unanswered = None;
                 match decode_server_inbound(&text) {
                     Err(error) => {
-                        return (
-                            greeted,
-                            format!("Cloud Services sent an unreadable frame: {error}"),
-                        );
+                        return format!("Cloud Services sent an unreadable frame: {error}");
                     }
                     Ok(ServerInbound::Pong) => None,
                     Ok(ServerInbound::Request(RequestFrame { id, request })) => {
@@ -554,14 +663,14 @@ async fn session(
                     {
                         match hello_reply(outcome) {
                             Ok(reply) => {
-                                greeted = true;
+                                advance(state, connection, ConnectionEvent::HelloReplied);
                                 state.services.set_client_secret(reply.client_secret);
                                 state.services.status.send_replace(Status {
                                     connected: true,
                                     hosted: reply.hosted,
                                 });
                             }
-                            Err(reason) => return (greeted, reason),
+                            Err(reason) => return reason,
                         }
                         None
                     }
@@ -574,20 +683,18 @@ async fn session(
                 }
             }
             Wake::Answered(response) => Some(encode(&response)),
-            Wake::Call(None) => return (greeted, "the server is shutting down".to_owned()),
+            Wake::Call(None) => return "the server is shutting down".to_owned(),
             Wake::Call(Some(Call { request, reply })) => {
                 next_id += 1;
                 let id = next_id.to_string();
                 waiting.insert(id.clone(), reply);
                 Some(encode(&RequestFrame { id, request }))
             }
-            Wake::HelloTimeout => {
-                return (greeted, "Cloud Services didn't answer hello".to_owned());
-            }
+            Wake::HelloTimeout => return "Cloud Services didn't answer hello".to_owned(),
             Wake::Ping => {
                 let now = state.now().unix_timestamp();
                 if unanswered.is_some_and(|since| now - since >= PONG_TIMEOUT_SECONDS) {
-                    return (greeted, "Cloud Services didn't answer a ping".to_owned());
+                    return "Cloud Services didn't answer a ping".to_owned();
                 }
                 unanswered.get_or_insert(now);
                 waiting.retain(|_, waiter| !waiter.is_closed());
@@ -597,7 +704,7 @@ async fn session(
         if let Some(text) = write
             && let Err(error) = socket.sink.send(text).await
         {
-            return (greeted, error.to_string());
+            return error.to_string();
         }
     }
 }
@@ -635,36 +742,47 @@ pub async fn run(state: Arc<ApiState>) {
     let Some(mut calls) = state.services.receiver.lock().await.take() else {
         return;
     };
-    let mut failures = 0_u32;
-    loop {
-        let (greeted, reason) = session(&state, &url, &audience, &mut calls).await;
-        state
-            .services
-            .status
-            .send_modify(|status| status.connected = false);
-        tracing::warn!(%reason, "services: the connection to Cloud Services closed");
-        failures = if greeted {
-            0
-        } else {
-            failures.saturating_add(1)
-        };
-        let mut wait = std::pin::pin!(tokio::time::sleep(backoff(failures, &*state.entropy)));
-        let closed = std::future::poll_fn(|cx| {
-            loop {
-                if wait.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(false);
+    let mut connection = None;
+    let mut socket = None;
+    let mut effect = advance(&state, &mut connection, ConnectionEvent::Start);
+    while let Some(next) = effect {
+        let event = match next {
+            ConnectionEffect::Connect => match connect(&state, &url, &audience).await {
+                Ok(opened) => {
+                    socket = Some(opened);
+                    ConnectionEvent::Connected
                 }
-                match calls.poll_recv(cx) {
-                    Poll::Ready(Some(_)) => {}
-                    Poll::Ready(None) => return Poll::Ready(true),
-                    Poll::Pending => return Poll::Pending,
-                }
+                Err(reason) => closed(&state, &reason),
+            },
+            ConnectionEffect::SendHello => {
+                let reason = match socket.take() {
+                    Some(socket) => serve(&state, socket, &mut calls, &mut connection).await,
+                    None => "no socket to say hello on".to_owned(),
+                };
+                closed(&state, &reason)
             }
-        })
-        .await;
-        if closed {
-            return;
-        }
+            ConnectionEffect::Wait(wait) => {
+                let mut wait = std::pin::pin!(tokio::time::sleep(wait));
+                let shutting_down = std::future::poll_fn(|cx| {
+                    loop {
+                        if wait.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(false);
+                        }
+                        match calls.poll_recv(cx) {
+                            Poll::Ready(Some(_)) => {}
+                            Poll::Ready(None) => return Poll::Ready(true),
+                            Poll::Pending => return Poll::Pending,
+                        }
+                    }
+                })
+                .await;
+                if shutting_down {
+                    return;
+                }
+                ConnectionEvent::TimerFired
+            }
+        };
+        effect = advance(&state, &mut connection, event);
     }
 }
 
@@ -674,17 +792,64 @@ mod tests {
 
     struct Fill(u8);
 
-    impl mttx_domain::Entropy for Fill {
+    impl mttx_machine::Entropy for Fill {
         fn fill_bytes(&self, dst: &mut [u8]) {
             dst.fill(self.0);
         }
     }
 
+    fn cx(entropy: &Fill) -> Cx<'_> {
+        Cx {
+            now: time::OffsetDateTime::UNIX_EPOCH,
+            entropy,
+        }
+    }
+
     #[tear_pbt::test]
-    fn backoff_doubles_from_one_second_to_five_minutes_with_jitter(failures: u32, byte: u8) {
-        let wait = backoff(failures, &Fill(byte));
-        let base = Duration::from_secs(1_u64 << failures.min(9))
-            .min(Duration::from_secs(BACKOFF_MAX_SECONDS));
-        assert!(wait >= base / 2 && wait <= base);
+    fn backoff_stays_between_one_second_and_five_minutes(attempt: u32, byte: u8) {
+        let wait = backoff(attempt, &cx(&Fill(byte)));
+        assert!((BACKOFF_MIN..=BACKOFF_MAX).contains(&wait));
+    }
+
+    #[tear_pbt::test]
+    fn every_close_waits_once_before_one_reconnect_and_a_greeting_resets_the_backoff(
+        events: Vec<(u8, u8)>,
+    ) {
+        let all = [
+            ConnectionEvent::Start,
+            ConnectionEvent::Connected,
+            ConnectionEvent::HelloReplied,
+            ConnectionEvent::Closed,
+            ConnectionEvent::TimerFired,
+        ];
+        let mut coverage = mttx_machine::Coverage::new::<Reconnect>();
+        let mut state = None;
+        let mut open = false;
+        for (event, byte) in events {
+            let event = all[usize::from(event) % all.len()];
+            let entropy = Fill(byte);
+            let Ok(transition) =
+                mttx_machine::run::<Reconnect>(state.as_ref(), event, &cx(&entropy))
+            else {
+                continue;
+            };
+            coverage.record(&transition).expect("a table row");
+            let greeted = state == Some(Connection::Serving);
+            let (_, next) = transition.into_parts();
+            match (event, next.effects.as_slice()) {
+                (ConnectionEvent::Closed, [ConnectionEffect::Wait(wait)]) => {
+                    assert!((BACKOFF_MIN..=BACKOFF_MAX).contains(wait));
+                    assert!(!greeted || *wait == BACKOFF_MIN);
+                    open = false;
+                }
+                (ConnectionEvent::Closed, effects) => panic!("closed without a wait: {effects:?}"),
+                (_, [ConnectionEffect::Connect]) => {
+                    assert!(!open, "connected twice without a close");
+                    open = true;
+                }
+                _ => {}
+            }
+            state = next.state;
+        }
     }
 }
