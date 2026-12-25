@@ -132,7 +132,7 @@ A deployment can only reference the latest version of each secret. Secrets work 
 | `mttx secret list` | List secrets and their latest versions. |
 | `mttx devices list` / `get <id>` | Show devices and what they report. |
 | `mttx tenant show` | Show the tenant, its enrollment URL, Cloud Services state, active devices and warnings. |
-| `mttx services status` | Show the server's Cloud Services connection, server key ID, and whether the tenant's enrollment is blocked. |
+| `mttx services status` | Show the server's Cloud Services connection, server key ID, and the tenant's device allowance on Mattrax Cloud. |
 | `mttx apple apns status` | Show the Apple push certificate and its expiry. |
 | `mttx auth status` | Show your Mattrax account, your sessions on each server, and what you can do in this tenant. |
 

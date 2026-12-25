@@ -23,7 +23,7 @@ impl fmt::Display for ApiError {
 fn write_hint(f: &mut fmt::Formatter<'_>, code: &str) -> fmt::Result {
     let hint = match code {
         "device-limit-reached" => {
-            "the tenant's `max_devices` is reached, or on Mattrax Cloud it has used its free devices without a subscription; subscribe on mattrax.app (`mttx services status` shows whether enrollment is blocked)"
+            "the tenant's `max_devices` is reached, or on Mattrax Cloud it has used its free devices without a subscription; subscribe on mattrax.app (`mttx services status` shows the tenant's device allowance)"
         }
         "services-unavailable" => "Mattrax Cloud Services is having an issue, try again",
         _ => return Ok(()),

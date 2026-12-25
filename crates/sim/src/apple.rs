@@ -1530,7 +1530,7 @@ impl World {
             + self.apple.counted(tenant);
         let full = !device.state.counted() && max_devices.is_some_and(|max| before >= max as usize);
         let limited =
-            !device.state.counted() && !full && self.blocked_by_flags(tenant, replica).await?;
+            !device.state.counted() && !full && self.refused_by_allowance(tenant, replica).await?;
         let reply = self
             .apple_checkin(
                 replica,
@@ -1566,7 +1566,7 @@ impl World {
                 return Err(failure(
                     "free-devices",
                     format!(
-                        "an Apple device authenticated while Cloud Services blocks enrollment ({before} counted): {}",
+                        "an Apple device authenticated past the Cloud Services allowance ({before} counted): {}",
                         reply.describe()
                     ),
                 ));

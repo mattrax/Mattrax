@@ -1,5 +1,5 @@
-//! `mttx services status`: the server's connection to Mattrax Cloud Services and whether
-//! it blocks the configuration's tenant's enrollment.
+//! `mttx services status`: the server's connection to Mattrax Cloud Services and the
+//! device allowance of the configuration's tenant.
 
 use mttx_api::{ServicesState, TenantServices};
 
@@ -15,7 +15,7 @@ pub const COMMAND: Command = Command {
 
 const STATUS: Action = Action {
     name: "status",
-    about: "Show the connection to Mattrax Cloud Services, the server key and whether enrollment is blocked",
+    about: "Show the connection to Mattrax Cloud Services, the server key and the tenant's device allowance",
     usage: "mttx services status",
     run: status,
 };
@@ -52,9 +52,17 @@ pub(crate) fn state_name(state: ServicesState) -> &'static str {
 
 pub(crate) fn print_tenant_services(services: &TenantServices) {
     println!("Active devices: {}", services.active_devices);
-    if services.enrollment_blocked {
-        println!(
-            "New devices can't enroll: the tenant has used its free devices. Subscribe on Mattrax Cloud Services."
-        );
+    let Some(allowance) = &services.allowance else {
+        return;
+    };
+    match allowance.allowed_devices {
+        Some(allowed) => println!(
+            "Free devices: {} of {allowed}. Subscribe on Mattrax Cloud Services to enroll more.",
+            services.active_devices.min(allowed)
+        ),
+        None => println!(
+            "Subscribed on Mattrax Cloud Services until at least {}",
+            allowance.valid_until
+        ),
     }
 }

@@ -4,7 +4,7 @@ import { endTenantBilling, isHosted, tenantUsage } from "./billing";
 import { decodeBase64, nowSeconds } from "./common";
 import type { RequestOutcome } from "./connections";
 import { BurstLimit } from "./platform";
-import { flagsBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseUsage } from "./protocol";
+import { allowanceBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseUsage } from "./protocol";
 import type { AppServices } from "./runtime";
 import { TenantStore } from "./tenant-store";
 import { signPushCsr } from "./vendor";
@@ -55,7 +55,7 @@ const usage = (keyId: string, body: unknown) =>
   Effect.gen(function* () {
     const input = parseUsage(body);
     if (!input) return invalid("usage");
-    return ok(flagsBody(yield* tenantUsage(keyId, input)));
+    return ok(allowanceBody(yield* tenantUsage(keyId, input)));
   });
 
 const apnsSign = (body: unknown, context: MessageContext) =>

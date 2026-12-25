@@ -3,7 +3,7 @@
 //! origin each key announced, and Stripe's subscriptions. Its rules mirror
 //! `apps/landing`: the signed upgrade, routing requests to the most recently active socket,
 //! answering `ping` with `pong`, `hello` with whether the key is hosted, `usage` with
-//! the tenant's flags, and `purged` by cancelling that tenant's subscription. It sends
+//! the tenant's device allowance, and `purged` by cancelling that tenant's subscription. It sends
 //! the server only what landing sends.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,9 +17,9 @@ use futures_util::{Sink, StreamExt as _};
 use mttx_egress::{ConnectFuture, WebSocket, WebSocketRequest};
 use mttx_services_sdk::signing::CONNECT_SKEW_SECONDS;
 use mttx_services_sdk::{
-    ApnsSign, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, Hello, HelloReply,
-    Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, TenantFlags, Usage,
-    decode_cloud_inbound, encode,
+    Allowance, ApnsSign, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, Hello,
+    HelloReply, HostedAllowance, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest,
+    Usage, decode_cloud_inbound, encode,
 };
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -32,11 +32,16 @@ use crate::world::SERVICES_URL;
 /// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial
 /// reaches it.
 pub(crate) const FREE_DEVICES: u32 = 1;
+/// How long an allowance without a subscription stays valid, as landing answers.
+pub(crate) const UNSUBSCRIBED_VALID_SECONDS: i64 = 60 * 60;
+/// A subscription's billing period. Shorter than Stripe's month so a trial passes
+/// the end of one.
+pub(crate) const SUBSCRIPTION_PERIOD_SECONDS: i64 = 24 * 60 * 60;
 /// APNs signings per server key per day, as landing allows.
 pub(crate) const APNS_SIGNS_PER_DAY: u32 = 20;
 /// How long Cloud Services waits for the server to answer a request.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// Subscription statuses that unblock enrollment.
+/// Subscription statuses that lift the free-device allowance.
 const LIVE_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 /// The permission billing needs.
 pub(crate) const BILLING_PERMISSION: &str = "billing:manage";
@@ -67,12 +72,20 @@ impl Socket {
 #[derive(Clone, Debug)]
 pub(crate) struct TenantRow {
     pub subscription: Option<&'static str>,
+    /// When the subscription's first billing period started.
+    pub started: i64,
 }
 
 impl TenantRow {
     pub(crate) fn subscribed(&self) -> bool {
         self.subscription
             .is_some_and(|status| LIVE_STATUSES.contains(&status))
+    }
+
+    /// The end of the billing period `now` falls in.
+    fn period_end(&self, now: i64) -> i64 {
+        let elapsed = (now - self.started).max(0);
+        self.started + (elapsed / SUBSCRIPTION_PERIOD_SECONDS + 1) * SUBSCRIPTION_PERIOD_SECONDS
     }
 }
 
@@ -106,8 +119,12 @@ pub(crate) struct Cloud {
     apns: BTreeMap<(String, i64), u32>,
     /// The last `usage` each tenant reported, by server key and tenant ID.
     pub usage: BTreeMap<(String, String), u32>,
-    /// Tenants Cloud Services answered `usage` for since their subscription last changed.
+    /// Tenants Cloud Services answered `usage` for as hosted since the key was last
+    /// listed or unlisted in `HOSTED_SERVER_KEYS`.
     pub answered: BTreeSet<(String, String)>,
+    /// The latest `valid_until` of an unlimited allowance Cloud Services answered each
+    /// tenant: until then a server may admit it any number of devices.
+    pub unlimited_until: BTreeMap<(String, String), i64>,
     /// The key the world's replicas proved.
     pub server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
@@ -254,30 +271,44 @@ impl Cloud {
         });
     }
 
-    /// Landing's flags for a tenant reporting `active` devices: a hosted tenant without a
-    /// live subscription is blocked once it has its free devices; a self-hosted server
-    /// gets no flags.
-    pub(crate) fn flags(&self, key: &str, tenant: &str, active: u32) -> Option<TenantFlags> {
-        self.hosted(key).then(|| TenantFlags {
-            enrollment_blocked: !self.subscribed(key, tenant) && active >= FREE_DEVICES,
+    /// Landing's allowance for a tenant at `now`: a hosted tenant with a live subscription
+    /// is unlimited until its billing period ends; one without may have its free devices,
+    /// for an hour. A self-hosted server's tenants get none.
+    pub(crate) fn allowance(&self, key: &str, tenant: &str, now: i64) -> Allowance {
+        if !self.hosted(key) {
+            return Allowance::Unlimited;
+        }
+        let live = self
+            .tenants
+            .get(&(key.to_owned(), tenant.to_owned()))
+            .filter(|row| row.subscribed());
+        Allowance::Hosted(HostedAllowance {
+            allowed_devices: live.is_none().then_some(FREE_DEVICES),
+            free_devices: FREE_DEVICES,
+            valid_until: live.map_or(now + UNSUBSCRIBED_VALID_SECONDS, |row| row.period_end(now)),
         })
     }
 
-    /// Changes a tenant's subscription in Stripe.
-    pub(crate) fn subscribe(&mut self, key: &str, tenant: &str, status: &'static str) {
-        let id = (key.to_owned(), tenant.to_owned());
-        self.answered.remove(&id);
-        self.tenants
-            .entry(id)
-            .or_insert(TenantRow { subscription: None })
-            .subscription = Some(status);
+    /// Changes a tenant's subscription in Stripe at `now`.
+    pub(crate) fn subscribe(&mut self, key: &str, tenant: &str, status: &'static str, now: i64) {
+        let row = self
+            .tenants
+            .entry((key.to_owned(), tenant.to_owned()))
+            .or_insert(TenantRow {
+                subscription: None,
+                started: now,
+            });
+        if !row.subscribed() {
+            row.started = now;
+        }
+        row.subscription = Some(status);
     }
 
     /// Cancels a tenant's subscription when its purge is delivered, as landing's
     /// `purged` does.
-    fn end_subscription(&mut self, key: &str, tenant: &str) {
+    fn end_subscription(&mut self, key: &str, tenant: &str, now: i64) {
         if self.subscribed(key, tenant) {
-            self.subscribe(key, tenant, "canceled");
+            self.subscribe(key, tenant, "canceled", now);
         }
     }
 
@@ -454,16 +485,21 @@ impl ServicesFake {
                 active_devices,
             }) => {
                 let tenant = (key.to_owned(), tenant_id.as_str().to_owned());
-                let Some(flags) = cloud.flags(key, &tenant.1, active_devices) else {
+                let allowance = cloud.allowance(key, &tenant.1, now);
+                let Allowance::Hosted(hosted) = allowance else {
                     return Outcome::Ok(json!({}));
                 };
+                if hosted.allowed_devices.is_none() {
+                    let until = cloud.unlimited_until.entry(tenant.clone()).or_default();
+                    *until = (*until).max(hosted.valid_until);
+                }
                 cloud.usage.insert(tenant.clone(), active_devices);
                 cloud.answered.insert(tenant);
-                Outcome::Ok(json!(flags))
+                Outcome::Ok(json!(allowance))
             }
             ServerRequest::Purged(Purged { tenant_id }) => {
                 let tenant = tenant_id.as_str().to_owned();
-                cloud.end_subscription(key, &tenant);
+                cloud.end_subscription(key, &tenant, now);
                 cloud.purges.insert((key.to_owned(), tenant));
                 Outcome::Ok(json!(Empty {}))
             }

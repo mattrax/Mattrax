@@ -13,7 +13,7 @@ CREATE TABLE tenants (
   created_at       VARCHAR(40) NOT NULL,
   deleted_at       VARCHAR(40) NULL,
   purge_started_at VARCHAR(40) NULL,
-  services_flags   TEXT NOT NULL DEFAULT ('{}'),
+  services_allowance TEXT NULL,
   PRIMARY KEY (id),
   CONSTRAINT uq_tenants_enrollment_token UNIQUE (enrollment_token),
   CONSTRAINT uq_tenants_domain UNIQUE (domain)

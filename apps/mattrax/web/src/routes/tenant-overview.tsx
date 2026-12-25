@@ -27,6 +27,10 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
     const keyId = health()?.key_id;
     return url && keyId ? servicesTenantUrl(url, keyId, props.tenantId) : null;
   };
+  const free = () => {
+    const allowed = props.services.allowance?.allowed_devices;
+    return allowed === null || allowed === undefined ? undefined : { allowed };
+  };
   return (
     <Panel
       title="Mattrax Cloud Services"
@@ -42,17 +46,19 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
       }
     >
       <div class="space-y-3">
-        <Show when={props.services.enrollment_blocked}>
-          <Alert tone="warning">
-            This tenant has used its free devices on Mattrax Cloud, so new devices can't enroll.{" "}
-            <Show when={manageUrl()} fallback="Subscribe on Mattrax to enroll more.">
-              {(url) => (
-                <a class="underline" href={url()} target="_blank" rel="noopener">
-                  Manage billing on Mattrax
-                </a>
-              )}
-            </Show>
-          </Alert>
+        <Show when={free()}>
+          {(free) => (
+            <Alert tone={props.services.active_devices >= free().allowed ? "warning" : "info"}>
+              {Math.min(props.services.active_devices, free().allowed)} of {free().allowed} free devices on Mattrax Cloud.{" "}
+              <Show when={manageUrl()} fallback="Subscribe on Mattrax to enroll more.">
+                {(url) => (
+                  <a class="underline" href={url()} target="_blank" rel="noopener">
+                    Subscribe on Mattrax
+                  </a>
+                )}
+              </Show>
+            </Alert>
+          )}
         </Show>
         <dl class="grid gap-3 text-sm sm:grid-cols-2">
           <div>

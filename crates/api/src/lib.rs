@@ -232,10 +232,21 @@ pub struct ServicesHealth {
 /// A tenant's use of Mattrax Cloud Services.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantServices {
-    /// Whether Mattrax Cloud Services blocks new devices: the tenant is hosted on Mattrax Cloud, has used its free devices and has no subscription. Checked with Cloud Services again before a device is refused.
-    pub enrollment_blocked: bool,
     /// The tenant's active devices.
     pub active_devices: u32,
+    /// The device allowance Mattrax Cloud Services last answered for a tenant hosted on Mattrax Cloud. `null` when none applies: the server is self-hosted, or Cloud Services hasn't answered yet.
+    pub allowance: Option<DeviceAllowance>,
+}
+
+/// How many active devices Mattrax Cloud Services allows a hosted tenant. The server admits a new device only while the tenant has fewer than `allowed_devices` and `valid_until` hasn't passed; otherwise it asks Cloud Services again first, and enforces `free_devices` if Cloud Services can't answer after `valid_until`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceAllowance {
+    /// The most active devices allowed. `null` while the tenant has a subscription.
+    pub allowed_devices: Option<u32>,
+    /// The devices a tenant without a subscription may have.
+    pub free_devices: u32,
+    /// When the server must ask Cloud Services again.
+    pub valid_until: Timestamp,
 }
 
 /// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.

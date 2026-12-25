@@ -13,7 +13,7 @@ CREATE TABLE tenants (
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
   purge_started_at TEXT NULL,
-  services_flags   TEXT NOT NULL DEFAULT '{}'
+  services_allowance TEXT NULL
 );
 
 -- Sessions and the tenant access index

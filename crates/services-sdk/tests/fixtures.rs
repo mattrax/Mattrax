@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use mttx_domain::Entropy;
 use mttx_services_sdk::{
-    AccessReply, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, HelloReply, Outcome,
-    RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey, TenantFlags,
-    decode_cloud_inbound, decode_server_inbound,
+    AccessReply, Allowance, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, HelloReply,
+    HostedAllowance, Outcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest,
+    SigningKey, decode_cloud_inbound, decode_server_inbound,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -102,10 +102,52 @@ fn every_response_fixture_round_trips() {
     let _: HelloReply = response_round_trips("hello.response.json");
     let _: Empty = response_round_trips("purged.response.json");
     let _: ApnsSignReply = response_round_trips("apns_sign.response.json");
-    let _: TenantFlags = response_round_trips("usage.response.json");
+    assert_eq!(
+        response_round_trips::<Allowance>("usage.response.json"),
+        Allowance::Hosted(HostedAllowance {
+            allowed_devices: Some(5),
+            free_devices: 5,
+            valid_until: 1_767_229_200,
+        })
+    );
+    assert!(matches!(
+        response_round_trips::<Allowance>("usage.subscribed.response.json"),
+        Allowance::Hosted(HostedAllowance {
+            allowed_devices: None,
+            ..
+        })
+    ));
     let _: AccessReply = response_round_trips("access.response.json");
     let error: ResponseFrame = round_trips("error.response.json");
     assert!(matches!(error.outcome, Outcome::Error(_)));
+}
+
+#[tear_pbt::test]
+fn every_allowance_round_trips_and_ignores_unknown_fields(
+    hosted: bool,
+    allowed_devices: Option<u32>,
+    free_devices: u32,
+    valid_until: i64,
+) {
+    let allowance = if hosted {
+        Allowance::Hosted(HostedAllowance {
+            allowed_devices,
+            free_devices,
+            valid_until,
+        })
+    } else {
+        Allowance::Unlimited
+    };
+    let mut value = serde_json::to_value(allowance).unwrap();
+    assert_eq!(value.as_object().unwrap().is_empty(), !hosted);
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("later".to_owned(), serde_json::Value::Bool(true));
+    assert_eq!(
+        serde_json::from_value::<Allowance>(value).unwrap(),
+        allowance
+    );
 }
 
 #[derive(Serialize, Deserialize)]

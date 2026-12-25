@@ -6,7 +6,7 @@ import { KEY_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyCon
 import { accessAccount } from "./tenants";
 import {
   errorFrame,
-  flagsBody,
+  allowanceBody,
   helloReplyBody,
   okFrame,
   parseApnsSign,
@@ -49,6 +49,12 @@ const cloudReply = (name: string, type: CloudRequest["type"]) => () => {
   expect(okFrame(frame.id, parsed)).toEqual(fixture(name));
 };
 
+const usageReply = (name: string) => () => {
+  const frame = reply(name);
+  const ok = frame.ok as { allowed_devices: number | null; free_devices: number; valid_until: number };
+  expect(okFrame(frame.id, allowanceBody({ allowed_devices: ok.allowed_devices, free_devices: ok.free_devices, valid_until: ok.valid_until }))).toEqual(fixture(name));
+};
+
 const checks: Record<string, () => void | Promise<void>> = {
   "hello.request.json": () => {
     const frame = request("hello.request.json");
@@ -87,10 +93,8 @@ const checks: Record<string, () => void | Promise<void>> = {
     expect(frame.type).toBe("usage");
     expect(parseUsage(frame.body)).toEqual(frame.body);
   },
-  "usage.response.json": () => {
-    const frame = reply("usage.response.json");
-    expect(okFrame(frame.id, flagsBody({ enrollment_blocked: (frame.ok as { enrollment_blocked: boolean }).enrollment_blocked }))).toEqual(fixture("usage.response.json"));
-  },
+  "usage.response.json": usageReply("usage.response.json"),
+  "usage.subscribed.response.json": usageReply("usage.subscribed.response.json"),
   "access.request.json": cloudRequest("access.request.json", (body) => {
     const account = (body as { account: { sub: string; email: string; email_verified: boolean; name: string } }).account;
     return { type: "access", body: { account: accessAccount({ id: account.sub, email: account.email, emailVerified: account.email_verified, name: account.name }) } };
@@ -122,8 +126,8 @@ describe("connection message fixtures", () => {
     it(`parses and produces ${name} exactly`, check);
   }
 
-  it("writes no flags for a tenant that has none, and refuses a usage body that is not one tenant's count", () => {
-    expect(flagsBody({})).toEqual({});
+  it("writes no allowance for a self-hosted tenant, and refuses a usage body that is not one tenant's count", () => {
+    expect(allowanceBody(null)).toEqual({});
     for (const body of [{}, { tenant_id: "contoso", active_devices: 1 }, { tenant_id: "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC", active_devices: -1 }, { tenant_id: "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC", active_devices: 2 ** 32 }]) {
       expect(parseUsage(body)).toBeNull();
     }

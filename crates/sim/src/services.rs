@@ -520,7 +520,7 @@ pub(crate) const REQUIRED: &[&str] = &[
     "subscribed",
     "enrollment-limit-reached",
     "free-devices-used",
-    "flags-unblocked-live",
+    "allowance-refreshed-live",
     "apns-signed",
     "usage-reported",
 ];
@@ -987,7 +987,11 @@ impl World {
         if subscribed {
             self.coverage.insert("billing-portal");
         } else {
-            self.services.fake.cloud().subscribe(&key, &id, "active");
+            let now = self.shared.clock.now().unix_timestamp();
+            self.services
+                .fake
+                .cloud()
+                .subscribe(&key, &id, "active", now);
             self.coverage.insert("subscribed");
         }
         Ok(Outcome::Applied)
@@ -1048,12 +1052,13 @@ impl World {
             return Ok(Outcome::Skipped);
         };
         let id = self.tenants[index].id.clone();
+        let now = self.shared.clock.now().unix_timestamp();
         {
             let mut cloud = self.services.fake.cloud();
             if !cloud.subscribed(&key, &id) {
                 return Ok(Outcome::Skipped);
             }
-            cloud.subscribe(&key, &id, "canceled");
+            cloud.subscribe(&key, &id, "canceled", now);
         }
         self.coverage.insert("subscription-lapsed");
         Ok(Outcome::Applied)
@@ -1061,7 +1066,7 @@ impl World {
 
     /// The hourly usage report of a hosted server, from `replica` without its lease: each
     /// live tenant reports its active devices as the world counts them, and stores the
-    /// flags Cloud Services answers.
+    /// allowance Cloud Services answers.
     pub(crate) async fn usage(&mut self, replica: usize) -> Result<Outcome, Failure> {
         let Some(key) = self.services.server_key() else {
             return Ok(Outcome::Skipped);
@@ -1077,26 +1082,27 @@ impl World {
                 .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
             let reported = mttx_api_backend::services::report_usage(&state, &id).await;
             let counted = self.counted(tenant);
+            let now = self.shared.clock.now().unix_timestamp();
             let cloud = self.services.fake.cloud();
-            let expected = cloud.flags(&key, id.as_str(), counted).unwrap_or_default();
+            let expected = cloud.allowance(&key, id.as_str(), now);
             let seen = cloud
                 .usage
                 .get(&(key.clone(), id.as_str().to_owned()))
                 .copied();
             drop(cloud);
-            let flags = reported.map_err(|error| {
+            let allowance = reported.map_err(|error| {
                 Failure::new(
                     "usage",
                     format!("replica {replica} couldn't report usage: {error:?}"),
                 )
             })?;
-            if flags != expected
+            if allowance != expected
                 || (self.services.fake.cloud().hosted(&key) && seen != Some(counted))
             {
                 return Err(Failure::new(
                     "usage",
                     format!(
-                        "tenant {id} has {counted} devices: Cloud Services saw {seen:?} and answered {flags:?}, expected {expected:?}"
+                        "tenant {id} has {counted} devices: Cloud Services saw {seen:?} and answered {allowance:?}, expected {expected:?}"
                     ),
                 ));
             }

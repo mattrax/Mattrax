@@ -85,9 +85,13 @@ export interface Usage {
   readonly active_devices: number;
 }
 
-export interface TenantFlags {
-  readonly enrollment_blocked?: boolean;
+export interface HostedAllowance {
+  readonly allowed_devices: number | null;
+  readonly free_devices: number;
+  readonly valid_until: number;
 }
+
+export type Allowance = HostedAllowance | null;
 
 export type CloudRequest = { readonly type: "access"; readonly body: AccessRequest };
 
@@ -183,7 +187,8 @@ export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: un
 
 export const helloReplyBody = (reply: HelloReply): JsonObject => ({ hosted: reply.hosted });
 
-export const flagsBody = (flags: TenantFlags): JsonObject => (flags.enrollment_blocked === undefined ? {} : { enrollment_blocked: flags.enrollment_blocked });
+export const allowanceBody = (allowance: Allowance): JsonObject =>
+  allowance === null ? {} : { allowed_devices: allowance.allowed_devices, free_devices: allowance.free_devices, valid_until: allowance.valid_until };
 
 export const requestFrame = (id: string, request: CloudRequest) => ({ id, type: request.type, body: request.body });
 export const okFrame = (id: string, ok: unknown) => ({ id, ok });

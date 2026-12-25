@@ -2,10 +2,10 @@ import { Effect } from "effect";
 import type Stripe from "stripe";
 import type { ApiError } from "./api";
 import { Forbidden } from "./api";
-import { notFound, servicesUnavailable } from "./common";
+import { notFound, nowSeconds, servicesUnavailable } from "./common";
 import { LIVE_SUBSCRIPTION_STATUSES } from "./constants";
 import { ServicesConfig } from "./platform";
-import type { TenantFlags, Usage } from "./protocol";
+import type { Allowance, Usage } from "./protocol";
 import { isKeyId } from "./signing";
 import { StripeClient, stripePriceIds } from "./stripe";
 import { askAccess } from "./tenants";
@@ -16,6 +16,7 @@ export const METER_EVENT_NAME = "mattrax_cloud_active_devices";
 export const BILLING_PERMISSION = "billing:manage";
 export const UNREACHABLE_MESSAGE = "Mattrax Cloud Services couldn't reach your server, try again.";
 export const TRIAL_DAYS = 30;
+export const UNSUBSCRIBED_ALLOWANCE_SECONDS = 60 * 60;
 
 export interface BillingSession {
   readonly kind: "checkout" | "portal";
@@ -101,15 +102,22 @@ export const endTenantBilling = (keyId: string, tenantId: string) =>
     }
   });
 
+const periodEnd = (subscription: Stripe.Subscription) => {
+  const ends = subscription.items.data.map((item) => item.current_period_end);
+  return ends.length === 0 ? null : Math.min(...ends);
+};
+
 export const tenantUsage = (keyId: string, usage: Usage) =>
   Effect.gen(function* () {
-    if (!(yield* isHosted(keyId))) return {} satisfies TenantFlags;
+    if (!(yield* isHosted(keyId))) return null satisfies Allowance;
     const config = yield* ServicesConfig;
+    const now = yield* nowSeconds;
     const live = (yield* tenantBilling(keyId, usage.tenant_id)).live[0];
-    if (!live) return { enrollment_blocked: usage.active_devices >= config.freeDevices } satisfies TenantFlags;
+    const unsubscribed = { allowed_devices: config.freeDevices, free_devices: config.freeDevices, valid_until: now + UNSUBSCRIBED_ALLOWANCE_SECONDS };
+    if (!live) return unsubscribed satisfies Allowance;
     const value = Math.max(0, usage.active_devices - config.freeDevices);
     yield* stripe((client) =>
       client.billing.meterEvents.create({ event_name: METER_EVENT_NAME, payload: { stripe_customer_id: customerId(live.customer), value: String(value) } }),
     );
-    return { enrollment_blocked: false } satisfies TenantFlags;
+    return { allowed_devices: null, free_devices: config.freeDevices, valid_until: periodEnd(live) ?? now + UNSUBSCRIBED_ALLOWANCE_SECONDS } satisfies Allowance;
   });

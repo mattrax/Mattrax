@@ -10,9 +10,12 @@
 //! `usage`, `purged` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
+use std::sync::{Arc, Mutex};
+
+use mttx_domain::{Clock, Timestamp};
 use mttx_services_sdk::{
-    AccessReply, AccessRequest, Account, ApnsSignReply, CloudRequest, HelloReply, Outcome,
-    ServerRequest, TenantFlags,
+    AccessReply, AccessRequest, Account, Allowance, ApnsSignReply, CloudRequest, HelloReply,
+    HostedAllowance, Outcome, ServerRequest,
 };
 use mttx_testkit::{
     CloudSocket, Credential, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _,
@@ -217,53 +220,138 @@ async fn answer_usage(socket: &mut CloudSocket, tenant: &mttx_domain::TenantId, 
     socket.respond(&request.id, outcome);
 }
 
-fn flags(enrollment_blocked: bool) -> Outcome {
-    Outcome::ok(&TenantFlags { enrollment_blocked }).unwrap()
+struct TestClock(Mutex<i64>);
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
+    }
+}
+
+fn hosted(allowed_devices: Option<u32>, valid_until: i64) -> Allowance {
+    Allowance::Hosted(HostedAllowance {
+        allowed_devices,
+        free_devices: 2,
+        valid_until,
+    })
+}
+
+async fn store(server: &TestServer, tenant: &mttx_domain::TenantId, allowance: Allowance) {
+    let stored = serde_json::to_string(&allowance).unwrap();
+    assert!(
+        server
+            .state
+            .depot
+            .tenant_services_allowance_set(tenant, &stored)
+            .await
+            .unwrap()
+    );
+}
+
+async fn limit_without_asking(server: &TestServer, tenant: &mttx_domain::TenantId) -> Option<u32> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        mttx_api_backend::services::device_limit(&server.state, tenant, Some(9)),
+    )
+    .await
+    .expect("the server asked Cloud Services")
+    .unwrap()
+}
+
+async fn limit_asking(
+    server: &TestServer,
+    socket: &mut CloudSocket,
+    tenant: &mttx_domain::TenantId,
+    outcome: Outcome,
+) -> Option<u32> {
+    let (limit, ()) = tokio::join!(
+        mttx_api_backend::services::device_limit(&server.state, tenant, Some(9)),
+        answer_usage(socket, tenant, outcome)
+    );
+    limit.unwrap()
 }
 
 #[tokio::test]
-async fn stored_flags_block_enrollment_until_cloud_services_unblocks_it() {
-    use mttx_api_backend::services::{device_limit, report_usage};
-
-    let (server, _cloud, mut socket) = connected().await;
+async fn a_hosted_tenant_is_held_to_its_allowance_until_it_expires() {
+    let start = mttx_testkit::now().unix_timestamp();
+    let clock = Arc::new(TestClock(Mutex::new(start)));
+    let cloud = FakeCloud::new();
+    let server = TestServer::builder()
+        .fake_oidc()
+        .cloud(&cloud)
+        .clock(clock.clone())
+        .build()
+        .await;
+    let mut socket = cloud.accept().await;
     let tenant = server.tenant().await;
     hello(&mut socket, HelloReply { hosted: true }).await;
     wait_connected(&server).await;
-    let state = &server.state;
-    assert!(!view(&server, &tenant).await.services.enrollment_blocked);
+    assert_eq!(view(&server, &tenant).await.services.allowance, None);
+
+    let unavailable = || Outcome::error("unavailable", "Stripe");
     assert_eq!(
-        device_limit(state, &tenant.id, Some(9)).await.unwrap(),
-        Some(9)
+        limit_asking(&server, &mut socket, &tenant.id, unavailable()).await,
+        Some(0)
     );
-
-    let (reported, ()) = tokio::join!(
-        report_usage(state, &tenant.id),
-        answer_usage(&mut socket, &tenant.id, flags(true))
-    );
-    assert!(reported.unwrap().enrollment_blocked);
-    assert!(view(&server, &tenant).await.services.enrollment_blocked);
-
-    let (limit, ()) = tokio::join!(
-        device_limit(state, &tenant.id, Some(9)),
-        answer_usage(
+    let free = hosted(Some(2), start + 3600);
+    assert_eq!(
+        limit_asking(
+            &server,
             &mut socket,
             &tenant.id,
-            Outcome::error("unavailable", "Stripe")
+            Outcome::ok(&free).unwrap()
         )
+        .await,
+        Some(2)
     );
-    assert_eq!(limit.unwrap(), Some(0));
-    assert!(view(&server, &tenant).await.services.enrollment_blocked);
+    let viewed = view(&server, &tenant).await.services.allowance.unwrap();
+    assert_eq!(viewed.allowed_devices, Some(2));
+    assert_eq!(viewed.valid_until.unix_timestamp(), start + 3600);
+    assert_eq!(limit_without_asking(&server, &tenant.id).await, Some(2));
 
-    let (limit, ()) = tokio::join!(
-        device_limit(state, &tenant.id, Some(9)),
-        answer_usage(
+    store(&server, &tenant.id, hosted(Some(0), start + 3600)).await;
+    assert_eq!(
+        limit_asking(&server, &mut socket, &tenant.id, unavailable()).await,
+        Some(0)
+    );
+    let subscribed = hosted(None, start + 60);
+    assert_eq!(
+        limit_asking(
+            &server,
+            &mut socket,
+            &tenant.id,
+            Outcome::ok(&subscribed).unwrap()
+        )
+        .await,
+        Some(9)
+    );
+    assert_eq!(limit_without_asking(&server, &tenant.id).await, Some(9));
+
+    *clock.0.lock().unwrap() += 60;
+    assert_eq!(
+        limit_asking(&server, &mut socket, &tenant.id, unavailable()).await,
+        Some(2)
+    );
+    assert_eq!(
+        limit_asking(
+            &server,
             &mut socket,
             &tenant.id,
             Outcome::ok(&json!({ "later": 1 })).unwrap()
         )
+        .await,
+        Some(9)
     );
-    assert_eq!(limit.unwrap(), Some(9));
-    assert!(!view(&server, &tenant).await.services.enrollment_blocked);
+    assert_eq!(view(&server, &tenant).await.services.allowance, None);
+}
+
+#[tokio::test]
+async fn a_self_hosted_server_without_an_allowance_never_asks() {
+    let (server, _cloud, mut socket) = connected().await;
+    let tenant = server.tenant().await;
+    hello(&mut socket, greeting()).await;
+    wait_connected(&server).await;
+    assert_eq!(limit_without_asking(&server, &tenant.id).await, Some(9));
 }
 
 #[tokio::test]

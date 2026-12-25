@@ -40,6 +40,7 @@ use mttx_api_backend::approvals::APPROVAL_COOKIE;
 use mttx_api_backend::sso::BINDING_COOKIE;
 use mttx_client::Context;
 use mttx_domain::EntropyRng;
+use mttx_services_sdk::Allowance;
 use mttx_testkit::{DeviceKey, EnrollmentStart};
 
 /// The public URL the replicas answer for. DPoP proofs name it.
@@ -536,9 +537,8 @@ pub struct World {
     pub(crate) steps: usize,
     /// Whether the step being run injected an outage, so a 503 is expected.
     pub(crate) outage: bool,
-    /// The tenants whose new devices Cloud Services' flags refused at the last check,
-    /// with their device counts then.
-    pub(crate) blocked: BTreeMap<String, u32>,
+    /// The last check of the Cloud Services allowance.
+    pub(crate) allowance_checked: Option<crate::properties::AllowanceCheck>,
     /// Counts commits and crashes a delivery after its k-th.
     pub(crate) gate: Arc<CrashGate>,
     /// Interleaves concurrent steps and records the picks.
@@ -665,7 +665,7 @@ impl World {
             due: BTreeSet::new(),
             steps: 0,
             outage: false,
-            blocked: BTreeMap::new(),
+            allowance_checked: None,
             gate,
             sched: Sched::default(),
             sqlite,
@@ -2962,13 +2962,13 @@ impl World {
             .and_then(|deployment| deployment.max_devices)
             .is_some_and(|max| enrolled >= max as usize);
         let other = (replica + 1) % self.replicas.len();
-        let blocked = self.blocked_by_flags(tenant, replica).await?;
+        let blocked = self.refused_by_allowance(tenant, replica).await?;
         let mixed = !full
             && matches!(
                 twist,
                 EnrollTwist::ConcurrentComplete | EnrollTwist::CompleteTwice
             )
-            && blocked != self.blocked_by_flags(tenant, other).await?;
+            && blocked != self.refused_by_allowance(tenant, other).await?;
         let limited = !full && !mixed && blocked;
         let replies = match twist {
             EnrollTwist::ConcurrentComplete => {
@@ -3043,7 +3043,7 @@ impl World {
                     return Err(Failure::new(
                         "free-devices",
                         format!(
-                            "completing while Cloud Services blocks enrollment ({enrolled} enrolled) returned {} {}",
+                            "completing past the Cloud Services allowance ({enrolled} enrolled) returned {} {}",
                             reply.status, reply.body
                         ),
                     ));
@@ -3061,13 +3061,13 @@ impl World {
                     return Err(Failure::new(
                         "free-devices",
                         format!(
-                            "completing on replicas that disagree about the flags returned {} {}",
+                            "completing on replicas that disagree about the allowance returned {} {}",
                             reply.status, reply.body
                         ),
                     ));
                 }
             }
-            self.coverage.insert("flags-differ-by-replica");
+            self.coverage.insert("allowance-differs-by-replica");
             replies
                 .into_iter()
                 .filter(|reply| reply.status == 200)
@@ -3125,39 +3125,53 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// Whether Cloud Services' flags refuse a new device in the tenant on `replica`: its
-    /// stored flags block, and Cloud Services, asked over the replica's connection, still
-    /// blocks it or can't be asked.
-    pub(crate) async fn blocked_by_flags(
+    /// Whether the tenant's Cloud Services allowance refuses a new device on `replica`.
+    /// A stored allowance that is valid and admits one more device decides alone.
+    /// Otherwise, and for a tenant without one once the replica heard it is hosted,
+    /// Cloud Services is asked over the replica's connection. When it can't be, a valid
+    /// allowance still decides, an expired one allows its free devices, and none at all
+    /// allows no new device.
+    pub(crate) async fn refused_by_allowance(
         &mut self,
         tenant: usize,
         replica: usize,
     ) -> Result<bool, Failure> {
         let id = TenantId::parse(&self.tenants[tenant].id)
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        let stored = mttx_api_backend::services::flags(&self.replicas[0].state, &id)
+        let stored = mttx_api_backend::services::allowance(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
-        if !stored.enrollment_blocked {
-            return Ok(false);
-        }
         let state = &self.replicas[self.replica(replica)].state;
-        let reachable = state.services_enabled() && state.services.status().connected;
-        let Some(key) = self.services.server_key().filter(|_| reachable) else {
-            self.coverage.insert("flags-kept");
-            return Ok(true);
-        };
+        let status = state.services.status();
+        let reachable = state.services_enabled() && status.connected;
+        let now = self.shared.clock.now().unix_timestamp();
         let counted = self.counted(tenant);
-        let fresh = self
-            .services
-            .fake
-            .cloud()
-            .flags(&key, id.as_str(), counted)
-            .unwrap_or_default();
-        if !fresh.enrollment_blocked {
-            self.coverage.insert("flags-unblocked-live");
-        }
-        Ok(fresh.enrollment_blocked)
+        let limit = match stored {
+            Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(counted) => {
+                hosted.allowed_devices
+            }
+            Some(Allowance::Unlimited) | None if !status.hosted => None,
+            _ => match self.services.server_key().filter(|_| reachable) {
+                Some(key) => {
+                    self.coverage.insert("allowance-refreshed-live");
+                    match self.services.fake.cloud().allowance(&key, id.as_str(), now) {
+                        Allowance::Unlimited => None,
+                        Allowance::Hosted(fresh) => fresh.allowed_devices,
+                    }
+                }
+                None => match stored {
+                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
+                        hosted.allowed_devices
+                    }
+                    Some(Allowance::Hosted(hosted)) => {
+                        self.coverage.insert("allowance-expired-offline");
+                        Some(hosted.free_devices)
+                    }
+                    Some(Allowance::Unlimited) | None => Some(0),
+                },
+            },
+        };
+        Ok(limit.is_some_and(|limit| counted >= limit))
     }
 
     /// An enrolled Android device syncs with an authenticated envelope. With

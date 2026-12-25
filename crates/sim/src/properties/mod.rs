@@ -15,6 +15,8 @@ mod services;
 mod sessions;
 mod stored;
 
+pub(crate) use services::AllowanceCheck;
+
 use crate::world::{Failure, World};
 
 impl World {

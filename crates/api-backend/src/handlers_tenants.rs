@@ -11,7 +11,7 @@ use mttx_api::{
 };
 use mttx_config_schema::{MATTRAX_PROVIDER, PolicyEntry, ResolvedConfig};
 use mttx_depot::{NewDeployment, NewTenant, TenantCreate, TenantDelete, TenantRestore};
-use mttx_domain::{Actor, DeploymentVersion, Permission, Sha256, Tenant, TenantId};
+use mttx_domain::{Actor, DeploymentVersion, Permission, Sha256, Tenant, TenantId, Timestamp};
 use ruse::response::Created;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -422,15 +422,21 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {
-                enrollment_blocked: services::flags(&state, tenant)
-                    .await
-                    .or_internal()?
-                    .enrollment_blocked,
                 active_devices: state
                     .depot
                     .tenant_enrolled_device_count(tenant)
                     .await
                     .or_internal()?,
+                allowance: match services::allowance(&state, tenant).await.or_internal()? {
+                    Some(mttx_services_sdk::Allowance::Hosted(hosted)) => {
+                        Some(mttx_api::DeviceAllowance {
+                            allowed_devices: hosted.allowed_devices,
+                            free_devices: hosted.free_devices,
+                            valid_until: Timestamp::UNIX_EPOCH.add_seconds(hosted.valid_until),
+                        })
+                    }
+                    Some(mttx_services_sdk::Allowance::Unlimited) | None => None,
+                },
             };
             Ok(Responses::new(TenantView {
                 tenant: record,

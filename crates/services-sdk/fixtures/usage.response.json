@@ -1,6 +1,8 @@
 {
   "id": "5",
   "ok": {
-    "enrollment_blocked": true
+    "allowed_devices": 5,
+    "free_devices": 5,
+    "valid_until": 1767229200
   }
 }

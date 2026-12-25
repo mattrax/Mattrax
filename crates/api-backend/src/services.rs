@@ -9,9 +9,9 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
 use mttx_services_sdk::{
-    AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Hello, HelloReply, Outcome,
-    PING, Purged, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey,
-    TenantFlags, Usage, decode_server_inbound, encode,
+    AccessReply, AccessRequest, Allowance, ApnsSign, ApnsSignReply, CloudRequest, Hello,
+    HelloReply, Outcome, PING, Purged, RequestFrame, ResponseFrame, ServerInbound, ServerRequest,
+    SigningKey, Usage, decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
@@ -271,22 +271,20 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
     })
 }
 
-/// The flags Cloud Services last answered for `tenant`: none until it answers.
-pub async fn flags(state: &ApiState, tenant: &TenantId) -> Result<TenantFlags, String> {
-    match state
+/// The allowance Cloud Services last answered for `tenant`: `None` until it answers.
+pub async fn allowance(state: &ApiState, tenant: &TenantId) -> Result<Option<Allowance>, String> {
+    state
         .depot
-        .tenant_services_flags(tenant)
+        .tenant_services_allowance(tenant)
         .await
         .map_err(|error| error.to_string())?
-    {
-        Some(flags) => serde_json::from_str(&flags).map_err(|error| error.to_string()),
-        None => Ok(TenantFlags::default()),
-    }
+        .map(|stored| serde_json::from_str(&stored).map_err(|error| error.to_string()))
+        .transpose()
 }
 
 /// Tells Cloud Services how many devices `tenant` has over this replica's connection,
-/// and stores the flags it answers.
-pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<TenantFlags, CallError> {
+/// and stores the allowance it answers.
+pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<Allowance, CallError> {
     let internal = |error: String| CallError::Internal(error);
     let active_devices = state
         .depot
@@ -298,41 +296,63 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<TenantF
         active_devices,
     });
     let body = call(state, request).await?;
-    let flags: TenantFlags =
+    let allowance: Allowance =
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
-    let stored = serde_json::to_string(&flags).map_err(|error| internal(error.to_string()))?;
+    let stored = serde_json::to_string(&allowance).map_err(|error| internal(error.to_string()))?;
     state
         .depot
-        .tenant_services_flags_set(tenant, &stored)
+        .tenant_services_allowance_set(tenant, &stored)
         .await
         .map_err(|error| internal(error.to_string()))?;
-    Ok(flags)
+    Ok(allowance)
 }
 
-/// The most active devices `tenant` may have: its configuration's `max_devices`, or none
-/// beyond those it has while Cloud Services blocks its enrollment. Stored flags that block
-/// are checked with Cloud Services first, so a subscription unblocks at once; they stay
-/// when Cloud Services can't answer.
+/// The most active devices `tenant` may have: the lower of its configuration's
+/// `max_devices` and its Cloud Services allowance. A stored allowance that is still
+/// valid and admits one more device is used as it is. Otherwise, and for a tenant
+/// without one on a server Cloud Services last called hosted, Cloud Services is asked
+/// first. When it can't answer, a valid allowance stays, an expired one falls back
+/// to its free devices, and a hosted tenant without one admits no new device.
 pub async fn device_limit(
     state: &ApiState,
     tenant: &TenantId,
     max_devices: Option<u32>,
 ) -> Result<Option<u32>, String> {
-    if !flags(state, tenant).await?.enrollment_blocked {
-        return Ok(max_devices);
-    }
-    let blocked = match report_usage(state, tenant).await {
-        Ok(flags) => flags.enrollment_blocked,
-        Err(error) => {
-            tracing::info!(%tenant, ?error, "services: kept the stored flags");
-            true
+    let now = state.now().unix_timestamp();
+    let stored = allowance(state, tenant).await?;
+    let active = state
+        .depot
+        .tenant_enrolled_device_count(tenant)
+        .await
+        .map_err(|error| error.to_string())?;
+    let limit = match stored {
+        Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) && hosted.admits(active) => {
+            hosted.allowed_devices
         }
+        Some(Allowance::Unlimited) | None if !state.services.status().hosted => None,
+        _ => match report_usage(state, tenant).await {
+            Ok(Allowance::Unlimited) => None,
+            Ok(Allowance::Hosted(fresh)) => fresh.allowed_devices,
+            Err(error) => {
+                tracing::info!(%tenant, ?error, "services: enforced the stored allowance");
+                match stored {
+                    Some(Allowance::Hosted(hosted)) if hosted.valid_at(now) => {
+                        hosted.allowed_devices
+                    }
+                    Some(Allowance::Hosted(hosted)) => Some(hosted.free_devices),
+                    Some(Allowance::Unlimited) | None => Some(0),
+                }
+            }
+        },
     };
-    Ok(if blocked { Some(0) } else { max_devices })
+    Ok(match (max_devices, limit) {
+        (Some(max), Some(limit)) => Some(max.min(limit)),
+        (max, limit) => max.or(limit),
+    })
 }
 
-/// A device joined `tenant`: a hosted server reports its devices so Cloud Services can
-/// block enrollment once the free devices are used.
+/// A device joined `tenant`: a hosted server reports its devices so Cloud Services
+/// meters them and answers a fresh allowance.
 pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
     let status = state.services.status();
     if !(status.connected && status.hosted) {

@@ -33,10 +33,75 @@ pub struct Usage {
     pub active_devices: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantFlags {
-    #[serde(default)]
-    pub enrollment_blocked: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedAllowance {
+    pub allowed_devices: Option<u32>,
+    pub free_devices: u32,
+    pub valid_until: i64,
+}
+
+impl HostedAllowance {
+    pub fn valid_at(&self, now: i64) -> bool {
+        now < self.valid_until
+    }
+
+    pub fn admits(&self, active_devices: u32) -> bool {
+        self.allowed_devices
+            .is_none_or(|allowed| active_devices < allowed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "AllowanceFields", into = "AllowanceFields")]
+pub enum Allowance {
+    #[default]
+    Unlimited,
+    Hosted(HostedAllowance),
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct AllowanceFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed_devices: Option<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free_devices: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    valid_until: Option<i64>,
+}
+
+impl TryFrom<AllowanceFields> for Allowance {
+    type Error = &'static str;
+
+    fn try_from(fields: AllowanceFields) -> Result<Self, Self::Error> {
+        match (
+            fields.allowed_devices.flatten(),
+            fields.free_devices,
+            fields.valid_until,
+        ) {
+            (None, None, None) => Ok(Self::Unlimited),
+            (allowed_devices, Some(free_devices), Some(valid_until)) => {
+                Ok(Self::Hosted(HostedAllowance {
+                    allowed_devices,
+                    free_devices,
+                    valid_until,
+                }))
+            }
+            _ => Err("a hosted allowance has free_devices and valid_until"),
+        }
+    }
+}
+
+impl From<Allowance> for AllowanceFields {
+    fn from(allowance: Allowance) -> Self {
+        match allowance {
+            Allowance::Unlimited => Self::default(),
+            Allowance::Hosted(hosted) => Self {
+                allowed_devices: Some(hosted.allowed_devices),
+                free_devices: Some(hosted.free_devices),
+                valid_until: Some(hosted.valid_until),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -85,16 +85,20 @@ pub trait Depot: Send + Sync {
         let _ = id;
         Err(unsupported("tenant enrolled device count"))
     }
-    /// The flags Cloud Services last answered for a tenant, as JSON. `None` for a
-    /// tenant that doesn't exist; `{}` until Cloud Services answers.
-    async fn tenant_services_flags(&self, id: &TenantId) -> Result<Option<String>, Error> {
+    /// The device allowance Cloud Services last answered for a tenant, as JSON. `None`
+    /// until Cloud Services answers, or for a tenant that doesn't exist.
+    async fn tenant_services_allowance(&self, id: &TenantId) -> Result<Option<String>, Error> {
         let _ = id;
-        Err(unsupported("tenant services flags"))
+        Err(unsupported("tenant services allowance"))
     }
-    /// Replaces a tenant's Cloud Services flags. Returns false if the tenant doesn't exist.
-    async fn tenant_services_flags_set(&self, id: &TenantId, flags: &str) -> Result<bool, Error> {
-        let _ = (id, flags);
-        Err(unsupported("tenant services flags set"))
+    /// Replaces a tenant's Cloud Services allowance. Returns false if the tenant doesn't exist.
+    async fn tenant_services_allowance_set(
+        &self,
+        id: &TenantId,
+        allowance: &str,
+    ) -> Result<bool, Error> {
+        let _ = (id, allowance);
+        Err(unsupported("tenant services allowance set"))
     }
     /// Soft-delete a tenant. Its grants are kept until purge.
     async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error>;

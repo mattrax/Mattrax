@@ -61,9 +61,15 @@ type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
 
 export type Issue = { code: string; pointer: string; message: string };
 
+export type DeviceAllowance = {
+  allowed_devices: number | null;
+  free_devices: number;
+  valid_until: string;
+};
+
 export type TenantServices = {
-  enrollment_blocked: boolean;
   active_devices: number;
+  allowance: DeviceAllowance | null;
 };
 
 export type TenantDetail = {

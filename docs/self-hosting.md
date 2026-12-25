@@ -349,10 +349,10 @@ request, nothing is stored, and the command fails with the error.
 
 | Command                 | Does                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `mttx services status`  | Shows the connection state, the server key ID, the tenant's active devices and whether enrollment is blocked. |
+| `mttx services status`  | Shows the connection state, the server key ID, the tenant's active devices and, on Mattrax Cloud, its device allowance. |
 | `mttx tenant show`      | Shows the tenant, its Cloud Services state and active devices, the enrollment URL and any warnings.  |
 
-Self-hosted tenants aren't billed yet, and their enrollment is never blocked by Cloud Services.
+Self-hosted tenants aren't billed yet, and Cloud Services never limits their devices.
 
 ### Move to a new server
 
@@ -432,12 +432,19 @@ Mattrax Cloud runs the same binary and code paths as a self-hosted server, with
 no special mode. Its tenants are hosted because its server key ID is listed in
 the Services Worker's `HOSTED_SERVER_KEYS`, a JSON array. Hosted tenants are
 billed per device. A hosted tenant without a live subscription may have
-`FREE_DEVICES` active devices (a Services Worker setting, 5 by default). The
-server reports each tenant's active devices to Cloud Services after a new device,
-hourly and before refusing one, and stores the flags Cloud Services answers. While
-they block enrollment, the server refuses new devices with `device-limit-reached`,
-after asking Cloud Services again, so a new subscription unblocks the next
-enrollment at once. Re-enrolling a device that's already active is allowed.
+`FREE_DEVICES` active devices (a Services Worker setting, 5 by default).
+
+The server reports each tenant's active devices to Cloud Services after a new
+device and hourly. Cloud Services answers the tenant's allowance: how many devices
+it may have (no limit while it has a live subscription), its free devices, and how long
+the answer is valid (an hour without a subscription, until the end of the billing
+period with one). The server stores it on the tenant and enforces it itself. It
+admits a new device while the tenant has fewer devices than allowed and the
+allowance is valid. Otherwise it asks Cloud Services first, so a new subscription
+counts at once. If Cloud Services can't answer, a valid allowance still holds, an
+expired one falls back to the free devices, and a tenant with no allowance yet
+admits no new device. Refused devices get `device-limit-reached`. Re-enrolling a
+device that's already active is allowed.
 
 | Setting        | Environment variable   | Required |
 | -------------- | ---------------------- | -------- |

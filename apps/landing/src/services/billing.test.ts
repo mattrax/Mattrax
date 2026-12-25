@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import type { Layer } from "effect";
 import Stripe from "stripe";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,6 +14,7 @@ const HOSTED = `sha256:${"d".repeat(64)}`;
 const SELF_HOSTED = `sha256:${"e".repeat(64)}`;
 const TENANT = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const OTHER = "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const NOW = 1_767_225_600;
 const ACCOUNT = { id: "usr_ada", name: "Ada", email: "ada@acme.com", emailVerified: true };
 
 type Server = (request: CloudRequest) => RequestOutcome;
@@ -26,7 +27,7 @@ const slow: Server = () => ({ error: { code: "timeout", message: "The server did
 
 class StripeStub {
   readonly customers: { id: string; metadata: Record<string, string> }[] = [];
-  readonly subscriptions: { id: string; object: "subscription"; customer: string; status: string }[] = [];
+  readonly subscriptions: { id: string; object: "subscription"; customer: string; status: string; items: { object: "list"; data: { current_period_end: number }[] } }[] = [];
   readonly requests: string[] = [];
   readonly sent = new Map<string, URLSearchParams[]>();
   readonly idempotencyKeys: (string | null)[] = [];
@@ -38,8 +39,9 @@ class StripeStub {
     return customer.id;
   }
 
-  subscription(customer: string, status: string) {
-    this.subscriptions.push({ id: `sub_${this.subscriptions.length + 1}`, object: "subscription", customer, status });
+  subscription(customer: string, status: string, periodEnds: readonly number[] = [NOW + 86_400]) {
+    const data = periodEnds.map((current_period_end) => ({ current_period_end }));
+    this.subscriptions.push({ id: `sub_${this.subscriptions.length + 1}`, object: "subscription", customer, status, items: { object: "list", data } });
   }
 
   params(route: string) {
@@ -92,8 +94,24 @@ const setup = (server: Server = answers(["billing:manage"])) => {
   const layer = testServices(migratedDatabase(), { hostedServerKeys: [HOSTED], connections, stripe }) as Layer.Layer<never>;
   const run = <A, E>(effect: Effect.Effect<A, E, unknown>) => Effect.runPromise(Effect.result(effect.pipe(Effect.provide(layer)) as Effect.Effect<A, E, never>));
   const billing = (keyId = HOSTED, tenant = TENANT) => run(startBilling(ACCOUNT, keyId, tenant));
+  const clock: Clock.Clock = {
+    currentTimeMillisUnsafe: () => NOW * 1000,
+    currentTimeMillis: Effect.succeed(NOW * 1000),
+    currentTimeNanosUnsafe: () => BigInt(NOW) * 1_000_000_000n,
+    currentTimeNanos: Effect.succeed(BigInt(NOW) * 1_000_000_000n),
+    monotonicTimeNanosUnsafe: () => BigInt(NOW) * 1_000_000_000n,
+    monotonicTimeNanos: Effect.succeed(BigInt(NOW) * 1_000_000_000n),
+    sleep: () => Effect.void,
+  };
   const send = async (keyId: string, type: string, body: unknown) =>
-    (await Effect.runPromise(handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), ip: null }).pipe(Effect.provide(layer)) as Effect.Effect<MessageResult>)).reply;
+    (
+      await Effect.runPromise(
+        handleServerRequest(keyId, type, body, { reserveApns: Effect.succeed(true), ip: null }).pipe(
+          Effect.provide(layer),
+          Effect.provideService(Clock.Clock, clock),
+        ) as Effect.Effect<MessageResult>,
+      )
+    ).reply;
   return { stub, asked, billing, send };
 };
 
@@ -167,18 +185,20 @@ describe("tenant billing", () => {
 });
 
 describe("usage", () => {
-  it("blocks enrollment of an unsubscribed hosted tenant from the free devices on, without metering", async () => {
+  it("allows an unsubscribed hosted tenant its free devices for an hour, without metering", async () => {
     const world = setup();
-    expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices: 4 })).toEqual({ ok: { enrollment_blocked: false } });
-    expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices: 5 })).toEqual({ ok: { enrollment_blocked: true } });
+    world.stub.subscription(world.stub.customer(), "canceled");
+    for (const active_devices of [4, 5, 12]) {
+      expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices })).toEqual({ ok: { allowed_devices: 5, free_devices: 5, valid_until: NOW + 3600 } });
+    }
     expect(world.stub.params("POST /v1/billing/meter_events")).toEqual([]);
   });
 
-  it("meters a subscribed tenant's devices above the free ones and never blocks it", async () => {
+  it("meters a subscribed tenant's devices above the free ones and allows it any number until its period ends", async () => {
     const world = setup();
-    world.stub.subscription(world.stub.customer(), "trialing");
+    world.stub.subscription(world.stub.customer(), "trialing", [NOW + 900, NOW + 600]);
     for (const active_devices of [12, 3]) {
-      expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices })).toEqual({ ok: { enrollment_blocked: false } });
+      expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices })).toEqual({ ok: { allowed_devices: null, free_devices: 5, valid_until: NOW + 600 } });
     }
     expect(world.stub.params("POST /v1/billing/meter_events").map((params) => [params.get("event_name"), params.get("payload[stripe_customer_id]"), params.get("payload[value]")])).toEqual([
       ["mattrax_cloud_active_devices", "cus_1", "7"],
@@ -186,7 +206,7 @@ describe("usage", () => {
     ]);
   });
 
-  it("answers with an error when Stripe fails, so the server keeps its flags", async () => {
+  it("answers with an error when Stripe fails, so the server keeps its allowance", async () => {
     const world = setup();
     world.stub.down = true;
     expect(await world.send(HOSTED, "usage", { tenant_id: TENANT, active_devices: 12 })).toMatchObject({ error: { code: "services_unavailable" } });

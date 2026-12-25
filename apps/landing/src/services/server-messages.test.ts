@@ -25,7 +25,7 @@ describe("server requests", () => {
     expect(await send(KEY, "hello", { origin: "https://mdm.acme.com/path", version: "0.1.0" })).toMatchObject({ reply: { error: { code: "invalid_request" } } });
   });
 
-  it("gives a self-hosted server's tenants no flags without asking Stripe", async () => {
+  it("gives a self-hosted server's tenants no allowance without asking Stripe", async () => {
     const send = world();
     expect((await send(KEY, "usage", { tenant_id: TENANT, active_devices: 500 })).reply).toEqual({ ok: {} });
     expect((await send(KEY, "usage", { tenant_id: TENANT })).reply).toMatchObject({ error: { code: "invalid_request" } });
