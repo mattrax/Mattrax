@@ -29,7 +29,7 @@ pub use actions::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
-pub use admission::{admit, tightest};
+pub use admission::admit;
 pub use android::{
     CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
     DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
@@ -84,6 +84,17 @@ pub trait Depot: Send + Sync {
     async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {
         let _ = id;
         Err(unsupported("tenant enrolled device count"))
+    }
+    /// The flags Cloud Services last answered for a tenant, as JSON. `None` for a
+    /// tenant that doesn't exist; `{}` until Cloud Services answers.
+    async fn tenant_services_flags(&self, id: &TenantId) -> Result<Option<String>, Error> {
+        let _ = id;
+        Err(unsupported("tenant services flags"))
+    }
+    /// Replaces a tenant's Cloud Services flags. Returns false if the tenant doesn't exist.
+    async fn tenant_services_flags_set(&self, id: &TenantId, flags: &str) -> Result<bool, Error> {
+        let _ = (id, flags);
+        Err(unsupported("tenant services flags set"))
     }
     /// Soft-delete a tenant. Its grants are kept until purge.
     async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error>;

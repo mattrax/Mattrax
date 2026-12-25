@@ -28,7 +28,6 @@ export interface Tenant {
   readonly tenant_id: string;
   readonly name: string;
   readonly permissions: readonly string[];
-  readonly subscription: string | null;
 }
 
 export interface Server {
@@ -54,20 +53,6 @@ export async function getTenant(server: string, tenant: string): Promise<{ reado
 export function redirectToLogin() {
   const here = `${window.location.pathname}${window.location.search}`;
   window.location.replace(`${LOGIN_PAGE_PATH}?next=${encodeURIComponent(here)}`);
-}
-
-export const formatDate = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
-
-export const formatDateTime = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-export function formatAgo(seconds: number, now = Date.now() / 1000): string {
-  const delta = Math.max(0, Math.round(now - seconds));
-  if (delta < 60) return "just now";
-  if (delta < 3600) return `${Math.floor(delta / 60)} min ago`;
-  if (delta < 86_400) return `${Math.floor(delta / 3600)} h ago`;
-  return `${Math.floor(delta / 86_400)} d ago`;
 }
 
 export const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message : "Something went wrong. Try again.");

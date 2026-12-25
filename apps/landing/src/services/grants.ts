@@ -5,7 +5,7 @@ import { AuthInstance } from "./auth-instance";
 import { invalidRequest, normaliseOrigin, notFound, nowSeconds, servicesUnavailable, tooManyRequests } from "./common";
 import { BurstLimit, ServicesConfig } from "./platform";
 import { isKeyId } from "./signing";
-import { TenantStore } from "./tenant-store";
+import { Connections } from "./connections";
 import { ID_TOKEN_TTL_SECONDS, idToken, parseTenantId, TENANT_GRANT_TTL_SECONDS, tenantGrantToken } from "./tokens";
 import type { Account, SignedTokenRequest } from "./tokens";
 
@@ -72,12 +72,12 @@ export const issueTenantGrant = Effect.fn("tokens.tenantGrant")(function* (accou
   if (!(yield* limiter.allow(`tenant-grant:${account.id}`))) {
     return yield* tooManyRequests("Too many tenant grants. Try again in a minute.");
   }
-  const store = yield* TenantStore;
-  const server = yield* store.server(input.server_key);
-  if (!server?.origin) {
-    return yield* notFound("This server has not connected to Mattrax Cloud Services yet. Start it with Mattrax Cloud Services on, then try again.");
+  const connections = yield* Connections;
+  const origin = yield* connections.origin(input.server_key);
+  if (!origin) {
+    return yield* notFound("This server isn't connected to Mattrax Cloud Services. Start it with Mattrax Cloud Services on, then try again.");
   }
   const now = yield* nowSeconds;
-  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server: server.origin, serverKey: server.key_id, tenantId, account, now }));
-  return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS, origin: server.origin };
+  const grant = yield* sign(tenantGrantToken({ issuer: yield* issuer, server: origin, serverKey: input.server_key, tenantId, account, now }));
+  return { grant, expires_at: now + TENANT_GRANT_TTL_SECONDS, origin };
 });

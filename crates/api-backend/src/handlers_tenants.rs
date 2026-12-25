@@ -446,10 +446,10 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {
-                enrollment_limit: services::limits(&state)
+                enrollment_blocked: services::flags(&state, tenant)
                     .await
                     .or_internal()?
-                    .limit_for(tenant),
+                    .enrollment_blocked,
                 active_devices: state
                     .depot
                     .tenant_enrolled_device_count(tenant)

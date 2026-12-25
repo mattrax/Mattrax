@@ -12,7 +12,8 @@ CREATE TABLE tenants (
   active_version   INTEGER NULL,
   created_at       TEXT NOT NULL,
   deleted_at       TEXT NULL,
-  purge_started_at TEXT NULL
+  purge_started_at TEXT NULL,
+  services_flags   TEXT NOT NULL DEFAULT '{}'
 );
 
 -- Sessions and the tenant access index

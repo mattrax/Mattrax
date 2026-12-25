@@ -11,7 +11,7 @@ use mttx_domain::Entropy;
 use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
     AccessReply, ApnsSignReply, CloudInbound, CloudRequest, Empty, Handshake, HelloReply, Outcome,
-    RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey, UsageReply,
+    RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey, TenantFlags,
     decode_cloud_inbound, decode_server_inbound,
 };
 use serde::de::DeserializeOwned;
@@ -81,6 +81,7 @@ fn every_server_request_fixture_round_trips() {
     for name in [
         "hello.request.json",
         "signed_in.request.json",
+        "usage.request.json",
         "purged.request.json",
         "apns_sign.request.json",
     ] {
@@ -91,16 +92,11 @@ fn every_server_request_fixture_round_trips() {
 }
 
 #[test]
-fn every_cloud_request_fixture_round_trips() {
-    for name in [
-        "access.request.json",
-        "limits.request.json",
-        "usage.request.json",
-    ] {
-        let frame: RequestFrame<CloudRequest> = round_trips(name);
-        let decoded = decode_server_inbound(&read(name)).unwrap();
-        assert_eq!(decoded, ServerInbound::Request(frame));
-    }
+fn the_access_request_fixture_round_trips() {
+    let name = "access.request.json";
+    let frame: RequestFrame<CloudRequest> = round_trips(name);
+    let decoded = decode_server_inbound(&read(name)).unwrap();
+    assert_eq!(decoded, ServerInbound::Request(frame));
 }
 
 #[test]
@@ -108,9 +104,8 @@ fn every_response_fixture_round_trips() {
     let _: HelloReply = response_round_trips("hello.response.json");
     let _: Empty = response_round_trips("signed_in.response.json");
     let _: Empty = response_round_trips("purged.response.json");
-    let _: Empty = response_round_trips("limits.response.json");
     let _: ApnsSignReply = response_round_trips("apns_sign.response.json");
-    let _: UsageReply = response_round_trips("usage.response.json");
+    let _: TenantFlags = response_round_trips("usage.response.json");
     let _: AccessReply = response_round_trips("access.response.json");
     let error: ResponseFrame = round_trips("error.response.json");
     assert!(matches!(error.outcome, Outcome::Error(_)));

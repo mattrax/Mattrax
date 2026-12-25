@@ -20,10 +20,6 @@ const SERVICES_STATE: Record<ServicesState, string> = {
   off: "Off",
 };
 
-function limitReached(services: TenantServices) {
-  return services.enrollment_limit !== null && services.active_devices >= services.enrollment_limit;
-}
-
 function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
   const health = () => shell()?.services;
   const manageUrl = () => {
@@ -46,10 +42,16 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
       }
     >
       <div class="space-y-3">
-        <Show when={limitReached(props.services)}>
+        <Show when={props.services.enrollment_blocked}>
           <Alert tone="warning">
-            This tenant has reached its enrollment limit of {props.services.enrollment_limit}{" "}
-            devices, so new devices can't enroll. A subscription, managed on Mattrax, lifts it.
+            This tenant has used its free devices on Mattrax Cloud, so new devices can't enroll.{" "}
+            <Show when={manageUrl()} fallback="Subscribe on Mattrax to enroll more.">
+              {(url) => (
+                <a class="underline" href={url()} target="_blank" rel="noopener">
+                  Manage billing on Mattrax
+                </a>
+              )}
+            </Show>
           </Alert>
         </Show>
         <dl class="grid gap-3 text-sm sm:grid-cols-2">
@@ -69,12 +71,8 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
           </Show>
           <Show when={health()?.state !== "off"}>
             <div>
-              <dt class="text-xs text-muted-foreground">Enrollment limit</dt>
-              <dd>
-                {props.services.enrollment_limit === null
-                  ? `None · ${props.services.active_devices} active devices`
-                  : `${props.services.active_devices} of ${props.services.enrollment_limit} devices`}
-              </dd>
+              <dt class="text-xs text-muted-foreground">Active devices</dt>
+              <dd>{props.services.active_devices}</dd>
             </div>
           </Show>
         </dl>

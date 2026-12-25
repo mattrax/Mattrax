@@ -25,7 +25,7 @@ use mttx_egress::{
 use mttx_services_sdk::{
     AccessReply, AccessRequest, CloudRequest, Handshake, Hello, KEY_ID_HEADER,
     Outcome as CloudOutcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SignedIn,
-    SigningKey, TenantAccess, Usage, UsageReply, decode_server_inbound, encode,
+    SigningKey, TenantAccess, decode_server_inbound, encode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -107,7 +107,7 @@ fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
 pub(crate) enum GrantRefused {
     /// Its API is down.
     Down,
-    /// No server has the key (`404`).
+    /// No server with the key is connected (`404`).
     Unknown,
 }
 
@@ -368,12 +368,7 @@ impl ServicesFake {
     /// server whose key is `key`, with that key's reported origin as audience. Cloud
     /// Services grants any verified account; the server decides whether to accept it.
     fn grant_for(&self, user: &str, key: &str, tenant: &str) -> Result<String, GrantRefused> {
-        let origin = self
-            .cloud()
-            .servers
-            .get(key)
-            .and_then(|server| server.origin.clone())
-            .ok_or(GrantRefused::Unknown)?;
+        let origin = self.cloud().origin(key).ok_or(GrantRefused::Unknown)?;
         Ok(self.mattrax.creation_grant(user, &origin, key, tenant))
     }
 
@@ -504,8 +499,8 @@ pub enum ServicesAction {
     Billing { actor: Actor, tenant: usize },
     /// Stripe ends the tenant's subscription.
     Lapse { tenant: usize },
-    /// The daily cron asks a hosted server for its usage.
-    Usage,
+    /// A hosted server reports its tenants' usage from the replica.
+    Usage { replica: usize },
     /// A server key that isn't the world's forwards a `signed_in` token. Cloud
     /// Services must route nothing for a token it didn't issue for that origin.
     ForgedSignIn {
@@ -531,6 +526,8 @@ pub(crate) const REQUIRED: &[&str] = &[
     "grant-not-allowed",
     "subscribed",
     "enrollment-limit-reached",
+    "free-devices-used",
+    "flags-unblocked-live",
     "apns-signed",
     "usage-reported",
 ];
@@ -555,7 +552,7 @@ pub(crate) fn generate(prng: &mut Prng, world: &World) -> Option<Action> {
         32..=41 => ServicesAction::Dashboard { actor },
         42..=57 => ServicesAction::Billing { actor, tenant },
         58..=63 => ServicesAction::Lapse { tenant },
-        64..=70 => ServicesAction::Usage,
+        64..=70 => ServicesAction::Usage { replica },
         71..=78 => ServicesAction::ForgedSignIn {
             actor,
             forgery: prng.pick(&[
@@ -628,8 +625,8 @@ impl World {
             }
             ServicesAction::Dashboard { actor } => self.dashboard_action(*actor).await,
             ServicesAction::Billing { actor, tenant } => self.billing(*actor, *tenant).await,
-            ServicesAction::Lapse { tenant } => self.lapse(*tenant).await,
-            ServicesAction::Usage => self.usage().await,
+            ServicesAction::Lapse { tenant } => self.lapse(*tenant),
+            ServicesAction::Usage { replica } => self.usage(*replica).await,
             ServicesAction::ForgedSignIn { actor, forgery } => {
                 self.forged_sign_in(*actor, *forgery).await
             }
@@ -713,19 +710,6 @@ impl World {
             .await
             .map_err(|error| fail(error.to_string()))?;
         Ok(json!({ "tenants": rows, "sessions": sessions }))
-    }
-
-    /// Landing's `pushLimits`: the server-wide limits, sent after a
-    /// subscription changed.
-    async fn push_limits(&mut self, key: &str) -> Result<(), Failure> {
-        let limits = self.services.fake.cloud().limits(key);
-        let answered = self
-            .cloud_request_for(key, CloudRequest::Limits(limits))
-            .await?;
-        if answered.is_none() {
-            self.coverage.insert("limit-push-not-connected");
-        }
-        Ok(())
     }
 
     /// What the server must answer for `actor` at this moment: each live tenant whose
@@ -937,12 +921,7 @@ impl World {
             self.coverage.insert("billing-not-hosted");
             return Ok(Outcome::Applied);
         }
-        let subscribed = self
-            .services
-            .fake
-            .cloud()
-            .billing_row(&key, &id)
-            .is_some_and(crate::cloud::TenantRow::subscribed);
+        let subscribed = self.services.fake.cloud().subscribed(&key, &id);
         let request = CloudRequest::Access(AccessRequest {
             account: account(&actor.email()),
         });
@@ -1006,7 +985,6 @@ impl World {
         } else {
             self.services.fake.cloud().subscribe(&key, &id, "active");
             self.coverage.insert("subscribed");
-            self.push_limits(&key).await?;
         }
         Ok(Outcome::Applied)
     }
@@ -1110,9 +1088,8 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// Stripe ends a subscription: landing's webhook stores it and pushes
-    /// the limit.
-    async fn lapse(&mut self, tenant: usize) -> Result<Outcome, Failure> {
+    /// Stripe ends a subscription.
+    fn lapse(&mut self, tenant: usize) -> Result<Outcome, Failure> {
         let Some(index) = self.tenant(tenant) else {
             return Ok(Outcome::Skipped);
         };
@@ -1122,76 +1099,71 @@ impl World {
         let id = self.tenants[index].id.clone();
         {
             let mut cloud = self.services.fake.cloud();
-            let subscribed = cloud
-                .billing_row(&key, &id)
-                .is_some_and(crate::cloud::TenantRow::subscribed);
-            if !subscribed {
+            if !cloud.subscribed(&key, &id) {
                 return Ok(Outcome::Skipped);
             }
             cloud.subscribe(&key, &id, "canceled");
         }
         self.coverage.insert("subscription-lapsed");
-        self.push_limits(&key).await?;
         Ok(Outcome::Applied)
     }
 
-    /// The daily cron's `usage`: each live tenant's active devices, as the
-    /// world counts them.
-    async fn usage(&mut self) -> Result<Outcome, Failure> {
+    /// The hourly usage report of a hosted server, from `replica` without its lease: each
+    /// live tenant reports its active devices as the world counts them, and stores the
+    /// flags Cloud Services answers.
+    pub(crate) async fn usage(&mut self, replica: usize) -> Result<Outcome, Failure> {
         let Some(key) = self.services.server_key() else {
             return Ok(Outcome::Skipped);
         };
-        if !self.services.fake.cloud().hosted(&key) {
-            return Ok(Outcome::Skipped);
-        }
-        let Some((replica, outcome)) = self.cloud_request(CloudRequest::Usage(Usage {})).await?
-        else {
+        let replica = self.replica(replica);
+        let state = Arc::clone(&self.replicas[replica].state);
+        if !state.services.status().connected {
             self.coverage.insert("usage-not-connected");
             return Ok(Outcome::Applied);
-        };
-        let body = match outcome {
-            CloudOutcome::Ok(body) => body,
-            CloudOutcome::Error(error) => {
+        }
+        for tenant in (0..self.tenants.len()).filter(|tenant| self.tenants[*tenant].live()) {
+            let id = mttx_domain::TenantId::parse(&self.tenants[tenant].id)
+                .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
+            let reported = mttx_api_backend::services::report_usage(&state, &id).await;
+            let counted = self.counted(tenant);
+            let cloud = self.services.fake.cloud();
+            let expected = cloud.flags(&key, id.as_str(), counted).unwrap_or_default();
+            let seen = cloud
+                .usage
+                .get(&(key.clone(), id.as_str().to_owned()))
+                .copied();
+            drop(cloud);
+            let flags = reported.map_err(|error| {
+                Failure::new(
+                    "usage",
+                    format!("replica {replica} couldn't report usage: {error:?}"),
+                )
+            })?;
+            if flags != expected
+                || (self.services.fake.cloud().hosted(&key) && seen != Some(counted))
+            {
                 return Err(Failure::new(
                     "usage",
                     format!(
-                        "replica {replica:?} couldn't answer usage: {} {}",
-                        error.code, error.message
+                        "tenant {id} has {counted} devices: Cloud Services saw {seen:?} and answered {flags:?}, expected {expected:?}"
                     ),
                 ));
             }
-        };
-        let reply: UsageReply = serde_json::from_value(body.clone())
-            .map_err(|error| Failure::new("usage", format!("usage reply {body}: {error}")))?;
-        let reported: BTreeMap<String, u32> = reply
-            .tenants
-            .iter()
-            .map(|tenant| (tenant.tenant_id.as_str().to_owned(), tenant.active_devices))
-            .filter(|(id, _)| self.home.as_deref() != Some(id.as_str()))
-            .collect();
-        let expected: BTreeMap<String, u32> = (0..self.tenants.len())
-            .filter(|tenant| self.tenants[*tenant].live())
-            .map(|tenant| {
-                let model = &self.tenants[tenant];
-                let count = model
-                    .devices
-                    .iter()
-                    .filter(|device| !device.unenrolled)
-                    .count()
-                    + self.apple_counted(tenant);
-                (model.id.clone(), u32::try_from(count).unwrap_or(u32::MAX))
-            })
-            .collect();
-        if reported != expected {
-            return Err(Failure::new(
-                "usage",
-                format!(
-                    "replica {replica:?} reported {reported:?}, but the tenants have {expected:?}"
-                ),
-            ));
         }
         self.coverage.insert("usage-reported");
         Ok(Outcome::Applied)
+    }
+
+    /// The tenant's devices that count: Android devices not unenrolled and Apple
+    /// devices enrolling or enrolled.
+    pub(crate) fn counted(&self, tenant: usize) -> u32 {
+        let count = self.tenants[tenant]
+            .devices
+            .iter()
+            .filter(|device| !device.unenrolled)
+            .count()
+            + self.apple_counted(tenant);
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     /// An administrator starts an APNs signing request: the replica has

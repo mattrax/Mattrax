@@ -299,9 +299,11 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .await
         .map_err(internal_error)?;
     match outcome {
-        DeviceEnrollOutcome::Enrolled(device) | DeviceEnrollOutcome::Existing(device) => {
+        DeviceEnrollOutcome::Enrolled(device) => {
+            crate::services::enrolled(state, &tenant.id).await;
             Ok(ok(&response(&device)))
         }
+        DeviceEnrollOutcome::Existing(device) => Ok(ok(&response(&device))),
         DeviceEnrollOutcome::Retired(_) => Err(conflict(
             "device-retired",
             "this device key was enrolled before and can't enroll again",

@@ -10,25 +10,28 @@ use mttx_egress::{Policy, WebSocket, WebSocketRequest};
 use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
     AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Connection,
-    ConnectionEffect, ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply,
-    Limits, Outcome, Purged, RequestKind, ServerRequest, SignedIn, SigningKey, TenantUsage,
-    UsageReply, decode_server_inbound, encode,
+    ConnectionEffect, ConnectionEvent, ConnectionState, Handshake, Hello, HelloReply, Outcome,
+    Purged, RequestKind, ServerRequest, SignedIn, SigningKey, TenantFlags, Usage,
+    decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
+use crate::lease;
 use crate::state::ApiState;
 
 /// Where the server key lives in `pki_state`, encrypted with the server's secret key.
 pub const SERVER_KEY_STATE: &str = "services/server_key";
 const SERVER_KEY_PURPOSE: &str = "mattrax services server key";
-/// Where the newest enrollment limits from Cloud Services live in `pki_state`, as JSON.
-pub const LIMITS_STATE: &str = "services/limits";
+const USAGE_LEASE: &str = "services/usage";
+const USAGE_EVERY_SECONDS: i64 = 60 * 60;
 
 /// What this replica last learnt from Cloud Services.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     /// The socket is open and Cloud Services answered `hello`.
     pub connected: bool,
+    /// Cloud Services' last `hello` said this server is hosted on Mattrax Cloud.
+    pub hosted: bool,
 }
 
 type Waiter = oneshot::Sender<Result<serde_json::Value, CallError>>;
@@ -273,83 +276,113 @@ pub async fn access(state: &ApiState, request: &AccessRequest) -> Result<AccessR
     })
 }
 
-async fn usage(state: &ApiState) -> Result<UsageReply, String> {
-    let tenants = state
-        .depot
-        .tenant_list_active()
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut usage = Vec::with_capacity(tenants.len());
-    for tenant in tenants {
-        let active_devices = state
-            .depot
-            .tenant_enrolled_device_count(&tenant.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        usage.push(TenantUsage {
-            tenant_id: tenant.id,
-            active_devices,
-        });
-    }
-    Ok(UsageReply { tenants: usage })
-}
-
-/// The newest enrollment limits Cloud Services sent this server; none until it sends any.
-pub async fn limits(state: &ApiState) -> Result<Limits, String> {
+/// The flags Cloud Services last answered for `tenant`: none until it answers.
+pub async fn flags(state: &ApiState, tenant: &TenantId) -> Result<TenantFlags, String> {
     match state
         .depot
-        .pki_state_get(LIMITS_STATE)
+        .tenant_services_flags(tenant)
         .await
         .map_err(|error| error.to_string())?
     {
-        Some(record) => serde_json::from_str(&record.value).map_err(|error| error.to_string()),
-        None => Ok(Limits::default()),
+        Some(flags) => serde_json::from_str(&flags).map_err(|error| error.to_string()),
+        None => Ok(TenantFlags::default()),
     }
 }
 
-/// The most active devices `tenant` may have: the tighter of its configuration's
-/// `max_devices` and the enrollment limit from Cloud Services.
+/// Tells Cloud Services how many devices `tenant` has over this replica's connection,
+/// and stores the flags it answers.
+pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<TenantFlags, CallError> {
+    let internal = |error: String| CallError::Internal(error);
+    let active_devices = state
+        .depot
+        .tenant_enrolled_device_count(tenant)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    let request = ServerRequest::Usage(Usage {
+        tenant_id: tenant.clone(),
+        active_devices,
+    });
+    let body = call(state, request)?
+        .await
+        .map_err(|_| CallError::NotConnected)??;
+    let flags: TenantFlags =
+        serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
+    let stored = serde_json::to_string(&flags).map_err(|error| internal(error.to_string()))?;
+    state
+        .depot
+        .tenant_services_flags_set(tenant, &stored)
+        .await
+        .map_err(|error| internal(error.to_string()))?;
+    Ok(flags)
+}
+
+/// The most active devices `tenant` may have: its configuration's `max_devices`, or none
+/// beyond those it has while Cloud Services blocks its enrollment. Stored flags that block
+/// are checked with Cloud Services first, so a subscription unblocks at once; they stay
+/// when Cloud Services can't answer.
 pub async fn device_limit(
     state: &ApiState,
     tenant: &TenantId,
     max_devices: Option<u32>,
 ) -> Result<Option<u32>, String> {
-    let limits = limits(state).await?;
-    Ok(mttx_depot::tightest(max_devices, limits.limit_for(tenant)))
+    if !flags(state, tenant).await?.enrollment_blocked {
+        return Ok(max_devices);
+    }
+    let blocked = match report_usage(state, tenant).await {
+        Ok(flags) => flags.enrollment_blocked,
+        Err(error) => {
+            tracing::info!(%tenant, ?error, "services: kept the stored flags");
+            true
+        }
+    };
+    Ok(if blocked { Some(0) } else { max_devices })
 }
 
-/// Stores `limits` unless the stored limits are as new or newer.
-pub async fn store_limits(state: &ApiState, limits: &Limits) -> Result<(), String> {
-    let value = serde_json::to_string(limits).map_err(|error| error.to_string())?;
-    loop {
-        let stored = state
-            .depot
-            .pki_state_get(LIMITS_STATE)
-            .await
-            .map_err(|error| error.to_string())?;
-        let Some(stored) = stored else {
-            let kept = state
-                .depot
-                .pki_state_insert_if_absent(LIMITS_STATE, &value, state.now())
-                .await
-                .map_err(|error| error.to_string())?;
-            if kept == value {
-                return Ok(());
-            }
-            continue;
-        };
-        let current: Limits =
-            serde_json::from_str(&stored.value).map_err(|error| error.to_string())?;
-        if current.version >= limits.version {
-            return Ok(());
+/// A device joined `tenant`: a hosted server reports its devices so Cloud Services can
+/// block enrollment once the free devices are used.
+pub async fn enrolled(state: &ApiState, tenant: &TenantId) {
+    let status = state.services.status();
+    if !(status.connected && status.hosted) {
+        return;
+    }
+    if let Err(error) = report_usage(state, tenant).await {
+        tracing::warn!(%tenant, ?error, "services: could not report usage");
+    }
+}
+
+/// A hosted server reports every active tenant's devices, once an hour across replicas.
+pub async fn report_all(state: &ApiState) {
+    let status = state.services.status();
+    if !(status.connected && status.hosted) {
+        return;
+    }
+    match lease::try_acquire(
+        &*state.depot,
+        &*state.clock,
+        &*state.entropy,
+        "usage",
+        USAGE_LEASE,
+        USAGE_EVERY_SECONDS,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::error!(%error, "services: could not take the usage lease");
+            return;
         }
-        if state
-            .depot
-            .pki_state_replace(LIMITS_STATE, &stored.value, &value, state.now())
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            return Ok(());
+    }
+    let tenants = match state.depot.tenant_list_active().await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::error!(%error, "services: could not list tenants for usage");
+            return;
+        }
+    };
+    for tenant in tenants {
+        if let Err(error) = report_usage(state, &tenant.id).await {
+            tracing::warn!(tenant = %tenant.id, ?error, "services: could not report usage");
         }
     }
 }
@@ -357,12 +390,6 @@ pub async fn store_limits(state: &ApiState, limits: &Limits) -> Result<(), Strin
 async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
     let result = match request {
         CloudRequest::Access(request) => access(state, &request)
-            .await
-            .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
-        CloudRequest::Limits(limits) => store_limits(state, &limits)
-            .await
-            .and_then(|()| Outcome::ok(&Empty {}).map_err(|error| error.to_string())),
-        CloudRequest::Usage(_) => usage(state)
             .await
             .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
     };
@@ -483,7 +510,7 @@ impl Shell {
                 });
             }
             ConnectionEffect::Reply { id, kind, outcome } => {
-                self.reply(id, kind, outcome, queue).await;
+                self.reply(id, kind, outcome, queue);
             }
         }
     }
@@ -502,7 +529,7 @@ impl Shell {
         }
     }
 
-    async fn reply(
+    fn reply(
         &mut self,
         id: String,
         kind: RequestKind,
@@ -512,7 +539,7 @@ impl Shell {
         match kind {
             RequestKind::Hello => match outcome {
                 Outcome::Ok(body) => match serde_json::from_value::<HelloReply>(body) {
-                    Ok(hello) => self.hello(hello, queue).await,
+                    Ok(hello) => self.hello(&hello, queue),
                     Err(error) => queue.push_back(ConnectionEvent::Lost {
                         reason: format!("Cloud Services answered hello with {error}"),
                     }),
@@ -521,7 +548,10 @@ impl Shell {
                     reason: format!("Cloud Services refused hello: {}", error.message),
                 }),
             },
-            RequestKind::SignedIn | RequestKind::Purged | RequestKind::ApnsSign => {
+            RequestKind::SignedIn
+            | RequestKind::Usage
+            | RequestKind::Purged
+            | RequestKind::ApnsSign => {
                 let Some(waiter) = self.waiters.remove(&id) else {
                     return;
                 };
@@ -537,10 +567,8 @@ impl Shell {
         }
     }
 
-    async fn hello(&mut self, hello: HelloReply, queue: &mut VecDeque<ConnectionEvent>) {
-        if let Err(error) = store_limits(&self.state, &hello.limits).await {
-            tracing::error!(%error, "services: could not store the enrollment limits");
-        }
+    fn hello(&self, hello: &HelloReply, queue: &mut VecDeque<ConnectionEvent>) {
+        self.update_status(|status| status.hosted = hello.hosted);
         queue.push_back(ConnectionEvent::Greeted);
     }
 

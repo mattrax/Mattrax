@@ -232,9 +232,9 @@ pub struct ServicesHealth {
 /// A tenant's use of Mattrax Cloud Services.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantServices {
-    /// The most devices the tenant may have enrolled, set by Cloud Services. `null` for no limit.
-    pub enrollment_limit: Option<u32>,
-    /// The tenant's devices that count against the enrollment limit.
+    /// Whether Mattrax Cloud Services blocks new devices: the tenant is hosted on Mattrax Cloud, has used its free devices and has no subscription. Checked with Cloud Services again before a device is refused.
+    pub enrollment_blocked: bool,
+    /// The tenant's active devices.
     pub active_devices: u32,
 }
 

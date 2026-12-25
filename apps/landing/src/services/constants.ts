@@ -6,8 +6,6 @@ export const APPLE_TEAM_ID = "68994Z5PT3";
 /** Mattrax's own mail: Services sign-in, operator alerts and Mattrax Cloud tenants. */
 export const MATTRAX_SENDER = { name: "Mattrax", address: "hello@mattrax.app" } as const;
 
-export const FREE_DEVICES_PER_TENANT = 5;
-
 export const LIVE_SUBSCRIPTION_STATUSES: readonly string[] = ["active", "trialing", "past_due"];
 
 /** Who receives vendor renewal reminders and vendor key alerts. */

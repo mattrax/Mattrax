@@ -441,7 +441,7 @@ mod tests {
     use mttx_machine::{Coverage, Entropy, run};
 
     use super::*;
-    use crate::messages::{AccessRequest, Account, Challenge, Hello, Limits};
+    use crate::messages::{AccessRequest, Account, Challenge, Hello, Usage};
 
     struct Bytes(u8);
 
@@ -478,29 +478,28 @@ mod tests {
             })),
             6 => ConnectionEvent::Frame(ServerInbound::Request(RequestFrame {
                 id,
-                request: if byte & 0x10 == 0 {
-                    CloudRequest::Access(AccessRequest {
-                        account: Account {
-                            sub: "usr_1".to_owned(),
-                            email: "it@example.com".to_owned(),
-                            email_verified: true,
-                            name: None,
-                        },
-                    })
-                } else {
-                    CloudRequest::Limits(Limits {
-                        version: u64::from(byte),
-                        limit: Some(5),
-                        exempt: vec![tenant()],
-                    })
-                },
+                request: CloudRequest::Access(AccessRequest {
+                    account: Account {
+                        sub: "usr_1".to_owned(),
+                        email: "it@example.com".to_owned(),
+                        email_verified: true,
+                        name: None,
+                    },
+                }),
             })),
             7 => ConnectionEvent::Send {
                 id: format!("{index}"),
-                request: ServerRequest::Hello(Hello {
-                    origin: "https://mdm.example.com".to_owned(),
-                    version: "0.0.0".to_owned(),
-                }),
+                request: if byte & 0x10 == 0 {
+                    ServerRequest::Hello(Hello {
+                        origin: "https://mdm.example.com".to_owned(),
+                        version: "0.0.0".to_owned(),
+                    })
+                } else {
+                    ServerRequest::Usage(Usage {
+                        tenant_id: tenant(),
+                        active_devices: u32::from(byte),
+                    })
+                },
             },
             8 => ConnectionEvent::Respond {
                 id,

@@ -1,6 +1,6 @@
 import { Badge, EmptyState, LoadingState } from "@mattrax/ui";
 import { For, Show } from "solid-js";
-import { BillingBadge, ErrorAlert, ServicesHead } from "~/components/services";
+import { ErrorAlert, ServicesHead } from "~/components/services";
 import { ServicesShell } from "~/components/services/shell";
 import { createLoader } from "~/lib/loader";
 import { hostOf } from "~/lib/server-origin";
@@ -17,14 +17,9 @@ function TenantRow(props: { server: Server; tenant: Tenant }) {
         class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4 hover:bg-hover"
       >
         <p class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{props.tenant.name}</p>
-        <div class="flex flex-wrap items-center gap-2">
-          <Show when={props.server.hosted}>
-            <BillingBadge status={props.tenant.subscription ?? "none"} />
-          </Show>
-          <span class="text-xs text-muted-foreground">
-            {props.tenant.permissions.length} {props.tenant.permissions.length === 1 ? "permission" : "permissions"}
-          </span>
-        </div>
+        <span class="text-xs text-muted-foreground">
+          {props.tenant.permissions.length} {props.tenant.permissions.length === 1 ? "permission" : "permissions"}
+        </span>
       </a>
     </li>
   );

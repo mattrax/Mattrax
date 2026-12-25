@@ -29,9 +29,7 @@ export class ServerConnection extends DurableObject<Env> {
         return { cancel: () => clearTimeout(timer) };
       },
       pongAt: (socket) => ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null,
-      connected: async (keyId, publicKey, ip) => (await services()).server.connected(keyId, publicKey, ip),
-      seen: async (keyId) => (await services()).server.seen(keyId),
-      handle: async (keyId, type, body, ip) => (await services()).server.handle(keyId, type, body, { reserveApns: () => this.reserveApns(), ip }),
+      handle: async (keyId, type, body, context) => (await services()).server.handle(keyId, type, body, { ...context, reserveApns: () => this.reserveApns() }),
     });
   }
 
@@ -54,7 +52,7 @@ export class ServerConnection extends DurableObject<Env> {
   }
 
   override async alarm() {
-    if (await this.core.sweep()) await this.ctx.storage.setAlarm(Date.now() + SWEEP_EVERY_MS);
+    if (this.core.sweep()) await this.ctx.storage.setAlarm(Date.now() + SWEEP_EVERY_MS);
   }
 
   override async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
@@ -71,6 +69,10 @@ export class ServerConnection extends DurableObject<Env> {
 
   async request(request: CloudRequest): Promise<RequestOutcome> {
     return this.core.request(request);
+  }
+
+  origin(): string | null {
+    return this.core.origin();
   }
 }
 

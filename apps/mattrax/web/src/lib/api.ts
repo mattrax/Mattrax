@@ -62,7 +62,7 @@ type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
 export type Issue = { code: string; pointer: string; message: string };
 
 export type TenantServices = {
-  enrollment_limit: number | null;
+  enrollment_blocked: boolean;
   active_devices: number;
 };
 

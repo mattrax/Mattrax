@@ -1785,6 +1785,28 @@ impl Depot for $depot {
             Ok(row.map(|(token,)| token))
         }
 
+        async fn tenant_services_flags(&self, id: &TenantId) -> Result<Option<String>, Error> {
+            const OP: &str = "get tenant services flags";
+            let row: Option<(String,)> =
+                mttx_sql::query_as("SELECT services_flags FROM tenants WHERE id = ?")
+                    .bind(id.as_str())
+                    .fetch_optional(&self.pool)
+                    .await
+                    .db(OP)?;
+            Ok(row.map(|(flags,)| flags))
+        }
+
+        async fn tenant_services_flags_set(&self, id: &TenantId, flags: &str) -> Result<bool, Error> {
+            const OP: &str = "set tenant services flags";
+            let result = mttx_sql::query("UPDATE tenants SET services_flags = ? WHERE id = ?")
+                .bind(flags)
+                .bind(id.as_str())
+                .execute(&self.pool)
+                .await
+                .db(OP)?;
+            Ok(result.rows_affected() > 0)
+        }
+
         async fn tenant_delete(&self, id: &TenantId) -> Result<TenantDelete, Error> {
             const OP: &str = "delete tenant";
             let now = self.clock.now();

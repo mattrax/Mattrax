@@ -187,7 +187,6 @@ snapshots:
 		"linkWorkspacePackages": false,
 		"catalogs": {
 			"default": {
-				"@anomaly/tear": "0.4.0",
 				"@better-auth/oauth-provider": "1.7.31",
 				"@better-auth/passkey": "1.7.31",
 				"@cloudflare/oxlint-config": "0.3.0",
@@ -345,7 +344,6 @@ snapshots:
 				"tailwindcss": "catalog:",
 			},
 			"devDependencies": {
-				"@anomaly/tear": "catalog:",
 				"@cloudflare/vite-plugin": "catalog:",
 				"@fontsource/geist": "catalog:",
 				"@fontsource/jetbrains-mono": "catalog:",
@@ -425,97 +423,6 @@ snapshots:
 			"dependencies": {
 				"@jridgewell/gen-mapping": "0.3.13",
 				"@jridgewell/trace-mapping": "0.3.31",
-			},
-		},
-
-		"@anomaly/tear-cli-darwin-arm64@0.4.0": {
-			"integrity": "sha512-afTnNvhKzwRfjMdGED6o/WlMFkjJWbCUjI2z8Fju3iuMxwHzJ5kUZ/qH3PFoTTx0gP17sviMFfU4YloMh3MtJQ==",
-			"cpu": ["arm64"],
-			"os": ["darwin"],
-			"optional": true,
-		},
-
-		"@anomaly/tear-cli-darwin-x64@0.4.0": {
-			"integrity": "sha512-1ImBNiKexankpSis554/4bqFHM4+TOtZDKgJsilOxNhbVOf4oNUFlpODFcLdJDvTEBAM5VQhcx6vXsoNu4rkJA==",
-			"cpu": ["x64"],
-			"os": ["darwin"],
-			"optional": true,
-		},
-
-		"@anomaly/tear-cli-linux-arm64@0.4.0": {
-			"integrity": "sha512-VoxLmAoLTRtqoL8J67mP92dgcYrD79axQQ6jNC4xIEcoN25MaJ/NdTlDb3SKLl9mi6SgWUWKYqxknT2hbBLLEQ==",
-			"cpu": ["arm64"],
-			"os": ["linux"],
-			"libc": ["glibc"],
-			"optional": true,
-		},
-
-		"@anomaly/tear-cli-linux-x64@0.4.0": {
-			"integrity": "sha512-jzBTpsc1masrV6J4p5IB332vko6vZV2qgKeuHoR91gZh939i0VCqMh2EEHF9YRncbYrs4GyJRfkA0qeFC/d+6Q==",
-			"cpu": ["x64"],
-			"os": ["linux"],
-			"libc": ["glibc"],
-			"optional": true,
-		},
-
-		"@anomaly/tear-cli-win32-arm64@0.4.0": {
-			"integrity": "sha512-Kvtai9ag1jGT0w+2JHevfOWOz/VvwU7/CGtF5Z6ZrVDr9XLNNj28VnNQoX/fejJVbvCSiG/liuFg/lzNf2KYSA==",
-			"cpu": ["arm64"],
-			"os": ["win32"],
-			"optional": true,
-		},
-
-		"@anomaly/tear-cli-win32-x64@0.4.0": {
-			"integrity": "sha512-ExrnJG9L6pA61yYS+SocnKrBKomrvvsI4KileYFf2sP+K2HwxOA8dLk4bqGfJSfygc0ZKvp8wRWv0xPM5KVoUw==",
-			"cpu": ["x64"],
-			"os": ["win32"],
-			"optional": true,
-		},
-
-		"@anomaly/tear@0.4.0": {
-			"integrity": "sha512-qn9IZvQZnnf76S7FkC0sp9VvFrze9fDb5KbexRCrid4tB4SDkvkgB5yMZdxY9A6j3rLARLb2cJ0HBzCr3b2Y/w==",
-			"engines": {"node": ">=18"},
-			"hasBin": true,
-			"peerDependencies": {
-				"@jest/globals": {
-					"specifier": ">=29.0.0",
-					"optional": true,
-				},
-				"effect": {
-					"specifier": "^4.0.0",
-					"version": "4.2.1",
-					"optional": true,
-				},
-				"jest": {
-					"specifier": ">=29.0.0",
-					"optional": true,
-				},
-				"jest-environment-node": {
-					"specifier": ">=29.0.0",
-					"optional": true,
-				},
-				"jest-runner": {
-					"specifier": ">=29.0.0",
-					"optional": true,
-				},
-				"typescript": {
-					"specifier": ">=5.0.0",
-					"version": "7.1.2",
-					"optional": true,
-				},
-				"vitest": {
-					"specifier": ">=1.0.0",
-					"version": "5.1.2",
-					"optional": true,
-				},
-			},
-			"optionalDependencies": {
-				"@anomaly/tear-cli-darwin-arm64": "0.4.0",
-				"@anomaly/tear-cli-darwin-x64": "0.4.0",
-				"@anomaly/tear-cli-linux-arm64": "0.4.0",
-				"@anomaly/tear-cli-linux-x64": "0.4.0",
-				"@anomaly/tear-cli-win32-arm64": "0.4.0",
-				"@anomaly/tear-cli-win32-x64": "0.4.0",
 			},
 		},
 

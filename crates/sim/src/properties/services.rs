@@ -1,19 +1,19 @@
 //! Cloud Services and the server's connection to it. Checked after every
 //! step: a routing row exists only for a server that forwarded a fresh ID
 //! token Cloud issued for that server's origin; a delivered purge leaves its
-//! tenant with no live subscription; Cloud Services never sends a self-hosted
-//! server a limit and the server never stores one; every stored limit is the
-//! one Cloud Services sent with its version. Checked after healing: a
-//! connected server answers every account's access as its active
-//! configurations say, and its enrollment limits are Cloud Services'.
+//! tenant with no live subscription; a hosted tenant past its free devices,
+//! without a subscription and blocked by its flags never gains a device; a
+//! subscribed tenant Cloud Services has answered since is never blocked. Checked
+//! after healing: a connected server answers every account's access as its active
+//! configurations say, and every tenant's flags are Cloud Services'.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use mttx_services_sdk::{
-    AccessReply, AccessRequest, CloudRequest, Limits, Outcome as CloudOutcome,
-};
+use mttx_domain::TenantId;
+use mttx_services_sdk::{AccessReply, AccessRequest, CloudRequest, Outcome as CloudOutcome};
 
 use crate::actions::Actor;
+use crate::cloud::FREE_DEVICES;
 use crate::services::account;
 use crate::world::{Failure, ServicesMode, World};
 
@@ -24,8 +24,7 @@ impl World {
             return Ok(());
         }
         self.check_routing()?;
-        self.check_self_hosted_limits().await?;
-        self.check_limit_versions().await?;
+        self.check_free_devices().await?;
         self.check_purge_ends_billing()?;
         let connected = self.services.fake.cloud().connected_replicas();
         let replicas: BTreeSet<usize> = (0..self.replicas.len())
@@ -73,78 +72,62 @@ impl World {
         Ok(())
     }
 
-    /// The limits the server stores, if any.
-    async fn stored_limits(&self) -> Result<Option<Limits>, Failure> {
+    /// A hosted tenant without a live subscription whose stored flags block it, at or
+    /// past its free devices, gains no device until something changes in Cloud Services:
+    /// the server refuses with the stored flags and asks Cloud Services before refusing.
+    /// A subscribed tenant Cloud Services answered `usage` for since subscribing is
+    /// never blocked by its stored flags.
+    async fn check_free_devices(&mut self) -> Result<(), Failure> {
+        let Some(key) = self.services.server_key() else {
+            return Ok(());
+        };
         let fail = |error: String| Failure::new("setup", error);
-        let stored = self
-            .shared
-            .depot
-            .pki_state_get(mttx_api_backend::services::LIMITS_STATE)
-            .await
-            .map_err(|error| fail(error.to_string()))?;
-        stored
-            .map(|record| {
-                serde_json::from_str(&record.value).map_err(|error| fail(error.to_string()))
-            })
-            .transpose()
-    }
-
-    /// Cloud Services never sends a self-hosted server a limit, so a server
-    /// only stores a limit Cloud Services sent while its key was hosted.
-    async fn check_self_hosted_limits(&self) -> Result<(), Failure> {
-        let sent: Vec<(String, Limits)> = self
-            .services
-            .fake
-            .cloud()
-            .limits_sent
-            .iter()
-            .filter(|(_, limits, hosted)| !hosted && limits.limit.is_some())
-            .map(|(key, limits, _)| (key.clone(), limits.clone()))
-            .collect();
-        if let Some((key, limits)) = sent.first() {
-            return Err(Failure::new(
-                "self-hosted-no-limit",
-                format!("Cloud Services sent self-hosted server {key} {limits:?}"),
-            ));
-        }
-        if let Some(stored) = self.stored_limits().await?
-            && stored.limit.is_some()
-        {
+        let mut blocked = BTreeMap::new();
+        for model in self.tenants.iter().filter(|tenant| tenant.live()) {
+            let id = TenantId::parse(&model.id).map_err(|error| fail(format!("{error:?}")))?;
+            let counted = self
+                .shared
+                .depot
+                .tenant_enrolled_device_count(&id)
+                .await
+                .map_err(|error| fail(error.to_string()))?;
+            let stored = mttx_api_backend::services::flags(&self.replicas[0].state, &id)
+                .await
+                .map_err(fail)?
+                .enrollment_blocked;
             let cloud = self.services.fake.cloud();
-            let while_hosted = cloud.limits_sent.iter().any(|(key, limits, hosted)| {
-                *hosted && Some(key) == cloud.server_key.as_ref() && *limits == stored
-            });
-            if !while_hosted {
+            let hosted = cloud.hosted(&key);
+            let subscribed = cloud.subscribed(&key, &model.id);
+            let answered = cloud.answered.contains(&(key.clone(), model.id.clone()));
+            drop(cloud);
+            if let Some(before) = self.blocked.get(&model.id)
+                && counted > *before
+                && hosted
+                && !subscribed
+            {
                 return Err(Failure::new(
-                    "self-hosted-no-limit",
+                    "free-devices",
                     format!(
-                        "the server stores {stored:?}, which Cloud Services never sent while its key was hosted"
+                        "tenant {} went from {before} to {counted} devices while hosted, past its free devices, unsubscribed and blocked",
+                        model.id
                     ),
                 ));
             }
+            if subscribed && answered && stored {
+                return Err(Failure::new(
+                    "subscribed-unblocked",
+                    format!(
+                        "tenant {} is subscribed and Cloud Services answered since, but its flags block it",
+                        model.id
+                    ),
+                ));
+            }
+            if stored && hosted && !subscribed && counted >= FREE_DEVICES {
+                self.coverage.insert("free-devices-used");
+                blocked.insert(model.id.clone(), counted);
+            }
         }
-        Ok(())
-    }
-
-    /// The stored limits are the ones Cloud Services sent with their version:
-    /// a stale push or `hello` never overwrites newer ones.
-    async fn check_limit_versions(&self) -> Result<(), Failure> {
-        let Some(stored) = self.stored_limits().await? else {
-            return Ok(());
-        };
-        let cloud = self.services.fake.cloud();
-        let Some(key) = cloud.server_key.clone() else {
-            return Ok(());
-        };
-        let sent = cloud.limit_history.get(&(key, stored.version));
-        if sent != Some(&stored) {
-            return Err(Failure::new(
-                "limit-versions",
-                format!(
-                    "the server stores {stored:?}, but Cloud Services sent {sent:?} with its version"
-                ),
-            ));
-        }
+        self.blocked = blocked;
         Ok(())
     }
 
@@ -166,17 +149,17 @@ impl World {
 
     /// Liveness: once every replica is connected again, the server answers
     /// each account's access as its active configurations give it, and every
-    /// tenant's enrollment limit is Cloud Services'.
+    /// tenant's flags, once reported, are Cloud Services'.
     pub(crate) async fn converged_services(&mut self) -> Result<(), Failure> {
         if self.config().services == ServicesMode::Off {
             return Ok(());
         }
         let fail = |detail: String| Failure::new("services-liveness", detail);
-        let Some(key) = self.services.server_key() else {
+        if self.services.server_key().is_none() {
             return Err(fail(
                 "no replica ever authenticated to Cloud Services".to_owned(),
             ));
-        };
+        }
         let connected = self.services.fake.cloud().connected_replicas();
         for (index, replica) in self.replicas.iter().enumerate() {
             if !replica.state.services_enabled() {
@@ -210,16 +193,9 @@ impl World {
                 }
             }
         }
-        let stored = self.stored_limits().await?.unwrap_or_default();
-        let expected = self.services.fake.cloud().limits(&key);
-        if stored != expected {
-            return Err(fail(format!(
-                "the server stores limits {stored:?}, Cloud Services' are {expected:?}"
-            )));
-        }
-        if self.services.fake.cloud().rehosted {
-            self.coverage.insert("limits-follow-hosted");
-        }
+        self.usage(0)
+            .await
+            .map_err(|failure| fail(failure.to_string()))?;
         self.coverage.insert("services-converged");
         Ok(())
     }

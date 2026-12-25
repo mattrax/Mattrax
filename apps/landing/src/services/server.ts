@@ -8,7 +8,6 @@ import {
   HEALTH_PATH,
   ID_TOKEN_PATH,
   MY_TENANTS_PATH,
-  STRIPE_WEBHOOK_PATH,
   TENANT_GRANTS_PATH,
   TENANTS_PATH,
   VENDOR_CERTIFICATE_PATH,
@@ -18,7 +17,7 @@ import { myTenants } from "./tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { ServicesConfig } from "./platform";
 import { IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, TenantGrantRequest } from "./grants";
-import { handleStripeWebhook, startBilling } from "./billing";
+import { startBilling } from "./billing";
 
 export const MAX_BODY_BYTES = 64 * 1024;
 
@@ -106,15 +105,6 @@ function AccountTokenRoutes() {
         const account = yield* sessionAccount;
         const params = yield* HttpRouter.params;
         return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? ""));
-      }),
-    ),
-    route(
-      "POST",
-      STRIPE_WEBHOOK_PATH,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const payload = yield* request.text.pipe(Effect.mapError(() => new BadRequest({ code: "invalid_request", message: "The request body could not be read." })));
-        return HttpServerResponse.jsonUnsafe(yield* handleStripeWebhook(payload, request.headers["stripe-signature"]));
       }),
     ),
     route(

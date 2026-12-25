@@ -1,46 +1,35 @@
 import { Badge, Button, LoadingState } from "@mattrax/ui";
 import { useParams } from "@solidjs/router";
 import { For, Show } from "solid-js";
-import { BillingBadge, DetailList, DetailRow, ErrorAlert, Section, ServicesHead } from "~/components/services";
+import { DetailList, DetailRow, ErrorAlert, Section, ServicesHead } from "~/components/services";
 import { ServicesShell } from "~/components/services/shell";
 import { createAction } from "~/lib/actions";
-import { isLiveSubscription, openTenantBilling } from "~/lib/billing";
+import { openTenantBilling } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
 import { errorMessage, getTenant } from "~/services/client";
 import type { Server, Tenant } from "~/services/client";
-import { FREE_DEVICES_PER_TENANT } from "~/services/constants";
 
 function Billing(props: { server: Server; tenant: Tenant }) {
   const { busy, error, run } = createAction();
-  const live = () => isLiveSubscription(props.tenant.subscription);
 
   return (
     <Section
       title="Billing"
-      badge={<BillingBadge status={props.tenant.subscription ?? "none"} />}
-      description={
-        live()
-          ? "Active devices above the first 5 are metered each month."
-          : "Without a subscription this tenant can enroll up to 5 active devices. Subscribe to enroll more."
-      }
+      description="A few active devices are free. Subscribe to enroll more; active devices above the free ones are metered each month."
       footerNote="This tenant is its own Stripe customer, so its billing stays with it whoever manages it. Your server confirms you may manage billing first."
       footer={
         <Button
           type="button"
           size="sm"
-          variant={live() ? "outline" : "default"}
           pending={busy() === "billing"}
           disabled={busy() !== null}
           onClick={() => void run("billing", () => openTenantBilling(props.server.server_key, props.tenant.tenant_id))}
         >
-          {live() ? "Manage billing" : "Subscribe"}
+          Billing
         </Button>
       }
     >
       <ErrorAlert title="Billing failed" message={error()} />
-      <DetailList>
-        <DetailRow label="Enrollment limit">{live() ? "None" : `${FREE_DEVICES_PER_TENANT} active devices`}</DetailRow>
-      </DetailList>
     </Section>
   );
 }

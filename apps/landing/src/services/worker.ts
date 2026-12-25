@@ -15,13 +15,18 @@ const inMemoryVendor = env.VENDOR_KEY_ARN === IN_MEMORY_VENDOR_KEY;
 const vendor = inMemoryVendor ? Vendor.layerGenerated : Vendor.layerKms(env.AWS, env.VENDOR_KEY_ARN);
 const keyAudit = inMemoryVendor ? KeyAudit.layerNone : KeyAudit.layerCloudTrail(env.AWS, env.VENDOR_KEY_ARN);
 
+const freeDevices = (value: string | undefined) => {
+  const parsed = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 5;
+};
+
 const config = {
   publicUrl: env.PUBLIC_URL,
   appleTeamId: APPLE_TEAM_ID,
   operatorEmail: OPERATOR_EMAIL,
   vendorKeyArn: env.VENDOR_KEY_ARN,
   hostedServerKeys: JSON.parse(env.HOSTED_SERVER_KEYS) as ServicesConfig["Service"]["hostedServerKeys"],
-  stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
+  freeDevices: freeDevices(env.FREE_DEVICES),
 };
 
 const stripe = new Stripe(env.STRIPE_API_KEY ?? "", { httpClient: Stripe.createFetchHttpClient() });

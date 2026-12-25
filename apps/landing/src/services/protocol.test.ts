@@ -1,13 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
-import type { CloudRequest, Json, Limits } from "./protocol";
+import type { CloudRequest, Json } from "./protocol";
 import { decodeBase64 } from "./common";
 import { connectMessage, keyFingerprint, verifyMlDsa65 } from "./signing";
 import { accessAccount } from "./tenants";
 import {
   challengeFrame,
   errorFrame,
+  flagsBody,
   helloReplyBody,
   okFrame,
   parseApnsSign,
@@ -16,6 +17,7 @@ import {
   parseHello,
   parsePurged,
   parseSignedIn,
+  parseUsage,
   requestFrame,
 } from "./protocol";
 
@@ -65,7 +67,7 @@ const checks: Record<string, () => void | Promise<void>> = {
   },
   "hello.response.json": () => {
     const frame = reply("hello.response.json");
-    expect(okFrame(frame.id, helloReplyBody(frame.ok as never))).toEqual(fixture("hello.response.json"));
+    expect(okFrame(frame.id, helloReplyBody({ hosted: (frame.ok as { hosted: boolean }).hosted }))).toEqual(fixture("hello.response.json"));
   },
   "signed_in.request.json": () => {
     const frame = request("signed_in.request.json");
@@ -99,10 +101,15 @@ const checks: Record<string, () => void | Promise<void>> = {
     if (frame?.kind !== "error") throw new Error("error.response.json is not an error frame");
     expect(errorFrame(frame.id, frame.error)).toEqual(fixture("error.response.json"));
   },
-  "limits.request.json": cloudRequest("limits.request.json", (body) => ({ type: "limits", body: body as Limits })),
-  "limits.response.json": cloudReply("limits.response.json", "limits"),
-  "usage.request.json": cloudRequest("usage.request.json", () => ({ type: "usage", body: {} })),
-  "usage.response.json": cloudReply("usage.response.json", "usage"),
+  "usage.request.json": () => {
+    const frame = request("usage.request.json");
+    expect(frame.type).toBe("usage");
+    expect(parseUsage(frame.body)).toEqual(frame.body);
+  },
+  "usage.response.json": () => {
+    const frame = reply("usage.response.json");
+    expect(okFrame(frame.id, flagsBody({ enrollment_blocked: (frame.ok as { enrollment_blocked: boolean }).enrollment_blocked }))).toEqual(fixture("usage.response.json"));
+  },
   "access.request.json": cloudRequest("access.request.json", (body) => {
     const account = (body as { account: { sub: string; email: string; email_verified: boolean; name: string } }).account;
     return { type: "access", body: { account: accessAccount({ id: account.sub, email: account.email, emailVerified: account.email_verified, name: account.name }) } };
@@ -129,6 +136,13 @@ describe("connection message fixtures", () => {
   for (const [name, check] of Object.entries(checks)) {
     it(`parses and produces ${name} exactly`, check);
   }
+
+  it("writes no flags for a tenant that has none, and refuses a usage body that is not one tenant's count", () => {
+    expect(flagsBody({})).toEqual({});
+    for (const body of [{}, { tenant_id: "contoso", active_devices: 1 }, { tenant_id: "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC", active_devices: -1 }, { tenant_id: "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC", active_devices: 2 ** 32 }]) {
+      expect(parseUsage(body)).toBeNull();
+    }
+  });
 
   it("refuses frames that are not one of the shapes", () => {
     for (const frame of ["", "[]", "{}", '{"id":"1"}', '{"id":"1","type":"hello"}', '{"type":"auth","public_key":"a"}', '{"id":"1","ok":{},"type":"x"}']) {

@@ -54,14 +54,8 @@ export interface Hello {
   readonly version: string;
 }
 
-export interface Limits {
-  readonly version: number;
-  readonly limit: number | null;
-  readonly exempt: readonly string[];
-}
-
 export interface HelloReply {
-  readonly limits: Limits;
+  readonly hosted: boolean;
 }
 
 export interface SignedIn {
@@ -102,23 +96,18 @@ export interface AccessReply {
   readonly tenants: readonly TenantAccess[];
 }
 
-export interface TenantUsage {
+export interface Usage {
   readonly tenant_id: string;
   readonly active_devices: number;
 }
 
-export interface UsageReply {
-  readonly tenants: readonly TenantUsage[];
+export interface TenantFlags {
+  readonly enrollment_blocked?: boolean;
 }
 
-export type CloudRequest =
-  | { readonly type: "limits"; readonly body: Limits }
-  | { readonly type: "usage"; readonly body: Record<string, never> }
-  | { readonly type: "access"; readonly body: AccessRequest };
+export type CloudRequest = { readonly type: "access"; readonly body: AccessRequest };
 
 export interface CloudReplies {
-  readonly limits: Record<string, never>;
-  readonly usage: UsageReply;
   readonly access: AccessReply;
 }
 
@@ -179,16 +168,11 @@ export function parseApnsSign(body: unknown): ApnsSign | null {
   return { tenant_id: tenantId, csr: body.csr };
 }
 
-function parseUsage(value: JsonObject): UsageReply | null {
-  if (!keysAre(value, ["tenants"]) || !Array.isArray(value.tenants)) return null;
-  const tenants: TenantUsage[] = [];
-  for (const entry of value.tenants) {
-    if (!isObject(entry) || !keysAre(entry, ["tenant_id", "active_devices"])) return null;
-    const tenantId = typeof entry.tenant_id === "string" ? parseTenantId(entry.tenant_id) : null;
-    if (!tenantId || !isCount(entry.active_devices)) return null;
-    tenants.push({ tenant_id: tenantId, active_devices: entry.active_devices });
-  }
-  return { tenants };
+export function parseUsage(body: unknown): Usage | null {
+  if (!isObject(body) || !keysAre(body, ["tenant_id", "active_devices"])) return null;
+  const tenantId = typeof body.tenant_id === "string" ? parseTenantId(body.tenant_id) : null;
+  if (!tenantId || !isCount(body.active_devices) || body.active_devices > 4_294_967_295) return null;
+  return { tenant_id: tenantId, active_devices: body.active_devices };
 }
 
 function parseTenantAccess(value: unknown): TenantAccess | null {
@@ -215,8 +199,6 @@ function parseAccessReply(value: JsonObject): AccessReply | null {
 }
 
 const cloudReplyParsers: { readonly [K in keyof CloudReplies]: (value: JsonObject) => CloudReplies[K] | null } = {
-  limits: (value) => (keysAre(value, []) ? {} : null),
-  usage: parseUsage,
   access: parseAccessReply,
 };
 
@@ -224,9 +206,9 @@ export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: un
   return isObject(value) ? cloudReplyParsers[type](value) : null;
 }
 
-export const limitsBody = (limits: Limits): JsonObject => ({ version: limits.version, limit: limits.limit, exempt: [...limits.exempt] });
+export const helloReplyBody = (reply: HelloReply): JsonObject => ({ hosted: reply.hosted });
 
-export const helloReplyBody = (reply: HelloReply): JsonObject => ({ limits: limitsBody(reply.limits) });
+export const flagsBody = (flags: TenantFlags): JsonObject => (flags.enrollment_blocked === undefined ? {} : { enrollment_blocked: flags.enrollment_blocked });
 
 export const challengeFrame = (nonce: string): Challenge => ({ type: "challenge", nonce });
 export const requestFrame = (id: string, request: CloudRequest) => ({ id, type: request.type, body: request.body });

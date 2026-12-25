@@ -539,6 +539,9 @@ pub struct World {
     pub(crate) steps: usize,
     /// Whether the step being run injected an outage, so a 503 is expected.
     pub(crate) outage: bool,
+    /// The tenants whose new devices Cloud Services' flags refused at the last check,
+    /// with their device counts then.
+    pub(crate) blocked: BTreeMap<String, u32>,
     /// Counts commits and crashes a delivery after its k-th.
     pub(crate) gate: Arc<CrashGate>,
     /// Interleaves concurrent steps and records the picks.
@@ -665,6 +668,7 @@ impl World {
             due: BTreeSet::new(),
             steps: 0,
             outage: false,
+            blocked: BTreeMap::new(),
             gate,
             sched: Sched::default(),
             sqlite,
@@ -2980,9 +2984,15 @@ impl World {
             .as_ref()
             .and_then(|deployment| deployment.max_devices)
             .is_some_and(|max| enrolled >= max as usize);
-        let limit = self.enrollment_limit(tenant).await?;
-        let limited = !full && limit.is_some_and(|limit| enrolled >= limit as usize);
         let other = (replica + 1) % self.replicas.len();
+        let blocked = self.blocked_by_flags(tenant, replica).await?;
+        let mixed = !full
+            && matches!(
+                twist,
+                EnrollTwist::ConcurrentComplete | EnrollTwist::CompleteTwice
+            )
+            && blocked != self.blocked_by_flags(tenant, other).await?;
+        let limited = !full && !mixed && blocked;
         let replies = match twist {
             EnrollTwist::ConcurrentComplete => {
                 let replies = self
@@ -3054,9 +3064,9 @@ impl World {
                         != Some("device-limit-reached")
                 {
                     return Err(Failure::new(
-                        "enrollment-limit",
+                        "free-devices",
                         format!(
-                            "completing past the enrollment limit {limit:?} ({enrolled} enrolled) returned {} {}",
+                            "completing while Cloud Services blocks enrollment ({enrolled} enrolled) returned {} {}",
                             reply.status, reply.body
                         ),
                     ));
@@ -3065,8 +3075,31 @@ impl World {
             self.coverage.insert("enrollment-limit-reached");
             return Ok(Outcome::Applied);
         }
-        if limit.is_some() {
-            self.coverage.insert("enrollment-under-limit");
+        let replies: Vec<_> = if mixed {
+            for reply in &replies {
+                let refused = reply.status == 409
+                    && reply.body.get("code").and_then(Value::as_str)
+                        == Some("device-limit-reached");
+                if reply.status != 200 && !refused {
+                    return Err(Failure::new(
+                        "free-devices",
+                        format!(
+                            "completing on replicas that disagree about the flags returned {} {}",
+                            reply.status, reply.body
+                        ),
+                    ));
+                }
+            }
+            self.coverage.insert("flags-differ-by-replica");
+            replies
+                .into_iter()
+                .filter(|reply| reply.status == 200)
+                .collect()
+        } else {
+            replies
+        };
+        if replies.is_empty() {
+            return Ok(Outcome::Applied);
         }
         let mut ids = BTreeSet::new();
         for reply in &replies {
@@ -3115,16 +3148,39 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// The enrollment limit Cloud Services' stored server-wide limits give
-    /// the tenant. Enrollment must be refused exactly when it is set and the
-    /// tenant's other devices reach it.
-    pub(crate) async fn enrollment_limit(&self, tenant: usize) -> Result<Option<u32>, Failure> {
+    /// Whether Cloud Services' flags refuse a new device in the tenant on `replica`: its
+    /// stored flags block, and Cloud Services, asked over the replica's connection, still
+    /// blocks it or can't be asked.
+    pub(crate) async fn blocked_by_flags(
+        &mut self,
+        tenant: usize,
+        replica: usize,
+    ) -> Result<bool, Failure> {
         let id = TenantId::parse(&self.tenants[tenant].id)
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        let limits = mttx_api_backend::services::limits(&self.replicas[0].state)
+        let stored = mttx_api_backend::services::flags(&self.replicas[0].state, &id)
             .await
             .map_err(|error| Failure::new("setup", error))?;
-        Ok(limits.limit_for(&id))
+        if !stored.enrollment_blocked {
+            return Ok(false);
+        }
+        let state = &self.replicas[self.replica(replica)].state;
+        let reachable = state.services_enabled() && state.services.status().connected;
+        let Some(key) = self.services.server_key().filter(|_| reachable) else {
+            self.coverage.insert("flags-kept");
+            return Ok(true);
+        };
+        let counted = self.counted(tenant);
+        let fresh = self
+            .services
+            .fake
+            .cloud()
+            .flags(&key, id.as_str(), counted)
+            .unwrap_or_default();
+        if !fresh.enrollment_blocked {
+            self.coverage.insert("flags-unblocked-live");
+        }
+        Ok(fresh.enrollment_blocked)
     }
 
     /// An enrolled Android device syncs with an authenticated envelope. With

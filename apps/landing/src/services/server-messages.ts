@@ -1,10 +1,10 @@
 import { Effect } from "effect";
 import type { ApiError } from "./api";
-import { endTenantBilling, serverLimits } from "./billing";
+import { endTenantBilling, isHosted, tenantUsage } from "./billing";
 import { decodeBase64, nowSeconds } from "./common";
 import type { RequestOutcome } from "./connections";
 import { BurstLimit, CloudKeys, ServicesConfig } from "./platform";
-import { helloReplyBody, parseApnsSign, parseHello, parsePurged, parseSignedIn } from "./protocol";
+import { flagsBody, helloReplyBody, parseApnsSign, parseHello, parsePurged, parseSignedIn, parseUsage } from "./protocol";
 import type { AppServices } from "./runtime";
 import { TenantStore } from "./tenant-store";
 import { freshlyIssued, verifyCloudIdToken } from "./tokens";
@@ -14,11 +14,13 @@ export const APNS_SIGNS_PER_DAY = 20;
 
 export interface MessageResult {
   readonly reply: RequestOutcome;
+  readonly origin?: string;
 }
 
 export interface MessageContext {
   readonly reserveApns: Effect.Effect<boolean>;
   readonly ip: string | null;
+  readonly origin: string | null;
 }
 
 const failed = (code: string, message: string): MessageResult => ({ reply: { error: { code, message } } });
@@ -34,43 +36,26 @@ const allowIp = (prefix: string, ip: string | null) =>
     return yield* limiter.allow(`${prefix}:${ip}`);
   });
 
-export const serverConnected = (keyId: string, publicKey: string, ip: string | null) =>
-  Effect.gen(function* () {
-    const store = yield* TenantStore;
-    if (!(yield* store.server(keyId)) && !(yield* allowIp("server-key-ip", ip))) return false;
-    yield* store.recordConnected(keyId, publicKey, yield* nowSeconds);
-    return true;
-  }) satisfies Effect.Effect<boolean, never, AppServices>;
-
-export const serverSeen = (keyId: string) =>
-  Effect.gen(function* () {
-    const store = yield* TenantStore;
-    yield* store.touch(keyId, yield* nowSeconds);
-  }) satisfies Effect.Effect<void, never, AppServices>;
-
 const hello = (keyId: string, body: unknown) =>
   Effect.gen(function* () {
     const input = parseHello(body);
     if (!input) return invalid("hello");
-    const store = yield* TenantStore;
-    yield* store.recordHello(keyId, input.origin, input.version, yield* nowSeconds);
-    return ok(helloReplyBody({ limits: yield* serverLimits(keyId) }));
+    return { ...ok(helloReplyBody({ hosted: yield* isHosted(keyId) })), origin: input.origin };
   });
 
-const signedIn = (keyId: string, body: unknown) =>
+const signedIn = (keyId: string, body: unknown, context: MessageContext) =>
   Effect.gen(function* () {
     const input = parseSignedIn(body);
     if (!input) return invalid("signed_in");
-    const store = yield* TenantStore;
     const config = yield* ServicesConfig;
     const keys = yield* (yield* CloudKeys).keys;
     const now = yield* nowSeconds;
-    yield* store.touch(keyId, now);
-    const origin = (yield* store.server(keyId))?.origin ?? null;
+    const origin = context.origin;
     const token = yield* Effect.promise(() => verifyCloudIdToken(input.id_token, keys, new URL(config.publicUrl).origin));
     if (!origin || !token || !freshlyIssued(token.issuedAt, now) || !token.audiences.includes(origin)) {
       return failed("invalid_token", "The ID token is not a fresh Mattrax SSO ID token for this server's origin.");
     }
+    const store = yield* TenantStore;
     yield* store.recordSignIn(token.sub, keyId, origin, now);
     return ok({});
   });
@@ -79,13 +64,18 @@ const purged = (keyId: string, body: unknown) =>
   Effect.gen(function* () {
     const input = parsePurged(body);
     if (!input) return invalid("purged");
-    const store = yield* TenantStore;
-    yield* store.touch(keyId, yield* nowSeconds);
     yield* endTenantBilling(keyId, input.tenant_id);
     return ok({});
   });
 
-const apnsSign = (keyId: string, body: unknown, context: MessageContext) =>
+const usage = (keyId: string, body: unknown) =>
+  Effect.gen(function* () {
+    const input = parseUsage(body);
+    if (!input) return invalid("usage");
+    return ok(flagsBody(yield* tenantUsage(keyId, input)));
+  });
+
+const apnsSign = (body: unknown, context: MessageContext) =>
   Effect.gen(function* () {
     const input = parseApnsSign(body);
     const csr = input ? decodeBase64(input.csr) : null;
@@ -93,8 +83,6 @@ const apnsSign = (keyId: string, body: unknown, context: MessageContext) =>
     if (!(yield* allowIp("apns-sign-ip", context.ip)) || !(yield* context.reserveApns)) {
       return failed("rate_limited", "Too many APNs signings today");
     }
-    const store = yield* TenantStore;
-    yield* store.touch(keyId, yield* nowSeconds);
     const plist = yield* signPushCsr(csr);
     return ok({ plist: new TextDecoder().decode(plist) });
   });
@@ -105,11 +93,13 @@ export const handleServerRequest = (keyId: string, type: string, body: unknown, 
       case "hello":
         return yield* hello(keyId, body);
       case "signed_in":
-        return yield* signedIn(keyId, body);
+        return yield* signedIn(keyId, body, context);
       case "purged":
         return yield* purged(keyId, body);
+      case "usage":
+        return yield* usage(keyId, body);
       case "apns_sign":
-        return yield* apnsSign(keyId, body, context);
+        return yield* apnsSign(body, context);
       default:
         return failed("unknown_type", `Unknown request type ${type}.`);
     }

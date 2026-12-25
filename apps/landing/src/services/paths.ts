@@ -9,8 +9,6 @@ export const VENDOR_CSR_PATH = "/services/vendor/csr";
 /** Needs an upload token in the body. */
 export const VENDOR_CERTIFICATE_PATH = "/services/vendor/certificate";
 
-export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/stripe/webhook`;
-
 export const LOGIN_PAGE_PATH = "/services/login";
 export const ACCOUNT_PAGE_PATH = "/services/account";
 export const CONSENT_PAGE_PATH = "/services/consent";

@@ -77,7 +77,7 @@ export function Field(props: { label: string; children: JSX.Element; hint?: stri
 
 const PROBLEM_MESSAGES: Record<string, string> = {
   "device-limit-reached":
-    "This tenant has reached its device limit, so new devices can't enroll. On Mattrax Cloud, a subscription managed on Mattrax lifts the enrollment limit.",
+    "This tenant has reached its device limit, so new devices can't enroll. On Mattrax Cloud, subscribing on Mattrax lets it enroll more than its free devices.",
   "services-unavailable": "Mattrax Cloud Services is having an issue, try again.",
 };
 

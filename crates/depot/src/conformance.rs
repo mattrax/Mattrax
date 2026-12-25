@@ -2689,6 +2689,7 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_devices(depot).await;
     test_apple_certificate_stays_with_its_device(depot).await;
     test_apple_device_limits(depot).await;
+    test_tenant_services_flags(depot).await;
     test_apple_ca_certs(depot).await;
     test_apple_commands(depot).await;
     test_apple_command_not_now(depot).await;
@@ -2724,6 +2725,24 @@ async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
     .await;
     assert_eq!(reenrolled.id, first.id);
     assert_eq!(reenrolled.certificate_id, Some(renewed_certificate));
+}
+
+async fn test_tenant_services_flags(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Services Flags").await;
+    assert_eq!(
+        ok(depot.tenant_services_flags(&tenant).await).as_deref(),
+        Some("{}")
+    );
+    assert!(ok(depot
+        .tenant_services_flags_set(&tenant, r#"{"enrollment_blocked":true}"#)
+        .await));
+    assert_eq!(
+        ok(depot.tenant_services_flags(&tenant).await).as_deref(),
+        Some(r#"{"enrollment_blocked":true}"#)
+    );
+    let missing = new_id::<TenantId>();
+    assert!(!ok(depot.tenant_services_flags_set(&missing, "{}").await));
+    assert_eq!(ok(depot.tenant_services_flags(&missing).await), None);
 }
 
 async fn test_apple_device_limits(depot: &dyn Depot) {

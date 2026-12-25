@@ -7,16 +7,12 @@
  *              flat per-unit metered price. The price carries a stable lookup
  *              key, which the Worker resolves at runtime
  *              (src/services/stripe.ts), so no price ID is passed to the build.
- *   webhook  - ensure the production webhook endpoint; when it is created its
- *              signing secret is written to $GITHUB_OUTPUT (masked).
  *
- * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices,
- * Billing Meters and Webhook Endpoints write access. The Worker's own runtime
- * key is separate; it needs Customers, Checkout Sessions, Customer Portal and
+ * Needs STRIPE_SETUP_API_KEY, a restricted live key with Products, Prices and
+ * Billing Meters write access. The Worker's own runtime key is separate; it
+ * needs Customers (including search), Checkout Sessions, Customer Portal and
  * Subscriptions write access, Prices read and Billing Meter Events write access.
  */
-import { appendFileSync } from "node:fs";
-
 const API_BASE = process.env.STRIPE_API_BASE ?? "https://api.stripe.com";
 const API_VERSION = "2026-12-16.endive";
 const KEY = process.env.STRIPE_SETUP_API_KEY;
@@ -26,19 +22,12 @@ if (!KEY) {
 }
 
 const mode = process.argv[2];
-if (mode !== "price" && mode !== "webhook") {
-  console.error("usage: stripe-sync.mjs <price|webhook>");
+if (mode !== "price") {
+  console.error("usage: stripe-sync.mjs price");
   process.exit(2);
 }
 
 const CURRENCY = "usd";
-const WEBHOOK_URL = process.env.STRIPE_WEBHOOK_URL ?? "https://mattrax.app/services/api/stripe/webhook";
-const WEBHOOK_EVENTS = [
-  "checkout.session.completed",
-  "customer.subscription.created",
-  "customer.subscription.updated",
-  "customer.subscription.deleted",
-];
 
 const CLOUD_DEVICES = {
   service: "cloud_device",
@@ -88,10 +77,6 @@ async function stripe(method, path, params) {
     throw new Error(`Stripe ${method} ${path} failed (${response.status}): ${message}`);
   }
   return json;
-}
-
-function emitOutput(name, value) {
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
 async function ensureProduct(config) {
@@ -195,43 +180,8 @@ async function ensureCloudPrice(product, meter) {
   return price;
 }
 
-async function ensureWebhook() {
-  const endpoints = await stripe("GET", "/v1/webhook_endpoints", { limit: 100 });
-  let endpoint = endpoints.data.find((item) => item.url === WEBHOOK_URL);
-  if (!endpoint) {
-    endpoint = await stripe("POST", "/v1/webhook_endpoints", {
-      url: WEBHOOK_URL,
-      enabled_events: WEBHOOK_EVENTS,
-      description: "Mattrax Services production webhook",
-      api_version: API_VERSION,
-    });
-    console.log(`Created Stripe webhook endpoint ${endpoint.id}`);
-    if (!endpoint.secret) throw new Error("Stripe did not return the new webhook's signing secret");
-    // Mask the value in GitHub Actions logs before it reaches any output.
-    console.log(`::add-mask::${endpoint.secret}`);
-    emitOutput("webhook_created", "true");
-    emitOutput("webhook_secret", endpoint.secret);
-    return;
-  }
+const cloudProduct = await ensureProduct(CLOUD_DEVICES);
+const meter = await ensureMeter();
+const cloudPrice = await ensureCloudPrice(cloudProduct, meter);
 
-  const missing = WEBHOOK_EVENTS.filter((event) => !endpoint.enabled_events.includes(event));
-  if (missing.length > 0) {
-    await stripe("POST", `/v1/webhook_endpoints/${endpoint.id}`, {
-      enabled_events: WEBHOOK_EVENTS,
-    });
-    console.log(`Updated Stripe webhook endpoint ${endpoint.id} events`);
-  } else {
-    console.log(`Stripe webhook endpoint ${endpoint.id} already exists`);
-  }
-  emitOutput("webhook_created", "false");
-}
-
-if (mode === "price") {
-  const cloudProduct = await ensureProduct(CLOUD_DEVICES);
-  const meter = await ensureMeter();
-  const cloudPrice = await ensureCloudPrice(cloudProduct, meter);
-
-  console.log(`Using Stripe price ${cloudPrice.id}`);
-} else {
-  await ensureWebhook();
-}
+console.log(`Using Stripe price ${cloudPrice.id}`);

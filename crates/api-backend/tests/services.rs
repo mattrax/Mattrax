@@ -7,12 +7,12 @@
 #![allow(clippy::unwrap_used)]
 //! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
 //! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, `access`,
-//! `signed_in`, `purged`, `limits`, `usage` and APNs signing.
+//! `signed_in`, `usage`, `purged` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
 use mttx_services_sdk::{
-    AccessReply, AccessRequest, Account, ApnsSignReply, CloudRequest, HelloReply, Limits, Outcome,
-    ServerRequest, Usage, UsageReply,
+    AccessReply, AccessRequest, Account, ApnsSignReply, CloudRequest, HelloReply, Outcome,
+    ServerRequest, TenantFlags,
 };
 use mttx_testkit::{
     CloudSocket, DpopKey, FakeCloud, PUBLIC_URL, StatusCode, TestResponseExt as _, TestServer,
@@ -42,9 +42,7 @@ async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk
 }
 
 fn greeting() -> HelloReply {
-    HelloReply {
-        limits: Limits::default(),
-    }
+    HelloReply { hosted: false }
 }
 
 async fn health(server: &TestServer) -> Health {
@@ -217,97 +215,63 @@ async fn view(server: &TestServer, tenant: &mttx_testkit::TestTenant) -> TenantV
         .json::<TenantView>()
 }
 
-async fn push(socket: &mut CloudSocket, limits: Limits) {
-    let outcome = socket.call(CloudRequest::Limits(limits)).await;
-    assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
+async fn answer_usage(socket: &mut CloudSocket, tenant: &mttx_domain::TenantId, outcome: Outcome) {
+    let request = socket.request().await;
+    let ServerRequest::Usage(usage) = &request.request else {
+        panic!("expected usage, got {:?}", request.request);
+    };
+    assert_eq!(&usage.tenant_id, tenant);
+    assert_eq!(usage.active_devices, 0);
+    socket.respond(&request.id, outcome);
+}
+
+fn flags(enrollment_blocked: bool) -> Outcome {
+    Outcome::ok(&TenantFlags { enrollment_blocked }).unwrap()
 }
 
 #[tokio::test]
-async fn the_server_keeps_only_the_newest_limits_and_exempt_tenants_have_none() {
-    let (server, _cloud, mut socket) = connected().await;
-    let limited = server.tenant().await;
-    let exempt = server.tenant_named("Exempt").await;
+async fn stored_flags_block_enrollment_until_cloud_services_unblocks_it() {
+    use mttx_api_backend::services::{device_limit, report_usage};
 
-    hello(
-        &mut socket,
-        HelloReply {
-            limits: Limits {
-                version: 4,
-                limit: Some(5),
-                exempt: vec![exempt.id.clone()],
-            },
-        },
-    )
-    .await;
-    wait_connected(&server).await;
-
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        Some(5)
-    );
-    assert_eq!(view(&server, &exempt).await.services.enrollment_limit, None);
-
-    push(
-        &mut socket,
-        Limits {
-            version: 3,
-            limit: None,
-            exempt: Vec::new(),
-        },
-    )
-    .await;
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        Some(5)
-    );
-    push(
-        &mut socket,
-        Limits {
-            version: 5,
-            limit: Some(2),
-            exempt: Vec::new(),
-        },
-    )
-    .await;
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        Some(2)
-    );
-    assert_eq!(
-        view(&server, &exempt).await.services.enrollment_limit,
-        Some(2)
-    );
-    push(
-        &mut socket,
-        Limits {
-            version: 5,
-            limit: None,
-            exempt: Vec::new(),
-        },
-    )
-    .await;
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        Some(2)
-    );
-}
-
-#[tokio::test]
-async fn usage_reports_every_active_tenant() {
     let (server, _cloud, mut socket) = connected().await;
     let tenant = server.tenant().await;
-    hello(&mut socket, greeting()).await;
+    hello(&mut socket, HelloReply { hosted: true }).await;
+    wait_connected(&server).await;
+    let state = &server.state;
+    assert!(!view(&server, &tenant).await.services.enrollment_blocked);
+    assert_eq!(
+        device_limit(state, &tenant.id, Some(9)).await.unwrap(),
+        Some(9)
+    );
 
-    let Outcome::Ok(body) = socket.call(CloudRequest::Usage(Usage {})).await else {
-        panic!("usage failed");
-    };
-    let usage: UsageReply = serde_json::from_value(body).unwrap();
-    let entry = usage
-        .tenants
-        .iter()
-        .find(|usage| usage.tenant_id == tenant.id)
-        .unwrap();
-    assert_eq!(entry.active_devices, 0);
+    let (reported, ()) = tokio::join!(
+        report_usage(state, &tenant.id),
+        answer_usage(&mut socket, &tenant.id, flags(true))
+    );
+    assert!(reported.unwrap().enrollment_blocked);
+    assert!(view(&server, &tenant).await.services.enrollment_blocked);
+
+    let (limit, ()) = tokio::join!(
+        device_limit(state, &tenant.id, Some(9)),
+        answer_usage(
+            &mut socket,
+            &tenant.id,
+            Outcome::error("unavailable", "Stripe")
+        )
+    );
+    assert_eq!(limit.unwrap(), Some(0));
+    assert!(view(&server, &tenant).await.services.enrollment_blocked);
+
+    let (limit, ()) = tokio::join!(
+        device_limit(state, &tenant.id, Some(9)),
+        answer_usage(
+            &mut socket,
+            &tenant.id,
+            Outcome::ok(&json!({ "later": 1 })).unwrap()
+        )
+    );
+    assert_eq!(limit.unwrap(), Some(9));
+    assert!(!view(&server, &tenant).await.services.enrollment_blocked);
 }
 
 #[tokio::test]

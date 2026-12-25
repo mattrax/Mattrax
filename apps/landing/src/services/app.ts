@@ -6,8 +6,8 @@ import { createAuth } from "./auth";
 import { AuthInstance } from "./auth-instance";
 import { dailyCron } from "./cron";
 import type { Connections } from "./connections";
-import type { Handled } from "./connection";
-import { handleServerRequest, serverConnected, serverSeen } from "./server-messages";
+import type { Handled, SocketContext } from "./connection";
+import { handleServerRequest } from "./server-messages";
 import { TenantStore } from "./tenant-store";
 import { CloudKeys } from "./platform";
 import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
@@ -72,12 +72,8 @@ export function createServicesApp(options: ServicesAppOptions) {
   };
 
   const server = {
-    connected: (keyId: string, publicKey: string, ip: string | null) => run(serverConnected(keyId, publicKey, ip)),
-    seen: (keyId: string) => run(serverSeen(keyId)),
-    handle: async (keyId: string, type: string, body: unknown, context: { readonly reserveApns: () => Promise<boolean>; readonly ip: string | null }): Promise<Handled> => {
-      const result = await run(handleServerRequest(keyId, type, body, { reserveApns: Effect.promise(context.reserveApns), ip: context.ip }));
-      return { reply: result.reply };
-    },
+    handle: (keyId: string, type: string, body: unknown, context: SocketContext & { readonly reserveApns: () => Promise<boolean> }): Promise<Handled> =>
+      run(handleServerRequest(keyId, type, body, { ...context, reserveApns: Effect.promise(context.reserveApns) })),
   };
 
   return { auth, run, handle, server, dailyCron: () => run(dailyCron()) };

@@ -1,12 +1,11 @@
 //! Cloud Services' side of the server connection, in process: the Durable
-//! Object every replica's WebSocket reaches through the `Egress::connect` seam, and
-//! the rows Cloud Services keeps for it: the servers it has heard from, the
-//! account routes their `signed_in` messages made, the purges they delivered and
-//! billing. Its rules mirror `apps/landing`: the handshake, routing requests to the
-//! most recently active socket, answering `ping` with `pong`, `hello` with the
-//! versioned limits, `signed_in` only for a fresh ID token Cloud issued for the origin
-//! the key announced, and `purged` by cancelling that tenant's subscription. It sends the
-//! server only what landing sends.
+//! Object every replica's WebSocket reaches through the `Egress::connect` seam, the
+//! account routes `signed_in` messages made, and Stripe's subscriptions. Its rules
+//! mirror `apps/landing`: the handshake, routing requests to the most recently active
+//! socket, answering `ping` with `pong`, `hello` with whether the key is hosted,
+//! `signed_in` only for a fresh ID token Cloud issued for the origin that socket
+//! announced, `usage` with the tenant's flags, and `purged` by cancelling that tenant's
+//! subscription. It sends the server only what landing sends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
@@ -16,13 +15,12 @@ use std::task::{Context, Poll};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{Sink, StreamExt as _};
-use mttx_domain::TenantId;
 use mttx_egress::{ConnectFuture, WebSocket, WebSocketRequest};
 use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
     ApnsSign, ApnsSignReply, Challenge, CloudInbound, CloudRequest, Empty, Handshake, Hello,
-    HelloReply, Limits, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, SignedIn,
-    decode_cloud_inbound, encode,
+    HelloReply, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, SignedIn, TenantFlags,
+    Usage, decode_cloud_inbound, encode,
 };
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -30,8 +28,9 @@ use tokio::sync::oneshot;
 use crate::net::REPLICA_HEADER;
 use crate::services::ServicesFake;
 
-/// The devices a hosted tenant without a live subscription may have. Landing
-/// allows 5; the simulation allows 1 so a short trial can reach the limit.
+/// The devices a hosted tenant without a live subscription may have, Cloud Services'
+/// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial
+/// reaches it.
 pub(crate) const FREE_DEVICES: u32 = 1;
 /// APNs signings per server key per day, as landing allows.
 pub(crate) const APNS_SIGNS_PER_DAY: u32 = 20;
@@ -39,7 +38,7 @@ pub(crate) const APNS_SIGNS_PER_DAY: u32 = 20;
 pub(crate) const SIGN_IN_TTL_SECONDS: i64 = 600;
 /// How long Cloud Services waits for the server to answer a request.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// Subscription statuses that lift the enrollment limit.
+/// Subscription statuses that unblock enrollment.
 const LIVE_STATUSES: [&str; 3] = ["active", "trialing", "past_due"];
 /// The permission billing needs.
 pub(crate) const BILLING_PERMISSION: &str = "billing:manage";
@@ -57,6 +56,8 @@ struct Socket {
     key_id: Option<String>,
     /// When the socket last sent anything, by Cloud Services' activity count.
     active_at: u64,
+    /// The origin the socket announced in `hello`.
+    origin: Option<String>,
     /// Cloud Services' end of the socket. `None` once it closed.
     to_server: Option<futures_channel::mpsc::UnboundedSender<String>>,
 }
@@ -67,19 +68,7 @@ impl Socket {
     }
 }
 
-/// A `servers` row.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ServerRow {
-    /// The origin the key announced in `hello`.
-    pub origin: Option<String>,
-    /// The limits' version, bumped on every subscription change of the server's tenants
-    /// and whenever the key joins or leaves `HOSTED_SERVER_KEYS`.
-    pub limits_version: u64,
-    /// Whether the key was hosted when its limits were last computed.
-    pub limits_hosted: bool,
-}
-
-/// A tenant's billing row, keyed by its server key and tenant ID.
+/// A tenant's Stripe customer, keyed by its server key and tenant ID.
 #[derive(Clone, Debug)]
 pub(crate) struct TenantRow {
     pub subscription: Option<&'static str>,
@@ -124,8 +113,7 @@ pub(crate) struct Cloud {
     pub activity: u64,
     /// Replicas whose upgrades Cloud Services refuses: a partition.
     pub blocked: BTreeSet<usize>,
-    pub servers: BTreeMap<String, ServerRow>,
-    /// Billing rows, by server key and tenant ID.
+    /// Stripe's customers, by server key and tenant ID.
     pub tenants: BTreeMap<(String, String), TenantRow>,
     /// Routing rows: the account's `sub` and the server key, with the origin
     /// the key announced. Visibility only: every answer comes from the server.
@@ -137,17 +125,14 @@ pub(crate) struct Cloud {
     waiting: BTreeMap<String, Waiting>,
     /// APNs signings by server key and day.
     apns: BTreeMap<(String, i64), u32>,
-    /// Every limits Cloud Services sent, by server key, with whether the key
-    /// was hosted then: in `hello` replies and pushes.
-    pub limits_sent: Vec<(String, Limits, bool)>,
-    /// Every limits Cloud Services sent, by server key and version.
-    pub limit_history: BTreeMap<(String, u64), Limits>,
+    /// The last `usage` each tenant reported, by server key and tenant ID.
+    pub usage: BTreeMap<(String, String), u32>,
+    /// Tenants Cloud Services answered `usage` for since their subscription last changed.
+    pub answered: BTreeSet<(String, String)>,
     /// The key the world's replicas proved.
     pub server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
     pub hosted_world: bool,
-    /// Whether the key joined or left `HOSTED_SERVER_KEYS` during the trial.
-    pub rehosted: bool,
 }
 
 impl Cloud {
@@ -237,7 +222,7 @@ impl Cloud {
             return false;
         }
         self.hosted_world = hosted;
-        self.rehosted = true;
+        self.answered.clear();
         while let Some(index) = self.sockets.iter().position(Socket::open) {
             self.close(index);
         }
@@ -267,9 +252,6 @@ impl Cloud {
         waiter: Option<oneshot::Sender<Outcome>>,
     ) -> Option<Option<usize>> {
         let index = self.target(key)?;
-        if let CloudRequest::Limits(limits) = &request {
-            self.record_limits(key, limits);
-        }
         self.next_request += 1;
         let id = format!("c_{}", self.next_request);
         self.waiting.insert(
@@ -295,80 +277,38 @@ impl Cloud {
         });
     }
 
-    fn record_limits(&mut self, key: &str, limits: &Limits) {
-        let hosted = self.hosted(key);
-        self.limits_sent
-            .push((key.to_owned(), limits.clone(), hosted));
-        self.limit_history
-            .insert((key.to_owned(), limits.version), limits.clone());
+    /// Landing's flags for a tenant reporting `active` devices: a hosted tenant without a
+    /// live subscription is blocked once it has its free devices; a self-hosted server
+    /// gets no flags.
+    pub(crate) fn flags(&self, key: &str, tenant: &str, active: u32) -> Option<TenantFlags> {
+        self.hosted(key).then(|| TenantFlags {
+            enrollment_blocked: !self.subscribed(key, tenant) && active >= FREE_DEVICES,
+        })
     }
 
-    /// Landing's `serverLimits`: on a hosted server every tenant without a
-    /// live subscription is capped; a self-hosted server has no cap. The
-    /// version is bumped first when the key's hosted status changed since its
-    /// limits were last computed.
-    pub(crate) fn limits(&mut self, key: &str) -> Limits {
-        let hosted = self.hosted(key);
-        let version = match self.servers.get_mut(key) {
-            Some(server) => {
-                if server.limits_hosted != hosted {
-                    server.limits_hosted = hosted;
-                    server.limits_version += 1;
-                }
-                server.limits_version
-            }
-            None => 0,
-        };
-        if !hosted {
-            return Limits {
-                version,
-                limit: None,
-                exempt: Vec::new(),
-            };
-        }
-        Limits {
-            version,
-            limit: Some(FREE_DEVICES),
-            exempt: self
-                .tenants
-                .iter()
-                .filter(|((owner, _), row)| owner == key && row.subscribed())
-                .filter_map(|((_, tenant), _)| TenantId::parse(tenant).ok())
-                .collect(),
-        }
-    }
-
-    /// Changes a tenant's subscription and bumps its server's limits version,
-    /// as landing's webhook does.
+    /// Changes a tenant's subscription in Stripe.
     pub(crate) fn subscribe(&mut self, key: &str, tenant: &str, status: &'static str) {
+        let id = (key.to_owned(), tenant.to_owned());
+        self.answered.remove(&id);
         self.tenants
-            .entry((key.to_owned(), tenant.to_owned()))
+            .entry(id)
             .or_insert(TenantRow { subscription: None })
             .subscription = Some(status);
-        self.servers
-            .entry(key.to_owned())
-            .or_default()
-            .limits_version += 1;
     }
 
     /// Cancels a tenant's subscription when its purge is delivered, as landing's
-    /// `endTenantBilling` does. Reports whether a live one ended.
-    fn end_subscription(&mut self, key: &str, tenant: &str) -> bool {
-        let live = self
-            .tenants
-            .get(&(key.to_owned(), tenant.to_owned()))
-            .is_some_and(TenantRow::subscribed);
-        if live {
+    /// `purged` does.
+    fn end_subscription(&mut self, key: &str, tenant: &str) {
+        if self.subscribed(key, tenant) {
             self.subscribe(key, tenant, "canceled");
         }
-        live
     }
 
-    /// The origin the server announced, when Cloud Services has heard from it.
-    fn origin(&self, key: &str) -> Option<String> {
-        self.servers
-            .get(key)
-            .and_then(|server| server.origin.clone())
+    /// The origin the socket requests go to announced, as landing's `Connections.origin`
+    /// asks the Durable Object.
+    pub(crate) fn origin(&self, key: &str) -> Option<String> {
+        self.target(key)
+            .and_then(|index| self.sockets[index].origin.clone())
     }
 
     /// The servers an account is routed to, as `(server key, origin)` pairs.
@@ -390,11 +330,6 @@ impl Cloud {
         self.tenants
             .get(&(key.to_owned(), tenant.to_owned()))
             .is_some_and(TenantRow::subscribed)
-    }
-
-    /// The billing row for `tenant` on the server `key`, if one exists.
-    pub(crate) fn billing_row(&self, key: &str, tenant: &str) -> Option<&TenantRow> {
-        self.tenants.get(&(key.to_owned(), tenant.to_owned()))
     }
 }
 
@@ -446,6 +381,7 @@ impl ServicesFake {
                     nonce,
                     key_id: None,
                     active_at: 0,
+                    origin: None,
                     to_server: Some(to_server),
                 });
                 Ok((id, from_cloud))
@@ -490,9 +426,8 @@ impl ServicesFake {
                     socket.key_id = Some(key.clone());
                     socket.active_at = activity;
                     if replica.is_some() && cloud.server_key.is_none() {
-                        cloud.server_key = Some(key.clone());
+                        cloud.server_key = Some(key);
                     }
-                    cloud.servers.entry(key).or_default();
                 }
                 _ => cloud.close(index),
             }
@@ -503,11 +438,8 @@ impl ServicesFake {
             CloudInbound::Ping => cloud.write(index, mttx_services_sdk::PONG.to_owned()),
             CloudInbound::Auth(_) => cloud.close(index),
             CloudInbound::Request(RequestFrame { id, request }) => {
-                let (outcome, follow_ups) = self.handle(&mut cloud, &key, request);
+                let outcome = self.handle(&mut cloud, index, &key, request);
                 cloud.write(index, encode(&ResponseFrame { id, outcome }));
-                for request in follow_ups {
-                    let _ = cloud.request(&key, request, None);
-                }
             }
             CloudInbound::Response(ResponseFrame {
                 id: request,
@@ -528,93 +460,86 @@ impl ServicesFake {
         Ok(())
     }
 
-    /// Landing's `handleServerRequest`: the reply, and the requests it sends
-    /// the server afterwards.
+    /// Landing's `handleServerRequest` for the socket at `index`.
     fn handle(
         &self,
         cloud: &mut Cloud,
+        index: usize,
         key: &str,
         request: ServerRequest,
-    ) -> (Outcome, Vec<CloudRequest>) {
+    ) -> Outcome {
         let now = self.clock.now().to_offset_date_time().unix_timestamp();
         match request {
             ServerRequest::Hello(Hello { origin, .. }) => {
-                cloud.servers.entry(key.to_owned()).or_default().origin = Some(origin);
-                let limits = cloud.limits(key);
-                cloud.record_limits(key, &limits);
-                let reply = HelloReply { limits };
-                (Outcome::Ok(json!(reply)), Vec::new())
+                cloud.sockets[index].origin = Some(origin);
+                Outcome::Ok(json!(HelloReply {
+                    hosted: cloud.hosted(key)
+                }))
             }
             ServerRequest::SignedIn(SignedIn { id_token }) => {
                 let issued = self.mattrax.issued(&id_token);
-                let origin = cloud.origin(key);
+                let origin = cloud.sockets[index].origin.clone();
                 let genuine = issued.is_some();
                 let fresh = issued.as_ref().is_some_and(|issued| {
                     let age = now - issued.issued_at;
                     (0..=SIGN_IN_TTL_SECONDS).contains(&age)
                         && origin.as_deref() == Some(issued.audience.as_str())
                 });
-                let accepted = fresh;
                 let (subject, audience) = issued
                     .map(|issued| (issued.subject, issued.audience))
                     .unwrap_or_default();
-                let origin_text = origin.clone().unwrap_or_default();
                 cloud.sign_ins.push(SignIn {
                     key: key.to_owned(),
                     subject: subject.clone(),
-                    origin: origin_text.clone(),
+                    origin: origin.unwrap_or_default(),
                     genuine,
                     fresh,
-                    accepted,
+                    accepted: fresh,
                 });
-                if accepted {
+                if fresh {
                     cloud.routes.insert((subject, key.to_owned()), audience);
-                    return (Outcome::Ok(json!({})), Vec::new());
+                    return Outcome::Ok(json!({}));
                 }
-                (
-                    Outcome::error(
-                        "invalid_token",
-                        "The ID token is not a fresh Mattrax SSO ID token for this server's origin.",
-                    ),
-                    Vec::new(),
+                Outcome::error(
+                    "invalid_token",
+                    "The ID token is not a fresh Mattrax SSO ID token for this server's origin.",
                 )
+            }
+            ServerRequest::Usage(Usage {
+                tenant_id,
+                active_devices,
+            }) => {
+                let tenant = (key.to_owned(), tenant_id.as_str().to_owned());
+                let Some(flags) = cloud.flags(key, &tenant.1, active_devices) else {
+                    return Outcome::Ok(json!({}));
+                };
+                cloud.usage.insert(tenant.clone(), active_devices);
+                cloud.answered.insert(tenant);
+                Outcome::Ok(json!(flags))
             }
             ServerRequest::Purged(Purged { tenant_id }) => {
                 let tenant = tenant_id.as_str().to_owned();
-                let before = cloud.limits(key).version;
                 cloud.end_subscription(key, &tenant);
                 cloud.purges.insert((key.to_owned(), tenant));
-                let limits = cloud.limits(key);
-                let follow_ups = if limits.version == before {
-                    Vec::new()
-                } else {
-                    vec![CloudRequest::Limits(limits)]
-                };
-                (Outcome::Ok(json!(Empty {})), follow_ups)
+                Outcome::Ok(json!(Empty {}))
             }
             ServerRequest::ApnsSign(ApnsSign { csr, .. }) => {
                 let Ok(csr) = STANDARD.decode(csr) else {
-                    return (
-                        Outcome::error("invalid_request", "The apns_sign body is not valid."),
-                        Vec::new(),
-                    );
+                    return Outcome::error("invalid_request", "The apns_sign body is not valid.");
                 };
                 let used = cloud
                     .apns
                     .entry((key.to_owned(), now.div_euclid(86_400)))
                     .or_insert(0);
                 if *used >= APNS_SIGNS_PER_DAY {
-                    return (
-                        Outcome::error("rate_limited", "Too many APNs signings today"),
-                        Vec::new(),
-                    );
+                    return Outcome::error("rate_limited", "Too many APNs signings today");
                 }
                 *used += 1;
                 let plist = format!(
                     "<plist><dict><key>PushCertRequestCSR</key><string>{}</string></dict></plist>",
                     STANDARD.encode(&csr)
                 );
-                (Outcome::Ok(json!(ApnsSignReply { plist })), Vec::new())
+                Outcome::Ok(json!(ApnsSignReply { plist }))
             }
         }
     }

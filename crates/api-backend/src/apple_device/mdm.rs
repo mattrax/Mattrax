@@ -140,7 +140,10 @@ pub(super) async fn handle_checkin(
                 })
                 .await
             {
-                Ok(AppleAuthenticateOutcome::Authenticated(device)) => *device,
+                Ok(AppleAuthenticateOutcome::Authenticated(device)) => {
+                    crate::services::enrolled(&state, &tenant).await;
+                    *device
+                }
                 Ok(AppleAuthenticateOutcome::CertificateBoundToAnotherDevice) => {
                     return problem(
                         StatusCode::FORBIDDEN,

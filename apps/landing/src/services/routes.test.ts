@@ -47,13 +47,11 @@ describe("services routes", () => {
     expect(response.body).toMatchObject({ _tag: "Unauthorized", code: "unauthorized" });
   });
 
-  it("refuses tenant billing without a session and Stripe events without a signature", async () => {
+  it("refuses tenant billing without a session", async () => {
     const billing = await json(
       await handle(new Request(`https://mattrax.app/services/api/tenants/sha256:${"a".repeat(64)}/tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV/billing`, { method: "POST", headers: { origin: "https://mattrax.app" } })),
     );
     expect(billing.status).toBe(401);
-    const webhook = await json(await handle(new Request("https://mattrax.app/services/api/stripe/webhook", { method: "POST", body: "{}" })));
-    expect(webhook).toMatchObject({ status: 400, body: { code: "invalid_signature" } });
   });
 
   it("refuses a tenant grant from another origin before reading the session", async () => {

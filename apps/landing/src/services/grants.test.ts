@@ -31,6 +31,7 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
   const used = new Map<string, number>();
   const limit = options.grantsPerAccount ?? Number.POSITIVE_INFINITY;
   const asked: { keyId: string; request: CloudRequest }[] = [];
+  const origins = new Map<string, string | null>();
   let offset = 0;
   const seconds = () => Math.floor(Date.now() / 1000) + offset;
   const clock: Clock.Clock = {
@@ -56,6 +57,7 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
       asked.push({ keyId, request });
       return answer(keyId, request);
     },
+    origin: async () => origins.get(keyId) ?? null,
   }));
   const app = createServicesApp({
     infrastructure: Layer.mergeAll(testServices(db, { hostedServerKeys: [HOSTED_KEY], connections }), burst),
@@ -72,14 +74,13 @@ const build = (options: { readonly grantsPerAccount?: number; readonly answer?: 
     const session = await context.internalAdapter.createSession(user.id);
     return { userId: user.id, token: session.token };
   };
-  const server = (keyId: string, origin: string | null, lastSeen = seconds()) =>
-    db.prepare("INSERT INTO servers (key_id, public_key, origin, last_seen_at) VALUES (?1, 'public', ?2, ?3)").run(keyId, origin, lastSeen);
+  const server = (keyId: string, origin: string | null) => origins.set(keyId, origin);
   const route = (userId: string, keyId: string, origin: string) =>
     db.prepare("INSERT INTO account_servers (account_id, server_key, origin, signed_in_at) VALUES (?1, ?2, ?3, 0)").run(userId, keyId, origin);
   const routes = (userId: string) =>
     db.prepare("SELECT server_key FROM account_servers WHERE account_id = ?1 ORDER BY server_key").all(userId).map((row) => row.server_key);
   const forward = async (keyId: string, idToken: string) =>
-    (await app.server.handle(keyId, "signed_in", { id_token: idToken }, { reserveApns: async () => true, ip: null })).reply;
+    (await app.server.handle(keyId, "signed_in", { id_token: idToken }, { reserveApns: async () => true, ip: null, origin: origins.get(keyId) ?? null })).reply;
   return { db, app, asked, signIn, server, route, routes, forward, advance: (by: number) => (offset += by) };
 };
 
@@ -164,7 +165,7 @@ describe("account token routes", () => {
     }
   });
 
-  it("issues any verified account a tenant grant bound to the server key, that key's last announced origin and the tenant", async () => {
+  it("issues any verified account a tenant grant bound to the server key, the origin its connection announced and the tenant", async () => {
     const { app, signIn, server } = build();
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     server(SELF_HOSTED_KEY, SERVER);
@@ -179,7 +180,7 @@ describe("account token routes", () => {
     expect(response.body.expires_at).toBe(claims.exp);
   });
 
-  it("refuses a key that never announced an origin, and binds each grant to the key it names even when two keys share an origin", async () => {
+  it("refuses a key whose connection announced no origin, and binds each grant to the key it names even when two keys share an origin", async () => {
     const { app, signIn, server } = build();
     const { token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const grant = (key: string) => app.handle(post("/services/api/tenant-grants", { server_key: key, tenant_id: TENANT }, bearer(token)));
@@ -286,31 +287,29 @@ describe("my tenants", () => {
   const ACCESS = { account: { sub: "", email: "ada@example.com", email_verified: true, name: "Ada Lovelace" } };
   const tenant = (tenant_id: string, name: string, permissions: string[]) => ({ tenant_id, name, permissions });
 
-  it("asks every routed, connected server live, lists offline ones without tenants, and forgets a route only when its server answers with none", async () => {
+  it("asks every routed server live, lists the ones that don't answer as offline without tenants, and forgets a route only when its server answers with none", async () => {
     const answers: Record<string, RequestOutcome> = {
       [SELF_HOSTED_KEY]: { ok: { tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] } },
       [HOSTED_KEY]: { ok: { tenants: [tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"]), tenant(TENANT, "Acme", ["devices:self-enroll"])] } },
       [SQUATTER_KEY]: { ok: { tenants: [] } },
       [OTHER_KEY]: { error: { code: "timeout", message: "The server did not answer in time." } },
     };
-    const { app, db, asked, signIn, server, route, routes } = build({ answer: (keyId) => answers[keyId] ?? { error: { code: "not_connected", message: "no" } } });
+    const { app, asked, signIn, server, route, routes } = build({ answer: (keyId) => answers[keyId] ?? { error: { code: "not_connected", message: "no" } } });
     const { userId, token } = await signIn({ email: "ada@example.com", emailVerified: true });
     const stranger = await signIn({ email: "grace@example.com", emailVerified: true });
     for (const key of [SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY]) server(key, key === HOSTED_KEY ? CLOUD : SERVER);
-    server(SILENT_KEY, "https://silent.example.com", 0);
     for (const key of [SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY, SILENT_KEY]) route(userId, key, key === HOSTED_KEY ? CLOUD : key === SILENT_KEY ? "https://silent.example.com" : SERVER);
     route(stranger.userId, SELF_HOSTED_KEY, SERVER);
-    db.prepare("INSERT INTO tenant_billing (server_key, tenant_id, stripe_customer_id, subscription_status, updated_at) VALUES (?1, ?2, 'cus_1', 'active', 0)").run(HOSTED_KEY, OTHER_TENANT);
 
     const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
     expect(response.status).toBe(200);
     expect(response.body).toEqual([
-      { server_key: HOSTED_KEY, origin: CLOUD, connected: true, hosted: true, tenants: [{ ...tenant(TENANT, "Acme", ["devices:self-enroll"]), subscription: null }, { ...tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"]), subscription: "active" }] },
-      { server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [{ ...tenant(TENANT, "Contoso", ["tenants:write"]), subscription: null }] },
+      { server_key: HOSTED_KEY, origin: CLOUD, connected: true, hosted: true, tenants: [tenant(TENANT, "Acme", ["devices:self-enroll"]), tenant(OTHER_TENANT, "Fabrikam", ["billing:manage"])] },
+      { server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] },
       { server_key: OTHER_KEY, origin: SERVER, connected: false, hosted: false, tenants: [] },
       { server_key: SILENT_KEY, origin: "https://silent.example.com", connected: false, hosted: false, tenants: [] },
     ]);
-    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY].sort());
+    expect(asked.map((entry) => entry.keyId).sort()).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, SQUATTER_KEY, OTHER_KEY, SILENT_KEY].sort());
     expect(asked.every((entry) => JSON.stringify(entry.request) === JSON.stringify({ type: "access", body: { account: { ...ACCESS.account, sub: userId } } }))).toBe(true);
     expect(routes(userId)).toEqual([SELF_HOSTED_KEY, HOSTED_KEY, OTHER_KEY, SILENT_KEY].sort());
     expect(routes(stranger.userId)).toEqual([SELF_HOSTED_KEY]);
@@ -322,7 +321,7 @@ describe("my tenants", () => {
     server(SELF_HOSTED_KEY, SERVER);
     expect(await forward(SELF_HOSTED_KEY, await idTokenFor(app, token, SERVER))).toEqual({ ok: {} });
     const response = await json(await app.handle(new Request(`${BASE}/services/api/me/tenants`, { headers: bearer(token) })));
-    expect(response.body).toEqual([{ server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [{ ...tenant(TENANT, "Contoso", ["tenants:write"]), subscription: null }] }]);
+    expect(response.body).toEqual([{ server_key: SELF_HOSTED_KEY, origin: SERVER, connected: true, hosted: false, tenants: [tenant(TENANT, "Contoso", ["tenants:write"])] }]);
   });
 });
 

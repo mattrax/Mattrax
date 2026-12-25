@@ -16,7 +16,8 @@ export interface ServicesConfigShape {
   /** The KMS key ARN, or the in-memory sentinel during development. */
   readonly vendorKeyArn: string;
   readonly hostedServerKeys: readonly string[];
-  readonly stripeWebhookSecret: string;
+  /** Active devices a hosted tenant may enroll without a live subscription. */
+  readonly freeDevices: number;
 }
 
 export class ServicesConfig extends Context.Service<ServicesConfig, ServicesConfigShape>()(

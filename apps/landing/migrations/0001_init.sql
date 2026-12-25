@@ -1,7 +1,6 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, Mattrax SSO
--- provider, CLI device codes), then the vendor certificate tables, the
--- servers that connect, which accounts signed in to which server, and the
--- billing of hosted tenants. The Better Auth tables are generated from the
+-- provider, CLI device codes), then the vendor certificate tables and which
+-- accounts signed in to which server. The Better Auth tables are generated from the
 -- configuration in src/services/auth.ts; regenerate them when a plugin
 -- changes its schema.
 
@@ -14,6 +13,8 @@ DROP TABLE IF EXISTS member;
 DROP TABLE IF EXISTS organization;
 DROP TABLE IF EXISTS tenant_access;
 DROP TABLE IF EXISTS tenants;
+DROP TABLE IF EXISTS tenant_billing;
+DROP TABLE IF EXISTS servers;
 
 create table "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null);
 create table "session" ("id" text not null primary key, "expiresAt" date not null, "token" text not null unique, "createdAt" date not null, "updatedAt" date not null, "ipAddress" text, "userAgent" text, "userId" text not null references "user" ("id") on delete cascade);
@@ -69,30 +70,10 @@ CREATE TABLE IF NOT EXISTS vendor_upload_tokens (
     expires_at INTEGER NOT NULL
 );
 
-CREATE TABLE servers (
-    key_id TEXT PRIMARY KEY,
-    public_key TEXT NOT NULL,
-    origin TEXT,
-    version TEXT,
-    last_seen_at INTEGER NOT NULL,
-    limits_version INTEGER NOT NULL DEFAULT 0,
-    limits_hosted INTEGER NOT NULL DEFAULT 0
-);
-
 CREATE TABLE account_servers (
     account_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-    server_key TEXT NOT NULL REFERENCES servers(key_id) ON DELETE CASCADE,
+    server_key TEXT NOT NULL,
     origin TEXT NOT NULL,
     signed_in_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, server_key)
-);
-
-CREATE TABLE tenant_billing (
-    server_key TEXT NOT NULL,
-    tenant_id TEXT NOT NULL,
-    stripe_customer_id TEXT NOT NULL UNIQUE,
-    stripe_subscription_id TEXT,
-    subscription_status TEXT,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (server_key, tenant_id)
 );

@@ -1529,9 +1529,8 @@ impl World {
             .count()
             + self.apple.counted(tenant);
         let full = !device.state.counted() && max_devices.is_some_and(|max| before >= max as usize);
-        let limit = self.enrollment_limit(tenant).await?;
         let limited =
-            !device.state.counted() && !full && limit.is_some_and(|limit| before >= limit as usize);
+            !device.state.counted() && !full && self.blocked_by_flags(tenant, replica).await?;
         let reply = self
             .apple_checkin(
                 replica,
@@ -1565,9 +1564,9 @@ impl World {
         if limited {
             if reply.status != 403 || reply.code().as_deref() != Some("device-limit-reached") {
                 return Err(failure(
-                    "enrollment-limit",
+                    "free-devices",
                     format!(
-                        "an Apple device authenticated past the enrollment limit ({before} counted, limit {limit:?}): {}",
+                        "an Apple device authenticated while Cloud Services blocks enrollment ({before} counted): {}",
                         reply.describe()
                     ),
                 ));

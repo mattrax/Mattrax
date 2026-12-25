@@ -96,10 +96,13 @@ export const testConfig = {
   operatorEmail: "ops@mattrax.app",
   vendorKeyArn: "in-memory",
   hostedServerKeys: [] as readonly string[],
-  stripeWebhookSecret: "whsec_test",
+  freeDevices: 5,
 };
 
-export const notConnected = Connections.layer(() => ({ request: async () => ({ error: { code: "not_connected", message: "The server is not connected." } }) }));
+export const notConnected = Connections.layer(() => ({
+  request: async () => ({ error: { code: "not_connected", message: "The server is not connected." } }),
+  origin: async () => null,
+}));
 
 export const testServices = (
   db: DatabaseSync,

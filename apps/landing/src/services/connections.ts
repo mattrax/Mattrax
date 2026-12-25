@@ -16,6 +16,7 @@ export class ServerRequestFailed extends Data.TaggedError("ServerRequestFailed")
 
 export interface ServerConnectionStub {
   readonly request: (request: CloudRequest) => Promise<RequestOutcome>;
+  readonly origin: () => Promise<string | null>;
 }
 
 const timedOut: RequestOutcome = { error: { code: TIMED_OUT, message: "The server did not answer in time." } };
@@ -33,6 +34,7 @@ export class Connections extends Context.Service<
   Connections,
   {
     readonly request: <R extends CloudRequest>(keyId: string, request: R, timeoutMs?: number) => Effect.Effect<CloudReplies[R["type"]], ServerRequestFailed>;
+    readonly origin: (keyId: string) => Effect.Effect<string | null>;
   }
 >()("mattrax/services/Connections") {
   static readonly layer = (stub: (keyId: string) => ServerConnectionStub) =>
@@ -49,6 +51,10 @@ export class Connections extends Context.Service<
               ? Effect.fail(new ServerRequestFailed({ keyId, error: { code: "invalid_reply", message: `The server's ${request.type} reply is malformed.` } }))
               : Effect.succeed(reply);
           }),
+        ),
+      origin: (keyId: string) =>
+        Effect.tryPromise(() => stub(keyId).origin()).pipe(
+          Effect.catch((error) => Effect.logWarning("Could not read a server connection's origin", { keyId, error }).pipe(Effect.as(null))),
         ),
     });
 }

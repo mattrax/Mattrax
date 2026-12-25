@@ -8,7 +8,6 @@ import { CONNECT_NONCE_BYTES, connectMessage, keyFingerprint, verifyMlDsa65 } fr
 
 export const CLOSE_AUTH_FAILED = 4001;
 export const CLOSE_PROTOCOL_ERROR = 4002;
-export const CLOSE_RATE_LIMITED = 4003;
 export const CLOSE_LOST = 4004;
 export const LOST_AFTER_MS = 75_000;
 
@@ -29,10 +28,17 @@ export interface SocketState {
   readonly publicKey: string | null;
   readonly activeAt: number;
   readonly ip: string | null;
+  readonly origin: string | null;
 }
 
 export interface Handled {
   readonly reply: RequestOutcome;
+  readonly origin?: string;
+}
+
+export interface SocketContext {
+  readonly ip: string | null;
+  readonly origin: string | null;
 }
 
 export interface ConnectionDeps<S extends ConnectionSocket> {
@@ -42,9 +48,7 @@ export interface ConnectionDeps<S extends ConnectionSocket> {
   readonly timeoutMs: number;
   readonly setTimer: (run: () => void, ms: number) => Timer;
   readonly pongAt: (socket: S) => number | null;
-  readonly connected: (keyId: string, publicKey: string, ip: string | null) => Promise<boolean>;
-  readonly seen: (keyId: string) => Promise<void>;
-  readonly handle: (keyId: string, type: string, body: unknown, ip: string | null) => Promise<Handled>;
+  readonly handle: (keyId: string, type: string, body: unknown, context: SocketContext) => Promise<Handled>;
 }
 
 interface Pending<S> {
@@ -81,7 +85,7 @@ export class ConnectionCore<S extends ConnectionSocket> {
 
   open(socket: S, keyId: string, ip: string | null = null) {
     const nonce = bytesToBase64(this.deps.random(CONNECT_NONCE_BYTES));
-    this.write(socket, { keyId, nonce, publicKey: null, activeAt: this.deps.now(), ip });
+    this.write(socket, { keyId, nonce, publicKey: null, activeAt: this.deps.now(), ip, origin: null });
     socket.send(JSON.stringify(challengeFrame(nonce)));
     this.deps.setTimer(() => {
       if (this.state(socket)?.publicKey === null) socket.close(CLOSE_AUTH_FAILED, "authentication timed out");
@@ -123,10 +127,6 @@ export class ConnectionCore<S extends ConnectionSocket> {
         socket.close(CLOSE_AUTH_FAILED, "authentication failed");
         return;
       }
-      if (!(await this.deps.connected(state.keyId, frame.public_key, state.ip))) {
-        socket.close(CLOSE_RATE_LIMITED, "too many new server keys");
-        return;
-      }
       this.write(socket, { ...state, publicKey: frame.public_key, activeAt: this.deps.now() });
       return;
     }
@@ -136,7 +136,9 @@ export class ConnectionCore<S extends ConnectionSocket> {
         socket.close(CLOSE_PROTOCOL_ERROR, "already authenticated");
         return;
       case "request": {
-        const handled = await this.deps.handle(state.keyId, frame.type, frame.body, state.ip);
+        const handled = await this.deps.handle(state.keyId, frame.type, frame.body, { ip: state.ip, origin: state.origin });
+        const current = this.state(socket);
+        if (handled.origin !== undefined && current) this.write(socket, { ...current, origin: handled.origin });
         socket.send(JSON.stringify("ok" in handled.reply ? okFrame(frame.id, handled.reply.ok) : errorFrame(frame.id, handled.reply.error)));
         return;
       }
@@ -165,18 +167,13 @@ export class ConnectionCore<S extends ConnectionSocket> {
     }
   }
 
-  async sweep(): Promise<boolean> {
+  sweep(): boolean {
     const now = this.deps.now();
-    let alive: string | null = null;
     for (const socket of this.authenticated()) {
-      if (now - this.lastFrameAt(socket) <= LOST_AFTER_MS) {
-        alive = this.state(socket)?.keyId ?? alive;
-        continue;
-      }
+      if (now - this.lastFrameAt(socket) <= LOST_AFTER_MS) continue;
       socket.close(CLOSE_LOST, "no frames");
       this.closed(socket);
     }
-    if (alive !== null) await this.deps.seen(alive);
     return this.deps.sockets().length > 0;
   }
 
@@ -185,6 +182,12 @@ export class ConnectionCore<S extends ConnectionSocket> {
       .map((socket, index) => ({ socket, index, at: this.lastFrameAt(socket) }))
       .sort((a, b) => b.at - a.at || b.index - a.index)
       .map((entry) => entry.socket);
+  }
+
+  origin(): string | null {
+    return this.targets()
+      .map((socket) => this.state(socket)?.origin ?? null)
+      .find((origin) => origin !== null) ?? null;
   }
 
   async request(request: CloudRequest): Promise<RequestOutcome> {

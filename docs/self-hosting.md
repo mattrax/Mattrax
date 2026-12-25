@@ -345,10 +345,10 @@ request, nothing is stored, and the command fails with the error.
 
 | Command                 | Does                                                                                                  |
 | ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `mttx services status`  | Shows the connection state, the server key ID and the tenant's enrollment limit.                     |
-| `mttx tenant show`      | Shows the tenant, its Cloud Services state and enrollment limit, the enrollment URL and any warnings.  |
+| `mttx services status`  | Shows the connection state, the server key ID, the tenant's active devices and whether enrollment is blocked. |
+| `mttx tenant show`      | Shows the tenant, its Cloud Services state and active devices, the enrollment URL and any warnings.  |
 
-Self-hosted tenants aren't billed yet, and have no enrollment limit.
+Self-hosted tenants aren't billed yet, and their enrollment is never blocked by Cloud Services.
 
 ### Move to a new server
 
@@ -426,10 +426,13 @@ self-hosted server doesn't need it.
 Mattrax Cloud runs the same binary and code paths as a self-hosted server, with
 no special mode. Its tenants are hosted because its server key ID is listed in
 the Services Worker's `HOSTED_SERVER_KEYS`, a JSON array. Hosted tenants are
-billed per device, and Cloud Services sends each one an enrollment limit: 5
-active devices while it has no live subscription, none with one. The server
-refuses new enrollments with `device-limit-reached` once active devices reach the
-limit. Re-enrolling a device that's already active is allowed.
+billed per device. A hosted tenant without a live subscription may have
+`FREE_DEVICES` active devices (a Services Worker setting, 5 by default). The
+server reports each tenant's active devices to Cloud Services after a new device,
+hourly and before refusing one, and stores the flags Cloud Services answers. While
+they block enrollment, the server refuses new devices with `device-limit-reached`,
+after asking Cloud Services again, so a new subscription unblocks the next
+enrollment at once. Re-enrolling a device that's already active is allowed.
 
 | Setting        | Environment variable   | Required |
 | -------------- | ---------------------- | -------- |
@@ -440,7 +443,7 @@ limit. Re-enrolling a device that's already active is allowed.
 
 To find the key ID for `HOSTED_SERVER_KEYS`, read `services.key_id` from
 `GET /api/v1/health`, or run `mttx services status`. Mattrax Cloud must never
-lose its server key. Subscriptions are keyed on it, so a new key would leave
+lose its server key. Its tenants' Stripe customers are found by it, so a new key would leave
 every hosted tenant without its billing.
 
 Mattrax Cloud doesn't use Amazon SES, a mail server or a sign-in code. There's no

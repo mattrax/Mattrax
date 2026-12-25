@@ -29,21 +29,9 @@ pub struct Hello {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Limits {
-    pub version: u64,
-    pub limit: Option<u32>,
-    pub exempt: Vec<TenantId>,
-}
-
-impl Limits {
-    pub fn limit_for(&self, tenant: &TenantId) -> Option<u32> {
-        self.limit.filter(|_| !self.exempt.contains(tenant))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloReply {
-    pub limits: Limits,
+    #[serde(default)]
+    pub hosted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,8 +45,17 @@ pub struct ApnsSignReply {
     pub plist: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub tenant_id: TenantId,
+    pub active_devices: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Usage {}
+pub struct TenantFlags {
+    #[serde(default)]
+    pub enrollment_blocked: bool,
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedIn {
@@ -102,17 +99,6 @@ pub struct AccessReply {
     pub tenants: Vec<TenantAccess>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantUsage {
-    pub tenant_id: TenantId,
-    pub active_devices: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UsageReply {
-    pub tenants: Vec<TenantUsage>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Empty {}
 
@@ -121,6 +107,7 @@ pub struct Empty {}
 pub enum ServerRequest {
     Hello(Hello),
     SignedIn(SignedIn),
+    Usage(Usage),
     Purged(Purged),
     ApnsSign(ApnsSign),
 }
@@ -129,6 +116,7 @@ pub enum ServerRequest {
 pub enum RequestKind {
     Hello,
     SignedIn,
+    Usage,
     Purged,
     ApnsSign,
 }
@@ -138,6 +126,7 @@ impl ServerRequest {
         match self {
             Self::Hello(_) => RequestKind::Hello,
             Self::SignedIn(_) => RequestKind::SignedIn,
+            Self::Usage(_) => RequestKind::Usage,
             Self::Purged(_) => RequestKind::Purged,
             Self::ApnsSign(_) => RequestKind::ApnsSign,
         }
@@ -148,8 +137,6 @@ impl ServerRequest {
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum CloudRequest {
     Access(AccessRequest),
-    Limits(Limits),
-    Usage(Usage),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
