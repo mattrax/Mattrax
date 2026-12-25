@@ -261,7 +261,7 @@ fn generate_id(cx: &Cx<'_>) -> TenantId {
 
 fn creation_off(server: &str) -> InitError {
     InitError::CreationOff(format!(
-        "tenant creation is off on {server} (MATTRAX_TENANT_CREATORS=none). Its operator turns it on by setting MATTRAX_TENANT_CREATORS to `services` (the default with Cloud Services on), which lets Mattrax accounts create tenants, or to a key from `mttx creator-key create`"
+        "tenant creation is off on {server} (MATTRAX_TENANT_CREATORS=none). Its operator turns it on by setting MATTRAX_TENANT_CREATORS to a key from `mttx creator-key create`, to `services` (every Mattrax account may create tenants), or to `mattrax:email=<address>` (one Mattrax account may)"
     ))
 }
 
@@ -516,7 +516,7 @@ fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError 
             InitError::Grant(format!("{server} refused the creation grant: {detail}"))
         }
         CreateTenantError::CreatorNotAllowed { detail } => InitError::Grant(format!(
-            "{server} doesn't let your Mattrax account create tenants: {detail}"
+            "{server} doesn't let your Mattrax account create tenants: {detail}. Its operator adds mattrax:email=<your email> (or services) to MATTRAX_TENANT_CREATORS"
         )),
         CreateTenantError::InvalidConfig { issues, .. } => InitError::Api(format!(
             "{server} refused the genesis configuration: {}",

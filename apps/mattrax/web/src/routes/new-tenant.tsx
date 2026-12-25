@@ -87,28 +87,21 @@ function creationError(error: unknown): Error {
     return new Error("That tenant ID belongs to someone else. Start again.");
   if (isCode(error, "tenant-creation-off"))
     return new Error("This server no longer lets you create tenants.");
+  if (isCode(error, "creator-not-allowed"))
+    return new Error(
+      "Your Mattrax account isn't allowed to create tenants on this server. Ask the server's operator to add mattrax:email=<your email> to MATTRAX_TENANT_CREATORS.",
+    );
   return error instanceof Error ? error : new Error("Something went wrong. Try again.");
 }
 
 function ServicesNotice(props: { health: ServicesHealth }) {
   return (
-    <Switch>
-      <Match when={props.health.state === "disconnected"}>
-        <Alert tone="warning">
-          This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't approve
-          a new tenant until it reconnects.
-        </Alert>
-      </Match>
-      <Match
-        when={props.health.state === "connected" && props.health.unclaimed}
-      >
-        <Alert tone="info" title="This server hasn't been claimed yet">
-          Whoever runs this server claims it with the link printed in the server's logs, opened
-          while signed in to their Mattrax account. After that, only the account that claimed it, or
-          an administrator who can create tenants in one of its tenants, can create tenants here.
-        </Alert>
-      </Match>
-    </Switch>
+    <Show when={props.health.state === "disconnected"}>
+      <Alert tone="warning">
+        This server isn't connected to Mattrax Cloud Services right now, so Mattrax can't approve a
+        new tenant until it reconnects.
+      </Alert>
+    </Show>
   );
 }
 
@@ -253,7 +246,7 @@ export default function NewTenantPage() {
                   <Match when={true}>
                     <EmptyState
                       title="This server doesn't create tenants"
-                      description="Tenant creation is off: MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by unsetting it to let Mattrax accounts create tenants, or by listing a key from mttx creator-key create."
+                      description="Tenant creation is off because MATTRAX_TENANT_CREATORS is none. The server's operator turns it on by setting it to an operator key (p256:…, from mttx creator-key create), to services, or to mattrax:email=<address>."
                     />
                   </Match>
                 </Switch>

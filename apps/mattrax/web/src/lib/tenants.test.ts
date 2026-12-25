@@ -10,25 +10,23 @@ const tenant = (id: string, permissions: string[] = ["tenants:write"]) => ({
 describe("homeTarget", () => {
   it("prefers the last tenant the caller can open", () => {
     expect(
-      homeTarget({ tenants: [tenant("a"), tenant("b")], lastTenant: "b", canCreateTenants: true }),
+      homeTarget({ tenants: [tenant("a"), tenant("b")], lastTenant: "b", autoCreate: true }),
     ).toBe("/t/b");
   });
 
   it("ignores a remembered tenant the caller can no longer open", () => {
-    expect(
-      homeTarget({ tenants: [tenant("a")], lastTenant: "gone", canCreateTenants: false }),
-    ).toBe("/t/a");
+    expect(homeTarget({ tenants: [tenant("a")], lastTenant: "gone", autoCreate: false })).toBe(
+      "/t/a",
+    );
   });
 
   it("skips tenants where the caller only self-enrolls", () => {
     const tenants = [tenant("enroll-only", ["devices:self-enroll"]), tenant("admin")];
-    expect(homeTarget({ tenants, lastTenant: undefined, canCreateTenants: false })).toBe(
-      "/t/admin",
-    );
+    expect(homeTarget({ tenants, lastTenant: undefined, autoCreate: false })).toBe("/t/admin");
   });
 
-  it("offers tenant creation only when allowed, and an empty state otherwise", () => {
-    expect(homeTarget({ tenants: [], lastTenant: undefined, canCreateTenants: true })).toBe("/new");
-    expect(homeTarget({ tenants: [], lastTenant: undefined, canCreateTenants: false })).toBeNull();
+  it("goes to tenant creation only when every Mattrax account may create tenants", () => {
+    expect(homeTarget({ tenants: [], lastTenant: undefined, autoCreate: true })).toBe("/new");
+    expect(homeTarget({ tenants: [], lastTenant: undefined, autoCreate: false })).toBeNull();
   });
 });

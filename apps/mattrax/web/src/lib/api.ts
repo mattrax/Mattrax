@@ -16,11 +16,11 @@ export type ServicesState = "off" | "connected" | "disconnected";
 export type ServicesHealth = {
   state: ServicesState;
   key_id: string | null;
-  unclaimed: boolean;
 };
 
 export type TenantCreation = {
   services: boolean;
+  any_account: boolean;
   keys: string[];
 };
 

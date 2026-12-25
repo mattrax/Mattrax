@@ -29,12 +29,12 @@ export function rememberTenant(id: string | undefined): void {
 export function homeTarget(input: {
   tenants: TenantSummary[];
   lastTenant: string | undefined;
-  canCreateTenants: boolean;
+  autoCreate: boolean;
 }): string | null {
   const tenants = dashboardTenants(input.tenants);
   const last = tenants.find((tenant) => tenant.id === input.lastTenant);
   if (last) return `/t/${last.id}`;
   if (tenants[0]) return `/t/${tenants[0].id}`;
-  if (input.canCreateTenants) return "/new";
+  if (input.autoCreate) return "/new";
   return null;
 }
