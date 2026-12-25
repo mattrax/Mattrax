@@ -9,14 +9,16 @@ import type { Connections } from "./connections";
 import type { Handled } from "./connection";
 import { handleServerRequest, serverConnected, serverSeen } from "./server-messages";
 import { TenantStore } from "./tenant-store";
-import type { BurstLimit, Entropy, KeyAudit, Mailer, OriginProbe, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { CloudKeys } from "./platform";
+import type { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import type { AppServices } from "./runtime";
 import { bodyTooLarge, finishApiResponse, ServicesRoutes } from "./server";
 import type { StripeClient } from "./stripe";
 import { VendorStore } from "./store";
+import type { CloudKey } from "./tokens";
 import type { Database } from "./store";
 
-export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections | OriginProbe;
+export type Infrastructure = Database | ServicesConfig | Entropy | StripeClient | Mailer | Vendor | KeyAudit | VendorTrust | BurstLimit | Connections;
 
 export interface ServicesAppOptions {
   readonly infrastructure: Layer.Layer<Infrastructure>;
@@ -31,7 +33,10 @@ export interface ServicesAppOptions {
 }
 
 export function createServicesApp(options: ServicesAppOptions) {
-  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer).pipe(Layer.provideMerge(options.infrastructure));
+  const keys = Layer.succeed(CloudKeys, {
+    keys: Effect.promise(async () => (await auth.api.getJwks()).keys as readonly CloudKey[]),
+  });
+  const services = Layer.mergeAll(TenantStore.layer, VendorStore.layer, keys).pipe(Layer.provideMerge(options.infrastructure));
   const clock = options.clock;
   const withClock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     const timed = clock ? Effect.provideService(effect, Clock.Clock, clock) : effect;
@@ -71,8 +76,7 @@ export function createServicesApp(options: ServicesAppOptions) {
     seen: (keyId: string) => run(serverSeen(keyId)),
     handle: async (keyId: string, type: string, body: unknown, context: { readonly reserveApns: () => Promise<boolean>; readonly ip: string | null }): Promise<Handled> => {
       const result = await run(handleServerRequest(keyId, type, body, { reserveApns: Effect.promise(context.reserveApns), ip: context.ip }));
-      const after = result.after;
-      return after === undefined ? { reply: result.reply } : { reply: result.reply, after: () => run(after) };
+      return { reply: result.reply };
     },
   };
 

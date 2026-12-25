@@ -20,7 +20,6 @@ const ServicesLoginPage = lazy(() => import("~/routes/services/login"));
 const ServicesAccountPage = lazy(() => import("~/routes/services/account"));
 const ServicesConsentPage = lazy(() => import("~/routes/services/consent"));
 const ServicesTenantPage = lazy(() => import("~/routes/services/tenant"));
-const ServicesClaimPage = lazy(() => import("~/routes/services/claim"));
 const ServicesVendorPage = lazy(() => import("~/routes/services/vendor"));
 const ServicesDevicePage = lazy(() => import("~/routes/services/device"));
 const ServicesTenantGrantPage = lazy(() => import("~/routes/services/tenant-grant"));
@@ -37,7 +36,6 @@ const routes = defineRoutes([
   { path: "/services/account", component: ServicesAccountPage },
   { path: "/services/consent", component: ServicesConsentPage },
   { path: "/services/t/:server/:tenant", component: ServicesTenantPage },
-  { path: "/services/claim", component: ServicesClaimPage },
   { path: "/services/vendor", component: ServicesVendorPage },
   { path: "/services/device", component: ServicesDevicePage },
   { path: "/services/tenant-grant", component: ServicesTenantGrantPage },

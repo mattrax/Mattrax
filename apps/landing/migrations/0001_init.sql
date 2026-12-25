@@ -1,8 +1,9 @@
 -- Cloud Services: Better Auth tables (users, sessions, passkeys, Mattrax SSO
--- provider, CLI device codes), then the vendor
--- certificate tables and the servers and tenants servers publish. Generated
--- from the Better Auth configuration in src/services/auth.ts; regenerate it
--- when a plugin changes its schema.
+-- provider, CLI device codes), then the vendor certificate tables, the
+-- servers that connect, which accounts signed in to which server, and the
+-- billing of hosted tenants. The Better Auth tables are generated from the
+-- configuration in src/services/auth.ts; regenerate them when a plugin
+-- changes its schema.
 
 DROP TABLE IF EXISTS subscription;
 DROP TABLE IF EXISTS tenant_links;
@@ -11,6 +12,8 @@ DROP TABLE IF EXISTS audit_events;
 DROP TABLE IF EXISTS invitation;
 DROP TABLE IF EXISTS member;
 DROP TABLE IF EXISTS organization;
+DROP TABLE IF EXISTS tenant_access;
+DROP TABLE IF EXISTS tenants;
 
 create table "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null);
 create table "session" ("id" text not null primary key, "expiresAt" date not null, "token" text not null unique, "createdAt" date not null, "updatedAt" date not null, "ipAddress" text, "userAgent" text, "userId" text not null references "user" ("id") on delete cascade);
@@ -72,34 +75,22 @@ CREATE TABLE servers (
     origin TEXT,
     version TEXT,
     last_seen_at INTEGER NOT NULL,
-    owner_user_id TEXT REFERENCES user(id) ON DELETE SET NULL,
-    claim_code TEXT UNIQUE,
-    claim_expires_at INTEGER,
-    origin_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (origin_confirmed IN (0, 1)),
     limits_version INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE tenants (
+CREATE TABLE account_servers (
+    account_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
     server_key TEXT NOT NULL REFERENCES servers(key_id) ON DELETE CASCADE,
-    tenant_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
-    purged INTEGER NOT NULL DEFAULT 0 CHECK (purged IN (0, 1)),
-    updated_at INTEGER NOT NULL,
-    stripe_customer_id TEXT UNIQUE,
-    stripe_subscription_id TEXT,
-    subscription_status TEXT,
-    PRIMARY KEY (server_key, tenant_id)
+    origin TEXT NOT NULL,
+    PRIMARY KEY (account_id, server_key)
 );
 
-CREATE TABLE tenant_access (
+CREATE TABLE tenant_billing (
     server_key TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('subject', 'email', 'email_domain')),
-    value TEXT NOT NULL,
-    permissions TEXT NOT NULL,
-    FOREIGN KEY (server_key, tenant_id) REFERENCES tenants(server_key, tenant_id) ON DELETE CASCADE
+    stripe_customer_id TEXT NOT NULL UNIQUE,
+    stripe_subscription_id TEXT,
+    subscription_status TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (server_key, tenant_id)
 );
-
-CREATE INDEX tenant_access_match ON tenant_access (kind, value);
-CREATE INDEX tenant_access_tenant ON tenant_access (server_key, tenant_id);

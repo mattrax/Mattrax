@@ -2,6 +2,7 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { appleTrustStore, base64ToBytes, bytesToBase64 } from './apple';
 import type { TrustStore } from './apple';
+import type { CloudKey } from "./tokens";
 import { AWS_REGION, MATTRAX_SENDER } from "./constants";
 import { sha256HexBytes } from "./signing";
 
@@ -137,31 +138,8 @@ export class BurstLimit extends Context.Service<
     });
 }
 
-export const HEALTH_PROBE_TIMEOUT_MS = 5000;
-
-export async function fetchHealthKeyId(origin: string, fetcher: typeof fetch = fetch): Promise<string | null> {
-  const response = await fetcher(new URL("/api/v1/health", origin), {
-    redirect: "manual",
-    headers: { accept: "application/json" },
-    signal: AbortSignal.timeout(HEALTH_PROBE_TIMEOUT_MS),
-  });
-  if (response.status !== 200) return null;
-  const body: unknown = await response.json();
-  if (typeof body !== "object" || body === null || !("services" in body)) return null;
-  const services: unknown = body.services;
-  if (typeof services !== "object" || services === null || !("key_id" in services)) return null;
-  return typeof services.key_id === "string" ? services.key_id : null;
-}
-
-export class OriginProbe extends Context.Service<OriginProbe, { readonly keyIdAt: (origin: string) => Effect.Effect<string | null> }>()(
-  "mattrax/services/OriginProbe",
-) {
-  static readonly layerFetch = Layer.succeed(OriginProbe, {
-    keyIdAt: (origin) =>
-      Effect.tryPromise(() => fetchHealthKeyId(origin)).pipe(
-        Effect.catch((error) => Effect.logInfo("Could not reach a server's health endpoint", { origin, error }).pipe(Effect.as(null))),
-      ),
-  });
+export class CloudKeys extends Context.Service<CloudKeys, { readonly keys: Effect.Effect<readonly CloudKey[]> }>()("mattrax/services/CloudKeys") {
+  static readonly layerNone = Layer.succeed(CloudKeys, { keys: Effect.succeed([]) });
 }
 
 export interface KeyAuditEvent {

@@ -7,9 +7,10 @@ import { createAction } from "~/lib/actions";
 import { isLiveSubscription, openTenantBilling } from "~/lib/billing";
 import { createLoader } from "~/lib/loader";
 import { errorMessage, getTenant } from "~/services/client";
-import type { Tenant } from "~/services/client";
+import type { Server, Tenant } from "~/services/client";
+import { FREE_DEVICES_PER_TENANT } from "~/services/constants";
 
-function Billing(props: { tenant: Tenant }) {
+function Billing(props: { server: Server; tenant: Tenant }) {
   const { busy, error, run } = createAction();
   const live = () => isLiveSubscription(props.tenant.subscription);
 
@@ -30,7 +31,7 @@ function Billing(props: { tenant: Tenant }) {
           variant={live() ? "outline" : "default"}
           pending={busy() === "billing"}
           disabled={busy() !== null}
-          onClick={() => void run("billing", () => openTenantBilling(props.tenant.server_key, props.tenant.tenant_id))}
+          onClick={() => void run("billing", () => openTenantBilling(props.server.server_key, props.tenant.tenant_id))}
         >
           {live() ? "Manage billing" : "Subscribe"}
         </Button>
@@ -38,7 +39,7 @@ function Billing(props: { tenant: Tenant }) {
     >
       <ErrorAlert title="Billing failed" message={error()} />
       <DetailList>
-        <DetailRow label="Enrollment limit">{props.tenant.enrollment_limit === null ? "None" : `${props.tenant.enrollment_limit} active devices`}</DetailRow>
+        <DetailRow label="Enrollment limit">{live() ? "None" : `${FREE_DEVICES_PER_TENANT} active devices`}</DetailRow>
       </DetailList>
     </Section>
   );
@@ -53,8 +54,8 @@ export default function TenantPage() {
 
   return (
     <>
-      <ServicesHead title={tenant.data()?.name ?? "Tenant"} />
-      <ServicesShell page={tenant.data()?.name ?? "Tenant"} parent={{ label: "Tenants", href: "/services" }} title={tenant.data()?.name ?? "Tenant"}>
+      <ServicesHead title={tenant.data()?.tenant.name ?? "Tenant"} />
+      <ServicesShell page={tenant.data()?.tenant.name ?? "Tenant"} parent={{ label: "Tenants", href: "/services" }} title={tenant.data()?.tenant.name ?? "Tenant"}>
         <ErrorAlert title="Could not load the tenant" message={tenant.error() ? errorMessage(tenant.error()) : null} />
         <Show when={tenant.data()} fallback={<Show when={!tenant.error()}><LoadingState label="Loading tenant" /></Show>}>
           {(current) => (
@@ -62,42 +63,29 @@ export default function TenantPage() {
               <Section
                 title="Server"
                 badge={
-                  <Badge variant={current().connected ? "success" : "subtle"} dot={current().connected ? "success" : "neutral"}>
-                    {current().connected ? "Connected" : "Offline"}
+                  <Badge variant={current().server.connected ? "success" : "subtle"} dot={current().server.connected ? "success" : "neutral"}>
+                    {current().server.connected ? "Connected" : "Offline"}
                   </Badge>
                 }
-                description={current().hosted ? "Hosted by Mattrax Cloud." : "A self-hosted Mattrax server."}
+                description={current().server.hosted ? "Hosted by Mattrax Cloud." : "A self-hosted Mattrax server."}
               >
                 <DetailList>
-                  <Show when={current().origin}>
-                    {(origin) => (
-                      <DetailRow label="Address">
-                        {origin()}
-                        <Show when={!current().hosted && !current().origin_confirmed}>
-                          {" "}
-                          <Badge variant="subtle">Unconfirmed</Badge>
-                        </Show>
-                      </DetailRow>
-                    )}
-                  </Show>
-                  <DetailRow label="Tenant ID" mono copy={current().tenant_id}>
-                    {current().tenant_id}
+                  <DetailRow label="Address">{current().server.origin}</DetailRow>
+                  <DetailRow label="Tenant ID" mono copy={current().tenant.tenant_id}>
+                    {current().tenant.tenant_id}
                   </DetailRow>
-                  <DetailRow label="Server key" mono copy={current().server_key}>
-                    {current().server_key}
+                  <DetailRow label="Server key" mono copy={current().server.server_key}>
+                    {current().server.server_key}
                   </DetailRow>
-                  <Show when={current().deleted}>
-                    <DetailRow label="Status">Deleted on the server</DetailRow>
-                  </Show>
                 </DetailList>
               </Section>
-              <Section title="Your access" description="What this tenant's access gives your Mattrax account, as its server last published it.">
+              <Section title="Your access" description="What this tenant's access gives your Mattrax account, as its server reports it now.">
                 <div class="flex flex-wrap gap-2">
-                  <For each={current().permissions}>{(permission) => <Badge variant="outline">{permission}</Badge>}</For>
+                  <For each={current().tenant.permissions}>{(permission) => <Badge variant="outline">{permission}</Badge>}</For>
                 </div>
               </Section>
-              <Show when={current().hosted && current().permissions.includes("billing:manage")}>
-                <Billing tenant={current()} />
+              <Show when={current().server.hosted && current().tenant.permissions.includes("billing:manage")}>
+                <Billing server={current().server} tenant={current().tenant} />
               </Show>
             </>
           )}

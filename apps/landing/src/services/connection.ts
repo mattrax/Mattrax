@@ -33,7 +33,6 @@ export interface SocketState {
 
 export interface Handled {
   readonly reply: RequestOutcome;
-  readonly after?: () => Promise<void>;
 }
 
 export interface ConnectionDeps<S extends ConnectionSocket> {
@@ -125,7 +124,6 @@ export class ConnectionCore<S extends ConnectionSocket> {
       case "request": {
         const handled = await this.deps.handle(state.keyId, frame.type, frame.body, state.ip);
         socket.send(JSON.stringify("ok" in handled.reply ? okFrame(frame.id, handled.reply.ok) : errorFrame(frame.id, handled.reply.error)));
-        if (handled.after) void handled.after().catch(() => undefined);
         return;
       }
       case "ok":

@@ -180,11 +180,11 @@ describe("server connection", () => {
     const key = await serverKey();
     const world = harness();
     const socket = await world.connect(key);
-    const authorize = { id_token: "token", tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV", permission: "billing:manage", action: "billing.portal" };
-    const first = world.core.request({ type: "authorize", body: authorize });
+    const access = { account: { sub: "usr_1", email: "ada@acme.com", email_verified: true, name: "Ada" } };
+    const first = world.core.request({ type: "access", body: access });
     const second = world.core.request(LIMITS);
     const [firstFrame, secondFrame] = socket.sent.slice(-2);
-    expect(firstFrame).toMatchObject({ type: "authorize", body: authorize });
+    expect(firstFrame).toMatchObject({ type: "access", body: access });
     expect(secondFrame).toMatchObject(LIMITS);
     expect(firstFrame?.id).not.toBe(secondFrame?.id);
     await world.core.message(socket, JSON.stringify({ id: secondFrame?.id, ok: {} }));
@@ -217,7 +217,7 @@ describe("server connection", () => {
     world.tick(5);
     const b = await world.connect(key);
     world.tick(5);
-    await world.core.message(a, JSON.stringify({ id: "9", type: "tenants", body: { tenants: [] } }));
+    await world.core.message(a, JSON.stringify({ id: "9", type: "purged", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV" } }));
     void world.core.request(LIMITS);
     expect(a.last()).toMatchObject({ type: "limits" });
     expect(b.sent.some((frame) => frame.type === "limits")).toBe(false);
@@ -254,12 +254,12 @@ describe("server connection", () => {
     const socket = world.open(key.keyId);
     const auth = world.core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, String(socket.last().nonce)) }));
     const hello = world.core.message(socket, JSON.stringify({ id: "1", type: "hello", body: {} }));
-    const tenants = world.core.message(socket, JSON.stringify({ id: "2", type: "tenants", body: {} }));
+    const purged = world.core.message(socket, JSON.stringify({ id: "2", type: "purged", body: {} }));
     await flush();
     expect(log).toEqual([]);
     release();
-    await Promise.all([auth, hello, tenants]);
-    expect(log).toEqual(["connected", "handle hello", "handle tenants"]);
+    await Promise.all([auth, hello, purged]);
+    expect(log).toEqual(["connected", "handle hello", "handle purged"]);
     expect(socket.sent.slice(-2)).toEqual([{ id: "1", ok: {} }, { id: "2", ok: {} }]);
   });
 
@@ -272,8 +272,8 @@ describe("server connection", () => {
       return { reply: { ok: {} } };
     });
     const socket = await world.connect(key);
-    await expect(world.core.message(socket, JSON.stringify({ id: "1", type: "tenants", body: {} }))).rejects.toThrow("boom");
-    await world.core.message(socket, JSON.stringify({ id: "2", type: "tenants", body: {} }));
+    await expect(world.core.message(socket, JSON.stringify({ id: "1", type: "purged", body: {} }))).rejects.toThrow("boom");
+    await world.core.message(socket, JSON.stringify({ id: "2", type: "purged", body: {} }));
     expect(socket.last()).toEqual({ id: "2", ok: {} });
   });
 
@@ -291,7 +291,7 @@ describe("server connection", () => {
     expect(refused.closed?.code).toBe(CLOSE_RATE_LIMITED);
     const socket = await world.connect(key, "203.0.113.7");
     expect(socket.closed).toBeNull();
-    await world.core.message(socket, JSON.stringify({ id: "1", type: "tenants", body: {} }));
+    await world.core.message(socket, JSON.stringify({ id: "1", type: "purged", body: {} }));
     expect(ips).toEqual(["203.0.113.7"]);
   });
 

@@ -13,13 +13,11 @@ export const STRIPE_WEBHOOK_PATH = `${API_PREFIX}/stripe/webhook`;
 
 export const LOGIN_PAGE_PATH = "/services/login";
 export const ACCOUNT_PAGE_PATH = "/services/account";
-export const CLAIM_PAGE_PATH = "/services/claim";
 export const CONSENT_PAGE_PATH = "/services/consent";
 export const DEVICE_PAGE_PATH = "/services/device";
 export const TENANT_GRANT_PAGE_PATH = "/services/tenant-grant";
 export const ID_TOKEN_PATH = `${API_PREFIX}/id-token`;
 export const TENANT_GRANTS_PATH = `${API_PREFIX}/tenant-grants`;
-export const CLAIM_PATH = `${API_PREFIX}/claim`;
 export const MY_TENANTS_PATH = `${API_PREFIX}/me/tenants`;
 export const TENANTS_PATH = `${API_PREFIX}/tenants`;
 export const HEALTH_PATH = `${API_PREFIX}/v1/health`;

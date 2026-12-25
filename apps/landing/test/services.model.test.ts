@@ -43,7 +43,7 @@ const play = async (tape: readonly number[], seen: Map<string, number>) => {
 };
 
 describe("Cloud Services model", () => {
-  it("keeps published access, claims, grants, billing authorisation, limits, webhooks and the cron consistent under any sequence of actions", async () => {
+  it("keeps sign-in routing, live dashboard answers, grants, billing permission, limits, purges, webhooks and the cron consistent under any sequence of actions", async () => {
     const seen = new Map<string, number>();
     await assert(
       asyncProperty(noBias(array(nat(), { minLength: 1, maxLength: STEPS, size: "max" })), async (tape) => {
@@ -52,33 +52,29 @@ describe("Cloud Services model", () => {
       { numRuns: RUNS, seed: SEED },
     );
     const required = [
-      "published-hosted",
-      "published-self-hosted",
       "reconnected",
+      "signed-in",
+      "signed-in-shared-origin",
+      "sign-in-refused-stale",
+      "sign-in-refused-elsewhere",
+      "sign-in-refused-forged",
       "listed-tenants",
-      "claimed",
-      "claim-refused",
-      "claim-code-reissued",
-      "grant-hosted",
-      "grant-claimer",
-      "grant-writer",
-      "grant-refused",
-      "grant-bound-to-squatter",
+      "listed-offline",
+      "route-forgotten",
+      "route-kept-on-error",
+      "grant-issued",
       "grant-shared-origin",
-      "origin-confirmed",
-      "origin-unconfirmed",
-      "domain-hidden-while-unconfirmed",
-      "shown-offline-while-silent",
-      "billing-reauthorized",
-      "billing-live-allowed",
-      "billing-live-denied",
-      "billing-fallback-allowed",
-      "billing-fallback-refused",
+      "grant-unknown-key",
+      "billing-allowed",
+      "billing-denied",
       "billing-unreachable",
+      "billing-unknown",
+      "billing-not-billed",
       "billing-checkout",
       "billing-portal",
       "checkout-paid",
       "limit-lifted",
+      "purge-cancelled",
       "metered",
       "webhook-out-of-order",
       "webhook-duplicated",

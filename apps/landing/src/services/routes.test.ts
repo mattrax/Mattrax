@@ -56,13 +56,13 @@ describe("services routes", () => {
     expect(webhook).toMatchObject({ status: 400, body: { code: "invalid_signature" } });
   });
 
-  it("refuses a claim from another origin before reading the session", async () => {
+  it("refuses a tenant grant from another origin before reading the session", async () => {
     const response = await json(
       await handle(
-        new Request("https://mattrax.app/services/api/claim", {
+        new Request("https://mattrax.app/services/api/tenant-grants", {
           method: "POST",
           headers: { "content-type": "application/json", origin: "https://evil.example.com" },
-          body: JSON.stringify({ code: "ABCD-EFGH" }),
+          body: JSON.stringify({ server_key: `sha256:${"a".repeat(64)}`, tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV" }),
         }),
       ),
     );

@@ -5,7 +5,6 @@ import { BadRequest, Unauthorized } from "./api";
 import type { ApiError } from "./api";
 import { errorResponse } from "./errors";
 import {
-  CLAIM_PATH,
   HEALTH_PATH,
   ID_TOKEN_PATH,
   MY_TENANTS_PATH,
@@ -15,10 +14,10 @@ import {
   VENDOR_CERTIFICATE_PATH,
   VENDOR_CSR_PATH,
 } from "./paths";
-import { claimServer, myTenants } from "./tenants";
+import { myTenants } from "./tenants";
 import { pendingCsrPem, uploadVendorCertificate } from "./vendor";
 import { ServicesConfig } from "./platform";
-import { ClaimRequest, IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, signAuthorizeToken, TenantGrantRequest } from "./grants";
+import { IdTokenRequest, issueIdToken, issueTenantGrant, refuseCrossOrigin, sessionAccount, TenantGrantRequest } from "./grants";
 import { handleStripeWebhook, startBilling } from "./billing";
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -92,17 +91,6 @@ function AccountTokenRoutes() {
       }),
     ),
     route(
-      "POST",
-      CLAIM_PATH,
-      Effect.gen(function* () {
-        yield* requireSameOrigin;
-        const account = yield* sessionAccount;
-        const input = yield* jsonBody(ClaimRequest);
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        return HttpServerResponse.jsonUnsafe(yield* claimServer(account, input, request.headers["cf-connecting-ip"]?.trim() || null));
-      }),
-    ),
-    route(
       "GET",
       MY_TENANTS_PATH,
       Effect.gen(function* () {
@@ -117,7 +105,7 @@ function AccountTokenRoutes() {
         yield* requireSameOrigin;
         const account = yield* sessionAccount;
         const params = yield* HttpRouter.params;
-        return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? "", signAuthorizeToken(account)));
+        return HttpServerResponse.jsonUnsafe(yield* startBilling(account, params.server ?? "", params.tenant ?? ""));
       }),
     ),
     route(

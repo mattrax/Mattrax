@@ -1,13 +1,10 @@
-import type { AccessKind, PublishedAccess } from "./matching";
-import { accessValue } from "./matching";
 import { normaliseOrigin } from "./common";
 import { displayTenantName, parseTenantId } from "./tokens";
 
 export const REQUEST_TIMEOUT_MS = 10_000;
 export const MAX_TENANTS = 1000;
-export const MAX_ACCESS_ENTRIES = 1000;
 export const MAX_PERMISSIONS = 64;
-export const MAX_SERVER_ACCESS_ENTRIES = 10_000;
+export const MAX_ID_TOKEN_LENGTH = 16 * 1024;
 
 export type Json = null | boolean | number | string | readonly Json[] | JsonObject;
 
@@ -64,15 +61,15 @@ export interface Limits {
 }
 
 export interface HelloReply {
-  readonly claim_url?: string;
   readonly limits: Limits;
 }
 
-export interface PublishedTenant {
-  readonly id: string;
-  readonly name: string;
-  readonly deleted: boolean;
-  readonly access: readonly PublishedAccess[];
+export interface SignedIn {
+  readonly id_token: string;
+}
+
+export interface Purged {
+  readonly tenant_id: string;
 }
 
 export interface ApnsSign {
@@ -84,15 +81,25 @@ export interface ApnsSignReply {
   readonly plist: string;
 }
 
-export interface Authorize {
-  readonly id_token: string;
-  readonly tenant_id: string;
-  readonly permission: string;
-  readonly action: string;
+export interface AccessAccount {
+  readonly sub: string;
+  readonly email: string;
+  readonly email_verified: boolean;
+  readonly name: string;
 }
 
-export interface AuthorizeReply {
-  readonly allowed: boolean;
+export interface AccessRequest {
+  readonly account: AccessAccount;
+}
+
+export interface TenantAccess {
+  readonly tenant_id: string;
+  readonly name: string;
+  readonly permissions: readonly string[];
+}
+
+export interface AccessReply {
+  readonly tenants: readonly TenantAccess[];
 }
 
 export interface TenantUsage {
@@ -107,12 +114,12 @@ export interface UsageReply {
 export type CloudRequest =
   | { readonly type: "limits"; readonly body: Limits }
   | { readonly type: "usage"; readonly body: Record<string, never> }
-  | { readonly type: "authorize"; readonly body: Authorize };
+  | { readonly type: "access"; readonly body: AccessRequest };
 
 export interface CloudReplies {
   readonly limits: Record<string, never>;
   readonly usage: UsageReply;
-  readonly authorize: AuthorizeReply;
+  readonly access: AccessReply;
 }
 
 const isObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -153,48 +160,16 @@ export function parseHello(body: unknown): Hello | null {
 }
 
 const PERMISSION = /^[a-z][a-z0-9._-]*(:[a-z0-9._-]+)*$/;
-const ACCESS_KINDS: readonly AccessKind[] = ["subject", "email", "email_domain"];
 
-function parseAccess(value: unknown): PublishedAccess | null {
-  if (!isObject(value)) return null;
-  const kinds = ACCESS_KINDS.filter((kind) => kind in value);
-  const kind = kinds[0];
-  if (kinds.length !== 1 || kind === undefined || !keysAre(value, [kind, "permissions"])) return null;
-  const raw = value[kind];
-  if (!isString(raw, 320)) return null;
-  if (kind === "email" && !raw.includes("@")) return null;
-  if (kind === "email_domain" && raw.includes("@")) return null;
-  const permissions = value.permissions;
-  if (!Array.isArray(permissions) || permissions.length > MAX_PERMISSIONS) return null;
-  if (!permissions.every((permission): permission is string => isString(permission, 64) && PERMISSION.test(permission))) return null;
-  return { kind, value: accessValue(kind, raw), permissions: [...new Set(permissions)].sort() };
+export function parseSignedIn(body: unknown): SignedIn | null {
+  if (!isObject(body) || !keysAre(body, ["id_token"]) || !isString(body.id_token, MAX_ID_TOKEN_LENGTH)) return null;
+  return { id_token: body.id_token };
 }
 
-function parseTenant(value: unknown): PublishedTenant | null {
-  if (!isObject(value) || !keysAre(value, ["id", "name", "deleted", "access"])) return null;
-  const id = typeof value.id === "string" ? parseTenantId(value.id) : null;
-  const name = typeof value.name === "string" ? displayTenantName(value.name) : null;
-  if (!id || !name || typeof value.deleted !== "boolean" || !Array.isArray(value.access) || value.access.length > MAX_ACCESS_ENTRIES) return null;
-  const access: PublishedAccess[] = [];
-  for (const entry of value.access) {
-    const parsed = parseAccess(entry);
-    if (!parsed) return null;
-    access.push(parsed);
-  }
-  return { id, name, deleted: value.deleted, access };
-}
-
-export function parseTenants(body: unknown): readonly PublishedTenant[] | null {
-  if (!isObject(body) || !keysAre(body, ["tenants"]) || !Array.isArray(body.tenants) || body.tenants.length > MAX_TENANTS) return null;
-  const tenants: PublishedTenant[] = [];
-  const seen = new Set<string>();
-  for (const entry of body.tenants) {
-    const tenant = parseTenant(entry);
-    if (!tenant || seen.has(tenant.id)) return null;
-    seen.add(tenant.id);
-    tenants.push(tenant);
-  }
-  return tenants;
+export function parsePurged(body: unknown): Purged | null {
+  if (!isObject(body) || !keysAre(body, ["tenant_id"])) return null;
+  const tenantId = typeof body.tenant_id === "string" ? parseTenantId(body.tenant_id) : null;
+  return tenantId ? { tenant_id: tenantId } : null;
 }
 
 export function parseApnsSign(body: unknown): ApnsSign | null {
@@ -216,34 +191,42 @@ function parseUsage(value: JsonObject): UsageReply | null {
   return { tenants };
 }
 
+function parseTenantAccess(value: unknown): TenantAccess | null {
+  if (!isObject(value) || !keysAre(value, ["tenant_id", "name", "permissions"])) return null;
+  const tenantId = typeof value.tenant_id === "string" ? parseTenantId(value.tenant_id) : null;
+  const name = typeof value.name === "string" ? displayTenantName(value.name) : null;
+  const permissions = value.permissions;
+  if (!tenantId || !name || !Array.isArray(permissions) || permissions.length > MAX_PERMISSIONS) return null;
+  if (!permissions.every((permission): permission is string => isString(permission, 64) && PERMISSION.test(permission))) return null;
+  return { tenant_id: tenantId, name, permissions: [...new Set(permissions)].sort() };
+}
+
+function parseAccessReply(value: JsonObject): AccessReply | null {
+  if (!keysAre(value, ["tenants"]) || !Array.isArray(value.tenants) || value.tenants.length > MAX_TENANTS) return null;
+  const tenants: TenantAccess[] = [];
+  const seen = new Set<string>();
+  for (const entry of value.tenants) {
+    const tenant = parseTenantAccess(entry);
+    if (!tenant || seen.has(tenant.tenant_id)) return null;
+    seen.add(tenant.tenant_id);
+    tenants.push(tenant);
+  }
+  return { tenants };
+}
+
 const cloudReplyParsers: { readonly [K in keyof CloudReplies]: (value: JsonObject) => CloudReplies[K] | null } = {
   limits: (value) => (keysAre(value, []) ? {} : null),
   usage: parseUsage,
-  authorize: (value) => (keysAre(value, ["allowed"]) && typeof value.allowed === "boolean" ? { allowed: value.allowed } : null),
+  access: parseAccessReply,
 };
 
 export function parseCloudReply<T extends keyof CloudReplies>(type: T, value: unknown): CloudReplies[T] | null {
   return isObject(value) ? cloudReplyParsers[type](value) : null;
 }
 
-const accessJson = (entry: PublishedAccess): JsonObject => ({ [entry.kind]: entry.value, permissions: [...entry.permissions] });
-
-export function tenantsBody(tenants: readonly PublishedTenant[]): JsonObject {
-  return {
-    tenants: tenants.map((tenant) => ({
-      id: tenant.id,
-      name: tenant.name,
-      deleted: tenant.deleted,
-      access: tenant.access.map(accessJson),
-    })),
-  };
-}
-
 export const limitsBody = (limits: Limits): JsonObject => ({ version: limits.version, limit: limits.limit, exempt: [...limits.exempt] });
 
-export function helloReplyBody(reply: HelloReply): JsonObject {
-  return { ...(reply.claim_url === undefined ? null : { claim_url: reply.claim_url }), limits: limitsBody(reply.limits) };
-}
+export const helloReplyBody = (reply: HelloReply): JsonObject => ({ limits: limitsBody(reply.limits) });
 
 export const challengeFrame = (nonce: string): Challenge => ({ type: "challenge", nonce });
 export const requestFrame = (id: string, request: CloudRequest) => ({ id, type: request.type, body: request.body });

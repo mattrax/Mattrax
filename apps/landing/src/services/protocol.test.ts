@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { CloudRequest, Json, Limits } from "./protocol";
 import { decodeBase64 } from "./common";
 import { connectMessage, keyFingerprint, verifyMlDsa65 } from "./signing";
+import { accessAccount } from "./tenants";
 import {
   challengeFrame,
   errorFrame,
@@ -13,9 +14,9 @@ import {
   parseCloudReply,
   parseFrame,
   parseHello,
-  parseTenants,
+  parsePurged,
+  parseSignedIn,
   requestFrame,
-  tenantsBody,
 } from "./protocol";
 
 const FIXTURES = fileURLToPath(new URL("../../../../crates/services-sdk/fixtures/", import.meta.url));
@@ -66,20 +67,23 @@ const checks: Record<string, () => void | Promise<void>> = {
     const frame = reply("hello.response.json");
     expect(okFrame(frame.id, helloReplyBody(frame.ok as never))).toEqual(fixture("hello.response.json"));
   },
-  "hello.response.unclaimed.json": () => {
-    const frame = reply("hello.response.unclaimed.json");
-    expect(okFrame(frame.id, helloReplyBody(frame.ok as never))).toEqual(fixture("hello.response.unclaimed.json"));
+  "signed_in.request.json": () => {
+    const frame = request("signed_in.request.json");
+    expect(frame.type).toBe("signed_in");
+    expect(parseSignedIn(frame.body)).toEqual(frame.body);
   },
-  "tenants.request.json": () => {
-    const frame = request("tenants.request.json");
-    expect(frame.type).toBe("tenants");
-    const tenants = parseTenants(frame.body);
-    expect(tenants).not.toBeNull();
-    expect(tenantsBody(tenants ?? [])).toEqual(frame.body);
+  "signed_in.response.json": () => {
+    const frame = reply("signed_in.response.json");
+    expect(okFrame(frame.id, {})).toEqual(fixture("signed_in.response.json"));
   },
-  "tenants.response.json": () => {
-    const frame = reply("tenants.response.json");
-    expect(okFrame(frame.id, {})).toEqual(fixture("tenants.response.json"));
+  "purged.request.json": () => {
+    const frame = request("purged.request.json");
+    expect(frame.type).toBe("purged");
+    expect(parsePurged(frame.body)).toEqual(frame.body);
+  },
+  "purged.response.json": () => {
+    const frame = reply("purged.response.json");
+    expect(okFrame(frame.id, {})).toEqual(fixture("purged.response.json"));
   },
   "apns_sign.request.json": () => {
     const frame = request("apns_sign.request.json");
@@ -99,8 +103,11 @@ const checks: Record<string, () => void | Promise<void>> = {
   "limits.response.json": cloudReply("limits.response.json", "limits"),
   "usage.request.json": cloudRequest("usage.request.json", () => ({ type: "usage", body: {} })),
   "usage.response.json": cloudReply("usage.response.json", "usage"),
-  "authorize.request.json": cloudRequest("authorize.request.json", (body) => ({ type: "authorize", body: body as never })),
-  "authorize.response.json": cloudReply("authorize.response.json", "authorize"),
+  "access.request.json": cloudRequest("access.request.json", (body) => {
+    const account = (body as { account: { sub: string; email: string; email_verified: boolean; name: string } }).account;
+    return { type: "access", body: { account: accessAccount({ id: account.sub, email: account.email, emailVerified: account.email_verified, name: account.name }) } };
+  }),
+  "access.response.json": cloudReply("access.response.json", "access"),
   "connect.json": async () => {
     const connect = fixture("connect.json") as { key_id: string };
     const auth = fixture("auth.json") as { public_key: string; signature: string };
@@ -111,9 +118,6 @@ const checks: Record<string, () => void | Promise<void>> = {
     if (!publicKey || !signature || !nonce) throw new Error("auth.json or challenge.json is not base64");
     expect(await keyFingerprint(publicKey)).toBe(connect.key_id);
     expect(await verifyMlDsa65(publicKey, signature, connectMessage(nonce))).toBe(true);
-  },
-  "matching.json": () => {
-    expect((fixture("matching.json") as { cases: unknown[] }).cases.length).toBeGreaterThan(0);
   },
 };
 

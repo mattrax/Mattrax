@@ -4,7 +4,7 @@ import Stripe from "stripe";
 import { createServicesApp } from "./app";
 import { Connections } from "./connections";
 import { APPLE_TEAM_ID, OPERATOR_EMAIL } from "./constants";
-import { BurstLimit, Entropy, KeyAudit, Mailer, OriginProbe, ServicesConfig, Vendor, VendorTrust } from "./platform";
+import { BurstLimit, Entropy, KeyAudit, Mailer, ServicesConfig, Vendor, VendorTrust } from "./platform";
 import { StripeClient } from "./stripe";
 import { Database } from "./store";
 
@@ -40,7 +40,6 @@ const app = createServicesApp({
     VendorTrust.layerApple,
     BurstLimit.layerCloudflare(env.BURST_LIMIT),
     Connections.layer((keyId) => exports.ServerConnection.getByName(keyId)),
-    OriginProbe.layerFetch,
   ),
   authDatabase: env.DB,
   publicUrl: env.PUBLIC_URL,

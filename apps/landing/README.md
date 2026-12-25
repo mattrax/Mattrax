@@ -101,11 +101,11 @@ and `src/entry.ts` wires the cron into the Solid Start handler.
 
 Under `src/routes/services`:
 
-- `/services` lists the tenants whose published access gives the account a
-  permission: server origin, connection state and permissions.
+- `/services` lists the servers the account signed in to, each with its
+  connection state and the tenants it reports the account has access to right
+  now. Offline servers are listed without tenants.
 - `/services/t/:server/:tenant` shows one tenant, and its billing when the
   tenant is hosted and the account has `billing:manage`.
-- `/services/claim` claims a self-hosted server with the code from its logs.
 - `/services/account` manages the person's profile, passkeys, sessions and theme.
 - `/services/vendor` is the operator's Apple vendor certificate renewal page.
 
@@ -126,40 +126,49 @@ Prerendering imports the built Worker in Node, which has no
 `scripts/cloudflare-workers-hooks.mjs` to resolve it to a stand-in. Pages never
 use it; the Durable Object only runs on Workers.
 
-The server sends `hello` (origin and version; the reply carries `hosted`,
-`claimed`, a `claim_url` while unclaimed and the enrollment limits), `tenants`
-(each tenant's name, deletion and published access) and `apns_sign` (20 per key
-per day). Cloud Services sends `set_limit`, `usage` and `authorize`
-(`server-messages.ts`, `connections.ts`). D1 keeps what the server last
-published (`tenant-store.ts`): tenants missing from a snapshot are marked
-deleted and lose their access, and their billing columns are kept. Cloud
-Services never evaluates `tenant.access`; it matches published entries against
-the account (`matching.ts`: subject = account ID, email and email domain only
-when verified, compared lowercase), with `crates/services-sdk/fixtures/matching.json`
-shared with the Rust side.
+The server sends `hello` (origin and version; the reply carries the
+enrollment limits), `signed_in` (a Mattrax SSO ID token it received),
+`purged` (a tenant it purged) and `apns_sign` (20 per key per day). Cloud
+Services sends `access`, `limits` and `usage` (`server-messages.ts`,
+`connections.ts`).
 
-A self-hosted server's tenant grants (`POST /services/api/tenant-grants`) go to
-the account that claimed it, or to an account with `tenants:write` on one of its
-live tenants, and that must hold for every server key reporting the origin.
-Hosted servers' keys are listed in `HOSTED_SERVER_KEYS`; any verified account
-can create a tenant on them.
+Cloud Services never evaluates or caches `tenant.access`. A `signed_in` token
+records a routing row in `account_servers` (`tenant-store.ts`) only when it
+carries Cloud's own signature (`verifyCloudIdToken` in `tokens.ts`, against
+the Better Auth JWKS), was issued in the last 10 minutes and its `aud` is the
+origin the key announced in `hello`. `GET /services/api/me/tenants`
+(`tenants.ts`) sends `access` with the account's subject, email,
+`email_verified` and name to each of the account's routed servers in parallel,
+3 seconds each, and returns
+`[{server_key, origin, connected, hosted, tenants: [{tenant_id, name, permissions, subscription}]}]`.
+A server that is not connected, times out or errs is listed with
+`connected: false` and no tenants; a server that answers with no tenants
+loses its routing row and is left out.
+
+Tenant grants (`POST /services/api/tenant-grants`, and the browser flow at
+`/services/tenant-grant`) go to any account with a verified email, for any
+server key that announced an origin, bound to that key (`server_key`) and its
+origin (`aud`). The server decides whether it accepts them
+(`MATTRAX_TENANT_CREATORS`).
 
 ### Billing
 
 Each hosted tenant is its own Stripe customer (`billing.ts`, `stripe.ts`),
 created on its first Checkout with metadata `server_key` and `tenant_id`; no
-account is ever a Stripe customer. Its subscription is stored on the tenant
-(`stripe_subscription_id`, `subscription_status`). Without a live subscription
-(`active`, `trialing`, `past_due`) a hosted tenant is limited to 5 active
-devices; Cloud Services sends `set_limit` when that changes and returns every
-limit in the `hello` reply.
+account is ever a Stripe customer. Its customer and subscription are stored in
+`tenant_billing`, keyed by server key and tenant ID. Without a live
+subscription (`active`, `trialing`, `past_due`) a hosted tenant is limited to
+5 active devices; Cloud Services bumps the server's `limits_version` and sends
+`limits` when that changes, and returns the limits in the `hello` reply.
+Self-hosted servers get no limit.
 
 `POST /services/api/tenants/:server/:tenant/billing` returns a Checkout session
 (no live subscription; a 30-day trial on the tenant's first) or a billing portal
-session (live subscription) for the tenant's customer. The caller needs
-`billing:manage`: Cloud Services asks the connected server with `authorize`,
-falls back to the published access only while the server is not connected, and
-refuses when the server times out or errs. Usage goes to the
+session (live subscription) for the tenant's customer, for hosted tenants only.
+Before any Stripe call, Cloud Services sends `access` to the server and
+requires `billing:manage` on that tenant in the answer; it refuses with 503
+when the server is not connected, times out or errs. A `purged` message
+cancels the tenant's subscription. Usage goes to the
 `mattrax_cloud_active_devices` meter on the flat $3 per unit price (lookup key
 `mattrax_cloud_device_monthly`), per tenant customer with identifier
 `{customer}:{date}`: active devices minus 5, never below zero.
@@ -180,7 +189,8 @@ result.
 within 30 days of expiry and emails the operator a renewal link, checks
 CloudTrail for unexpected vendor key activity (`alerts.ts`), re-syncs every
 tenant's subscription from Stripe, pushes the limits of connected hosted
-servers, reports their usage, and deletes expired vendor upload tokens.
+servers, reports their usage (logging, never cancelling, a subscribed tenant
+its server no longer reports), and deletes expired vendor upload tokens.
 ### Vendor certificate
 
 The Apple MDM vendor key lives in AWS KMS and is used through the `AWS`
@@ -201,8 +211,8 @@ The routes are plain Effect `HttpRouter` routes under `/services/api`
 Bindings are declared in `cloudflare.config.ts`:
 
 - `DB`: the D1 database. Its schema is `migrations/0001_init.sql`, which holds
-  the Better Auth tables, `servers`, `tenants`, `tenant_access` and the vendor
-  certificate tables.
+  the Better Auth tables, `servers`, `account_servers`, `tenant_billing` and
+  the vendor certificate tables.
 - `ServerConnection`: the Durable Object, one per server key.
 - `AWS` and `VENDOR_KEY_ARN`: the KMS vendor key, signed outside the Worker
   (set up in `infra/`, see `infra/README.md`).
@@ -259,16 +269,19 @@ pnpm --filter @mattrax/landing test:tear
 
 The tests run against a migrated in-memory SQLite database (`test-d1.ts`) and
 drive the real Effect programs and HTTP routes: the connection handshake and
-correlation, the wire fixtures, matching, snapshots, grants and billing. Rules
+correlation, the wire fixtures, `signed_in` validation, the `/me/tenants`
+fan-out, grants and billing. Rules
 that hold for every input are property tests (`fast-check`).
 
 The Services model test (`test/services-world.ts`) runs the whole Worker app
 (`app.ts`) with the trial's clock and randomness, Stripe stood in at its HTTP
 boundary (`test/fake-stripe.ts`), SES at its `fetch`, and each server a model
-behind the `Connections` seam. Seeded sequences of connections, snapshots,
-claims, grants, billing, Checkouts, webhooks out of order, Stripe outages and
-daily crons check published access, claims, the grant rule, billing
-authorisation, limits and metering after every step. `test` runs it with `fast-check`; `test:tear`
+behind the `Connections` seam that answers `access` live. Seeded sequences of
+connections, sign-ins (fresh, stale, for another origin, forged), dashboard
+listings, grants, billing, purges, Checkouts, webhooks out of order, Stripe
+outages and daily crons check sign-in routing, that the dashboard equals the
+servers' live answers, the grant rule, billing permission, limits and metering
+after every step. `test` runs it with `fast-check`; `test:tear`
 runs the same world under `tear`. Shrunk failures are kept as named steps in
 `test/services.regressions.test.ts`.
 

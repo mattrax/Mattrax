@@ -1,4 +1,4 @@
-import { CLAIM_PATH, LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "./paths";
+import { LOGIN_PAGE_PATH, MY_TENANTS_PATH } from "./paths";
 import { parseTenantId } from "./tokens";
 
 export class ServicesError extends Error {
@@ -25,30 +25,31 @@ export async function servicesFetch<T>(path: string, init: { method?: string; bo
 }
 
 export interface Tenant {
-  readonly server_key: string;
   readonly tenant_id: string;
   readonly name: string;
-  readonly deleted: boolean;
-  readonly origin: string | null;
-  readonly origin_confirmed: boolean;
-  readonly connected: boolean;
-  readonly hosted: boolean;
   readonly permissions: readonly string[];
   readonly subscription: string | null;
-  readonly enrollment_limit: number | null;
 }
 
-export const listTenants = () => servicesFetch<Tenant[]>(MY_TENANTS_PATH);
+export interface Server {
+  readonly server_key: string;
+  readonly origin: string;
+  readonly connected: boolean;
+  readonly hosted: boolean;
+  readonly tenants: readonly Tenant[];
+}
 
-export async function getTenant(server: string, tenant: string): Promise<Tenant> {
+export const listServers = () => servicesFetch<Server[]>(MY_TENANTS_PATH);
+
+export async function getTenant(server: string, tenant: string): Promise<{ readonly server: Server; readonly tenant: Tenant }> {
   const tenantId = parseTenantId(tenant);
-  const found = (await listTenants()).find((entry) => entry.server_key === server && entry.tenant_id === tenantId);
-  if (!found) throw new ServicesError(404, "not_found", "This tenant doesn't exist or its access gives your account no permission.");
-  return found;
+  const found = (await listServers()).find((entry) => entry.server_key === server);
+  const entry = found?.tenants.find((candidate) => candidate.tenant_id === tenantId);
+  if (!found || !entry) {
+    throw new ServicesError(404, "not_found", found && !found.connected ? "This tenant's server is offline, so it can't confirm your access right now." : "This tenant doesn't exist or its access gives your account no permission.");
+  }
+  return { server: found, tenant: entry };
 }
-
-export const claimServer = (code: string) =>
-  servicesFetch<{ server_key: string; origin: string | null }>(CLAIM_PATH, { method: "POST", body: { code } });
 
 export function redirectToLogin() {
   const here = `${window.location.pathname}${window.location.search}`;

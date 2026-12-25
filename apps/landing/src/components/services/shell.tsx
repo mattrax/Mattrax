@@ -18,7 +18,7 @@ import { useLocation } from "@solidjs/router";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import { authClient, refreshSession, session } from "~/services/auth-client";
 import { redirectToLogin } from "~/services/client";
-import { ACCOUNT_PAGE_PATH, CLAIM_PAGE_PATH, LOGIN_PAGE_PATH } from "~/services/paths";
+import { ACCOUNT_PAGE_PATH, LOGIN_PAGE_PATH } from "~/services/paths";
 
 const initials = (name: string) =>
   name
@@ -72,7 +72,6 @@ function SidebarContent(props: { onNavigate?: () => void }) {
   const location = useLocation();
   const items = () => [
     { href: "/services", label: "Tenants", current: location.pathname === "/services" || location.pathname.startsWith("/services/t/") },
-    { href: CLAIM_PAGE_PATH, label: "Claim a server", current: location.pathname === CLAIM_PAGE_PATH },
   ];
 
   return (

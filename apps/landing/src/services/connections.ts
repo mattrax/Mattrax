@@ -18,17 +18,28 @@ export interface ServerConnectionStub {
   readonly request: (request: CloudRequest) => Promise<RequestOutcome>;
 }
 
+const timedOut: RequestOutcome = { error: { code: TIMED_OUT, message: "The server did not answer in time." } };
+
+const within = (promise: Promise<RequestOutcome>, timeoutMs: number | undefined): Promise<RequestOutcome> => {
+  if (timeoutMs === undefined) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<RequestOutcome>((resolve) => {
+    timer = setTimeout(() => resolve(timedOut), timeoutMs);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+};
+
 export class Connections extends Context.Service<
   Connections,
   {
-    readonly request: <R extends CloudRequest>(keyId: string, request: R) => Effect.Effect<CloudReplies[R["type"]], ServerRequestFailed>;
+    readonly request: <R extends CloudRequest>(keyId: string, request: R, timeoutMs?: number) => Effect.Effect<CloudReplies[R["type"]], ServerRequestFailed>;
   }
 >()("mattrax/services/Connections") {
   static readonly layer = (stub: (keyId: string) => ServerConnectionStub) =>
     Layer.succeed(Connections, {
-      request: <R extends CloudRequest>(keyId: string, request: R) =>
+      request: <R extends CloudRequest>(keyId: string, request: R, timeoutMs?: number) =>
         Effect.tryPromise({
-          try: () => stub(keyId).request(request),
+          try: () => within(stub(keyId).request(request), timeoutMs),
           catch: (cause) => new ServerRequestFailed({ keyId, error: { code: "unavailable", message: String(cause) } }),
         }).pipe(
           Effect.flatMap((outcome) => {

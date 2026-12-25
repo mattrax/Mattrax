@@ -30,22 +30,6 @@ describe("Cloud Services regressions", () => {
     await replay([...subscribed, { kind: "billing", user: "alice", server: HOSTED, slot: 0 }]);
   });
 
-  it("limits a tenant again when it is undeleted after its subscription ended while its server was away", async () => {
-    await replay([
-      ...subscribed,
-      { kind: "webhook", event: "evt_000005", mode: "deliver" },
-      { kind: "webhook", event: "evt_000006", mode: "deliver" },
-      { kind: "setTenant", server: HOSTED, slot: 0, state: "deleted" },
-      { kind: "publish", server: HOSTED },
-      { kind: "disconnect", server: HOSTED },
-      { kind: "subscriptionStatus", subscription: "sub_000003", status: "canceled" },
-      { kind: "webhook", event: "evt_000007", mode: "deliver" },
-      { kind: "connect", server: HOSTED },
-      { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
-      { kind: "publish", server: HOSTED },
-    ]);
-  });
-
   it("limits a tenant again once its subscription lapses", async () => {
     const labels = await replay([
       ...subscribed,
@@ -61,21 +45,31 @@ describe("Cloud Services regressions", () => {
     const labels = await replay([
       ...subscribed,
       { kind: "webhook", event: "evt_000005", mode: "deliver" },
-      { kind: "setTenant", server: HOSTED, slot: 0, state: "absent" },
-      { kind: "publish", server: HOSTED },
+      { kind: "purge", server: HOSTED, slot: 0 },
     ]);
     expect(labels).toContain("purge-cancelled");
   });
 
-  it("binds a grant to the squatting key it was requested for, with the squatter's reported origin", async () => {
+  it("keeps the subscription of a tenant that disappeared from usage without a purged message", async () => {
+    const labels = await replay([
+      ...subscribed,
+      { kind: "webhook", event: "evt_000005", mode: "deliver" },
+      { kind: "setTenant", server: HOSTED, slot: 0, state: "absent" },
+      { kind: "cron" },
+    ]);
+    expect(labels).toContain("subscribed-missing-from-usage");
+  });
+
+  it("refuses a fresh ID token forwarded by a key whose announced origin is not its audience, and accepts it through a key sharing that origin", async () => {
     const labels = await replay([
       { kind: "connect", server: 0 },
       { kind: "connect", server: 1 },
-      { kind: "claim", user: "bob", server: 1 },
-      { kind: "grant", user: "bob", server: 1 },
-      { kind: "claim", user: "alice", server: 0 },
-      { kind: "grant", user: "alice", server: 0 },
+      { kind: "connect", server: 2 },
+      { kind: "signIn", user: "bob", server: 2, token: "elsewhere" },
+      { kind: "signIn", user: "bob", server: 1, token: "fresh" },
+      { kind: "list", user: "bob" },
     ]);
-    expect(labels).toContain("grant-bound-to-squatter");
+    expect(labels).toContain("sign-in-refused-elsewhere");
+    expect(labels).toContain("signed-in-shared-origin");
   });
 });

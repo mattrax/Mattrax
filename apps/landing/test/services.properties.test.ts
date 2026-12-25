@@ -1,6 +1,6 @@
 import { assert, asyncProperty, boolean, constantFrom, integer } from "fast-check";
 import { describe, it } from "vite-plus/test";
-import { ACCESS_MASKS, ServicesWorld, USERS } from "./services-world";
+import { ACCESS_MASKS, ServicesWorld, SIGN_INS, USERS } from "./services-world";
 import type { Action } from "./services-world";
 
 const RUNS = Number(process.env.SERVICES_PROPERTY_RUNS ?? 40);
@@ -22,17 +22,29 @@ const run = async (actions: readonly Action[]) => {
 };
 
 describe("Cloud Services properties", () => {
-  it("shows an account a tenant exactly when its server's last published access matches the account", async () => {
+  it("routes an account to a server only through a fresh Cloud ID token for the origin that key announced", async () => {
     await assert(
-      asyncProperty(constantFrom(0, 2, HOSTED), mask, mask, boolean(), users, async (server, published, later, deleted, user) => {
+      asyncProperty(users, constantFrom(0, 1, 2, HOSTED), constantFrom(...SIGN_INS), async (user, server, token) => {
+        await run([{ kind: "connect", server }, { kind: "signIn", user, server, token }]);
+      }),
+      { numRuns: RUNS, seed: 17 },
+    );
+  }, 120_000);
+
+  it("shows an account exactly what each routed server answers live, offline servers without tenants, and forgets a route only on an empty answer", async () => {
+    await assert(
+      asyncProperty(constantFrom(0, 1, 2, HOSTED), mask, mask, boolean(), boolean(), boolean(), users, async (server, before, after, deleted, disconnect, timeout, user) => {
         await run([
           { kind: "setTenant", server, slot: 0, state: deleted ? "deleted" : "live" },
-          { kind: "setAccess", server, slot: 0, mask: published },
+          { kind: "setAccess", server, slot: 0, mask: before },
           { kind: "connect", server },
-          { kind: "setAccess", server, slot: 0, mask: later },
+          { kind: "signIn", user, server, token: "fresh" },
           { kind: "list", user },
-          { kind: "detail", user, server, slot: 0 },
-          { kind: "disconnect", server },
+          { kind: "setAccess", server, slot: 0, mask: after },
+          ...(timeout ? [{ kind: "accessMode", server, mode: "timeout" } as const] : []),
+          ...(disconnect ? [{ kind: "disconnect", server } as const] : []),
+          { kind: "list", user },
+          { kind: "advance", seconds: 3600 },
           { kind: "list", user },
         ]);
       }),
@@ -40,34 +52,26 @@ describe("Cloud Services properties", () => {
     );
   }, 120_000);
 
-  it("acts on billing only after the connected server allows it, or on published billing:manage while it is away", async () => {
+  it("acts on billing only after a live answer with billing:manage on that tenant, and refuses while the server is away", async () => {
     await assert(
-      asyncProperty(mask, mask, boolean(), boolean(), users, async (published, current, connected, timeout, user) => {
+      asyncProperty(mask, boolean(), boolean(), users, constantFrom(0, HOSTED), async (current, connected, timeout, user, server) => {
         await run([
-          { kind: "setTenant", server: HOSTED, slot: 0, state: "live" },
-          { kind: "setAccess", server: HOSTED, slot: 0, mask: published },
-          { kind: "connect", server: HOSTED },
-          { kind: "setAccess", server: HOSTED, slot: 0, mask: current },
-          ...(timeout ? [{ kind: "authorizeMode", server: HOSTED, mode: "timeout" } as const] : []),
-          ...(connected ? [] : [{ kind: "disconnect", server: HOSTED } as const]),
-          { kind: "billing", user, server: HOSTED, slot: 0 },
+          { kind: "setTenant", server, slot: 0, state: "live" },
+          { kind: "setAccess", server, slot: 0, mask: current },
+          { kind: "connect", server },
+          ...(timeout ? [{ kind: "accessMode", server, mode: "timeout" } as const] : []),
+          ...(connected ? [] : [{ kind: "disconnect", server } as const]),
+          { kind: "billing", user, server, slot: 0 },
         ]);
       }),
       { numRuns: RUNS, seed: 103 },
     );
   }, 120_000);
 
-  it("grants a self-hosted server key only to its claimer or an account with tenants:write on it", async () => {
+  it("grants any verified account a tenant on a key that announced an origin, bound to that key", async () => {
     await assert(
-      asyncProperty(users, users, mask, boolean(), boolean(), async (claimer, user, published, squat, squatterClaimed) => {
-        await run([
-          { kind: "setTenant", server: 0, slot: 0, state: "live" },
-          { kind: "setAccess", server: 0, slot: 0, mask: published },
-          { kind: "connect", server: 0 },
-          { kind: "claim", user: claimer, server: 0 },
-          ...(squat ? [{ kind: "connect", server: 1 } as const, ...(squatterClaimed ? [{ kind: "claim", user, server: 1 } as const] : [])] : []),
-          { kind: "grant", user, server: squat ? 1 : 0 },
-        ]);
+      asyncProperty(users, constantFrom(0, 1, 2, HOSTED), boolean(), async (user, server, connect) => {
+        await run([...(connect ? [{ kind: "connect", server } as const] : []), { kind: "grant", user, server }]);
       }),
       { numRuns: RUNS, seed: 131 },
     );
