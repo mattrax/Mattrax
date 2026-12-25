@@ -268,7 +268,35 @@ describe("account token routes", () => {
 const idTokenFor = async ({ app, now }: ReturnType<typeof build>, token: string, audience: string) =>
   (await json(await app.handle(post("/services/api/id-token", { audience }, await bound(now(), token))))).body.id_token as string;
 
+const browserSignIn = async ({ app }: ReturnType<typeof build>, token: string, server: string) => {
+  const verifier = crypto.randomUUID().repeat(2);
+  const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+  const redirectUri = `${server}/auth/sso/callback`;
+  const query = new URLSearchParams({ response_type: "code", client_id: server, redirect_uri: redirectUri, scope: "openid email", state: "s", nonce: "n", code_challenge: challenge, code_challenge_method: "S256" });
+  const authorized = await app.handle(new Request(`${BASE}/services/auth/oauth2/authorize?${query}`, { headers: bearer(token), redirect: "manual" }));
+  const consentQuery = new URL(authorized.headers.get("location") ?? "", BASE).search.slice(1);
+  const consented = await app.handle(post("/services/auth/oauth2/consent", { accept: true, oauth_query: consentQuery }, { ...bearer(token), origin: BASE }));
+  expect(consented.status).toBe(200);
+  const code = new URL((await consented.json<{ url: string }>()).url).searchParams.get("code") ?? "";
+  const form = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: server, code_verifier: verifier });
+  const issued = await app.handle(new Request(`${BASE}/services/auth/oauth2/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form }));
+  expect(issued.status).toBe(200);
+  return (await issued.json<{ id_token: string }>()).id_token;
+};
+
 describe("routes", () => {
+  it("records the server's origin when the browser flow issues an ID token to its discovered client", async () => {
+    const built = build();
+    const { signIn, routes } = built;
+    const ada = await signIn({ email: "ada@example.com", emailVerified: true });
+    const grace = await signIn({ email: "grace@example.com", emailVerified: true });
+    expect((await verify(built.app.handle, await browserSignIn(built, ada.token, SERVER))).claims).toMatchObject({ aud: SERVER, sub: ada.userId });
+    await browserSignIn(built, grace.token, SERVER);
+    await browserSignIn(built, ada.token, CLOUD);
+    expect(routes(ada.userId)).toEqual([CLOUD, SERVER]);
+    expect(routes(grace.userId)).toEqual([SERVER]);
+  });
+
   it("records the audience origin each time Cloud issues an ID token, and forgets it at the daily cron 90 days after the last one", async () => {
     const built = build();
     const { app, signIn, routes, advance } = built;
