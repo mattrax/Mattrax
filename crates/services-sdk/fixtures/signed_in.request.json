@@ -1,0 +1,7 @@
+{
+  "id": "2",
+  "type": "signed_in",
+  "body": {
+    "id_token": "<Mattrax SSO ID token>"
+  }
+}

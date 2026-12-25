@@ -2,162 +2,147 @@
 
 Status: implementing on `oscar/o/tenant-creators` (PR #1122)
 Date: 2026-12-25
-Builds on `plans/tenant-creators/README.md`. Supersedes `plans/services-simplify/`.
+Builds on `plans/tenant-creators/README.md`. Takes the access model from the owner's `plans/services-simplify/` (Cloud asks the server live) and supersedes it everywhere else.
 
 ## Goal
 
-Cloud Services knows two things: **Mattrax accounts** and **tenants**. A tenant is keyed by **(server key, tenant ID)**: a tenant always belongs to the server that hosts it. Organisations, tenant links, platform keys and attestation are deleted. Billing moves onto the tenant.
+Cloud Services knows **Mattrax accounts**, **servers** (by server key) and, only for billing, **tenants** keyed by **(server key, tenant ID)**. It never stores, caches or evaluates `tenant.access`: whenever it needs to know what an account may see or do on a tenant, it asks the server that hosts it, at that moment, over the server's connection. Organisations, tenant links, platform keys, attestation, claims and published access are gone.
 
 ## Decisions (from the owner, 2026-12-25)
 
 | Question | Choice |
 |---|---|
-| How mattrax.app knows which tenants an account can act on | The server **publishes** each tenant's name and its flattened `provider: mattrax` access entries. Cloud matches the account. Seamless before first sign-in, works offline. |
-| Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. |
-| Who Cloud Services grants tenant creation for | **Hosted** servers: any verified account. **Self-hosted**: the account that **claimed** the server (claim code printed in the server's logs), or any account with `tenants:write` on a tenant of that server. A grant request names the server key; the rule is evaluated for that key only. |
-| Who may manage or cancel billing | Online: the server answers `authorize` for `billing:manage` before every billing operation. Offline: anyone the last published access gives `billing:manage`, so billing can still be cancelled after a server is gone. |
-| Audit log | **None on Cloud Services.** Operations that act on a tenant first ask the server (`authorize`), and the server keeps any audit record. APNs signings are already recorded by the server. |
-| Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL` for local development. Tests inject it through `Settings`/`Context`. |
+| How mattrax.app knows which tenants an account can act on | **Asked live.** The server forwards Mattrax SSO ID tokens it receives (`signed_in`), so Cloud knows which servers to ask about an account (`account_servers`, routing only). The dashboard sends `access {account}` to each of them and shows the answers. Offline servers are listed by origin as offline, with no tenants. |
+| Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. Works behind firewalls and NAT: no inbound route to the server is ever needed. |
+| Who may create tenants with a Cloud Services grant | **The server decides.** Cloud issues a grant to any verified account for a known server key. The server accepts it only if `MATTRAX_TENANT_CREATORS` allows that account (`services` = any Mattrax account; `mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…` = named accounts), or the account already has `tenants:write` on a tenant of this server. |
+| Billing permission | Before every billing operation Cloud asks the server live (`access`) and requires `billing:manage` on that tenant. If the server isn't connected, the operation is refused. Billing is hosted-only, and hosted servers are ours. |
+| Audit log | None on Cloud Services. |
+| Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL`. Tests inject it through `Settings`/`Context`. |
+| `mttx` Mattrax account (device flow, `id-token`, token exchange) | Kept. |
 
 ## Identities
 
 | Identity | Proves itself with | Known on Cloud Services as |
 |---|---|---|
-| Server | ML-DSA-65 **server key**, generated on first boot, encrypted in the depot (`pki_state` key `services/server_key`, insert-if-absent so racing replicas agree) | Key ID: the existing `SigningKey::fingerprint()` (`sha256:<hex>`) |
-| Tenant | Its server | `(server key ID, tenant ID)` |
+| Server | ML-DSA-65 **server key**, generated on first boot, encrypted in the depot (`pki_state` `services/server_key`, insert-if-absent) | Key ID: `SigningKey::fingerprint()` (`sha256:<hex>`) |
+| Tenant | Its server | `(server key ID, tenant ID)`, only in `tenant_billing` |
 | Mattrax account | Passkey or email code | Better Auth user |
 
-**Hosted** means the server key ID is in Cloud Services' `HOSTED_SERVER_KEYS` (JSON array). Mattrax Cloud's key ID comes from its health endpoint. `PLATFORM_KEYS`, `MATTRAX_CLOUD_PLATFORM_KEY`, attestation and Cloud mode are deleted.
+**Hosted** means the server key ID is in Cloud Services' `HOSTED_SERVER_KEYS`. The server never knows whether it is hosted.
 
 ## Server settings
 
-- `MATTRAX_SERVICES=on|off` (default `on`) replaces `MATTRAX_SERVICES_URL`. `Settings` keeps an internal `services_url: Option<String>` (`None` = off) that tests set directly.
-- Debug builds only: `MATTRAX_SERVICES_URL` overrides the URL.
-- `MATTRAX_TENANT_CREATORS` rule unchanged (defaults to `services` when Services is on).
-- Anything Cloud mode turned on becomes a generic setting (e.g. `MATTRAX_ANALYTICS=on`) or is deleted.
+- `MATTRAX_SERVICES=on|off` (default `on`). Debug builds only: `MATTRAX_SERVICES_URL`.
+- `MATTRAX_TENANT_CREATORS` is **required** (startup error when unset or empty), a comma-separated list of:
+  - `p256:<base64url>`: an operator key (key grants);
+  - `services`: Cloud Services grants for any Mattrax account (Mattrax Cloud sets this);
+  - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services grants for those accounts only (ASCII case-insensitive email);
+  - `none`: creation off (alone only).
+  - Any `services` or `mattrax:` entry needs Cloud Services on.
+  - Whatever the setting, a Cloud Services grant is also accepted from an account that has `tenants:write` on an existing tenant of this server, when Cloud Services is on.
+- The rule is one pure function with a `tear-pbt` property.
 
 ## Connection
 
-- Each replica connects to `wss://mattrax.app/services/connect` at startup when Services is on. No lease: every replica keeps its own socket.
-- The connection is a sans-IO machine in `crates/machine` (connecting → authenticating → open → backing off) with a reviewed `transitions!` table; a thin shell does the I/O. `Egress` gains an outbound WebSocket capability so the simulator can drive it. Backoff 1 s → 5 min with jitter from `Clock`/`Entropy`.
-- **Upgrade:** the server sends its key ID in the `X-Mattrax-Key-Id` header of the upgrade request; the Worker routes the socket to that key's Durable Object, which refuses the `auth` unless the public key's ID equals it.
-- **Handshake:** the Durable Object sends `{type: "challenge", nonce}` (32 random bytes, standard base64). The server replies `{type: "auth", public_key, signature}` (standard base64), the pure ML-DSA-65 signature (empty context) over the UTF-8 bytes of `"mattrax services connect\n"` followed by the 32 raw nonce bytes. The key ID is derived from the public key; there is no registration. A failed `auth` closes the socket with code 4001. Then the server sends `hello`.
-- **Framing** after auth, both directions: requests `{id, type, body}`, responses `{id, ok: body}` or `{id, error: {code, message}}`. Requests time out after 10 s.
-- **Durable Object** `ServerConnection`, one per key ID (`idFromName`), Hibernation API, any number of sockets. Requests to the server go to the most recently active socket. It updates `last_seen_at` on every frame and on a keepalive alarm while any socket is open. A server is **connected** exactly when `last_seen_at` is within 2 minutes; there is no stored connected flag.
-- **Keepalive.** The server sends the text frame `ping` every 30 s; the Durable Object auto-responds `pong`. A ping unanswered for 45 s loses the connection.
+- Each replica connects to `wss://mattrax.app/services/connect` when Services is on; the upgrade carries `X-Mattrax-Key-Id`, and the Worker routes it to that key's Durable Object.
+- Sans-IO machine in `crates/services-sdk`: connecting → authenticating → awaiting hello → open → backing off. Backoff 1 s → 5 min with jitter, reset only after a `hello` reply.
+- **Handshake:** `{type: "challenge", nonce}` (32 bytes), then `{type: "auth", public_key, signature}`: pure ML-DSA-65 over `"mattrax services connect\n" || nonce`. A failed `auth` closes with 4001.
+- **Framing:** `{id, type, body}` requests, `{id, ok}` / `{id, error: {code, message}}` responses, both directions, 10 s timeout, one retry on the next open socket.
+- **Durable Object** `ServerConnection`, one per key ID, Hibernation API, any number of sockets, frames processed in order per socket. Requests go to the most recently active socket. `last_seen_at` is updated on frames and by an alarm while a socket is open; a server is **connected** when `last_seen_at` is within 2 minutes.
+- **Keepalive:** the server sends `ping` every 30 s; the Durable Object auto-responds `pong`; a ping unanswered for 45 s loses the connection.
+- Cloud requests are handled off the connection loop through `ApiState::spawn`.
 
 ### Messages
 
-Rust types live in `crates/services-sdk` (replacing the OpenAPI-generated signed client). Rust tests write JSON fixtures to `crates/services-sdk/fixtures/`, and landing tests parse them, so both sides agree on the wire format.
+Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtures/` are the contract, and both sides round-trip every fixture.
 
 | Direction | Type | Body | Reply |
 |---|---|---|---|
-| server → Cloud | `hello` | `{origin, version}` | `{claim_url?, limits}`. `claim_url` is present while the server is unclaimed and self-hosted. `limits` as below. |
-| server → Cloud | `tenants` | `{tenants: [{id, name, deleted, access: [{subject? \| email? \| email_domain?, permissions: [string]}]}]}`, a full snapshot of every tenant | `{}`. Cloud replaces every row for this server key. |
-| server → Cloud | `apns_sign` | `{tenant_id, csr}` (base64 DER) | `{plist}` |
-| Cloud → server | `authorize` | `{id_token, tenant_id, permission, action}`: a Mattrax SSO ID token for the account (`aud` = the server's origin, minted by Cloud), the permission needed and a short action name (e.g. `billing.checkout`) | `{allowed}`. The server verifies the token like a sign-in, evaluates `tenant.access`, and records the decision in its own audit log if it has one. |
-| Cloud → server | `limits` | `{version, limit, exempt: [tenant_id]}`: every tenant not in `exempt` may have at most `limit` active devices (`limit` null = no cap) | `{}` |
+| server → Cloud | `hello` | `{origin, version}` | `{limits}` |
+| server → Cloud | `signed_in` | `{id_token}` | `{}` |
+| server → Cloud | `purged` | `{tenant_id}` | `{}` |
+| server → Cloud | `apns_sign` | `{tenant_id, csr}` | `{plist}` |
+| Cloud → server | `access` | `{account: {sub, email, email_verified, name}}` | `{tenants: [{tenant_id, name, permissions}]}` |
+| Cloud → server | `limits` | `{version, limit, exempt: [tenant_id]}` | `{}` |
 | Cloud → server | `usage` | `{}` | `{tenants: [{tenant_id, active_devices}]}` |
 
-The server sends `tenants` after `hello`, after every tenant create, delete, restore and deployment activation (spawned, not awaited), and every 15 minutes while the socket is open. If the socket isn't open, nothing is queued: the next `hello` or the next periodic send resends. The periodic send covers changes made on a replica whose own socket is down or that runs with Cloud Services off, and publishes that arrive out of order, while other replicas stay connected.
+- **`signed_in`** is sent (spawned, never queued) whenever the server receives a Mattrax SSO ID token: at a `mattrax` sign-in callback, at each claims recheck that returns a new ID token, and at token exchange. Cloud records `account_servers (account = sub, server key, origin)` only when the token carries Cloud's own valid signature, was issued in the last 10 minutes, and its `aud` equals the origin this key announced in `hello`.
+- **`access`**: the server builds the identity exactly as for a `mattrax` sign-in (verified email only when `email_verified`) and returns every non-deleted tenant whose access grants it anything, with its permission names. Cloud is the issuer of these identities, so the claims are trusted as the IdP's.
+- **`purged`** is sent when the server purges a tenant. Cloud cancels that tenant's subscription. A lost message costs nothing for a free tenant and is caught by the daily cron for a billed one (a subscribed tenant missing from `usage` is logged, never cancelled automatically).
+- **`limits`**: on a hosted server a tenant without a live subscription may have 5 active devices: `{version, limit: 5, exempt: [subscribed tenant IDs]}`; self-hosted servers get `{limit: null, exempt: []}`. Returned in the `hello` reply and pushed on every subscription change. The server keeps the newest by `version` in `pki_state` `services/limits` (compare-and-set) and folds it into `max_devices` (`device-limit-reached`).
 
-### Published access
+### Why spoofing doesn't matter
 
-- For each tenant, every `tenant.access` entry on `provider: mattrax` becomes `{subject | email | email_domain, permissions}` with roles expanded to permission names.
-- `provider: mattrax` entries may narrow only by `subject`, `email` or `email_domain` (claims are refused: the organisation claim is gone).
-- A property test: for any compiled access and any Mattrax identity, the union of permissions from the published entries that match the identity equals what the server's access evaluator grants that identity.
-- Cloud's matcher: `subject` = account ID; `email` = the account's verified email (lowercase); `email_domain` = its domain. Unverified emails match nothing. A property test in landing mirrors the rule, and fixtures check both sides on the same cases.
+- **Routing rows need a real Mattrax SSO ID token** Cloud issued to that account for the origin the key announced. A rogue key's tenants only appear for people who signed in to it.
+- **Answers are scoped to the key that gave them.** Cloud never acts on what one server says about another.
+- **Visibility grants nothing.** Every action is decided by the server.
+- **Grants are bound to a server key** (`server_key` claim, checked by the server), so announcing another server's origin gets nothing.
+- **No origin confirmation is needed.** It existed only to stop published `email_domain` entries from listing a rogue tenant to a whole domain. With live answers routed by real sign-ins, that can't happen, and servers behind firewalls work exactly like reachable ones.
+- **Accepted risk:** someone holding a leaked ID token inside its 10-minute window could replay it through their own key announcing the same origin; the victim would then see the attacker's tenants under that origin, and nothing more.
 
 ## Cloud Services data (D1, `0001_init.sql` edited in place)
 
 | Table | Columns |
 |---|---|
-| `servers` | `key_id` PK, `public_key`, `origin`, `origin_confirmed`, `version`, `last_seen_at`, `owner_user_id` (claimer, nullable), `claim_code`, `claim_expires_at`, `limits_version` |
-| `tenants` | PK `(server_key, tenant_id)`, `name`, `deleted`, `updated_at`, `stripe_customer_id`, `stripe_subscription_id`, `subscription_status` |
-| `tenant_access` | `server_key`, `tenant_id`, `kind` (`subject` \| `email` \| `email_domain`), `value`, `permissions` (JSON); index on `(kind, value)` |
-| Deleted | `subscription` (Better Auth Stripe plugin), `user.stripeCustomerId`, `audit_events`, `organization`, `member`, `invitation`, `session.activeOrganizationId`, `tenant_links`, `link_approvals` |
+| `servers` | `key_id` PK, `public_key`, `origin`, `version`, `last_seen_at`, `limits_version` |
+| `account_servers` | PK `(account_id, server_key)`, `origin`. Routing only. A row is deleted when the server successfully answers `access` for that account with no tenants. |
+| `tenant_billing` | PK `(server_key, tenant_id)`, `stripe_customer_id`, `stripe_subscription_id`, `subscription_status`, `updated_at` |
+| Deleted | `tenants`, `tenant_access`, the claim and origin-confirmation columns, `subscription`, `user.stripeCustomerId`, `audit_events`, organisation tables, `tenant_links`, `link_approvals` |
 
 ### Routes
 
 | Route | Purpose |
 |---|---|
-| `GET /services/connect` | WebSocket upgrade to the server key's Durable Object |
-| `GET /services/api/me/tenants` | The account's tenants: `[{server_key, tenant_id, name, origin, origin_confirmed, connected, hosted, permissions, subscription, enrollment_limit}]` from `tenant_access`. The tenant page reads its tenant from this list. |
-| `POST /services/api/claim {code}` | Claims a server for the signed-in account |
-| `POST /services/api/id-token {audience}` | Unchanged shape. ID tokens drop the organisation claim. |
-| `POST /services/api/tenant-grants {server_key, tenant_id}` | A services grant for that server key: `aud` is the key's last reported origin and the grant carries `server_key`. Follows the creation rule for that key (`403 not_allowed` otherwise; `404` for an unknown key). |
-| `GET /services/tenant-grant?server_key&tenant_id&name` | The browser flow: after sign-in, redirects to `<key's origin>/new#grant=<jwt>&tenant_id=<id>&name=<name>`. |
-| `POST /services/api/tenants/:server/:tenant/billing` | Checkout or portal session for the tenant's Stripe customer. Allowed when the tenant is hosted and the server answers `authorize` with `allowed` for `billing:manage`; if the server isn't connected, when the caller has `billing:manage` in `tenant_access` |
-| `POST /services/api/stripe/webhook` | Subscription events update the tenant's columns, bump the server's `limits_version` and push `limits` |
-| Deleted | `/tenant-links/*`, `/link-approvals/*`, `/me/organizations`, `/orgs/*`, `/links/*`, all signed server HTTP routes |
-
-### Pages
-
-`/services` (tenant list), `/services/t/:server/:tenant` (tenant, connection, billing for hosted tenants), `/services/claim`, plus the existing login, consent, device, tenant-grant, account and vendor pages. Organisation, invitation and link pages are deleted.
-
-### Claiming a self-hosted server
-
-- In the `hello` reply for an unclaimed self-hosted server, Cloud issues `claim_url` = `https://mattrax.app/services/claim?code=XXXX-XXXX` (random code stored on `servers`, valid 24 hours, reissued when expired).
-- The server logs the claim URL at `info` on every `hello` while unclaimed. It is never exposed over HTTP.
-- `GET /api/v1/health` reports `services: {state: off | connected | disconnected, key_id, unclaimed}`. `unclaimed` is true while the latest `hello` reply carried a `claim_url`, so it is false for claimed and for hosted servers alike; it is the only claim state the server knows.
-- Re-claiming is a follow-up.
+| `GET /services/connect` | WebSocket upgrade |
+| `GET /services/api/me/tenants` | Sends `access` to each of the account's `account_servers` in parallel (3 s each). Returns `[{server_key, origin, connected, hosted, tenants: [{tenant_id, name, permissions, subscription}]}]`; offline servers have `tenants: []`. The tenant page reads this list. |
+| `POST /services/api/id-token {audience}` | Unchanged |
+| `POST /services/api/tenant-grants {server_key, tenant_id}` | Any verified account; `aud` = the key's last announced origin; `404` for an unknown key |
+| `GET /services/tenant-grant?server_key&tenant_id&name` | Browser flow, redirects to `<origin>/new#grant=…` |
+| `POST /services/api/tenants/:server/:tenant/billing` | Hosted only; live `access` must include `billing:manage` on that tenant; then Checkout or the portal for the tenant's Stripe customer. `503` when the server isn't connected. |
+| `POST /services/api/stripe/webhook` | Updates `tenant_billing`, bumps `limits_version`, pushes `limits` |
+| Deleted | `/services/api/claim` and its page |
 
 ## Billing
 
-- **The tenant is the billing identity.** Each tenant has its own Stripe customer (`tenants.stripe_customer_id`, created on first checkout, metadata `server_key` and `tenant_id`), and its subscription belongs to that customer. No account is ever a Stripe customer: whoever has `billing:manage` acts on the tenant's customer, and people come and go without moving billing. The billing email and address are collected by Stripe Checkout and kept on the tenant's customer.
-- **One subscription per hosted tenant**, stored as `tenants.stripe_subscription_id` and `tenants.subscription_status` from Stripe webhooks. Self-hosted tenants aren't billed yet; the model is the same so they can be later.
-- **No Better Auth Stripe plugin.** Its customers are users or organisations, neither of which is the billing identity any more. Cloud Services calls Stripe directly: `POST /services/api/tenants/:server/:tenant/billing` returns a Checkout session (no subscription) or a billing portal session (subscription), both for the tenant's customer, after the `billing:manage` check; a Stripe webhook at `/services/api/stripe/webhook` updates the tenant's subscription columns and pushes `limits`.
-- **`billing:manage`**: new tenant permission (`crates/domain`). The server never checks it; it only publishes it.
-- **Enrollment limit:** on a hosted server, a tenant without a live subscription (`active`, `trialing`, `past_due`) is limited to 5 active devices. Cloud describes this as one server-wide value, `limits {version, limit: 5, exempt: [subscribed tenant IDs]}`; for a self-hosted server it is `{limit: null, exempt: []}`. `version` is `servers.limits_version`, bumped on every subscription change of that server's tenants. Cloud returns it in the `hello` reply and pushes `limits` on each change. The server stores it as one `pki_state` value (`services/limits`) when its version is newer than the stored one, and folds `limit_for(tenant)` into the tenant's `max_devices`: enrollment is refused with `device-limit-reached` once active devices reach the tighter of the two. Re-enrolling an active device is allowed. The rule is a `tear-pbt` property.
-- **Usage:** the daily cron sends `usage` to each connected hosted server and reports metered usage for subscribed tenants above 5.
+- **The tenant is the billing identity**: one Stripe customer and subscription per hosted tenant, in `tenant_billing`, called directly with Stripe's API. Checkout collects the billing email and address onto the tenant's customer.
+- **`billing:manage`** is a tenant permission granted by roles like any other; the server reports it in `access`.
+- **Usage:** the daily cron sends `usage` to each hosted server and reports metered usage for subscribed tenants above 5.
+- Self-hosted tenants aren't billed. Billing them later needs a rule for offline servers, which can't answer `access` or `usage`.
 
 ## APNs
 
-Any connected server can sign: `apns_sign` is validated with the existing checks, signed with the vendor certificate. The server records the signing; Cloud Services keeps no audit row. Rate limit: 20 per server key per day. `not-linked`, `402` and `revoked` are deleted.
+`apns_sign` from any connected server, existing CSR checks, signed with the vendor certificate. Limits per key and per IP. The server records the signing.
 
-## Server deletions
+## Server
 
-`tenant_service_links` and every depot method for it, link routes and the callback, `services.rs` link and heartbeat code, `cloud.rs`, `state.cloud`, `TenantLinkInfo` and related API types, `mttx services link|unlink`, `crates/client/src/machines/link.rs`. The server UI's link card becomes a Services line: connection state, server key ID, enrollment limit, and a link to `https://mattrax.app/services/t/<key>/<tenant>`.
+- Delete: publishing (`tenants` snapshots, republish timer, `PublishedEntry`, flattening and its property), `authorize` and the `mattrax-authorize+jwt` type, claim handling and health `unclaimed`.
+- Add: `signed_in` forwarding, the `access` handler (property: its answer equals the evaluator's permissions for that identity on every tenant), `purged` on purge, the creator entries above. A refused Cloud Services grant is `403 creator-not-allowed`.
+- Health `services`: `{state: off | connected | disconnected, key_id}`.
 
-## `mttx`
+## `mttx` and web UI
 
-- Cloud Services URL hardcoded; debug builds read `MATTRAX_SERVICES_URL`.
-- `mttx services status`: connection state, server key ID, claimed, the tenant's enrollment limit.
-- `mttx init` with a services grant on an unclaimed self-hosted server explains how to claim it (the URL is in the server's logs).
+- `mttx init` / `/new` with a services grant refused by the server (`creator-not-allowed`): explain that the operator adds `mattrax:email=<you>` (or `services`) to `MATTRAX_TENANT_CREATORS`.
+- Claim hints and pages are removed.
 
-## Simulator
+## Simulator properties
 
-Fake Durable Object behind the `Egress` WebSocket seam. Actions: connect and disconnect replicas, claim, publish, subscription start and lapse (which push `limits`), `usage`, APNs signing, enrollment against the limit. Properties:
-
-- After a server stays connected, Cloud's `tenant_access` for it equals the server's published access (liveness).
-- An account sees a tenant on mattrax.app exactly when the server's last published access matches it (safety).
-- Cloud issues a services grant for a self-hosted server only to its claimer or an account with `tenants:write` there.
-- A billing action happens only after the server answered `authorize` with `allowed`, or, while the server is disconnected, for an account the last published access gives `billing:manage`.
-- Enrollment is refused exactly when the server-wide limit applies to the tenant (not exempt) and other devices reach it.
-- The server's stored limits are the ones Cloud Services sent with their version.
-- A self-hosted server never receives a limit.
+- A routing row for (account, key) exists only if that key forwarded a fresh ID token Cloud issued to the account for the key's announced origin.
+- For a connected server, an account's dashboard entry equals the server's live `access` answer at that moment; offline servers show no tenants.
+- A billing action happens only after a live `access` answer containing `billing:manage` for that tenant.
+- A tenant created with a Cloud Services grant was allowed by `MATTRAX_TENANT_CREATORS` or by `tenants:write` on another tenant of that server.
+- A delivered `purged` leaves the tenant with no live subscription.
+- Enrollment is refused exactly when the server-wide limit applies to the tenant and other devices reach it; stored limits are the newest Cloud sent.
 - The server never changes access because of anything Cloud says.
 
 ## AGENTS.md (needs approval)
 
-- Remove **Organisation** and **Tenant link**.
-- Add **Server key**: "a server's ML-DSA-65 key, stored in the depot, which identifies it to Cloud Services. On Cloud Services a tenant is identified by server key and tenant ID."
-- Rewrite the Cloud Services bullets: accounts, tenants published by servers, billing per hosted tenant, APNs for connected servers, claim.
-- Rule: "Cloud Services never evaluates `tenant.access`; servers publish what their `mattrax` entries grant."
-- Add the `billing:manage` permission to the Permission examples if useful.
+- Cloud Services bullets: accounts; dashboard asks servers live, routed by Mattrax sign-ins; billing per hosted tenant (tenant is the Stripe customer); APNs for connected servers. Remove the Claim bullet.
+- Rule: "Cloud Services never evaluates or caches `tenant.access`; it asks the server live over the server's connection."
+- Mattrax Cloud rule: Cloud sets `MATTRAX_TENANT_CREATORS=services`.
 
 ## Follow-ups
 
-- Re-claiming a server, and transferring a claim.
-- Billing self-hosted tenants.
+- Billing self-hosted tenants (offline rule).
 - Remote access over the same connection.
-- Losing the depot loses the server key: the server reappears as a new identity, and a hosted server must never lose it because subscriptions are keyed on it.
-## Review hardening (2026-12-25)
-
-- **Grants are bound to a server key.** A grant request names the server key; `aud` is that key's last reported origin and the grant carries `server_key`. The server refuses a grant whose `server_key` isn't its own key ID. A rogue key reporting another server's origin can neither get grants for it nor block it.
-- **Origins are confirmed.** After `hello`, Cloud fetches `<origin>/api/v1/health` and marks the origin confirmed when `services.key_id` equals the connecting key. Servers that Cloud can't reach stay unconfirmed: the dashboard labels them, and their tenants are shown only to accounts matched by `subject` or `email`, never by `email_domain`.
-- **Limits are versioned.** The server-wide `limits` carries `version` (`servers.limits_version`); the server keeps only the newest it has seen, so a reordered or replayed push can't loosen or tighten it.
-- **`authorize` tokens** have `typ: mattrax-authorize+jwt`. `authorize` accepts only that type, and sessions and bearer checks refuse it.
-- **Email folding** is ASCII-only on both sides.
-- **Purge ends billing.** When a tenant disappears from a snapshot (purged), Cloud cancels its subscription. A snapshot is only published when every tenant in it was read successfully.
-- **Rate limits.** Claims: per account and per IP, and claim codes are 12 characters. New keys and APNs signing: per IP as well as per key.
+- Losing the depot loses the server key; a hosted server must never lose it because `tenant_billing` is keyed on it (backup requirement in `apps/mattrax/cloud/README.md`).
+- Fan-out latency on `/me/tenants` if accounts span many servers.
