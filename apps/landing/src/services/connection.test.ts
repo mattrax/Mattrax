@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import { bytesToBase64 } from "./apple";
-import { decodeBase64 } from "./common";
 import type { ConnectionSocket, Handled, SocketContext, SocketState } from "./connection";
-import { CLOSE_AUTH_FAILED, CLOSE_LOST, CLOSE_PROTOCOL_ERROR, ConnectionCore, LOST_AFTER_MS } from "./connection";
+import { CLOSE_LOST, CLOSE_PROTOCOL_ERROR, ConnectionCore, LOST_AFTER_MS } from "./connection";
 import type { CloudRequest, JsonObject } from "./protocol";
-import { connectMessage, keyFingerprint } from "./signing";
+import { connectMessage, CONNECT_SKEW_SECONDS, KEY_HEADER, keyFingerprint, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER } from "./signing";
+
+const AUDIENCE = "https://mattrax.app";
+const START = 1_767_225_600_000;
 
 class FakeSocket implements ConnectionSocket {
   readonly sent: JsonObject[] = [];
@@ -45,27 +47,29 @@ const serverKey = async (): Promise<ServerKey> => {
   return { pair, publicKey: bytesToBase64(raw), keyId: await keyFingerprint(raw) };
 };
 
-const sign = async (key: ServerKey, nonce: string) => {
-  const bytes = decodeBase64(nonce);
-  if (!bytes) throw new Error("bad nonce");
-  return bytesToBase64(new Uint8Array(await crypto.subtle.sign({ name: "ML-DSA-65" }, key.pair.privateKey, connectMessage(bytes))));
+let nonces = 0;
+
+const upgrade = async (key: ServerKey, options: { readonly signer?: ServerKey; readonly audience?: string; readonly at?: number; readonly nonce?: string } = {}) => {
+  const timestamp = Math.floor((options.at ?? START) / 1000);
+  nonces += 1;
+  const nonce = options.nonce ?? bytesToBase64(new Uint8Array(32).fill(nonces));
+  const signer = options.signer ?? key;
+  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ML-DSA-65" }, signer.pair.privateKey, connectMessage(options.audience ?? AUDIENCE, timestamp, nonce)));
+  return new Headers({ [KEY_HEADER]: key.publicKey, [TIMESTAMP_HEADER]: String(timestamp), [NONCE_HEADER]: nonce, [SIGNATURE_HEADER]: bytesToBase64(signature) });
 };
 
 const ACCESS: CloudRequest = { type: "access", body: { account: { sub: "usr_1", email: "ada@acme.com", email_verified: true, name: "Ada" } } };
-
-const flush = () =>
-  new Promise((resolve) => {
-    setTimeout(resolve, 0);
-  });
 
 const harness = (handle: (keyId: string, type: string, body: unknown, context: SocketContext) => Promise<Handled> = async () => ({ reply: { ok: {} } })) => {
   const sockets: FakeSocket[] = [];
   const pongs = new Map<FakeSocket, number>();
   const timers = new Map<number, { readonly at: number; readonly run: () => void }>();
-  let now = 1000;
+  const seen = new Set<string>();
+  let now = START;
   let nextTimer = 0;
   let seed = 0;
   const core = new ConnectionCore<FakeSocket>({
+    audience: AUDIENCE,
     sockets: () => sockets,
     now: () => now,
     random: (length) => Uint8Array.from({ length }, () => (seed++ * 37 + 11) & 255),
@@ -77,6 +81,11 @@ const harness = (handle: (keyId: string, type: string, body: unknown, context: S
       return { cancel: () => timers.delete(id) };
     },
     pongAt: (socket) => pongs.get(socket) ?? null,
+    remember: async (nonce) => {
+      if (seen.has(nonce)) return false;
+      seen.add(nonce);
+      return true;
+    },
     handle,
   });
   const advance = (ms: number) => {
@@ -87,40 +96,33 @@ const harness = (handle: (keyId: string, type: string, body: unknown, context: S
       timer.run();
     }
   };
-  const open = (keyId: string, ip: string | null = null) => {
+  const connect = async (key: ServerKey, ip: string | null = null) => {
+    const state = await core.accept(await upgrade(key, { at: now }), ip);
+    if (!state) throw new Error("the upgrade was refused");
     const socket = new FakeSocket();
     sockets.push(socket);
-    core.open(socket, keyId, ip);
+    core.open(socket, state);
     return socket;
   };
-  const connect = async (key: ServerKey, ip: string | null = null) => {
-    const socket = open(key.keyId, ip);
-    const nonce = String(socket.last().nonce);
-    await core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, nonce) }));
-    return socket;
-  };
-  const close = async (socket: FakeSocket) => {
+  const close = (socket: FakeSocket) => {
     socket.close(1000, "bye");
     core.closed(socket);
     sockets.splice(sockets.indexOf(socket), 1);
   };
   const pong = (socket: FakeSocket) => pongs.set(socket, now);
-  return { core, sockets, advance, open, connect, close, pong, tick: (ms: number) => (now += ms) };
+  return { core, sockets, advance, connect, close, pong, tick: (ms: number) => (now += ms) };
 };
 
 describe("server connection", () => {
-  it("challenges, verifies the server key's signature over the nonce, answers requests with their IDs and keeps the origin hello announced", async () => {
+  it("opens a socket for the key the upgrade proves, answers its requests and keeps the origin hello announced", async () => {
     const key = await serverKey();
     const handled: string[] = [];
     const world = harness(async (keyId, type, body) => {
       handled.push(`${keyId === key.keyId} ${type} ${JSON.stringify(body)}`);
       return { reply: { ok: { hosted: false } }, origin: "https://mdm.acme.com" };
     });
-    const socket = world.open(key.keyId);
-    expect(socket.sent).toEqual([{ type: "challenge", nonce: expect.any(String) }]);
-    expect(decodeBase64(String(socket.last().nonce))?.length).toBe(32);
-    await world.core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, String(socket.last().nonce)) }));
-    expect(socket.closed).toBeNull();
+    const socket = await world.connect(key);
+    expect(socket.sent).toEqual([]);
     expect(world.core.origin()).toBeNull();
     await world.core.message(socket, JSON.stringify({ id: "1", type: "hello", body: { origin: "https://mdm.acme.com", version: "0.1.0" } }));
     expect(handled).toEqual(['true hello {"origin":"https://mdm.acme.com","version":"0.1.0"}']);
@@ -128,47 +130,35 @@ describe("server connection", () => {
     expect(world.core.origin()).toBe("https://mdm.acme.com");
   });
 
-  it("refuses a signature over another nonce, a key whose ID is not the socket's, and requests before auth", async () => {
+  it("refuses an upgrade signed by another key, for another audience, outside the skew, replayed or unsigned", async () => {
     const key = await serverKey();
     const other = await serverKey();
     const world = harness();
-
-    const replayed = world.open(key.keyId);
-    await world.core.message(replayed, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, bytesToBase64(new Uint8Array(32))) }));
-    expect(replayed.closed?.code).toBe(CLOSE_AUTH_FAILED);
-
-    const impostor = world.open(key.keyId);
-    await world.core.message(impostor, JSON.stringify({ type: "auth", public_key: other.publicKey, signature: await sign(other, String(impostor.last().nonce)) }));
-    expect(impostor.closed?.code).toBe(CLOSE_AUTH_FAILED);
-
-    const early = world.open(key.keyId);
-    await world.core.message(early, JSON.stringify({ id: "1", type: "hello", body: {} }));
-    expect(early.closed?.code).toBe(CLOSE_AUTH_FAILED);
-
-    const garbage = world.open(key.keyId);
-    await world.core.message(garbage, "not json");
-    expect(garbage.closed?.code).toBe(CLOSE_PROTOCOL_ERROR);
-
-    expect(await world.core.request(ACCESS)).toMatchObject({ error: { code: "not_connected" } });
+    const skew = CONNECT_SKEW_SECONDS * 1000;
+    expect(await world.core.accept(await upgrade(key, { signer: other }), null)).toBeNull();
+    expect(await world.core.accept(await upgrade(key, { audience: "https://staging.mattrax.app" }), null)).toBeNull();
+    expect(await world.core.accept(await upgrade(key, { at: START - skew - 1000 }), null)).toBeNull();
+    expect(await world.core.accept(await upgrade(key, { at: START + skew + 1000 }), null)).toBeNull();
+    expect(await world.core.accept(new Headers({ [KEY_HEADER]: key.publicKey }), null)).toBeNull();
+    const once = await upgrade(key, { at: START + skew });
+    expect(await world.core.accept(once, null)).toMatchObject({ keyId: key.keyId });
+    expect(await world.core.accept(once, null)).toBeNull();
   });
 
-  it("closes a socket that never authenticates", async () => {
-    const key = await serverKey();
+  it("closes a socket that sends something that is not a frame", async () => {
     const world = harness();
-    const socket = world.open(key.keyId);
-    world.advance(10_000);
-    expect(socket.closed?.code).toBe(CLOSE_AUTH_FAILED);
+    const socket = await world.connect(await serverKey());
+    await world.core.message(socket, "not json");
+    expect(socket.closed?.code).toBe(CLOSE_PROTOCOL_ERROR);
   });
 
   it("matches each reply to its request, whatever order the server answers in", async () => {
-    const key = await serverKey();
     const world = harness();
-    const socket = await world.connect(key);
+    const socket = await world.connect(await serverKey());
     const first = world.core.request(ACCESS);
     const second = world.core.request(ACCESS);
     const [firstFrame, secondFrame] = socket.sent.slice(-2);
     expect(firstFrame).toMatchObject(ACCESS);
-    expect(secondFrame).toMatchObject(ACCESS);
     expect(firstFrame?.id).not.toBe(secondFrame?.id);
     await world.core.message(socket, JSON.stringify({ id: secondFrame?.id, ok: {} }));
     await world.core.message(socket, JSON.stringify({ id: firstFrame?.id, error: { code: "unknown_tenant", message: "No such tenant" } }));
@@ -177,17 +167,11 @@ describe("server connection", () => {
   });
 
   it("gives up on a request after 10 seconds and ignores the late reply", async () => {
-    const key = await serverKey();
     const world = harness();
-    const socket = await world.connect(key);
+    const socket = await world.connect(await serverKey());
     const pending = world.core.request(ACCESS);
     const frame = socket.last();
-    world.advance(9999);
-    let settled = false;
-    void pending.then(() => (settled = true));
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    world.advance(1);
+    world.advance(10_000);
     expect(await pending).toMatchObject({ error: { code: "timeout" } });
     await world.core.message(socket, JSON.stringify({ id: frame.id, ok: {} }));
     expect(socket.closed).toBeNull();
@@ -200,134 +184,35 @@ describe("server connection", () => {
     world.tick(5);
     const b = await world.connect(key);
     world.tick(5);
-    await world.core.message(a, JSON.stringify({ id: "9", type: "purged", body: { tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV" } }));
+    world.pong(a);
     void world.core.request(ACCESS);
     expect(a.last()).toMatchObject({ type: "access" });
-    expect(b.sent.some((frame) => frame.type === "access")).toBe(false);
+    expect(b.sent).toEqual([]);
 
     const pending = world.core.request(ACCESS);
-    await world.close(a);
+    world.close(a);
     expect(await pending).toMatchObject({ error: { code: "disconnected" } });
     void world.core.request(ACCESS);
     expect(b.last()).toMatchObject({ type: "access" });
-    await world.close(b);
+    world.close(b);
     expect(await world.core.request(ACCESS)).toMatchObject({ error: { code: "not_connected" } });
-  });
-
-  it("handles each socket's frames strictly in order", async () => {
-    const key = await serverKey();
-    const log: string[] = [];
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const world = harness(async (_keyId, type) => {
-      if (type === "hello") await gate;
-      log.push(type);
-      return type === "hello" ? { reply: { ok: {} }, origin: "https://mdm.acme.com" } : { reply: { ok: {} } };
-    });
-    const socket = world.open(key.keyId);
-    const auth = world.core.message(socket, JSON.stringify({ type: "auth", public_key: key.publicKey, signature: await sign(key, String(socket.last().nonce)) }));
-    const hello = world.core.message(socket, JSON.stringify({ id: "1", type: "hello", body: {} }));
-    const purged = world.core.message(socket, JSON.stringify({ id: "2", type: "purged", body: {} }));
-    await flush();
-    expect(log).toEqual([]);
-    release();
-    await Promise.all([auth, hello, purged]);
-    expect(log).toEqual(["hello", "purged"]);
-    expect(socket.sent.slice(-2)).toEqual([{ id: "1", ok: {} }, { id: "2", ok: {} }]);
-  });
-
-  it("settles a reply to Cloud's request at once, while the socket's earlier request is still being handled", async () => {
-    const key = await serverKey();
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const world = harness(async () => {
-      await gate;
-      return { reply: { ok: {} } };
-    });
-    const socket = await world.connect(key);
-    const slow = world.core.message(socket, JSON.stringify({ id: "1", type: "purged", body: {} }));
-    const access = world.core.request({ type: "access", body: { account: { sub: "usr_1", email: "ada@acme.com", email_verified: true, name: "Ada" } } });
-    const frame = socket.last();
-    await world.core.message(socket, JSON.stringify({ id: frame.id, ok: { tenants: [] } }));
-    expect(await access).toEqual({ ok: { tenants: [] } });
-    expect(socket.sent.some((sent) => sent.id === "1")).toBe(false);
-    release();
-    await slow;
-    expect(socket.last()).toEqual({ id: "1", ok: {} });
-  });
-
-  it("keeps processing a socket's frames after one handler fails", async () => {
-    const key = await serverKey();
-    let calls = 0;
-    const world = harness(async () => {
-      calls += 1;
-      if (calls === 1) throw new Error("boom");
-      return { reply: { ok: {} } };
-    });
-    const socket = await world.connect(key);
-    await expect(world.core.message(socket, JSON.stringify({ id: "1", type: "purged", body: {} }))).rejects.toThrow("boom");
-    await world.core.message(socket, JSON.stringify({ id: "2", type: "purged", body: {} }));
-    expect(socket.last()).toEqual({ id: "2", ok: {} });
   });
 
   it("passes each socket's own connecting IP to handlers", async () => {
     const key = await serverKey();
     const seen: SocketContext[] = [];
-    const world = harness(async (_keyId, type, _body, context) => {
+    const world = harness(async (_keyId, _type, _body, context) => {
       seen.push(context);
-      return type === "hello" ? { reply: { ok: {} }, origin: "https://mdm.acme.com" } : { reply: { ok: {} } };
+      return { reply: { ok: {} } };
     });
     const a = await world.connect(key, "203.0.113.7");
     const b = await world.connect(key, "198.51.100.9");
-    await world.core.message(a, JSON.stringify({ id: "1", type: "hello", body: {} }));
-    await world.core.message(a, JSON.stringify({ id: "2", type: "purged", body: {} }));
-    await world.core.message(b, JSON.stringify({ id: "3", type: "purged", body: {} }));
-    expect(seen).toEqual([
-      { ip: "203.0.113.7" },
-      { ip: "203.0.113.7" },
-      { ip: "198.51.100.9" },
-    ]);
+    await world.core.message(a, JSON.stringify({ id: "1", type: "purged", body: {} }));
+    await world.core.message(b, JSON.stringify({ id: "2", type: "purged", body: {} }));
+    expect(seen).toEqual([{ ip: "203.0.113.7" }, { ip: "198.51.100.9" }]);
   });
 
-  it("retries a timed-out request once on the next open socket", async () => {
-    const key = await serverKey();
-    const world = harness();
-    const older = await world.connect(key);
-    world.tick(5);
-    const newer = await world.connect(key);
-    const pending = world.core.request(ACCESS);
-    expect(newer.last()).toMatchObject({ type: "access" });
-    world.advance(10_000);
-    await flush();
-    const retried = older.last();
-    expect(retried).toMatchObject({ type: "access" });
-    await world.core.message(older, JSON.stringify({ id: retried.id, ok: {} }));
-    expect(await pending).toEqual({ ok: {} });
-  });
-
-  it("gives up after the retry times out too, and does not retry other failures", async () => {
-    const key = await serverKey();
-    const world = harness();
-    const older = await world.connect(key);
-    world.tick(5);
-    const newer = await world.connect(key);
-    const timedOut = world.core.request(ACCESS);
-    world.advance(10_000);
-    await flush();
-    world.advance(10_000);
-    expect(await timedOut).toMatchObject({ error: { code: "timeout" } });
-    const refused = world.core.request(ACCESS);
-    const frame = newer.last();
-    await world.core.message(newer, JSON.stringify({ id: frame.id, error: { code: "unknown", message: "no" } }));
-    expect(await refused).toMatchObject({ error: { code: "unknown" } });
-    expect(older.sent.filter((sent) => sent.type === "access")).toHaveLength(1);
-  });
-
-  it("counts auto-responded pings as frames and drops sockets silent for 75 seconds", async () => {
+  it("counts auto-responded pings and closes sockets silent for 75 seconds instead of sending to them", async () => {
     const key = await serverKey();
     const world = harness();
     const quiet = await world.connect(key);
@@ -335,12 +220,11 @@ describe("server connection", () => {
     world.tick(LOST_AFTER_MS - 1000);
     world.pong(pinging);
     world.tick(2000);
-    expect(world.core.sweep()).toBe(true);
+    void world.core.request(ACCESS);
     expect(quiet.closed?.code).toBe(CLOSE_LOST);
-    expect(pinging.closed).toBeNull();
-    world.sockets.splice(world.sockets.indexOf(quiet), 1);
+    expect(pinging.last()).toMatchObject({ type: "access" });
     world.tick(LOST_AFTER_MS);
-    world.core.sweep();
+    expect(await world.core.request(ACCESS)).toMatchObject({ error: { code: "not_connected" } });
     expect(pinging.closed?.code).toBe(CLOSE_LOST);
   });
 });

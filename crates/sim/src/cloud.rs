@@ -1,7 +1,7 @@
 //! Cloud Services' side of the server connection, in process: the Durable
 //! Object every replica's WebSocket reaches through the `Egress::connect` seam, the
 //! origin each key announced, and Stripe's subscriptions. Its rules mirror
-//! `apps/landing`: the handshake, routing requests to the most recently active socket,
+//! `apps/landing`: the signed upgrade, routing requests to the most recently active socket,
 //! answering `ping` with `pong`, `hello` with whether the key is hosted, `usage` with
 //! the tenant's flags, and `purged` by cancelling that tenant's subscription. It sends
 //! the server only what landing sends.
@@ -15,10 +15,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{Sink, StreamExt as _};
 use mttx_egress::{ConnectFuture, WebSocket, WebSocketRequest};
-use mttx_services_sdk::signing::verify_auth;
+use mttx_services_sdk::signing::CONNECT_SKEW_SECONDS;
 use mttx_services_sdk::{
-    ApnsSign, ApnsSignReply, Challenge, CloudInbound, CloudRequest, Empty, Handshake, Hello,
-    HelloReply, Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, TenantFlags, Usage,
+    ApnsSign, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, Hello, HelloReply,
+    Outcome, Purged, RequestFrame, ResponseFrame, ServerRequest, TenantFlags, Usage,
     decode_cloud_inbound, encode,
 };
 use serde_json::json;
@@ -26,6 +26,7 @@ use tokio::sync::oneshot;
 
 use crate::net::REPLICA_HEADER;
 use crate::services::ServicesFake;
+use crate::world::SERVICES_URL;
 
 /// The devices a hosted tenant without a live subscription may have, Cloud Services'
 /// `FREE_DEVICES`. Landing defaults to 5; the simulation allows 1 so a short trial
@@ -46,12 +47,9 @@ struct Socket {
     id: u64,
     /// The replica that opened it, from the simulation's own header.
     replica: Option<usize>,
-    /// The `X-Mattrax-Key-Id` of the upgrade.
-    key_header: String,
-    nonce: String,
-    /// The key the socket proved, once it authenticated.
-    key_id: Option<String>,
-    /// When the socket last sent anything, by Cloud Services' activity count.
+    /// The key the upgrade proved.
+    key_id: String,
+    /// When the socket opened or last pinged, by Cloud Services' activity count.
     active_at: u64,
     /// The origin the socket announced in `hello`.
     origin: Option<String>,
@@ -114,6 +112,8 @@ pub(crate) struct Cloud {
     pub server_key: Option<String>,
     /// Whether the world's server key is in `HOSTED_SERVER_KEYS`.
     pub hosted_world: bool,
+    /// The nonces of accepted upgrades, until their timestamps go stale.
+    nonces: BTreeMap<String, i64>,
 }
 
 impl Cloud {
@@ -124,7 +124,7 @@ impl Cloud {
     fn authenticated<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a Socket> + 'a {
         self.sockets
             .iter()
-            .filter(move |socket| socket.open() && socket.key_id.as_deref() == Some(key))
+            .filter(move |socket| socket.open() && socket.key_id == key)
     }
 
     /// The replicas whose sockets are open and authenticated.
@@ -142,7 +142,7 @@ impl Cloud {
     fn target(&self, key: &str) -> Option<usize> {
         let mut best: Option<(usize, u64)> = None;
         for (index, socket) in self.sockets.iter().enumerate() {
-            if !socket.open() || socket.key_id.as_deref() != Some(key) {
+            if !socket.open() || socket.key_id != key {
                 continue;
             }
             if best.is_none_or(|(_, at)| socket.active_at >= at) {
@@ -304,7 +304,7 @@ impl Cloud {
     pub(crate) fn claimants(&self, origin: &str) -> BTreeSet<String> {
         self.sockets
             .iter()
-            .filter_map(|socket| socket.key_id.clone())
+            .map(|socket| socket.key_id.clone())
             .filter(|key| self.origin(key).as_deref() == Some(origin))
             .collect()
     }
@@ -322,53 +322,60 @@ impl ServicesFake {
         self.cloud.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn random_bytes<const N: usize>(&self) -> [u8; N] {
-        let mut bytes = [0_u8; N];
-        self.entropy.fill_bytes(&mut bytes);
-        bytes
-    }
-
     /// The Worker's upgrade route and the Durable Object's `fetch`: accepts the
-    /// socket and sends the challenge.
+    /// socket when its signature proves a key for Cloud Services, now, with a nonce
+    /// not seen before.
     pub(crate) fn upgrade(&self, request: &WebSocketRequest) -> ConnectFuture<'_> {
-        let replica = request
-            .headers
-            .get(REPLICA_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<usize>().ok());
-        let key_header = request
-            .headers
-            .get(mttx_services_sdk::KEY_ID_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let path_ok = request.url.path() == mttx_services_sdk::CONNECT_PATH;
-        let nonce = STANDARD.encode(self.random_bytes::<32>());
+        let header = |name: &str| {
+            request
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+        };
+        let replica = header(REPLICA_HEADER).and_then(|value| value.parse::<usize>().ok());
+        let now = self.clock.now().unix_timestamp();
+        let audience = url::Url::parse(SERVICES_URL)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        let proved = Connect::from_headers(header)
+            .filter(|_| request.url.path() == mttx_services_sdk::CONNECT_PATH)
+            .and_then(|connect| {
+                let key = connect.verify(&audience, now).ok()?;
+                Some((key, connect))
+            });
         let accepted = {
             let mut cloud = self.cloud();
             cloud.activity += 1;
-            if !path_ok || !key_header.starts_with("sha256:") {
-                Err("Cloud Services refused the upgrade")
-            } else if replica.is_some_and(|replica| cloud.blocked.contains(&replica)) {
-                Err("Cloud Services can't be reached")
-            } else {
-                let (to_server, from_cloud) = futures_channel::mpsc::unbounded::<String>();
-                let _ = to_server.unbounded_send(encode(&Handshake::Challenge(Challenge {
-                    nonce: nonce.clone(),
-                })));
-                cloud.next_socket += 1;
-                let id = cloud.next_socket;
-                cloud.sockets.push(Socket {
-                    id,
-                    replica,
-                    key_header,
-                    nonce,
-                    key_id: None,
-                    active_at: 0,
-                    origin: None,
-                    to_server: Some(to_server),
-                });
-                Ok((id, from_cloud))
+            cloud
+                .nonces
+                .retain(|_, timestamp| now - *timestamp <= CONNECT_SKEW_SECONDS.cast_signed());
+            match proved {
+                Some((key_id, connect))
+                    if !cloud.nonces.contains_key(&connect.nonce)
+                        && !replica.is_some_and(|replica| cloud.blocked.contains(&replica)) =>
+                {
+                    cloud.nonces.insert(connect.nonce, connect.timestamp);
+                    let (to_server, from_cloud) = futures_channel::mpsc::unbounded::<String>();
+                    cloud.next_socket += 1;
+                    let id = cloud.next_socket;
+                    let active_at = cloud.activity;
+                    if replica.is_some() && cloud.server_key.is_none() {
+                        cloud.server_key = Some(key_id.clone());
+                    }
+                    cloud.sockets.push(Socket {
+                        id,
+                        replica,
+                        key_id,
+                        active_at,
+                        origin: None,
+                        to_server: Some(to_server),
+                    });
+                    Ok((id, from_cloud))
+                }
+                Some(_) if replica.is_some_and(|replica| cloud.blocked.contains(&replica)) => {
+                    Err("Cloud Services can't be reached")
+                }
+                _ => Err("Cloud Services refused the upgrade"),
             }
         };
         let fake = self.me.clone();
@@ -396,31 +403,12 @@ impl ServicesFake {
             cloud.close(index);
             return Ok(());
         };
-        let activity = cloud.activity;
-        let Some(key) = cloud.sockets[index].key_id.clone() else {
-            let CloudInbound::Auth(auth) = frame else {
-                cloud.close(index);
-                return Ok(());
-            };
-            let socket = &cloud.sockets[index];
-            match verify_auth(&auth, &socket.nonce) {
-                Ok(key) if key == socket.key_header => {
-                    let replica = socket.replica;
-                    let socket = &mut cloud.sockets[index];
-                    socket.key_id = Some(key.clone());
-                    socket.active_at = activity;
-                    if replica.is_some() && cloud.server_key.is_none() {
-                        cloud.server_key = Some(key);
-                    }
-                }
-                _ => cloud.close(index),
-            }
-            return Ok(());
-        };
-        cloud.sockets[index].active_at = activity;
+        let key = cloud.sockets[index].key_id.clone();
         match frame {
-            CloudInbound::Ping => cloud.write(index, mttx_services_sdk::PONG.to_owned()),
-            CloudInbound::Auth(_) => cloud.close(index),
+            CloudInbound::Ping => {
+                cloud.sockets[index].active_at = cloud.activity;
+                cloud.write(index, mttx_services_sdk::PONG.to_owned());
+            }
             CloudInbound::Request(RequestFrame { id, request }) => {
                 let outcome = self.handle(&mut cloud, index, &key, request);
                 cloud.write(index, encode(&ResponseFrame { id, outcome }));

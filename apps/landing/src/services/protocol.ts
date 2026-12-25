@@ -11,17 +11,6 @@ export interface JsonObject {
   readonly [key: string]: Json;
 }
 
-export interface Challenge {
-  readonly type: "challenge";
-  readonly nonce: string;
-}
-
-export interface Auth {
-  readonly type: "auth";
-  readonly public_key: string;
-  readonly signature: string;
-}
-
 export interface RequestFrame {
   readonly kind: "request";
   readonly id: string;
@@ -46,7 +35,7 @@ export interface ErrorFrame {
   readonly error: ErrorBody;
 }
 
-export type Frame = ({ readonly kind: "auth" } & Auth) | RequestFrame | OkFrame | ErrorFrame;
+export type Frame = RequestFrame | OkFrame | ErrorFrame;
 
 export interface Hello {
   readonly origin: string;
@@ -123,10 +112,6 @@ export function parseFrame(text: string): Frame | null {
     return null;
   }
   if (!isObject(value)) return null;
-  if (value.type === "auth" && keysAre(value, ["type", "public_key", "signature"])) {
-    if (!isString(value.public_key, 8192) || !isString(value.signature, 8192)) return null;
-    return { kind: "auth", type: "auth", public_key: value.public_key, signature: value.signature };
-  }
   if (!isString(value.id, 128)) return null;
   if (keysAre(value, ["id", "type", "body"]) && isString(value.type, 64)) return { kind: "request", id: value.id, type: value.type, body: value.body };
   if (keysAre(value, ["id", "ok"])) return { kind: "ok", id: value.id, ok: value.ok };
@@ -200,7 +185,6 @@ export const helloReplyBody = (reply: HelloReply): JsonObject => ({ hosted: repl
 
 export const flagsBody = (flags: TenantFlags): JsonObject => (flags.enrollment_blocked === undefined ? {} : { enrollment_blocked: flags.enrollment_blocked });
 
-export const challengeFrame = (nonce: string): Challenge => ({ type: "challenge", nonce });
 export const requestFrame = (id: string, request: CloudRequest) => ({ id, type: request.type, body: request.body });
 export const okFrame = (id: string, ok: unknown) => ({ id, ok });
 export const errorFrame = (id: string, error: ErrorBody) => ({ id, error: { code: error.code, message: error.message } });

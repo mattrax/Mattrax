@@ -2,11 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 import type { CloudRequest, Json } from "./protocol";
-import { decodeBase64 } from "./common";
-import { connectMessage, keyFingerprint, verifyMlDsa65 } from "./signing";
+import { KEY_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyConnect } from "./signing";
 import { accessAccount } from "./tenants";
 import {
-  challengeFrame,
   errorFrame,
   flagsBody,
   helloReplyBody,
@@ -52,13 +50,6 @@ const cloudReply = (name: string, type: CloudRequest["type"]) => () => {
 };
 
 const checks: Record<string, () => void | Promise<void>> = {
-  "challenge.json": () => {
-    const value = fixture("challenge.json") as { nonce: string };
-    expect(challengeFrame(value.nonce)).toEqual(value);
-  },
-  "auth.json": () => {
-    expect(parseFrame(text("auth.json"))).toMatchObject({ kind: "auth", ...(fixture("auth.json") as object) });
-  },
   "hello.request.json": () => {
     const frame = request("hello.request.json");
     expect(frame.type).toBe("hello");
@@ -106,15 +97,19 @@ const checks: Record<string, () => void | Promise<void>> = {
   }),
   "access.response.json": cloudReply("access.response.json", "access"),
   "connect.json": async () => {
-    const connect = fixture("connect.json") as { key_id: string };
-    const auth = fixture("auth.json") as { public_key: string; signature: string };
-    const challenge = fixture("challenge.json") as { nonce: string };
-    const publicKey = decodeBase64(auth.public_key);
-    const signature = decodeBase64(auth.signature);
-    const nonce = decodeBase64(challenge.nonce);
-    if (!publicKey || !signature || !nonce) throw new Error("auth.json or challenge.json is not base64");
-    expect(await keyFingerprint(publicKey)).toBe(connect.key_id);
-    expect(await verifyMlDsa65(publicKey, signature, connectMessage(nonce))).toBe(true);
+    const vector = fixture("connect.json") as {
+      key_id: string;
+      audience: string;
+      connect: { public_key: string; timestamp: number; nonce: string; signature: string };
+    };
+    const { connect } = vector;
+    const headers = new Headers({
+      [KEY_HEADER]: connect.public_key,
+      [TIMESTAMP_HEADER]: String(connect.timestamp),
+      [NONCE_HEADER]: connect.nonce,
+      [SIGNATURE_HEADER]: connect.signature,
+    });
+    expect(await verifyConnect(headers, vector.audience, connect.timestamp)).toEqual({ keyId: vector.key_id, timestamp: connect.timestamp, nonce: connect.nonce });
   },
 };
 
@@ -135,7 +130,7 @@ describe("connection message fixtures", () => {
   });
 
   it("refuses frames that are not one of the shapes", () => {
-    for (const frame of ["", "[]", "{}", '{"id":"1"}', '{"id":"1","type":"hello"}', '{"type":"auth","public_key":"a"}', '{"id":"1","ok":{},"type":"x"}']) {
+    for (const frame of ["", "[]", "{}", '{"id":"1"}', '{"id":"1","type":"hello"}', '{"id":"1","ok":{},"type":"x"}']) {
       expect(parseFrame(frame)).toBeNull();
     }
   });

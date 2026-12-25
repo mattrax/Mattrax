@@ -6,7 +6,7 @@
 )]
 #![allow(clippy::unwrap_used)]
 //! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
-//! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, `access`,
+//! endpoint behind the `Egress` WebSocket seam: the signed upgrade, `hello`, `access`,
 //! `usage`, `purged` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
@@ -32,7 +32,6 @@ async fn connected() -> (TestServer, FakeCloud, CloudSocket) {
 }
 
 async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk::Hello {
-    socket.handshake().await;
     let request = socket.request().await;
     let ServerRequest::Hello(hello) = request.request else {
         panic!("expected hello, got {:?}", request.request);
@@ -76,12 +75,12 @@ async fn the_server_proves_its_key_and_says_hello() {
 
 #[tokio::test]
 async fn the_key_survives_reconnects() {
-    let (server, cloud, mut socket) = connected().await;
-    let first = socket.handshake().await;
+    let (server, cloud, socket) = connected().await;
+    let first = socket.key_id.clone().unwrap();
     drop(socket);
 
-    let mut socket = cloud.accept().await;
-    assert_eq!(socket.handshake().await, first);
+    let socket = cloud.accept().await;
+    assert_eq!(socket.key_id.as_deref(), Some(first.as_str()));
     assert_eq!(
         health(&server).await.services.key_id.as_deref(),
         Some(first.as_str())

@@ -1,15 +1,14 @@
 export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
 export const ML_DSA_65_SIGNATURE_BYTES = 3309;
 export const CONNECT_NONCE_BYTES = 32;
-export const KEY_ID_HEADER = "x-mattrax-key-id";
+export const CONNECT_SKEW_SECONDS = 300;
+export const KEY_HEADER = "x-mattrax-key";
+export const TIMESTAMP_HEADER = "x-mattrax-timestamp";
+export const NONCE_HEADER = "x-mattrax-nonce";
+export const SIGNATURE_HEADER = "x-mattrax-signature";
 
-const CONNECT_DOMAIN = new TextEncoder().encode("mattrax services connect\n");
-
-export function connectMessage(nonce: Uint8Array): Uint8Array<ArrayBuffer> {
-  const message = new Uint8Array(CONNECT_DOMAIN.length + nonce.length);
-  message.set(CONNECT_DOMAIN, 0);
-  message.set(nonce, CONNECT_DOMAIN.length);
-  return message;
+export function connectMessage(audience: string, timestamp: number, nonce: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`mattrax services connect\n${audience}\n${timestamp}\n${nonce}`);
 }
 
 export async function sha256HexBytes(data: Uint8Array<ArrayBuffer>): Promise<string> {
@@ -37,4 +36,37 @@ export async function verifyMlDsa65(
   } catch {
     return false;
   }
+}
+
+const decodeBase64 = (value: string): Uint8Array<ArrayBuffer> | null => {
+  try {
+    return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+};
+
+export interface Connect {
+  readonly keyId: string;
+  readonly timestamp: number;
+  readonly nonce: string;
+}
+
+/** The key ID an upgrade claims, before its signature is checked. */
+export async function claimedKeyId(headers: Headers): Promise<string | null> {
+  const publicKey = decodeBase64(headers.get(KEY_HEADER) ?? "");
+  return publicKey?.length === ML_DSA_65_PUBLIC_KEY_BYTES ? keyFingerprint(publicKey) : null;
+}
+
+/** The key an upgrade proves: signed for `audience` within the allowed skew of `now`. */
+export async function verifyConnect(headers: Headers, audience: string, now: number): Promise<Connect | null> {
+  const publicKey = decodeBase64(headers.get(KEY_HEADER) ?? "");
+  const signature = decodeBase64(headers.get(SIGNATURE_HEADER) ?? "");
+  const nonce = headers.get(NONCE_HEADER) ?? "";
+  const stamp = headers.get(TIMESTAMP_HEADER) ?? "";
+  const timestamp = /^-?\d{1,15}$/.test(stamp) ? Number(stamp) : null;
+  if (!publicKey || !signature || timestamp === null || decodeBase64(nonce)?.length !== CONNECT_NONCE_BYTES) return null;
+  if (Math.abs(now - timestamp) > CONNECT_SKEW_SECONDS) return null;
+  if (!(await verifyMlDsa65(publicKey, signature, connectMessage(audience, timestamp, nonce)))) return null;
+  return { keyId: await keyFingerprint(publicKey), timestamp, nonce };
 }

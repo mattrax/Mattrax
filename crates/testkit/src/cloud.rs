@@ -2,15 +2,13 @@
 
 use std::sync::Arc;
 
-use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use mttx_egress::{
     ConnectFuture, Egress, Policy, Request, ReqwestEgress, SendFuture, WebSocket, WebSocketRequest,
 };
-use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
-    Challenge, CloudInbound, CloudRequest, Handshake, Outcome, RequestFrame, ResponseFrame,
-    ServerRequest, decode_cloud_inbound, encode,
+    CloudInbound, CloudRequest, Connect, Outcome, RequestFrame, ResponseFrame, ServerRequest,
+    decode_cloud_inbound, encode,
 };
 use tokio::sync::{Mutex, mpsc};
 
@@ -60,11 +58,7 @@ impl Egress for FakeCloud {
         let (to_cloud, from_server) = futures_channel::mpsc::unbounded::<String>();
         let socket = CloudSocket {
             url: request.url.to_string(),
-            key_id: request
-                .headers
-                .get(mttx_services_sdk::KEY_ID_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
+            key_id: proved_key(&request),
             to_server,
             from_server,
             next_id: 0,
@@ -87,7 +81,7 @@ impl Egress for FakeCloud {
 /// One replica's socket, as Cloud Services' Durable Object sees it.
 pub struct CloudSocket {
     pub url: String,
-    /// The `X-Mattrax-Key-Id` header of the upgrade.
+    /// The server key the upgrade's signature proved.
     pub key_id: Option<String>,
     to_server: futures_channel::mpsc::UnboundedSender<String>,
     from_server: futures_channel::mpsc::UnboundedReceiver<String>,
@@ -113,22 +107,6 @@ impl CloudSocket {
                 CloudInbound::Ping => self.send_text(mttx_services_sdk::PONG.to_owned()),
                 frame => return Some(frame),
             }
-        }
-    }
-
-    /// Sends a challenge and checks the replica's `auth`. Returns the key ID it proved.
-    pub async fn handshake(&mut self) -> String {
-        let nonce = base64::engine::general_purpose::STANDARD.encode(rand_nonce());
-        self.send_text(encode(&Handshake::Challenge(Challenge {
-            nonce: nonce.clone(),
-        })));
-        match self.recv().await {
-            Some(CloudInbound::Auth(auth)) => {
-                let key_id = verify_auth(&auth, &nonce).expect("the auth signature verifies");
-                assert_eq!(self.key_id.as_deref(), Some(key_id.as_str()));
-                key_id
-            }
-            other => panic!("expected auth, got {other:?}"),
         }
     }
 
@@ -174,8 +152,21 @@ impl CloudSocket {
     pub fn close(self) {}
 }
 
-fn rand_nonce() -> [u8; 32] {
-    let mut nonce = [0u8; 32];
-    mttx_domain::Entropy::fill_bytes(&mttx_domain::SystemEntropy, &mut nonce);
-    nonce
+fn proved_key(request: &WebSocketRequest) -> Option<String> {
+    let connect = Connect::from_headers(|name| {
+        request
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    })?;
+    let mut audience = request.url.clone();
+    let scheme = if audience.scheme() == "wss" {
+        "https"
+    } else {
+        "http"
+    };
+    audience.set_scheme(scheme).ok()?;
+    connect
+        .verify(&audience.origin().ascii_serialization(), connect.timestamp)
+        .ok()
 }

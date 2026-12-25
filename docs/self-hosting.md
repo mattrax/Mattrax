@@ -300,7 +300,9 @@ only firewall rule it needs is outbound port 443 to mattrax.app. If the
 connection drops, the replica reconnects with backoff.
 
 On connecting, the server proves its [server key](#server-key) and tells
-Cloud Services its public URL and version. It sends no tenant list.
+Cloud Services its public URL and version. It sends no tenant list. The proof
+is signed with the current time, so the server's clock must be within 5 minutes
+of Cloud Services'.
 
 Cloud Services issues every Mattrax SSO ID token, so when it issues one for
 your server's URL it remembers that the account signs in there. When the

@@ -1,18 +1,17 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::future::Future as _;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use mttx_domain::TenantId;
 use mttx_egress::{Policy, WebSocket, WebSocketRequest};
-use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
-    AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Connection,
-    ConnectionEffect, ConnectionEvent, ConnectionState, Handshake, Hello, HelloReply, Outcome,
-    Purged, RequestKind, ServerRequest, SigningKey, TenantFlags, Usage, decode_server_inbound,
-    encode,
+    AccessReply, AccessRequest, ApnsSign, ApnsSignReply, CloudRequest, Hello, HelloReply, Outcome,
+    PING, Purged, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey,
+    TenantFlags, Usage, decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
@@ -24,6 +23,11 @@ pub const SERVER_KEY_STATE: &str = "services/server_key";
 const SERVER_KEY_PURPOSE: &str = "mattrax services server key";
 const USAGE_LEASE: &str = "services/usage";
 const USAGE_EVERY_SECONDS: i64 = 60 * 60;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const PONG_TIMEOUT_SECONDS: i64 = 45;
+const BACKOFF_MAX_SECONDS: u64 = 300;
+const HELLO_ID: &str = "hello";
 
 /// What this replica last learnt from Cloud Services.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,18 +38,9 @@ pub struct Status {
     pub hosted: bool,
 }
 
-type Waiter = oneshot::Sender<Result<serde_json::Value, CallError>>;
-
-enum Command {
-    Respond {
-        generation: u64,
-        id: String,
-        outcome: Outcome,
-    },
-    Call {
-        request: ServerRequest,
-        reply: Waiter,
-    },
+struct Call {
+    request: ServerRequest,
+    reply: oneshot::Sender<Outcome>,
 }
 
 /// Why Cloud Services didn't answer a request.
@@ -64,8 +59,8 @@ pub enum CallError {
 /// The handle handlers use to reach this replica's connection.
 pub struct Services {
     status: watch::Sender<Status>,
-    commands: mpsc::UnboundedSender<Command>,
-    receiver: Mutex<Option<mpsc::UnboundedReceiver<Command>>>,
+    calls: mpsc::UnboundedSender<Call>,
+    receiver: Mutex<Option<mpsc::UnboundedReceiver<Call>>>,
     key: OnceCell<SigningKey>,
 }
 
@@ -79,10 +74,10 @@ impl std::fmt::Debug for Services {
 
 impl Default for Services {
     fn default() -> Self {
-        let (commands, receiver) = mpsc::unbounded_channel();
+        let (calls, receiver) = mpsc::unbounded_channel();
         Self {
             status: watch::Sender::new(Status::default()),
-            commands,
+            calls,
             receiver: Mutex::new(Some(receiver)),
             key: OnceCell::new(),
         }
@@ -169,55 +164,66 @@ pub async fn sign_apns(
         tenant_id: tenant.clone(),
         csr: base64::engine::general_purpose::STANDARD.encode(csr_der),
     });
-    let body = call(state, request)?
-        .await
-        .map_err(|_| CallError::NotConnected)??;
+    let body = call(state, request).await?;
     let signed: ApnsSignReply =
         serde_json::from_value(body).map_err(|error| CallError::Internal(error.to_string()))?;
     Ok(signed.plist.into_bytes())
 }
 
-fn call(
-    state: &ApiState,
-    request: ServerRequest,
-) -> Result<oneshot::Receiver<Result<serde_json::Value, CallError>>, CallError> {
+fn send(state: &ApiState, request: ServerRequest) -> Result<oneshot::Receiver<Outcome>, CallError> {
     if !state.services.status().connected {
         return Err(CallError::NotConnected);
     }
     let (reply, answer) = oneshot::channel();
     state
         .services
-        .commands
-        .send(Command::Call { request, reply })
+        .calls
+        .send(Call { request, reply })
         .map_err(|_| CallError::NotConnected)?;
     Ok(answer)
 }
 
-fn notify(state: &ApiState, request: ServerRequest) {
-    let kind = request.kind();
-    let Ok(answer) = call(state, request) else {
-        return;
-    };
-    state.spawn(async move {
-        if let Ok(Err(CallError::Refused { code, message })) = answer.await {
-            tracing::warn!(?kind, %code, %message, "services: Cloud Services refused a notification");
-        }
-    });
+async fn answer(answer: oneshot::Receiver<Outcome>) -> Result<serde_json::Value, CallError> {
+    match tokio::time::timeout(REQUEST_TIMEOUT, answer).await {
+        Ok(Ok(Outcome::Ok(body))) => Ok(body),
+        Ok(Ok(Outcome::Error(error))) => Err(CallError::Refused {
+            code: error.code,
+            message: error.message,
+        }),
+        Ok(Err(_)) => Err(CallError::NotConnected),
+        Err(_) => Err(CallError::Refused {
+            code: "timeout".to_owned(),
+            message: "Cloud Services didn't answer in time".to_owned(),
+        }),
+    }
+}
+
+async fn call(state: &ApiState, request: ServerRequest) -> Result<serde_json::Value, CallError> {
+    answer(send(state, request)?).await
 }
 
 /// Tells Cloud Services this server purged a tenant. Dropped when this replica isn't connected.
 pub fn purged(state: &ApiState, tenant: &TenantId) {
-    notify(
+    let Ok(waiting) = send(
         state,
         ServerRequest::Purged(Purged {
             tenant_id: tenant.clone(),
         }),
-    );
+    ) else {
+        return;
+    };
+    state.spawn(async move {
+        if let Err(CallError::Refused { code, message }) = answer(waiting).await {
+            tracing::warn!(%code, %message, "services: Cloud Services refused a purge notification");
+        }
+    });
 }
 
-/// The WebSocket URL of Cloud Services' connection endpoint.
-pub fn connect_url(services_url: &str) -> Result<url::Url, String> {
+/// The WebSocket URL of Cloud Services' connection endpoint, and the origin the upgrade
+/// is signed for.
+pub fn connect_url(services_url: &str) -> Result<(url::Url, String), String> {
     let mut url = url::Url::parse(services_url).map_err(|error| error.to_string())?;
+    let audience = url.origin().ascii_serialization();
     let scheme = match url.scheme() {
         "https" => "wss",
         "http" => "ws",
@@ -226,7 +232,7 @@ pub fn connect_url(services_url: &str) -> Result<url::Url, String> {
     url.set_scheme(scheme)
         .map_err(|()| "could not build the Cloud Services WebSocket URL".to_owned())?;
     url.set_path(mttx_services_sdk::CONNECT_PATH);
-    Ok(url)
+    Ok((url, audience))
 }
 
 /// Answers Cloud Services' `access`: every non-deleted tenant whose access grants the
@@ -291,9 +297,7 @@ pub async fn report_usage(state: &ApiState, tenant: &TenantId) -> Result<TenantF
         tenant_id: tenant.clone(),
         active_devices,
     });
-    let body = call(state, request)?
-        .await
-        .map_err(|_| CallError::NotConnected)??;
+    let body = call(state, request).await?;
     let flags: TenantFlags =
         serde_json::from_value(body).map_err(|error| internal(error.to_string()))?;
     let stored = serde_json::to_string(&flags).map_err(|error| internal(error.to_string()))?;
@@ -388,225 +392,32 @@ async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
     })
 }
 
-struct ShellEntropy<'a>(&'a dyn mttx_domain::Entropy);
-
-impl mttx_machine::Entropy for ShellEntropy<'_> {
-    fn fill_bytes(&self, dst: &mut [u8]) {
-        self.0.fill_bytes(dst);
-    }
+/// How long to wait before reconnecting after `failures` connections in a row closed
+/// before Cloud Services answered `hello`: doubling from 1 s to 5 min, with jitter.
+pub fn backoff(failures: u32, entropy: &dyn mttx_domain::Entropy) -> Duration {
+    let base = 1_u64
+        .checked_shl(failures.min(16))
+        .unwrap_or(BACKOFF_MAX_SECONDS)
+        .min(BACKOFF_MAX_SECONDS)
+        * 1000;
+    let mut bytes = [0u8; 2];
+    entropy.fill_bytes(&mut bytes);
+    let fraction = u64::from(u16::from_le_bytes(bytes));
+    Duration::from_millis(base / 2 + base / 2 * fraction / u64::from(u16::MAX))
 }
 
-struct Shell {
-    state: Arc<ApiState>,
-    url: url::Url,
-    machine: Option<ConnectionState>,
-    socket: Option<WebSocket>,
-    next_id: u64,
-    generation: u64,
-    waiters: BTreeMap<String, Waiter>,
-}
-
-impl Shell {
-    fn next_id(&mut self) -> String {
-        self.next_id += 1;
-        self.next_id.to_string()
-    }
-
-    fn greeted(&self) -> bool {
-        self.machine
-            .as_ref()
-            .is_some_and(ConnectionState::is_greeted)
-    }
-
-    fn update_status(&self, change: impl FnOnce(&mut Status)) {
-        self.state.services.status.send_modify(change);
-    }
-
-    async fn step(&mut self, event: ConnectionEvent) {
-        let mut queue = VecDeque::from([event]);
-        while let Some(event) = queue.pop_front() {
-            let entropy = ShellEntropy(&*self.state.entropy);
-            let cx = Cx {
-                now: self.state.now().to_offset_date_time(),
-                entropy: &entropy,
-            };
-            let Ok(transition) = step_machine::<Connection>(self.machine.as_ref(), event, &cx)
-            else {
-                continue;
-            };
-            let (_, next) = transition.into_parts();
-            self.machine = next.state;
-            let connected = self.greeted();
-            self.update_status(|status| status.connected = connected);
-            for effect in next.effects {
-                self.effect(effect, &mut queue).await;
-            }
-        }
-    }
-
-    async fn effect(&mut self, effect: ConnectionEffect, queue: &mut VecDeque<ConnectionEvent>) {
-        match effect {
-            ConnectionEffect::Connect => {
-                self.generation += 1;
-                match connect(&self.state, &self.url).await {
-                    Ok(socket) => {
-                        self.socket = Some(socket);
-                        queue.push_back(ConnectionEvent::Connected);
-                    }
-                    Err(reason) => queue.push_back(ConnectionEvent::Lost { reason }),
-                }
-            }
-            ConnectionEffect::Authenticate { nonce } => {
-                let auth = match server_key(&self.state).await {
-                    Ok(key) => key
-                        .authenticate(&nonce, &*self.state.entropy)
-                        .map_err(|error| error.to_string()),
-                    Err(error) => Err(error),
-                };
-                match auth {
-                    Ok(auth) => self.write(encode(&Handshake::Auth(auth)), queue).await,
-                    Err(reason) => queue.push_back(ConnectionEvent::Lost { reason }),
-                }
-            }
-            ConnectionEffect::SendHello => {
-                let id = self.next_id();
-                queue.push_back(ConnectionEvent::Send {
-                    id,
-                    request: ServerRequest::Hello(Hello {
-                        origin: self.state.base_url().to_owned(),
-                        version: mttx_version::version!().to_owned(),
-                    }),
-                });
-            }
-            ConnectionEffect::Write(text) => self.write(text, queue).await,
-            ConnectionEffect::Close { reason } => {
-                tracing::warn!(%reason, "services: the connection to Cloud Services closed");
-                if let Some(mut socket) = self.socket.take() {
-                    let _ = socket.sink.close().await;
-                }
-            }
-            ConnectionEffect::Sleep { .. } => {}
-            ConnectionEffect::Handle { id, request } => {
-                let state = Arc::clone(&self.state);
-                let generation = self.generation;
-                self.state.spawn(async move {
-                    let outcome = handle(&state, request).await;
-                    let _ = state.services.commands.send(Command::Respond {
-                        generation,
-                        id,
-                        outcome,
-                    });
-                });
-            }
-            ConnectionEffect::Reply { id, kind, outcome } => {
-                self.reply(id, kind, outcome, queue);
-            }
-        }
-    }
-
-    async fn write(&mut self, text: String, queue: &mut VecDeque<ConnectionEvent>) {
-        let Some(socket) = self.socket.as_mut() else {
-            queue.push_back(ConnectionEvent::Lost {
-                reason: "no socket".to_owned(),
-            });
-            return;
-        };
-        if let Err(error) = socket.sink.send(text).await {
-            queue.push_back(ConnectionEvent::Lost {
-                reason: error.to_string(),
-            });
-        }
-    }
-
-    fn reply(
-        &mut self,
-        id: String,
-        kind: RequestKind,
-        outcome: Outcome,
-        queue: &mut VecDeque<ConnectionEvent>,
-    ) {
-        match kind {
-            RequestKind::Hello => match outcome {
-                Outcome::Ok(body) => match serde_json::from_value::<HelloReply>(body) {
-                    Ok(hello) => self.hello(&hello, queue),
-                    Err(error) => queue.push_back(ConnectionEvent::Lost {
-                        reason: format!("Cloud Services answered hello with {error}"),
-                    }),
-                },
-                Outcome::Error(error) => queue.push_back(ConnectionEvent::Lost {
-                    reason: format!("Cloud Services refused hello: {}", error.message),
-                }),
-            },
-            RequestKind::Usage | RequestKind::Purged | RequestKind::ApnsSign => {
-                let Some(waiter) = self.waiters.remove(&id) else {
-                    return;
-                };
-                let result = match outcome {
-                    Outcome::Ok(body) => Ok(body),
-                    Outcome::Error(error) => Err(CallError::Refused {
-                        code: error.code,
-                        message: error.message,
-                    }),
-                };
-                let _ = waiter.send(result);
-            }
-        }
-    }
-
-    fn hello(&self, hello: &HelloReply, queue: &mut VecDeque<ConnectionEvent>) {
-        self.update_status(|status| status.hosted = hello.hosted);
-        queue.push_back(ConnectionEvent::Greeted);
-    }
-
-    async fn command(&mut self, command: Command) {
-        let mut queue = VecDeque::new();
-        match command {
-            Command::Respond {
-                generation,
-                id,
-                outcome,
-            } => {
-                if generation == self.generation {
-                    queue.push_back(ConnectionEvent::Respond { id, outcome });
-                }
-            }
-            Command::Call { request, reply } => {
-                if !self.greeted() {
-                    let _ = reply.send(Err(CallError::NotConnected));
-                    return;
-                }
-                let id = self.next_id();
-                self.waiters.insert(id.clone(), reply);
-                queue.push_back(ConnectionEvent::Send { id, request });
-            }
-        }
-        for event in queue {
-            self.step(event).await;
-        }
-        let waiting: Vec<String> = self.waiters.keys().cloned().collect();
-        let pending = self
-            .machine
-            .as_ref()
-            .and_then(ConnectionState::session)
-            .map(|session| session.pending.clone())
-            .unwrap_or_default();
-        for id in waiting {
-            if !pending.contains_key(&id)
-                && let Some(waiter) = self.waiters.remove(&id)
-            {
-                let _ = waiter.send(Err(CallError::NotConnected));
-            }
-        }
-    }
-}
-
-async fn connect(state: &ApiState, url: &url::Url) -> Result<WebSocket, String> {
-    let key_id = server_key(state).await?.fingerprint();
+async fn connect(state: &ApiState, url: &url::Url, audience: &str) -> Result<WebSocket, String> {
+    let key = server_key(state).await?;
+    let connect = key
+        .connect(audience, state.now().unix_timestamp(), &*state.entropy)
+        .map_err(|error| error.to_string())?;
     let mut request = WebSocketRequest::new(url.clone());
-    request.headers.insert(
-        mttx_services_sdk::KEY_ID_HEADER,
-        http::HeaderValue::from_str(&key_id).map_err(|error| error.to_string())?,
-    );
+    for (name, value) in connect.headers() {
+        request.headers.insert(
+            name,
+            http::HeaderValue::from_str(&value).map_err(|error| error.to_string())?,
+        );
+    }
     state
         .egress
         .connect(Policy::Trusted, request)
@@ -614,111 +425,216 @@ async fn connect(state: &ApiState, url: &url::Url) -> Result<WebSocket, String> 
         .map_err(|error| error.to_string())
 }
 
-async fn next_frame(socket: &mut Option<WebSocket>) -> Option<Result<String, mttx_egress::Error>> {
-    match socket {
-        Some(socket) => socket.stream.next().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn until(state: &ApiState, deadline: Option<time::OffsetDateTime>) {
-    let Some(deadline) = deadline else {
-        return std::future::pending().await;
+/// One connection, from the upgrade until it closes. Says whether Cloud Services
+/// answered `hello`, and why the connection ended.
+async fn session(
+    state: &Arc<ApiState>,
+    url: &url::Url,
+    audience: &str,
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+) -> (bool, String) {
+    let mut socket = match connect(state, url, audience).await {
+        Ok(socket) => socket,
+        Err(reason) => return (false, reason),
     };
-    let wait = deadline - state.now().to_offset_date_time();
-    let wait = std::time::Duration::try_from(wait).unwrap_or_default();
-    tokio::time::sleep(wait).await;
+    let hello = ServerRequest::Hello(Hello {
+        origin: state.base_url().to_owned(),
+        version: mttx_version::version!().to_owned(),
+    });
+    let hello = encode(&RequestFrame {
+        id: HELLO_ID.to_owned(),
+        request: hello,
+    });
+    if let Err(error) = socket.sink.send(hello).await {
+        return (false, error.to_string());
+    }
+    let (responses, mut answered) = mpsc::unbounded_channel::<ResponseFrame>();
+    let mut waiting: BTreeMap<String, oneshot::Sender<Outcome>> = BTreeMap::new();
+    let mut next_id = 0_u64;
+    let mut greeted = false;
+    let mut unanswered: Option<i64> = None;
+    let mut hello_timeout = std::pin::pin!(tokio::time::sleep(REQUEST_TIMEOUT));
+    let mut ping =
+        tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    loop {
+        let wake = std::future::poll_fn(|cx| {
+            if let Poll::Ready(frame) = socket.stream.poll_next_unpin(cx) {
+                return Poll::Ready(Wake::Frame(frame));
+            }
+            if let Poll::Ready(Some(response)) = answered.poll_recv(cx) {
+                return Poll::Ready(Wake::Answered(response));
+            }
+            if greeted && let Poll::Ready(call) = calls.poll_recv(cx) {
+                return Poll::Ready(Wake::Call(call));
+            }
+            if !greeted && hello_timeout.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Wake::HelloTimeout);
+            }
+            if ping.poll_tick(cx).is_ready() {
+                return Poll::Ready(Wake::Ping);
+            }
+            Poll::Pending
+        })
+        .await;
+        let write = match wake {
+            Wake::Frame(None) => {
+                return (greeted, "Cloud Services closed the connection".to_owned());
+            }
+            Wake::Frame(Some(Err(error))) => return (greeted, error.to_string()),
+            Wake::Frame(Some(Ok(text))) => {
+                unanswered = None;
+                match decode_server_inbound(&text) {
+                    Err(error) => {
+                        return (
+                            greeted,
+                            format!("Cloud Services sent an unreadable frame: {error}"),
+                        );
+                    }
+                    Ok(ServerInbound::Pong) => None,
+                    Ok(ServerInbound::Request(RequestFrame { id, request })) => {
+                        let task = Arc::clone(state);
+                        let responses = responses.clone();
+                        state.spawn(async move {
+                            let outcome = handle(&task, request).await;
+                            let _ = responses.send(ResponseFrame { id, outcome });
+                        });
+                        None
+                    }
+                    Ok(ServerInbound::Response(ResponseFrame { id, outcome }))
+                        if id == HELLO_ID =>
+                    {
+                        match hello_reply(outcome) {
+                            Ok(reply) => {
+                                greeted = true;
+                                state.services.status.send_replace(Status {
+                                    connected: true,
+                                    hosted: reply.hosted,
+                                });
+                            }
+                            Err(reason) => return (greeted, reason),
+                        }
+                        None
+                    }
+                    Ok(ServerInbound::Response(ResponseFrame { id, outcome })) => {
+                        if let Some(waiter) = waiting.remove(&id) {
+                            let _ = waiter.send(outcome);
+                        }
+                        None
+                    }
+                }
+            }
+            Wake::Answered(response) => Some(encode(&response)),
+            Wake::Call(None) => return (greeted, "the server is shutting down".to_owned()),
+            Wake::Call(Some(Call { request, reply })) => {
+                next_id += 1;
+                let id = next_id.to_string();
+                waiting.insert(id.clone(), reply);
+                Some(encode(&RequestFrame { id, request }))
+            }
+            Wake::HelloTimeout => {
+                return (greeted, "Cloud Services didn't answer hello".to_owned());
+            }
+            Wake::Ping => {
+                let now = state.now().unix_timestamp();
+                if unanswered.is_some_and(|since| now - since >= PONG_TIMEOUT_SECONDS) {
+                    return (greeted, "Cloud Services didn't answer a ping".to_owned());
+                }
+                unanswered.get_or_insert(now);
+                waiting.retain(|_, waiter| !waiter.is_closed());
+                Some(PING.to_owned())
+            }
+        };
+        if let Some(text) = write
+            && let Err(error) = socket.sink.send(text).await
+        {
+            return (greeted, error.to_string());
+        }
+    }
 }
 
 enum Wake {
     Frame(Option<Result<String, mttx_egress::Error>>),
-    Command(Option<Command>),
-    Timer,
+    Answered(ResponseFrame),
+    Call(Option<Call>),
+    HelloTimeout,
+    Ping,
 }
 
-/// Waits for the next thing to do: a frame first, then a command, then a timer.
-async fn wake(
-    state: &ApiState,
-    socket: &mut Option<WebSocket>,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
-    deadline: Option<time::OffsetDateTime>,
-) -> Wake {
-    let mut frame = std::pin::pin!(next_frame(socket));
-    let mut timer = std::pin::pin!(until(state, deadline));
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(frame) = frame.as_mut().poll(cx) {
-            return Poll::Ready(Wake::Frame(frame));
-        }
-        if let Poll::Ready(command) = commands.poll_recv(cx) {
-            return Poll::Ready(Wake::Command(command));
-        }
-        if let Poll::Ready(()) = timer.as_mut().poll(cx) {
-            return Poll::Ready(Wake::Timer);
-        }
-        Poll::Pending
-    })
-    .await
+fn hello_reply(outcome: Outcome) -> Result<HelloReply, String> {
+    match outcome {
+        Outcome::Ok(body) => serde_json::from_value(body)
+            .map_err(|error| format!("Cloud Services answered hello with {error}")),
+        Outcome::Error(error) => Err(format!("Cloud Services refused hello: {}", error.message)),
+    }
 }
 
-/// This replica's connection to Cloud Services. Returns at once when Cloud Services is off,
-/// or when another `run` already owns the connection.
+/// This replica's connection to Cloud Services: connects, says `hello`, serves requests
+/// both ways and reconnects with backoff when it closes. Returns at once when Cloud
+/// Services is off, or when another `run` already owns the connection.
 pub async fn run(state: Arc<ApiState>) {
     let Some(services_url) = state.settings.services_url.clone() else {
         return;
     };
-    let url = match connect_url(&services_url) {
+    let (url, audience) = match connect_url(&services_url) {
         Ok(url) => url,
         Err(error) => {
             tracing::error!(%error, "services: invalid Cloud Services URL");
             return;
         }
     };
-    let Some(mut commands) = state.services.receiver.lock().await.take() else {
+    let Some(mut calls) = state.services.receiver.lock().await.take() else {
         return;
     };
-    let mut shell = Shell {
-        state: Arc::clone(&state),
-        url,
-        machine: None,
-        socket: None,
-        next_id: 0,
-        generation: 0,
-        waiters: BTreeMap::new(),
-    };
-    shell.step(ConnectionEvent::Start).await;
+    let mut failures = 0_u32;
     loop {
-        let deadline = shell
-            .machine
-            .as_ref()
-            .and_then(ConnectionState::next_deadline);
-        match wake(&state, &mut shell.socket, &mut commands, deadline).await {
-            Wake::Frame(Some(Ok(text))) => {
-                let event = match decode_server_inbound(&text) {
-                    Ok(frame) => ConnectionEvent::Frame(frame),
-                    Err(error) => ConnectionEvent::Lost {
-                        reason: format!("Cloud Services sent an unreadable frame: {error}"),
-                    },
-                };
-                shell.step(event).await;
+        let (greeted, reason) = session(&state, &url, &audience, &mut calls).await;
+        state
+            .services
+            .status
+            .send_modify(|status| status.connected = false);
+        tracing::warn!(%reason, "services: the connection to Cloud Services closed");
+        failures = if greeted {
+            0
+        } else {
+            failures.saturating_add(1)
+        };
+        let mut wait = std::pin::pin!(tokio::time::sleep(backoff(failures, &*state.entropy)));
+        let closed = std::future::poll_fn(|cx| {
+            loop {
+                if wait.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                match calls.poll_recv(cx) {
+                    Poll::Ready(Some(_)) => {}
+                    Poll::Ready(None) => return Poll::Ready(true),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
-            Wake::Frame(Some(Err(error))) => {
-                shell
-                    .step(ConnectionEvent::Lost {
-                        reason: error.to_string(),
-                    })
-                    .await;
-            }
-            Wake::Frame(None) => {
-                shell.socket = None;
-                shell
-                    .step(ConnectionEvent::Lost {
-                        reason: "Cloud Services closed the connection".to_owned(),
-                    })
-                    .await;
-            }
-            Wake::Command(Some(command)) => shell.command(command).await,
-            Wake::Command(None) => return,
-            Wake::Timer => shell.step(ConnectionEvent::Tick).await,
+        })
+        .await;
+        if closed {
+            return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fill(u8);
+
+    impl mttx_domain::Entropy for Fill {
+        fn fill_bytes(&self, dst: &mut [u8]) {
+            dst.fill(self.0);
+        }
+    }
+
+    #[tear_pbt::test]
+    fn backoff_doubles_from_one_second_to_five_minutes_with_jitter(failures: u32, byte: u8) {
+        let wait = backoff(failures, &Fill(byte));
+        let base = Duration::from_secs(1_u64 << failures.min(9))
+            .min(Duration::from_secs(BACKOFF_MAX_SECONDS));
+        assert!(wait >= base / 2 && wait <= base);
     }
 }

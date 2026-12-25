@@ -23,9 +23,9 @@ use mttx_egress::{
     ConnectFuture, Egress, Policy, Request, Response, SendFuture, WebSocket, WebSocketRequest,
 };
 use mttx_services_sdk::{
-    AccessReply, AccessRequest, CloudRequest, Handshake, Hello, KEY_ID_HEADER,
-    Outcome as CloudOutcome, RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey,
-    TenantAccess, decode_server_inbound, encode,
+    AccessReply, AccessRequest, CloudRequest, Hello, Outcome as CloudOutcome, RequestFrame,
+    ResponseFrame, ServerInbound, ServerRequest, SigningKey, TenantAccess, decode_server_inbound,
+    encode,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1006,36 +1006,27 @@ impl World {
             return Ok(Outcome::Skipped);
         }
         let rogue = SigningKey::generate(&*self.shared.entropy);
-        let key = rogue.fingerprint();
-        let url = mttx_api_backend::services::connect_url(SERVICES_URL)
+        let (url, audience) = mttx_api_backend::services::connect_url(SERVICES_URL)
             .map_err(|error| Failure::new("setup", error))?;
+        let connect = rogue
+            .connect(
+                &audience,
+                self.shared.clock.now().unix_timestamp(),
+                &*self.shared.entropy,
+            )
+            .map_err(|error| Failure::new("setup", error.to_string()))?;
         let mut request = WebSocketRequest::new(url);
-        request.headers.insert(
-            KEY_ID_HEADER,
-            HeaderValue::from_str(&key)
-                .map_err(|error| Failure::new("setup", error.to_string()))?,
-        );
+        for (name, value) in connect.headers() {
+            request.headers.insert(
+                name,
+                HeaderValue::from_str(&value)
+                    .map_err(|error| Failure::new("setup", error.to_string()))?,
+            );
+        }
         let mut socket = self
             .services
             .fake
             .upgrade(&request)
-            .await
-            .map_err(|error| Failure::new("squat", error.to_string()))?;
-        let nonce = match read_frame(&mut socket).await? {
-            ServerInbound::Challenge(challenge) => challenge.nonce,
-            other => {
-                return Err(Failure::new(
-                    "squat",
-                    format!("expected a challenge, got {other:?}"),
-                ));
-            }
-        };
-        let auth = rogue
-            .authenticate(&nonce, &*self.shared.entropy)
-            .map_err(|error| Failure::new("setup", error.to_string()))?;
-        socket
-            .sink
-            .send(encode(&Handshake::Auth(auth)))
             .await
             .map_err(|error| Failure::new("squat", error.to_string()))?;
         let hello = ServerRequest::Hello(Hello {

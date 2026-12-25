@@ -8,9 +8,8 @@
 use std::path::PathBuf;
 
 use mttx_domain::Entropy;
-use mttx_services_sdk::signing::verify_auth;
 use mttx_services_sdk::{
-    AccessReply, ApnsSignReply, CloudInbound, CloudRequest, Empty, Handshake, HelloReply, Outcome,
+    AccessReply, ApnsSignReply, CloudInbound, CloudRequest, Connect, Empty, HelloReply, Outcome,
     RequestFrame, ResponseFrame, ServerInbound, ServerRequest, SigningKey, TenantFlags,
     decode_cloud_inbound, decode_server_inbound,
 };
@@ -109,30 +108,12 @@ fn every_response_fixture_round_trips() {
     assert!(matches!(error.outcome, Outcome::Error(_)));
 }
 
-#[test]
-fn handshake_fixtures_round_trip() {
-    let challenge: Handshake = round_trips("challenge.json");
-    assert!(matches!(
-        decode_server_inbound(&read("challenge.json")).unwrap(),
-        ServerInbound::Challenge(_)
-    ));
-    let auth: Handshake = round_trips("auth.json");
-    let (Handshake::Challenge(challenge), Handshake::Auth(auth)) = (challenge, auth) else {
-        panic!("wrong handshake frames");
-    };
-    assert!(matches!(
-        decode_cloud_inbound(&read("auth.json")).unwrap(),
-        CloudInbound::Auth(_)
-    ));
-    let key_id = verify_auth(&auth, &challenge.nonce).unwrap();
-    let vector: ConnectVector = serde_json::from_str(&read("connect.json")).unwrap();
-    assert_eq!(key_id, vector.key_id);
-}
-
 #[derive(Serialize, Deserialize)]
 struct ConnectVector {
-    seed: String,
     key_id: String,
+    seed: String,
+    audience: String,
+    connect: Connect,
 }
 
 struct Nines;
@@ -144,24 +125,20 @@ impl Entropy for Nines {
 }
 
 #[test]
-fn the_auth_fixture_is_the_connect_vector_key_signing_the_challenge() {
+fn the_connect_fixture_is_its_seed_signing_the_upgrade() {
     use base64::Engine as _;
-    let vector: ConnectVector = serde_json::from_str(&read("connect.json")).unwrap();
+    let vector: ConnectVector = round_trips("connect.json");
     let seed = base64::engine::general_purpose::STANDARD
         .decode(&vector.seed)
         .unwrap();
     let key = SigningKey::from_seed(&seed).unwrap();
     assert_eq!(key.fingerprint(), vector.key_id);
-    let Handshake::Challenge(challenge) = serde_json::from_str(&read("challenge.json")).unwrap()
-    else {
-        panic!("challenge.json is a challenge");
-    };
-    let auth = key.authenticate(&challenge.nonce, &Nines).unwrap();
+    let connect = key
+        .connect(&vector.audience, vector.connect.timestamp, &Nines)
+        .unwrap();
+    assert_eq!(connect, vector.connect);
     assert_eq!(
-        pretty(&Handshake::Auth(auth.clone())),
-        read("auth.json").trim_end()
+        connect.verify(&vector.audience, connect.timestamp).unwrap(),
+        vector.key_id
     );
-    let mut tampered = auth;
-    tampered.signature.replace_range(0..4, "AAAA");
-    assert!(verify_auth(&tampered, &challenge.nonce).is_err());
 }

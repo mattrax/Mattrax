@@ -5,24 +5,6 @@ pub const PING: &str = "ping";
 pub const PONG: &str = "pong";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Challenge {
-    pub nonce: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Auth {
-    pub public_key: String,
-    pub signature: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Handshake {
-    Challenge(Challenge),
-    Auth(Auth),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub origin: String,
     pub version: String,
@@ -100,25 +82,6 @@ pub enum ServerRequest {
     ApnsSign(ApnsSign),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RequestKind {
-    Hello,
-    Usage,
-    Purged,
-    ApnsSign,
-}
-
-impl ServerRequest {
-    pub fn kind(&self) -> RequestKind {
-        match self {
-            Self::Hello(_) => RequestKind::Hello,
-            Self::Usage(_) => RequestKind::Usage,
-            Self::Purged(_) => RequestKind::Purged,
-            Self::ApnsSign(_) => RequestKind::ApnsSign,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum CloudRequest {
@@ -168,7 +131,6 @@ pub struct ResponseFrame {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerInbound {
     Pong,
-    Challenge(Challenge),
     Request(RequestFrame<CloudRequest>),
     Response(ResponseFrame),
 }
@@ -176,7 +138,6 @@ pub enum ServerInbound {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloudInbound {
     Ping,
-    Auth(Auth),
     Request(RequestFrame<ServerRequest>),
     Response(ResponseFrame),
 }
@@ -192,18 +153,17 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-fn frame_shape(text: &str) -> Result<(serde_json::Value, Option<String>, bool), DecodeError> {
+fn frame_shape(text: &str) -> Result<(serde_json::Value, bool), DecodeError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|error| DecodeError(error.to_string()))?;
     let object = value
         .as_object()
         .ok_or_else(|| DecodeError("a frame is a JSON object".to_owned()))?;
-    let kind = object
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let has_id = object.contains_key("id");
-    Ok((value, kind, has_id))
+    if !object.contains_key("id") {
+        return Err(DecodeError("a frame has an id".to_owned()));
+    }
+    let request = object.contains_key("type");
+    Ok((value, request))
 }
 
 fn from_value<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, DecodeError> {
@@ -215,13 +175,8 @@ pub fn decode_server_inbound(text: &str) -> Result<ServerInbound, DecodeError> {
         return Ok(ServerInbound::Pong);
     }
     match frame_shape(text)? {
-        (value, Some(kind), false) if kind == "challenge" => match from_value(value)? {
-            Handshake::Challenge(challenge) => Ok(ServerInbound::Challenge(challenge)),
-            Handshake::Auth(_) => Err(DecodeError("unexpected auth frame".to_owned())),
-        },
-        (value, Some(_), true) => from_value(value).map(ServerInbound::Request),
-        (value, None, true) => from_value(value).map(ServerInbound::Response),
-        _ => Err(DecodeError("unrecognised frame".to_owned())),
+        (value, true) => from_value(value).map(ServerInbound::Request),
+        (value, false) => from_value(value).map(ServerInbound::Response),
     }
 }
 
@@ -230,13 +185,8 @@ pub fn decode_cloud_inbound(text: &str) -> Result<CloudInbound, DecodeError> {
         return Ok(CloudInbound::Ping);
     }
     match frame_shape(text)? {
-        (value, Some(kind), false) if kind == "auth" => match from_value(value)? {
-            Handshake::Auth(auth) => Ok(CloudInbound::Auth(auth)),
-            Handshake::Challenge(_) => Err(DecodeError("unexpected challenge frame".to_owned())),
-        },
-        (value, Some(_), true) => from_value(value).map(CloudInbound::Request),
-        (value, None, true) => from_value(value).map(CloudInbound::Response),
-        _ => Err(DecodeError("unrecognised frame".to_owned())),
+        (value, true) => from_value(value).map(CloudInbound::Request),
+        (value, false) => from_value(value).map(CloudInbound::Response),
     }
 }
 
