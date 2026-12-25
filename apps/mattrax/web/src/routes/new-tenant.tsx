@@ -182,7 +182,7 @@ function ContinueWithMattrax(props: {
         <Show when={!props.open}>
           <Alert tone="warning">
             This works only if the server's operator named your Mattrax account in
-            MATTRAX_TENANT_CREATORS, or your account has tenants:write on a tenant on this server.
+            MATTRAX_TENANT_CREATORS.
           </Alert>
         </Show>
         <Field label="Tenant name">

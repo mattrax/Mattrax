@@ -18,7 +18,6 @@ Two problems with how a person reaches a Mattrax server:
   - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services may grant creation to the Mattrax accounts these name. Needs Cloud Services on.
   - `p256:<base64url>`: an operator's P-256 public key (65-byte uncompressed SEC1 point), made by `mttx creator-key create` (hardware-backed when available).
   - `none` alone: tenant creation is off (`403 tenant-creation-off`). It can't be combined with other entries (startup error).
-  - A Cloud Services grant is also accepted from a Mattrax account that holds `tenants:write` on a tenant of this server, unless the setting is `none`.
   - A Cloud Services grant from any other account is refused with `403 creator-not-allowed`.
   - Unset or empty is a startup error. Mattrax Cloud sets `services`.
   - One pure function, `TenantCreators::resolve`, turns the setting and whether Cloud Services is on into the creators or a startup error.
@@ -71,14 +70,14 @@ Two problems with how a person reaches a Mattrax server:
 ### Web UI
 
 - `/login` without a tenant offers Mattrax SSO when Cloud Services is on, else explains that sign-in starts at the tenant's own `/login/<tenant>` link.
-- `/new` shows "Continue with Mattrax" when Cloud Services is on, and runs the browser grant flow. When `any_account` is false, it adds a note that this works only if the operator named the account in `MATTRAX_TENANT_CREATORS` or the account has `tenants:write` on a tenant of this server. Otherwise it shows the `mttx init` instructions.
+- `/new` shows "Continue with Mattrax" when Cloud Services is on, and runs the browser grant flow. When `any_account` is false, it adds a note that this works only if the operator named the account in `MATTRAX_TENANT_CREATORS`. Otherwise it shows the `mttx init` instructions.
 
 ## Decisions to review
 
 | Decision | Choice | Why |
 |---|---|---|
 | Unset or empty `MATTRAX_TENANT_CREATORS` | Startup error | Creators are always named. Mattrax Cloud sets `services`; `none` is the only way to turn creation off. |
-| Who can create on a self-hosted server with Services on | Only the accounts the operator names (`services` for any account, or `mattrax:` entries), plus accounts with `tenants:write` on a tenant of the server | Nothing is granted to every Mattrax account unless the operator writes `services`. Each grant's account is checked live through Cloud Services' `access`. |
+| Who can create on a self-hosted server with Services on | Only the accounts the operator names (`services` for any account, or `mattrax:` entries) | Nothing is granted to every Mattrax account unless the operator writes `services`. Each grant's account is checked live through Cloud Services' `access`. |
 | `none` combined with other entries | Startup error | An ambiguous setting is caught before anyone tries to create. |
 | Single tenant on self-hosted | Not enforced | Whoever holds a creator key decides. Nothing else needs to know. |
 | Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A creator-key "break glass" deployment is a follow-up. |

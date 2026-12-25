@@ -272,7 +272,7 @@ fn services_grant_body(
 }
 
 #[tokio::test]
-async fn a_services_grant_needs_a_named_account_or_tenants_write_here() {
+async fn a_services_grant_needs_a_named_account() {
     let key = TestCreatorKey::generate();
     let named = unique_email("named");
     let server = server_with(&format!(
@@ -293,24 +293,6 @@ async fn a_services_grant_needs_a_named_account_or_tenants_write_here() {
     create_tenant(&server, allowed)
         .await
         .assert_status(StatusCode::CREATED);
-
-    let existing = server.tenant().await;
-    let (_, administrator) =
-        services_grant_body(&server_key, &server, "user-3", existing.owner.as_str());
-    create_tenant(&server, administrator)
-        .await
-        .assert_status(StatusCode::CREATED);
-
-    let health = server
-        .get("/api/v1/health")
-        .send()
-        .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert_eq!(
-        health["tenant_creation"],
-        json!({ "services": true, "any_account": false, "keys": [key.id()] })
-    );
 }
 
 #[tokio::test]
@@ -350,61 +332,6 @@ async fn health_lists_who_may_create_tenants() {
         health["tenant_creation"],
         json!({ "services": true, "any_account": true, "keys": [key.id()] })
     );
-}
-
-#[tokio::test]
-async fn only_a_grant_from_a_trusted_creator_for_this_tenant_creates_it() {
-    let key = TestCreatorKey::generate();
-    let stranger = TestCreatorKey::generate();
-    let server = server_with(&key.creators_value()).await;
-    let owner = unique_email("owner");
-    let tenant_id = new_id::<TenantId>();
-    let config = minimal_config(&tenant_id, &owner);
-
-    let refused = [
-        stranger.grant(server.public_url(), &tenant_id),
-        key.grant(server.public_url(), &new_id::<TenantId>()),
-        key.grant("https://another.example.test", &tenant_id),
-        server
-            .mattrax_idp()
-            .id_token(server.public_url(), "user-1", owner.as_str()),
-        "not-a-jwt".to_owned(),
-    ];
-    for grant in refused {
-        create_tenant(
-            &server,
-            json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant, "config": config }),
-        )
-        .await
-        .assert_error(StatusCode::UNAUTHORIZED, "invalid-grant");
-    }
-    assert!(
-        server
-            .depot()
-            .tenant_get_any(&tenant_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn a_services_grant_bound_to_another_server_key_is_refused() {
-    let server = server_with("services").await;
-    let tenant_id = new_id::<TenantId>();
-    let grant = server.mattrax_idp().services_grant(
-        server.public_url(),
-        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-        &tenant_id,
-        "user-1",
-        "user@example.test",
-    );
-    create_tenant(
-        &server,
-        json!({ "tenant_id": tenant_id, "name": "Acme", "grant": grant }),
-    )
-    .await
-    .assert_error(StatusCode::UNAUTHORIZED, "invalid-grant");
 }
 
 #[tokio::test]

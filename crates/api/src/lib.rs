@@ -241,7 +241,7 @@ pub struct TenantServices {
 /// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantCreation {
-    /// Whether this server accepts creation grants from Mattrax Cloud Services. Each one is accepted when `any_account` is true, `MATTRAX_TENANT_CREATORS` names its Mattrax account, or the account has `tenants:write` on a tenant of this server; otherwise it is refused with `creator-not-allowed`.
+    /// Whether this server accepts creation grants from Mattrax Cloud Services. Each one is accepted when `any_account` is true or `MATTRAX_TENANT_CREATORS` names its Mattrax account; otherwise it is refused with `creator-not-allowed`.
     pub services: bool,
     /// Whether every Mattrax account may create tenants (`services` in `MATTRAX_TENANT_CREATORS`).
     pub any_account: bool,

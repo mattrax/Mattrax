@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
-use mttx_domain::{Actor, Email, Permission, TenantId};
+use mttx_domain::{Actor, Email, TenantId};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -197,17 +197,10 @@ impl TenantCreators {
     }
 
     /// Whether the Mattrax account a verified Cloud Services grant names may create a
-    /// tenant: `services`, a `mattrax:` entry that names it, or `tenants:write` on an
-    /// existing tenant of this server.
-    pub fn allows_account(
-        &self,
-        subject: &str,
-        email: Option<&str>,
-        holds_tenants_write: bool,
-    ) -> bool {
+    /// tenant: `services`, or a `mattrax:` entry that names it.
+    pub fn allows_account(&self, subject: &str, email: Option<&str>) -> bool {
         self.accepts_services_grants()
             && (self.services
-                || holds_tenants_write
                 || self
                     .accounts
                     .iter()
@@ -491,38 +484,11 @@ pub async fn verify(
     let Creator::Account { subject, email } = grant.creator() else {
         return Err(GrantError::Malformed);
     };
-    if creators.allows_account(subject, email.as_deref(), false)
-        || (creators.accepts_services_grants()
-            && holds_tenants_write(state, subject, email.as_deref()).await?)
-    {
+    if creators.allows_account(subject, email.as_deref()) {
         Ok(grant)
     } else {
         Err(GrantError::NotAllowed)
     }
-}
-
-async fn holds_tenants_write(
-    state: &ApiState,
-    subject: &str,
-    email: Option<&str>,
-) -> Result<bool, GrantError> {
-    let request = mttx_services_sdk::AccessRequest {
-        account: mttx_services_sdk::Account {
-            sub: subject.to_owned(),
-            email: email.unwrap_or_default().to_owned(),
-            email_verified: email.is_some(),
-            name: None,
-        },
-    };
-    let reply = crate::services::access(state, &request)
-        .await
-        .map_err(GrantError::Internal)?;
-    Ok(reply.tenants.iter().any(|tenant| {
-        tenant
-            .permissions
-            .iter()
-            .any(|permission| permission == Permission::TenantsWrite.name())
-    }))
 }
 
 #[cfg(test)]
@@ -714,7 +680,7 @@ mod tests {
     fn creators_resolve_from_the_setting_and_decide_who_may_create(
         entries: Vec<u8>,
         services_on: bool,
-        caller: (u8, bool, bool),
+        caller: (u8, bool),
     ) {
         let items: Vec<String> = entries.iter().map(|byte| entry(*byte)).collect();
         let listed: Vec<&String> = items.iter().filter(|item| !item.is_empty()).collect();
@@ -750,7 +716,7 @@ mod tests {
             unique.len()
         });
         assert!(creators.key_ids().iter().all(|id| key_ids.contains(id)));
-        let (pick, verified, holds_tenants_write) = caller;
+        let (pick, verified) = caller;
         let address = ACCOUNTS[usize::from(pick) % ACCOUNTS.len()];
         let subject = format!("sub-{address}");
         let email = verified.then_some(address);
@@ -766,8 +732,8 @@ mod tests {
         });
         let anyone = listed.iter().any(|item| *item == "services");
         assert_eq!(
-            creators.allows_account(&subject, email, holds_tenants_write),
-            services_on && !has_none && (anyone || named || holds_tenants_write)
+            creators.allows_account(&subject, email),
+            services_on && !has_none && (anyone || named)
         );
         assert_eq!(creators.is_off(), has_none);
         assert_eq!(creators.services, anyone);

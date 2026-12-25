@@ -14,7 +14,7 @@ Cloud Services knows **Mattrax accounts**, **servers** (by server key) and, only
 |---|---|
 | How mattrax.app knows which tenants an account can act on | **Asked live.** The server forwards Mattrax SSO ID tokens it receives (`signed_in`), so Cloud knows which servers to ask about an account (`account_servers`, routing only). The dashboard sends `access {account}` to each of them and shows the answers. Offline servers are listed by origin as offline, with no tenants. |
 | Transport | Every replica keeps an outbound **WebSocket** to a **Durable Object** per server key. Works behind firewalls and NAT: no inbound route to the server is ever needed. |
-| Who may create tenants with a Cloud Services grant | **The server decides.** Cloud issues a grant to any verified account for a known server key. The server accepts it only if `MATTRAX_TENANT_CREATORS` allows that account (`services` = any Mattrax account; `mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…` = named accounts), or the account already has `tenants:write` on a tenant of this server. |
+| Who may create tenants with a Cloud Services grant | **The server decides.** Cloud issues a grant to any verified account for a known server key. The server accepts it only if `MATTRAX_TENANT_CREATORS` allows that account (`services` = any Mattrax account; `mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…` = named accounts). |
 | Billing permission | Before every billing operation Cloud asks the server live (`access`) and requires `billing:manage` on that tenant. If the server isn't connected, the operation is refused. Billing is hosted-only, and hosted servers are ours. |
 | Audit log | None on Cloud Services. |
 | Cloud Services URL | Hardcoded `https://mattrax.app`. Debug builds of the server and `mttx` read `MATTRAX_SERVICES_URL`. Tests inject it through `Settings`/`Context`. |
@@ -39,7 +39,6 @@ Cloud Services knows **Mattrax accounts**, **servers** (by server key) and, only
   - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services grants for those accounts only (ASCII case-insensitive email);
   - `none`: creation off (alone only).
   - Any `services` or `mattrax:` entry needs Cloud Services on.
-  - Whatever the setting, a Cloud Services grant is also accepted from an account that has `tenants:write` on an existing tenant of this server, when Cloud Services is on.
 - The rule is one pure function with a `tear-pbt` property.
 
 ## Connection
@@ -129,7 +128,7 @@ Rust types in `crates/services-sdk`; JSON fixtures in `crates/services-sdk/fixtu
 - A routing row for (account, key) exists only if that key forwarded a fresh ID token Cloud issued to the account for the key's announced origin.
 - For a connected server, an account's dashboard entry equals the server's live `access` answer at that moment; offline servers show no tenants.
 - A billing action happens only after a live `access` answer containing `billing:manage` for that tenant.
-- A tenant created with a Cloud Services grant was allowed by `MATTRAX_TENANT_CREATORS` or by `tenants:write` on another tenant of that server.
+- A tenant created with a Cloud Services grant was allowed by `MATTRAX_TENANT_CREATORS`.
 - A delivered `purged` leaves the tenant with no live subscription.
 - Enrollment is refused exactly when the server-wide limit applies to the tenant and other devices reach it; stored limits are the newest Cloud sent.
 - The server never changes access because of anything Cloud says.

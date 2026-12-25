@@ -747,17 +747,9 @@ impl World {
             .collect()
     }
 
-    /// Whether `actor` holds `tenants:write` on some live tenant of the world's server.
-    fn holds_tenants_write(&self, actor: Actor) -> bool {
-        self.expected_access(actor)
-            .values()
-            .any(|role| *role == Role::Administrator)
-    }
-
     /// Whether the rule the server applies lets `actor` create tenants with a
     /// Cloud Services grant on `replica`: a `services` or `mattrax:` entry that
-    /// names the account, or `tenants:write` on a tenant of the server. Services off
-    /// on the replica accepts no such grant at all.
+    /// names the account. Services off on the replica accepts no such grant at all.
     pub(crate) fn services_allows(&self, actor: Actor, replica: usize) -> bool {
         if !self.services_on(replica) {
             return false;
@@ -765,7 +757,7 @@ impl World {
         match self.config().services {
             ServicesMode::Off => false,
             ServicesMode::Cloud => true,
-            ServicesMode::SelfHosted => actor == Actor::Alice || self.holds_tenants_write(actor),
+            ServicesMode::SelfHosted => actor == Actor::Alice,
         }
     }
 

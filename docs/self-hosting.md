@@ -155,9 +155,7 @@ commas, or is `none`:
 | `none` | Tenant creation is off. Can't be combined with other entries. |
 
 The variable is required: the server doesn't start when it's unset or empty.
-`services` and `mattrax:` entries need Cloud Services on. When Cloud Services
-is on and creation isn't `none`, a Mattrax account with `tenants:write` on a
-tenant of this server can also create tenants, whatever the variable lists.
+`services` and `mattrax:` entries need Cloud Services on.
 
 Cloud Services issues a creation grant to any signed-in Mattrax account; your
 server decides. A grant for an account the variable doesn't allow is refused

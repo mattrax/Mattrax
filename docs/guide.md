@@ -47,7 +47,7 @@ It then does the following:
 2. Asks for the tenant's name. With a creator key, it also asks for the tenant's sign-in provider and first administrator.
 3. Creates the tenant, then signs you in to it. Through Cloud Services, your Mattrax account becomes its first administrator.
 
-On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds a creator key, any Mattrax account when it lists `services`, or the Mattrax accounts it names (`mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…`). A Mattrax account with `tenants:write` on one of the server's tenants can also create tenants there. If the server refuses your Mattrax account, ask its operator to add `mattrax:email=<your email>` to `MATTRAX_TENANT_CREATORS`. Mattrax Cloud lets any Mattrax account create tenants. See [Creating tenants](./self-hosting.md#creating-tenants).
+On a self-hosted server only the creators in the server's `MATTRAX_TENANT_CREATORS` can create tenants: whoever holds a creator key, any Mattrax account when it lists `services`, or the Mattrax accounts it names (`mattrax:email=…`, `mattrax:email_domain=…`, `mattrax:subject=…`). If the server refuses your Mattrax account, ask its operator to add `mattrax:email=<your email>` to `MATTRAX_TENANT_CREATORS`. Mattrax Cloud lets any Mattrax account create tenants. See [Creating tenants](./self-hosting.md#creating-tenants).
 
 `mttx init` writes two files:
 
@@ -284,7 +284,7 @@ These permissions can be granted:
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |
-| `tenants:write` | Delete and restore the tenant. On a server, a Mattrax account with it on any tenant may also create tenants through Cloud Services. |
+| `tenants:write` | Delete and restore the tenant. |
 | `billing:manage` | Manage the tenant's Mattrax Cloud billing on mattrax.app. The server never checks it; it reports it when Cloud Services asks. |
 
 Some rules keep access safe:
