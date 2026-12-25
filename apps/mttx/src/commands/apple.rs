@@ -174,7 +174,7 @@ fn import(parser: &mut lexopt::Parser) -> Result<(), Error> {
         let imported = match client.import_apple_apns(tenant, &request).await {
             Err(mttx_client::Error::Api(api)) if api.problem.code == "apns-topic-change" => {
                 eprintln!("warning: {}", api.problem.detail);
-                if !prompt::confirm("Replace the active certificate anyway?", false)? {
+                if !prompt::confirm("Replace the active certificate anyway?", false, "--force")? {
                     return Err("import cancelled".into());
                 }
                 request.force = true;

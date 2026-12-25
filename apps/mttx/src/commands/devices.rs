@@ -816,7 +816,7 @@ fn confirm_bulk(operation: &BulkOperation, devices: &[DeviceDetail]) -> Result<b
             operation.prompt_name(),
             devices.len()
         );
-        if prompt::confirm(&question, false)? {
+        if prompt::confirm(&question, false, "--yes")? {
             Ok(true)
         } else {
             println!("Cancelled.");
