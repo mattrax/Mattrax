@@ -444,6 +444,11 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                     .tenant_enrollment_limit(tenant)
                     .await
                     .or_internal()?,
+                active_devices: state
+                    .depot
+                    .tenant_enrolled_device_count(tenant)
+                    .await
+                    .or_internal()?,
             };
             Ok(Responses::new(TenantView {
                 tenant: record,

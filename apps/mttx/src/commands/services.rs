@@ -56,7 +56,20 @@ pub(crate) fn state_name(state: ServicesState) -> &'static str {
 
 pub(crate) fn print_tenant_services(services: &TenantServices) {
     match services.enrollment_limit {
-        Some(limit) => println!("Enrollment limit: {limit} devices"),
-        None => println!("Enrollment limit: none"),
+        Some(limit) => {
+            println!(
+                "Enrollment limit: {} of {limit} devices",
+                services.active_devices
+            );
+            if services.active_devices >= limit {
+                println!(
+                    "New devices can't enroll until the tenant subscribes on Mattrax Cloud Services."
+                );
+            }
+        }
+        None => println!(
+            "Enrollment limit: none ({} active devices)",
+            services.active_devices
+        ),
     }
 }

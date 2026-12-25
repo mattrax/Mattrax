@@ -239,6 +239,8 @@ pub struct TenantServices {
     pub key_id: Option<String>,
     /// The most devices the tenant may have enrolled, set by Cloud Services. `null` for no limit.
     pub enrollment_limit: Option<u32>,
+    /// The tenant's devices that count against the enrollment limit.
+    pub active_devices: u32,
 }
 
 /// Who may create tenants on this server, from `MATTRAX_TENANT_CREATORS`.

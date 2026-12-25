@@ -98,6 +98,7 @@ fn tenant_view() -> TenantView {
             state: ServicesState::Connected,
             key_id: Some("sha256:00".to_owned()),
             enrollment_limit: None,
+            active_devices: 0,
         },
     }
 }
