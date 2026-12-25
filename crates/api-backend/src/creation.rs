@@ -187,7 +187,7 @@ impl TenantCreators {
 
     /// Whether nobody may create tenants.
     pub fn is_off(&self) -> bool {
-        self.off || (!self.services_on && self.keys.is_empty())
+        self.off
     }
 
     /// Whether Cloud Services grants are checked: Cloud Services is on and creation isn't
@@ -492,11 +492,8 @@ pub async fn verify(
         return Err(GrantError::Malformed);
     };
     if creators.allows_account(subject, email.as_deref(), false)
-        || creators.allows_account(
-            subject,
-            email.as_deref(),
-            holds_tenants_write(state, subject, email.as_deref()).await?,
-        )
+        || (creators.accepts_services_grants()
+            && holds_tenants_write(state, subject, email.as_deref()).await?)
     {
         Ok(grant)
     } else {
@@ -772,10 +769,7 @@ mod tests {
             creators.allows_account(&subject, email, holds_tenants_write),
             services_on && !has_none && (anyone || named || holds_tenants_write)
         );
-        assert_eq!(
-            creators.is_off(),
-            has_none || (!services_on && key_ids.is_empty())
-        );
+        assert_eq!(creators.is_off(), has_none);
         assert_eq!(creators.services, anyone);
     }
 

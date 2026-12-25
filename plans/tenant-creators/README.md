@@ -15,10 +15,12 @@ Two problems with how a person reaches a Mattrax server:
 - **Tenant creation is one signed request.** `POST /tenants` carries a **creation grant**: a short-lived ES256 JWT signed by a key the server trusts. No session is involved.
 - **Who may create tenants** is `MATTRAX_TENANT_CREATORS`, a comma-separated list of:
   - `services`: Cloud Services may grant creation to any Mattrax account. Needs Cloud Services on.
+  - `mattrax:email=<email>`, `mattrax:email_domain=<domain>`, `mattrax:subject=<sub>`: Cloud Services may grant creation to the Mattrax accounts these name. Needs Cloud Services on.
   - `p256:<base64url>`: an operator's P-256 public key (65-byte uncompressed SEC1 point), made by `mttx creator-key create` (hardware-backed when available).
   - `none` alone: tenant creation is off (`403 tenant-creation-off`). It can't be combined with other entries (startup error).
-  - Unset or empty: `services` when Cloud Services is on (Mattrax Cloud leaves it unset); a startup error with `MATTRAX_SERVICES=off`, which must name a key or `none`.
-  - A set value replaces the default completely: only `p256:...` means Cloud Services grants aren't accepted.
+  - A Cloud Services grant is also accepted from a Mattrax account that holds `tenants:write` on a tenant of this server, unless the setting is `none`.
+  - A Cloud Services grant from any other account is refused with `403 creator-not-allowed`.
+  - Unset or empty is a startup error. Mattrax Cloud sets `services`.
   - One pure function, `TenantCreators::resolve`, turns the setting and whether Cloud Services is on into the creators or a startup error.
 - **Mattrax SSO is a built-in tenant provider named `mattrax`**, available to every tenant when Cloud Services is on. `provider: mattrax` replaces `provider: server` in `tenant.access`. Its identity is issuer the Cloud Services URL, audience `MATTRAX_PUBLIC_URL`. It's the only provider that signs in without a tenant, because it isn't owned by one.
 - **There is no server provider.** `MATTRAX_SSO_*`, `MATTRAX_LOGIN_CLAIM`, `via_server`, `server` session origins and `TenantCreatorLayer` are deleted.
@@ -33,6 +35,7 @@ Two problems with how a person reaches a Mattrax server:
 | `aud` | the server's public origin | the server's public origin |
 | `tenant_id` | the tenant being created | the tenant being created |
 | `iat`, `exp` | `exp - iat` at most 600 s | `exp - iat` at most 600 s |
+| `server_key` | absent | this server's key ID, so a grant only works on the server it was made for |
 | `sub`, `email`, `email_verified` | absent | the Mattrax account |
 | Genesis | `config` in the request is required | `config` optional; default grants `administrator` to `provider: mattrax, subject: <sub>` |
 | Creator recorded as | provider `creator-key`, subject = key ID | provider = the `mattrax` identity, subject = `sub` |
@@ -67,15 +70,15 @@ Two problems with how a person reaches a Mattrax server:
 
 ### Web UI
 
-- `/login` without a tenant offers Mattrax SSO when Cloud Services is on, else explains that sign-in starts at the organisation's link.
-- `/new` shows "Continue with Mattrax" when `services` creates tenants, and runs the browser grant flow. Otherwise it shows the `mttx init` instructions.
+- `/login` without a tenant offers Mattrax SSO when Cloud Services is on, else explains that sign-in starts at the tenant's own `/login/<tenant>` link.
+- `/new` shows "Continue with Mattrax" when Cloud Services is on, and runs the browser grant flow. When `any_account` is false, it adds a note that this works only if the operator named the account in `MATTRAX_TENANT_CREATORS` or the account has `tenants:write` on a tenant of this server. Otherwise it shows the `mttx init` instructions.
 
 ## Decisions to review
 
 | Decision | Choice | Why |
 |---|---|---|
-| Unset `MATTRAX_TENANT_CREATORS` | `services` with Cloud Services on; startup error with it off | Creation works out of the box when Cloud Services is on, and a Services-off server names its creator explicitly. `none` is the only way to turn creation off. |
-| Who can create on a self-hosted server with Services on and the default | Any Mattrax account Cloud Services issues a grant for | Cloud Services grants for every account with a verified email. Restricting which accounts Cloud Services grants for (per server or organisation) is an open question for the owner. |
+| Unset or empty `MATTRAX_TENANT_CREATORS` | Startup error | Creators are always named. Mattrax Cloud sets `services`; `none` is the only way to turn creation off. |
+| Who can create on a self-hosted server with Services on | Only the accounts the operator names (`services` for any account, or `mattrax:` entries), plus accounts with `tenants:write` on a tenant of the server | Nothing is granted to every Mattrax account unless the operator writes `services`. Each grant's account is checked live through Cloud Services' `access`. |
 | `none` combined with other entries | Startup error | An ambiguous setting is caught before anyone tries to create. |
 | Single tenant on self-hosted | Not enforced | Whoever holds a creator key decides. Nothing else needs to know. |
 | Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A creator-key "break glass" deployment is a follow-up. |
@@ -91,8 +94,8 @@ Two problems with how a person reaches a Mattrax server:
 | `provider: mattrax` with Cloud Services off | Validation error `mattrax-unavailable` | The provider doesn't exist without Services. A tenant provider whose identity equals Mattrax SSO's is `provider-is-mattrax`. |
 | Genesis configuration limits | No secrets (`genesis-secret`), no files (`genesis-file`), no Apple enrollment or policies (`missing-apns`) | None can exist before the tenant does. Invalid genesis is `422 invalid-config` with issues. |
 | Genesis `tenant.id` | Filled in when absent, must equal `tenant_id` when present | Keeps `mttx`'s generated config simple. |
-| Services grant claims | `sub`, `email` and `email_verified: true` required | The default genesis and the recorded creator need a verified account. |
-| `MATTRAX_TENANT_CREATORS=services` with Services off | Startup error | Misconfiguration is caught before anyone tries to create. |
+| Services grant claims | `sub`, `email`, `email_verified: true` and `server_key` required | The default genesis and the recorded creator need a verified account; `server_key` stops a grant for one server working on another. |
+| `services` or `mattrax:` in `MATTRAX_TENANT_CREATORS` with Services off | Startup error | Misconfiguration is caught before anyone tries to create. |
 | Cloud Services unreachable while verifying a services grant | `503 services-unavailable` | Matches the synchronous Cloud Services error rule. |
 | Where the web UI finds the Cloud Services URL | The issuer in the `mattrax` provider's `identity` from `GET /auth/providers` | Already exposed (`oidc:{services_url}#{public_url}`), so health needs no new field. |
 | Web UI after a browser creation | `/new?tenant=<id>`, the existing "Tenant created" page with the genesis `mattrax.yaml` and an "Open tenant" button | Keeps the step that moves the tenant into Git. |

@@ -156,13 +156,14 @@ A property nobody has seen fail proves nothing. Two checks keep the suites
 honest:
 
 - **Mutation testing.** `cargo-mutants` runs nightly over access matching,
-  session acceptance and refresh, approvals, activation, the link callback, and
+  session acceptance and refresh, approvals, activation, and
   the depot's ephemeral-value and activation SQL. A mutant that survives points to
   a missing property, or to dead code.
 - **Adversarial fakes.** The identity-provider and Cloud Services fakes have
   modes the generator switches on: a replayed assertion, a dropped or refused
-  socket, an `authorize` with an ID token for another origin, another server
-  key reporting the same origin. These test that the server copes.
+  socket, a forged, foreign-origin or replayed `signed_in` sent through another
+  server key, and creation grants for accounts the server doesn't allow. These
+  test that the server copes.
 
 ## Running the tests
 

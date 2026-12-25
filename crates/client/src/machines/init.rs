@@ -515,9 +515,9 @@ fn create_error(server: &str, error: CallError<CreateTenantError>) -> InitError 
         CreateTenantError::InvalidGrant { detail } => {
             InitError::Grant(format!("{server} refused the creation grant: {detail}"))
         }
-        CreateTenantError::CreatorNotAllowed { detail } => InitError::Grant(format!(
-            "{server} doesn't let your Mattrax account create tenants: {detail}. Its operator adds mattrax:email=<your email> (or services) to MATTRAX_TENANT_CREATORS"
-        )),
+        CreateTenantError::CreatorNotAllowed { detail } => {
+            InitError::Grant(format!("{server} refused to create the tenant: {detail}"))
+        }
         CreateTenantError::InvalidConfig { issues, .. } => InitError::Api(format!(
             "{server} refused the genesis configuration: {}",
             issues

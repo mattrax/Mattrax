@@ -120,7 +120,7 @@ fn create_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 return Err(problem(
                     StatusCode::FORBIDDEN,
                     "tenant-creation-off",
-                    "this server doesn't allow creating tenants: MATTRAX_TENANT_CREATORS is none, or lists no creator key with Cloud Services off",
+                    "this server doesn't allow creating tenants: MATTRAX_TENANT_CREATORS is none",
                 ));
             }
             let name = name.trim().to_owned();

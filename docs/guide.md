@@ -284,8 +284,8 @@ These permissions can be granted:
 | `devices:self-enroll` | Enroll a device as its user. |
 | `apns:read` | Read the APNs certificate state. |
 | `apns:write` | Create and import APNs requests. |
-| `tenants:write` | Delete and restore the tenant. |
-| `billing:manage` | Manage the tenant's Mattrax Cloud billing on mattrax.app. The server never checks it; it publishes it to Cloud Services. |
+| `tenants:write` | Delete and restore the tenant. On a server, a Mattrax account with it on any tenant may also create tenants through Cloud Services. |
+| `billing:manage` | Manage the tenant's Mattrax Cloud billing on mattrax.app. The server never checks it; it reports it when Cloud Services asks. |
 
 Some rules keep access safe:
 
@@ -541,7 +541,7 @@ tenant:
 
 `mttx validate` reports `mattrax-entry-not-narrowed`, `mattrax-entry-narrowed-twice` or `mattrax-claim-not-allowed` for an entry that breaks this.
 
-The server publishes what its `mattrax` entries grant to Cloud Services, so mattrax.app shows each account the tenants it has access to. Cloud Services never decides access: the server checks every request against the tenant's access.
+When Cloud Services asks, the server reports what its `mattrax` entries grant, so mattrax.app shows each account the tenants it has access to. Cloud Services never decides access: the server checks every request against the tenant's access.
 
 ## Getting help
 

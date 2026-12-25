@@ -430,7 +430,7 @@ no special mode. Its tenants are hosted because its server key ID is listed in
 the Services Worker's `HOSTED_SERVER_KEYS`, a JSON array. Hosted tenants are
 billed per device, and Cloud Services sends each one an enrollment limit: 5
 active devices while it has no live subscription, none with one. The server
-refuses new enrollments with `enrollment-limit` once active devices reach the
+refuses new enrollments with `device-limit-reached` once active devices reach the
 limit. Re-enrolling a device that's already active is allowed.
 
 | Setting        | Environment variable   | Required |

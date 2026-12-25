@@ -105,7 +105,11 @@ function ServicesNotice(props: { health: ServicesHealth }) {
   );
 }
 
-function ContinueWithMattrax(props: { services: string | null; health: ServicesHealth }) {
+function ContinueWithMattrax(props: {
+  services: string | null;
+  health: ServicesHealth;
+  open: boolean;
+}) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
   const [error, setError] = createSignal<unknown>(null);
@@ -175,6 +179,12 @@ function ContinueWithMattrax(props: { services: string | null; health: ServicesH
     >
       <form class="space-y-4" novalidate onSubmit={submit}>
         <ServicesNotice health={props.health} />
+        <Show when={!props.open}>
+          <Alert tone="warning">
+            This works only if the server's operator named your Mattrax account in
+            MATTRAX_TENANT_CREATORS, or your account has tenants:write on a tenant on this server.
+          </Alert>
+        </Show>
         <Field label="Tenant name">
           <Input
             class="h-9"
@@ -238,6 +248,7 @@ export default function NewTenantPage() {
                     <ContinueWithMattrax
                       services={current().servicesUrl}
                       health={current().services}
+                      open={current().tenantCreation.any_account}
                     />
                   </Match>
                   <Match when={canCreateTenants(current().tenantCreation)}>
