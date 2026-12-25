@@ -59,18 +59,18 @@ describe("tenant grant round trip", () => {
     expect(readTenantGrant("#tenant_id=tnt_1&name=Acme")).toBeNull();
   });
 
-  it("sends the server, tenant and name to the grant page", () => {
+  it("sends the server key, tenant and name to the grant page", () => {
     const url = new URL(
       tenantGrantUrl({
         services: "https://mattrax.app",
-        server: "https://mdm.example.com",
+        serverKey: "sha256:00",
         tenantId: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
         name: "Acme & Co",
       }),
     );
     expect(url.origin + url.pathname).toBe("https://mattrax.app/services/tenant-grant");
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      server: "https://mdm.example.com",
+      server_key: "sha256:00",
       tenant_id: "tnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
       name: "Acme & Co",
     });

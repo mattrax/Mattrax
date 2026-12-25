@@ -25,11 +25,11 @@ function limitReached(services: TenantServices) {
 }
 
 function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
+  const health = () => shell()?.services;
   const manageUrl = () => {
     const url = shell()?.servicesUrl;
-    return url && props.services.key_id
-      ? servicesTenantUrl(url, props.services.key_id, props.tenantId)
-      : null;
+    const keyId = health()?.key_id;
+    return url && keyId ? servicesTenantUrl(url, keyId, props.tenantId) : null;
   };
   return (
     <Panel
@@ -55,9 +55,9 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
         <dl class="grid gap-3 text-sm sm:grid-cols-2">
           <div>
             <dt class="text-xs text-muted-foreground">Status</dt>
-            <dd>{SERVICES_STATE[props.services.state]}</dd>
+            <dd>{SERVICES_STATE[health()?.state ?? "off"]}</dd>
           </div>
-          <Show when={props.services.key_id}>
+          <Show when={health()?.key_id}>
             {(keyId) => (
               <div>
                 <dt class="text-xs text-muted-foreground">Server key</dt>
@@ -67,7 +67,7 @@ function ServicesPanel(props: { tenantId: string; services: TenantServices }) {
               </div>
             )}
           </Show>
-          <Show when={props.services.state !== "off"}>
+          <Show when={health()?.state !== "off"}>
             <div>
               <dt class="text-xs text-muted-foreground">Enrollment limit</dt>
               <dd>

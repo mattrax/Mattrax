@@ -33,13 +33,13 @@ export function servicesTenantUrl(services: string, keyId: string, tenantId: str
 
 export function tenantGrantUrl(input: {
   services: string;
-  server: string;
+  serverKey: string;
   tenantId: string;
   name: string;
 }): string {
   const url = new URL("/services/tenant-grant", input.services);
   url.search = new URLSearchParams({
-    server: input.server,
+    server_key: input.serverKey,
     tenant_id: input.tenantId,
     name: input.name,
   }).toString();

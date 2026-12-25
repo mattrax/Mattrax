@@ -16,8 +16,7 @@ export type ServicesState = "off" | "connected" | "disconnected";
 export type ServicesHealth = {
   state: ServicesState;
   key_id: string | null;
-  claimed: boolean;
-  hosted: boolean;
+  unclaimed: boolean;
 };
 
 export type TenantCreation = {
@@ -63,8 +62,6 @@ type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
 export type Issue = { code: string; pointer: string; message: string };
 
 export type TenantServices = {
-  state: ServicesState;
-  key_id: string | null;
   enrollment_limit: number | null;
   active_devices: number;
 };

@@ -100,7 +100,7 @@ function ServicesNotice(props: { health: ServicesHealth }) {
         </Alert>
       </Match>
       <Match
-        when={props.health.state === "connected" && !props.health.claimed && !props.health.hosted}
+        when={props.health.state === "connected" && props.health.unclaimed}
       >
         <Alert tone="info" title="This server hasn't been claimed yet">
           Whoever runs this server claims it with the link printed in the server's logs, opened
@@ -157,7 +157,8 @@ function ContinueWithMattrax(props: { services: string | null; health: ServicesH
       setError(new Error("Enter a tenant name."));
       return;
     }
-    if (!props.services) {
+    const serverKey = props.health.key_id;
+    if (!props.services || !serverKey) {
       setError(new Error("Mattrax Cloud Services isn't available on this server."));
       return;
     }
@@ -167,7 +168,7 @@ function ContinueWithMattrax(props: { services: string | null; health: ServicesH
     window.location.assign(
       tenantGrantUrl({
         services: props.services,
-        server: window.location.origin,
+        serverKey,
         tenantId,
         name: trimmed,
       }),
