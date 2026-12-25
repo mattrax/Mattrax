@@ -1,0 +1,12 @@
+{
+  "id": "1",
+  "ok": {
+    "limits": {
+      "version": 7,
+      "limit": 5,
+      "exempt": [
+        "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XD"
+      ]
+    }
+  }
+}

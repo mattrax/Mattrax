@@ -10,9 +10,9 @@ use mttx_egress::{Policy, WebSocket, WebSocketRequest};
 use mttx_machine::{Cx, run as step_machine};
 use mttx_services_sdk::{
     ApnsSign, ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, Connection, ConnectionEffect,
-    ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply, Outcome,
-    PublishedTenant, RequestKind, ServerRequest, SetLimit, SigningKey, TenantUsage, Tenants,
-    UsageReply, decode_server_inbound, encode,
+    ConnectionEvent, ConnectionState, Empty, Handshake, Hello, HelloReply, Limits, Outcome,
+    PublishedTenant, RequestKind, ServerRequest, SigningKey, TenantUsage, Tenants, UsageReply,
+    decode_server_inbound, encode,
 };
 use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
@@ -23,14 +23,16 @@ use crate::state::ApiState;
 /// Where the server key lives in `pki_state`, encrypted with the server's secret key.
 pub const SERVER_KEY_STATE: &str = "services/server_key";
 const SERVER_KEY_PURPOSE: &str = "mattrax services server key";
+/// Where the newest enrollment limits from Cloud Services live in `pki_state`, as JSON.
+pub const LIMITS_STATE: &str = "services/limits";
 
 /// What this replica last learnt from Cloud Services.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     /// The socket is open and Cloud Services answered `hello`.
     pub connected: bool,
-    pub claimed: bool,
-    pub hosted: bool,
+    /// The latest `hello` reply carried a claim URL.
+    pub unclaimed: bool,
 }
 
 enum Command {
@@ -296,18 +298,64 @@ async fn usage(state: &ApiState) -> Result<UsageReply, String> {
     Ok(UsageReply { tenants: usage })
 }
 
-async fn set_limits(
-    state: &ApiState,
-    limits: &[(TenantId, Option<u32>, u64)],
-) -> Result<(), String> {
-    if !state.services.status().hosted {
-        return Ok(());
-    }
-    state
+/// The newest enrollment limits Cloud Services sent this server; none until it sends any.
+pub async fn limits(state: &ApiState) -> Result<Limits, String> {
+    match state
         .depot
-        .tenant_enrollment_limits_set(limits)
+        .pki_state_get(LIMITS_STATE)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?
+    {
+        Some(record) => serde_json::from_str(&record.value).map_err(|error| error.to_string()),
+        None => Ok(Limits::default()),
+    }
+}
+
+/// The most active devices `tenant` may have: the tighter of its configuration's
+/// `max_devices` and the enrollment limit from Cloud Services.
+pub async fn device_limit(
+    state: &ApiState,
+    tenant: &TenantId,
+    max_devices: Option<u32>,
+) -> Result<Option<u32>, String> {
+    let limits = limits(state).await?;
+    Ok(mttx_depot::tightest(max_devices, limits.limit_for(tenant)))
+}
+
+/// Stores `limits` unless the stored limits are as new or newer.
+pub async fn store_limits(state: &ApiState, limits: &Limits) -> Result<(), String> {
+    let value = serde_json::to_string(limits).map_err(|error| error.to_string())?;
+    loop {
+        let stored = state
+            .depot
+            .pki_state_get(LIMITS_STATE)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(stored) = stored else {
+            let kept = state
+                .depot
+                .pki_state_insert_if_absent(LIMITS_STATE, &value, state.now())
+                .await
+                .map_err(|error| error.to_string())?;
+            if kept == value {
+                return Ok(());
+            }
+            continue;
+        };
+        let current: Limits =
+            serde_json::from_str(&stored.value).map_err(|error| error.to_string())?;
+        if current.version >= limits.version {
+            return Ok(());
+        }
+        if state
+            .depot
+            .pki_state_replace(LIMITS_STATE, &stored.value, &value, state.now())
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(());
+        }
+    }
 }
 
 async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
@@ -315,11 +363,7 @@ async fn handle(state: &ApiState, request: CloudRequest) -> Outcome {
         CloudRequest::Authorize(request) => authorize(state, &request)
             .await
             .and_then(|reply| Outcome::ok(&reply).map_err(|error| error.to_string())),
-        CloudRequest::SetLimit(SetLimit {
-            tenant_id,
-            limit,
-            version,
-        }) => set_limits(state, &[(tenant_id, limit, version)])
+        CloudRequest::Limits(limits) => store_limits(state, &limits)
             .await
             .and_then(|()| Outcome::ok(&Empty {}).map_err(|error| error.to_string())),
         CloudRequest::Usage(_) => usage(state)
@@ -512,16 +556,8 @@ impl Shell {
         if let Some(claim_url) = &hello.claim_url {
             tracing::info!(%claim_url, "services: this server isn't claimed yet; open the claim URL signed in to the Mattrax account that should own it");
         }
-        self.update_status(|status| {
-            status.claimed = hello.claimed;
-            status.hosted = hello.hosted;
-        });
-        let limits: Vec<(TenantId, Option<u32>, u64)> = hello
-            .limits
-            .iter()
-            .map(|limit| (limit.tenant_id.clone(), limit.limit, limit.version))
-            .collect();
-        if let Err(error) = set_limits(&self.state, &limits).await {
+        self.update_status(|status| status.unclaimed = hello.claim_url.is_some());
+        if let Err(error) = store_limits(&self.state, &hello.limits).await {
             tracing::error!(%error, "services: could not store the enrollment limits");
         }
         queue.push_back(ConnectionEvent::Greeted);

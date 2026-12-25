@@ -7,13 +7,12 @@
 #![allow(clippy::unwrap_used)]
 //! The connection to Mattrax Cloud Services, driven against a fake Cloud Services
 //! endpoint behind the `Egress` WebSocket seam: the handshake, `hello`, publishing
-//! tenants, `set_limit`, `usage`, `authorize` and APNs signing.
+//! tenants, `limits`, `usage`, `authorize` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
-use mttx_domain::TenantId;
 use mttx_services_sdk::{
-    ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, HelloReply, Narrowing, Outcome,
-    ServerRequest, SetLimit, TenantLimit, Tenants, Usage, UsageReply,
+    ApnsSignReply, Authorize, AuthorizeReply, CloudRequest, HelloReply, Limits, Narrowing, Outcome,
+    ServerRequest, Tenants, Usage, UsageReply,
 };
 use mttx_testkit::{
     CloudSocket, FakeCloud, StatusCode, TestResponseExt as _, TestServer, eventually,
@@ -43,10 +42,8 @@ async fn hello(socket: &mut CloudSocket, reply: HelloReply) -> mttx_services_sdk
 
 fn unclaimed() -> HelloReply {
     HelloReply {
-        hosted: false,
-        claimed: false,
         claim_url: Some("https://mattrax.app/services/claim/abc".to_owned()),
-        limits: Vec::new(),
+        limits: Limits::default(),
     }
 }
 
@@ -108,8 +105,7 @@ async fn the_server_proves_its_key_says_hello_and_publishes_every_tenant() {
 
     let health = wait_connected(&server).await;
     assert_eq!(health.services.key_id, socket.key_id);
-    assert!(!health.services.claimed);
-    assert!(!health.services.hosted);
+    assert!(health.services.unclaimed);
 }
 
 #[tokio::test]
@@ -157,90 +153,82 @@ async fn view(server: &TestServer, tenant: &mttx_testkit::TestTenant) -> TenantV
         .json::<TenantView>()
 }
 
-async fn set_limit(socket: &mut CloudSocket, tenant: &TenantId, limit: Option<u32>, version: u64) {
-    let outcome = socket
-        .call(CloudRequest::SetLimit(SetLimit {
-            tenant_id: tenant.clone(),
-            limit,
-            version,
-        }))
-        .await;
+async fn push(socket: &mut CloudSocket, limits: Limits) {
+    let outcome = socket.call(CloudRequest::Limits(limits)).await;
     assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
 }
 
 #[tokio::test]
-async fn a_hosted_server_keeps_only_newer_limits_and_leaves_unlisted_tenants_alone() {
+async fn the_server_keeps_only_the_newest_limits_and_exempt_tenants_have_none() {
     let (server, _cloud, mut socket) = connected().await;
     let limited = server.tenant().await;
-    let other = server.tenant_named("Other").await;
-    server
-        .depot()
-        .tenant_enrollment_limits_set(&[(other.id.clone(), Some(3), 2)])
-        .await
-        .unwrap();
+    let exempt = server.tenant_named("Exempt").await;
 
     hello(
         &mut socket,
         HelloReply {
-            hosted: true,
-            claimed: false,
             claim_url: None,
-            limits: vec![TenantLimit {
-                tenant_id: limited.id.clone(),
-                limit: Some(5),
+            limits: Limits {
                 version: 4,
-            }],
+                limit: Some(5),
+                exempt: vec![exempt.id.clone()],
+            },
         },
     )
     .await;
     tenants(&mut socket).await;
-    wait_connected(&server).await;
+    let health = wait_connected(&server).await;
+    assert!(!health.services.unclaimed);
 
-    let seen = view(&server, &limited).await;
-    assert_eq!(seen.services.enrollment_limit, Some(5));
-    assert_eq!(seen.services.state, ServicesState::Connected);
-    assert_eq!(
-        view(&server, &other).await.services.enrollment_limit,
-        Some(3)
-    );
-
-    set_limit(&mut socket, &limited.id, None, 3).await;
     assert_eq!(
         view(&server, &limited).await.services.enrollment_limit,
         Some(5)
     );
-    set_limit(&mut socket, &limited.id, None, 5).await;
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        None
-    );
-    set_limit(&mut socket, &limited.id, Some(2), 5).await;
-    assert_eq!(
-        view(&server, &limited).await.services.enrollment_limit,
-        None
-    );
-}
+    assert_eq!(view(&server, &exempt).await.services.enrollment_limit, None);
 
-#[tokio::test]
-async fn a_self_hosted_server_ignores_every_limit() {
-    let (server, _cloud, mut socket) = connected().await;
-    let tenant = server.tenant().await;
-    hello(
+    push(
         &mut socket,
-        HelloReply {
-            limits: vec![TenantLimit {
-                tenant_id: tenant.id.clone(),
-                limit: Some(1),
-                version: 1,
-            }],
-            ..unclaimed()
+        Limits {
+            version: 3,
+            limit: None,
+            exempt: Vec::new(),
         },
     )
     .await;
-    tenants(&mut socket).await;
-    wait_connected(&server).await;
-    set_limit(&mut socket, &tenant.id, Some(1), 2).await;
-    assert_eq!(view(&server, &tenant).await.services.enrollment_limit, None);
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        Some(5)
+    );
+    push(
+        &mut socket,
+        Limits {
+            version: 5,
+            limit: Some(2),
+            exempt: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        Some(2)
+    );
+    assert_eq!(
+        view(&server, &exempt).await.services.enrollment_limit,
+        Some(2)
+    );
+    push(
+        &mut socket,
+        Limits {
+            version: 5,
+            limit: None,
+            exempt: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        view(&server, &limited).await.services.enrollment_limit,
+        Some(2)
+    );
 }
 
 #[tokio::test]

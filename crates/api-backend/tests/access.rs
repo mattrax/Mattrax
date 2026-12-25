@@ -190,7 +190,7 @@ async fn required_narrowing_is_checked_when_access_compiles() {
             "mattrax-entry-not-narrowed",
         ),
         (
-            "a mattrax entry on a claim other than Mattrax's organisations",
+            "a mattrax entry that narrows by a claim",
             json!([]),
             json!({ "viewer": ["devices:read"] }),
             json!([admin.clone(), { "provider": "mattrax", "claims": { "email_verified": true }, "role": "viewer" }]),

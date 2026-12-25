@@ -207,8 +207,11 @@ async fn init(
                         .map_err(GrantFailure::Failed);
                     next_event = Some(InitEvent::Granted(result));
                 }
-                InitEffect::RequestServicesGrant { server, tenant_id } => {
-                    let result = services_grant(&context, &server, &tenant_id).await;
+                InitEffect::RequestServicesGrant {
+                    server_key,
+                    tenant_id,
+                } => {
+                    let result = services_grant(&context, &server_key, &tenant_id).await;
                     next_event = Some(InitEvent::Granted(result));
                 }
                 InitEffect::CreateTenant {
@@ -372,7 +375,7 @@ fn key_grant(
 
 async fn services_grant(
     context: &Context,
-    server: &str,
+    server_key: &str,
     tenant: &TenantId,
 ) -> Result<String, GrantFailure> {
     let credentials = Credentials::load(context).map_err(GrantFailure::Failed)?;
@@ -380,7 +383,7 @@ async fn services_grant(
         .account
         .ok_or_else(|| GrantFailure::Failed(mttx_client::Error::AccountSignedOut.to_string()))?;
     Services::new(&account.services_url, context.clone())
-        .tenant_grant(&account.token, server, tenant)
+        .tenant_grant(&account.token, server_key, tenant)
         .await
         .map_err(|error| match error {
             mttx_client::Error::NotAllowed(message) => GrantFailure::NotAllowed(message),

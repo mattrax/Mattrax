@@ -884,25 +884,6 @@ where
     Ok(())
 }
 
-async fn locked_enrollment_limit<E>(
-    executor: E,
-    tenant: &TenantId,
-    operation: &'static str,
-) -> Result<Option<u32>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    let sql = format!("SELECT enrollment_limit FROM tenants WHERE id = ?{}", row_lock_clause());
-    let row: Option<(Option<i64>,)> = mttx_sql::query_as(sql.as_str())
-        .bind(tenant.as_str())
-        .fetch_optional(executor)
-        .await
-        .db(operation)?;
-    row.and_then(|(limit,)| limit)
-        .map(|limit| decode_u32(limit, operation))
-        .transpose()
-}
-
 async fn count_tenant_devices<E>(
     executor: E,
     tenant: &TenantId,
@@ -1610,6 +1591,27 @@ impl Depot for $depot {
         backend_pki_state_put(&self.pool, key, value, now).await
     }
 
+    async fn pki_state_replace(
+        &self,
+        key: &str,
+        expected: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        const OP: &str = "replace PKI state";
+        let result = mttx_sql::query(
+            "UPDATE pki_state SET value = ?, updated_at = ? WHERE `key` = ? AND value = ?",
+        )
+        .bind(value)
+        .bind(encode_ts(now))
+        .bind(key)
+        .bind(expected)
+        .execute(&self.pool)
+        .await
+        .db(OP)?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn pki_state_insert_if_absent(
         &self,
         key: &str,
@@ -1736,40 +1738,6 @@ impl Depot for $depot {
         rows.into_iter()
             .map(|row| tenant_from_row(row, OP))
             .collect()
-    }
-
-        async fn tenant_enrollment_limit(&self, id: &TenantId) -> Result<Option<u32>, Error> {
-        const OP: &str = "get tenant enrollment limit";
-        let row: Option<(Option<i64>,)> =
-            mttx_sql::query_as("SELECT enrollment_limit FROM tenants WHERE id = ?")
-                .bind(id.as_str())
-                .fetch_optional(&self.pool)
-                .await
-                .db(OP)?;
-        row.and_then(|(limit,)| limit)
-            .map(|limit| decode_u32(limit, OP))
-            .transpose()
-    }
-
-        async fn tenant_enrollment_limits_set(
-        &self,
-        limits: &[(TenantId, Option<u32>, u64)],
-    ) -> Result<(), Error> {
-        const OP: &str = "set tenant enrollment limits";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        for (tenant, limit, version) in limits {
-            let version = i64::try_from(*version).unwrap_or(i64::MAX);
-            mttx_sql::query("UPDATE tenants SET enrollment_limit = ?, enrollment_limit_version = ? WHERE id = ? AND enrollment_limit_version < ?")
-                .bind(limit.map(i64::from))
-                .bind(version)
-                .bind(tenant.as_str())
-                .bind(version)
-                .execute(&mut *tx)
-                .await
-                .db(OP)?;
-        }
-        tx.commit().await.db(OP)?;
-        Ok(())
     }
 
         async fn tenant_enrolled_device_count(&self, id: &TenantId) -> Result<u32, Error> {
@@ -2981,7 +2949,12 @@ impl Depot for $depot {
         let mut tx = begin_tx(&self.pool, OP).await?;
         // The tenant row lock serialises enrollments, so the device count and
         // the insert below see every device created before them.
-        let enrollment_limit = locked_enrollment_limit(&mut *tx, &enrollment.tenant_id, OP).await?;
+        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{}", row_lock_clause());
+        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            .bind(enrollment.tenant_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
         if let Some(existing) = load_device_by_key(
             &mut *tx,
             &enrollment.tenant_id,
@@ -2993,18 +2966,11 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(classify_existing_device(existing, &enrollment.approval_id));
         }
-        if enrollment.max_devices.is_some() || enrollment_limit.is_some() {
+        if enrollment.max_devices.is_some() {
             let counted = count_tenant_devices(&mut *tx, &enrollment.tenant_id, OP).await?;
-            match mttx_depot::admit(false, decode_u32(counted, OP)?, enrollment.max_devices, enrollment_limit) {
-                mttx_depot::Admission::Admitted => {}
-                mttx_depot::Admission::DeviceLimit => {
-                    tx.rollback().await.db(OP)?;
-                    return Ok(DeviceEnrollOutcome::LimitReached);
-                }
-                mttx_depot::Admission::EnrollmentLimit => {
-                    tx.rollback().await.db(OP)?;
-                    return Ok(DeviceEnrollOutcome::EnrollmentLimitReached);
-                }
+            if !mttx_depot::admit(false, decode_u32(counted, OP)?, enrollment.max_devices) {
+                tx.rollback().await.db(OP)?;
+                return Ok(DeviceEnrollOutcome::LimitReached);
             }
         }
         let mut device = DeviceRecord {
@@ -4330,7 +4296,12 @@ impl Depot for $depot {
         const OP: &str = "authenticate Apple device";
         let lock = row_lock_clause();
         let mut tx = begin_tx(&self.pool, OP).await?;
-        let enrollment_limit = locked_enrollment_limit(&mut *tx, &input.tenant_id, OP).await?;
+        let tenant_sql = format!("SELECT 1 FROM tenants WHERE id = ?{lock}");
+        mttx_sql::query_as::<(i64,)>(tenant_sql.as_str())
+            .bind(input.tenant_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .db(OP)?;
         let certificate =
             load_apple_certificate(&mut *tx, &input.tenant_id, &input.certificate_id, OP)
                 .await?
@@ -4351,18 +4322,11 @@ impl Depot for $depot {
             return Ok(AppleAuthenticateOutcome::SerialNumberMismatch);
         }
         let already_active = existing.as_ref().is_some_and(|device| device.state.is_active());
-        if input.tenant_max_devices.is_some() || enrollment_limit.is_some() {
+        if input.tenant_max_devices.is_some() {
             let counted = count_tenant_devices(&mut *tx, &input.tenant_id, OP).await?;
-            match mttx_depot::admit(already_active, decode_u32(counted, OP)?, input.tenant_max_devices, enrollment_limit) {
-                mttx_depot::Admission::Admitted => {}
-                mttx_depot::Admission::DeviceLimit => {
-                    tx.rollback().await.db(OP)?;
-                    return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
-                }
-                mttx_depot::Admission::EnrollmentLimit => {
-                    tx.rollback().await.db(OP)?;
-                    return Ok(AppleAuthenticateOutcome::EnrollmentLimitReached);
-                }
+            if !mttx_depot::admit(already_active, decode_u32(counted, OP)?, input.tenant_max_devices) {
+                tx.rollback().await.db(OP)?;
+                return Ok(AppleAuthenticateOutcome::DeviceLimitReached);
             }
         }
         let device_id = if let Some(mut record) = existing {

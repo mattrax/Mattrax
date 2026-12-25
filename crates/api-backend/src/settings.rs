@@ -177,10 +177,6 @@ fn services_url(
     url: Option<String>,
 ) -> Result<Option<String>, SettingsError> {
     match url {
-        Some(url) if url == "off" => Err(SettingsError(
-            "MATTRAX_SERVICES_URL=off is gone: set MATTRAX_SERVICES=off to turn Cloud Services off"
-                .to_owned(),
-        )),
         Some(_) if !debug => Err(SettingsError(
             "MATTRAX_SERVICES_URL is only read by debug builds; release builds always use https://mattrax.app (set MATTRAX_SERVICES=off to turn Cloud Services off)".to_owned(),
         )),

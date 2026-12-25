@@ -47,8 +47,7 @@ struct Grant {
 
 #[derive(Debug, Default)]
 struct State {
-    /// Claims added to every ID token for a subject, such as Mattrax SSO's
-    /// organisation claim.
+    /// Claims added to every ID token for a subject.
     extra: BTreeMap<String, Value>,
     removed: BTreeSet<String>,
     down: bool,

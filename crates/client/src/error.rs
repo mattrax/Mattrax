@@ -23,8 +23,8 @@ impl fmt::Display for ApiError {
 /// What the person can do about a problem whose detail alone doesn't say.
 pub fn problem_hint(code: &str) -> Option<&'static str> {
     match code {
-        "enrollment-limit" => Some(
-            "the tenant has reached its enrollment limit from Mattrax Cloud Services; a subscription on mattrax.app lifts it (`mttx services status` shows the limit)",
+        "device-limit-reached" => Some(
+            "the tenant's `max_devices` or its enrollment limit from Mattrax Cloud Services is reached; a subscription on mattrax.app lifts the enrollment limit (`mttx services status` shows it)",
         ),
         "services-unavailable" => Some("Mattrax Cloud Services is having an issue, try again"),
         _ => None,

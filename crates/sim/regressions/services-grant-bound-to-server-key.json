@@ -34,12 +34,6 @@
     },
     {
       "op": "services",
-      "kind": "stray_limit",
-      "tenant": 0,
-      "limit": 1
-    },
-    {
-      "op": "services",
       "kind": "confirm_origin"
     },
     {

@@ -472,7 +472,7 @@ mod tests {
     use mttx_machine::{Coverage, Entropy, run};
 
     use super::*;
-    use crate::messages::{Challenge, Hello, SetLimit, Usage};
+    use crate::messages::{Authorize, Challenge, Hello, Limits};
 
     struct Bytes(u8);
 
@@ -510,12 +510,17 @@ mod tests {
             6 => ConnectionEvent::Frame(ServerInbound::Request(RequestFrame {
                 id,
                 request: if byte & 0x10 == 0 {
-                    CloudRequest::Usage(Usage {})
-                } else {
-                    CloudRequest::SetLimit(SetLimit {
+                    CloudRequest::Authorize(Authorize {
+                        id_token: "token".to_owned(),
                         tenant_id: tenant(),
-                        limit: Some(5),
+                        permission: "billing:manage".to_owned(),
+                        action: "billing.checkout".to_owned(),
+                    })
+                } else {
+                    CloudRequest::Limits(Limits {
                         version: u64::from(byte),
+                        limit: Some(5),
+                        exempt: vec![tenant()],
                     })
                 },
             })),

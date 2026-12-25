@@ -1,9 +1,0 @@
-{
-  "id": "c1",
-  "type": "set_limit",
-  "body": {
-    "tenant_id": "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
-    "limit": null,
-    "version": 8
-  }
-}

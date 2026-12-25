@@ -94,7 +94,7 @@ fn every_server_request_fixture_round_trips() {
 fn every_cloud_request_fixture_round_trips() {
     for name in [
         "authorize.request.json",
-        "set_limit.request.json",
+        "limits.request.json",
         "usage.request.json",
     ] {
         let frame: RequestFrame<CloudRequest> = round_trips(name);
@@ -105,12 +105,12 @@ fn every_cloud_request_fixture_round_trips() {
 
 #[test]
 fn every_response_fixture_round_trips() {
-    let hosted: HelloReply = response_round_trips("hello.response.hosted.json");
-    assert!(hosted.hosted && hosted.claim_url.is_none());
+    let claimed: HelloReply = response_round_trips("hello.response.json");
+    assert!(claimed.claim_url.is_none() && claimed.limits.limit.is_some());
     let unclaimed: HelloReply = response_round_trips("hello.response.unclaimed.json");
-    assert!(!unclaimed.hosted && unclaimed.claim_url.is_some());
+    assert!(unclaimed.claim_url.is_some() && unclaimed.limits.limit.is_none());
     let _: Empty = response_round_trips("tenants.response.json");
-    let _: Empty = response_round_trips("set_limit.response.json");
+    let _: Empty = response_round_trips("limits.response.json");
     let _: ApnsSignReply = response_round_trips("apns_sign.response.json");
     let _: UsageReply = response_round_trips("usage.response.json");
     let _: AuthorizeReply = response_round_trips("authorize.response.json");

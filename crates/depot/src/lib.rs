@@ -29,7 +29,7 @@ pub use actions::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
-pub use admission::{Admission, admit};
+pub use admission::{admit, tightest};
 pub use android::{
     CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
     DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
@@ -82,21 +82,6 @@ pub trait Depot: Send + Sync {
     /// Every tenant purge hasn't removed, including soft-deleted ones.
     async fn tenant_list_all(&self) -> Result<Vec<Tenant>, Error> {
         Err(unsupported("tenant list all"))
-    }
-    /// The tenant's enrollment limit from Cloud Services, or `None` for no limit.
-    async fn tenant_enrollment_limit(&self, id: &TenantId) -> Result<Option<u32>, Error> {
-        let _ = id;
-        Err(unsupported("tenant enrollment limit"))
-    }
-    /// Sets the listed tenants' enrollment limits in one transaction. Each
-    /// `(tenant, limit, version)` applies only when `version` is newer than the
-    /// tenant's stored version; other tenants are untouched.
-    async fn tenant_enrollment_limits_set(
-        &self,
-        limits: &[(TenantId, Option<u32>, u64)],
-    ) -> Result<(), Error> {
-        let _ = limits;
-        Err(unsupported("tenant enrollment limits set"))
     }
     /// Devices that count against the tenant's limits: Android devices that are
     /// enrolled or unenrolling, and Apple devices that are enrolling or enrolled.
@@ -522,6 +507,19 @@ pub trait Depot: Send + Sync {
     async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
         let _ = (key, value, now);
         Err(unsupported("pki state put"))
+    }
+
+    /// Replaces the value under `key` with `value` only while it is still `expected`.
+    /// Returns whether it was replaced.
+    async fn pki_state_replace(
+        &self,
+        key: &str,
+        expected: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let _ = (key, expected, value, now);
+        Err(unsupported("pki state replace"))
     }
 
     /// Stores `value` under `key` unless a value is already there, and returns the

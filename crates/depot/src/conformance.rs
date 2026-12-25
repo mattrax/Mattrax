@@ -126,7 +126,6 @@ pub async fn run(depot: &dyn Depot) {
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
     test_server_key_state(depot).await;
-    test_enrollment_limits(depot).await;
     test_ephemeral_values(depot).await;
     auth::run(depot).await;
     concurrency::run(depot).await;
@@ -3801,135 +3800,18 @@ async fn test_server_key_state(depot: &dyn Depot) {
     let record = some(ok(depot.pki_state_get(&key).await), "server key record");
     assert_eq!(record.value, "first");
     assert_eq!(record.updated_at, now);
-}
-
-fn limit_apple_input(
-    tenant: &TenantId,
-    certificate_id: String,
-    udid: &str,
-    now: Timestamp,
-) -> AppleAuthenticateInput {
-    AppleAuthenticateInput {
-        tenant_id: tenant.clone(),
-        new_device_id: format!("limit-apple-{}", new_id::<TenantId>()),
-        udid: udid.to_owned(),
-        certificate_id,
-        tenant_max_devices: None,
-        device_name: None,
-        model: None,
-        model_identifier: None,
-        product_name: None,
-        os_version: None,
-        build_version: None,
-        serial_number: None,
-        now,
-    }
-}
-
-async fn apple_limit_certificate(depot: &dyn Depot, tenant: &TenantId, now: Timestamp) -> String {
-    ok(depot
-        .apple_certificate_create(NewAppleIssuedCertificate {
-            id: format!("limit-cert-{}", new_id::<TenantId>()),
-            tenant_id: tenant.clone(),
-            device_id: None,
-            serial: format!("limit-serial-{}", new_id::<TenantId>()),
-            issuer_id: "apple-issuer".to_owned(),
-            certificate_chain_pem: "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"
-                .to_owned(),
-            issued_at: now,
-            expires_at: now.add_days(365),
-            binding: apple_binding(),
-        })
-        .await)
-    .id
-}
-
-async fn test_enrollment_limits(depot: &dyn Depot) {
-    let tenant = create_test_tenant(depot, "Limited").await;
-    let other = create_test_tenant(depot, "Unlimited").await;
-    assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), None);
-    ok(depot
-        .tenant_enrollment_limits_set(&[(tenant.clone(), Some(2), 1), (other.clone(), Some(9), 4)])
-        .await);
-    assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
-    assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), Some(9));
-    ok(depot
-        .tenant_enrollment_limits_set(&[(tenant.clone(), Some(7), 1), (other.clone(), None, 3)])
-        .await);
-    assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
-    assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), Some(9));
-    ok(depot
-        .tenant_enrollment_limits_set(&[(other.clone(), None, 5)])
-        .await);
-    assert_eq!(ok(depot.tenant_enrollment_limit(&other).await), None);
-    assert_eq!(ok(depot.tenant_enrollment_limit(&tenant).await), Some(2));
-
-    let android = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let now = test_now();
-    let certificate = apple_limit_certificate(depot, &tenant, now).await;
-    let udid = format!("LIMIT-UDID-{}", new_id::<TenantId>());
-    let apple = apple_authenticated(
-        depot,
-        limit_apple_input(&tenant, certificate.clone(), &udid, now),
-    )
-    .await;
-    assert_eq!(ok(depot.tenant_enrolled_device_count(&tenant).await), 2);
-
-    let refused = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy)),
-        "approval-over-limit",
-        None,
-    );
-    assert!(matches!(
-        ok(depot.device_enroll(refused).await),
-        DeviceEnrollOutcome::EnrollmentLimitReached
-    ));
-    let retry = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &android.device_public_key_spki,
-        &android.approval_id,
-        None,
-    );
-    assert!(matches!(
-        ok(depot.device_enroll(retry).await),
-        DeviceEnrollOutcome::Existing(_)
-    ));
-    let again = apple_authenticated(
-        depot,
-        limit_apple_input(&tenant, certificate, &udid, now.add_seconds(1)),
-    )
-    .await;
-    assert_eq!(again.id, apple.id);
-    let new_certificate = apple_limit_certificate(depot, &tenant, now).await;
-    assert_eq!(
-        ok(depot
-            .apple_device_authenticate(limit_apple_input(
-                &tenant,
-                new_certificate,
-                &format!("LIMIT-UDID-{}", new_id::<TenantId>()),
-                now,
-            ))
-            .await),
-        AppleAuthenticateOutcome::EnrollmentLimitReached
-    );
-
-    ok(depot
-        .tenant_enrollment_limits_set(&[(tenant.clone(), None, 2)])
-        .await);
-    let admitted = new_enrollment(
-        &tenant,
-        ManagementMode::WorkProfile,
-        &format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy)),
-        "approval-unlimited",
-        None,
-    );
-    assert!(matches!(
-        ok(depot.device_enroll(admitted).await),
-        DeviceEnrollOutcome::Enrolled(_)
-    ));
+    assert!(!ok(depot
+        .pki_state_replace(&key, "second", "third", now.add_seconds(2))
+        .await));
+    assert!(ok(depot
+        .pki_state_replace(&key, "first", "third", now.add_seconds(2))
+        .await));
+    let record = some(ok(depot.pki_state_get(&key).await), "replaced record");
+    assert_eq!(record.value, "third");
+    assert_eq!(record.updated_at, now.add_seconds(2));
+    assert!(!ok(depot
+        .pki_state_replace(&format!("{key}-missing"), "first", "third", now)
+        .await));
 }
 
 async fn test_apple_purge(depot: &dyn Depot) {

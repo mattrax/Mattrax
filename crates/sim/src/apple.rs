@@ -1563,7 +1563,7 @@ impl World {
             return Ok(false);
         }
         if limited {
-            if reply.status != 403 || reply.code().as_deref() != Some("enrollment-limit") {
+            if reply.status != 403 || reply.code().as_deref() != Some("device-limit-reached") {
                 return Err(failure(
                     "enrollment-limit",
                     format!(

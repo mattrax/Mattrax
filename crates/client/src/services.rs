@@ -33,10 +33,6 @@ pub fn configured_url(
         }
     };
     match url {
-        Some(url) if url.eq_ignore_ascii_case("off") => Err(
-            "MATTRAX_SERVICES_URL=off is gone: set MATTRAX_SERVICES=off to turn Cloud Services off"
-                .to_owned(),
-        ),
         Some(_) if !debug => Err(format!(
             "MATTRAX_SERVICES_URL is only read by debug builds; release builds always use {DEFAULT_SERVICES_URL} (set MATTRAX_SERVICES=off to turn Cloud Services off)"
         )),
@@ -227,18 +223,18 @@ impl Services {
         decode::<IdToken>(&response).map(|token| token.id_token)
     }
 
-    /// A grant to create `tenant` on the server at `server`.
+    /// A grant to create `tenant` on the server whose server key ID is `server_key`.
     pub async fn tenant_grant(
         &self,
         token: &str,
-        server: &str,
+        server_key: &str,
         tenant: &TenantId,
     ) -> Result<String, Error> {
         let response = self
             .post(
                 "/services/api/tenant-grants",
                 Some(token),
-                &json!({ "server": normalise_server(server), "tenant_id": tenant.as_str() }),
+                &json!({ "server_key": server_key, "tenant_id": tenant.as_str() }),
             )
             .await?;
         decode::<TenantGrant>(&response).map(|grant| grant.grant)

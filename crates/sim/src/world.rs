@@ -3023,7 +3023,8 @@ impl World {
         if limited {
             for reply in &replies {
                 if reply.status != 409
-                    || reply.body.get("code").and_then(Value::as_str) != Some("enrollment-limit")
+                    || reply.body.get("code").and_then(Value::as_str)
+                        != Some("device-limit-reached")
                 {
                     return Err(Failure::new(
                         "enrollment-limit",
@@ -3087,17 +3088,16 @@ impl World {
         Ok(Outcome::Applied)
     }
 
-    /// The enrollment limit Cloud Services gave the tenant, as the depot
-    /// holds it. Enrollment must be refused exactly when it is set and the
+    /// The enrollment limit Cloud Services' stored server-wide limits give
+    /// the tenant. Enrollment must be refused exactly when it is set and the
     /// tenant's other devices reach it.
     pub(crate) async fn enrollment_limit(&self, tenant: usize) -> Result<Option<u32>, Failure> {
         let id = TenantId::parse(&self.tenants[tenant].id)
             .map_err(|error| Failure::new("setup", format!("{error:?}")))?;
-        self.shared
-            .depot
-            .tenant_enrollment_limit(&id)
+        let limits = mttx_api_backend::services::limits(&self.replicas[0].state)
             .await
-            .map_err(|error| Failure::new("setup", error.to_string()))
+            .map_err(|error| Failure::new("setup", error))?;
+        Ok(limits.limit_for(&id))
     }
 
     /// An enrolled Android device syncs with an authenticated envelope. With

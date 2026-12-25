@@ -11,8 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mttx_domain::TenantId;
-use mttx_services_sdk::{Narrowing, PublishedEntry, account_permissions};
+use mttx_services_sdk::{Limits, Narrowing, PublishedEntry, account_permissions};
 
 use crate::actions::{Actor, Role};
 use crate::cloud::BILLING_PERMISSION;
@@ -90,75 +89,70 @@ impl World {
         Ok(())
     }
 
+    /// The limits the server stores, if any.
+    async fn stored_limits(&self) -> Result<Option<Limits>, Failure> {
+        let fail = |error: String| Failure::new("setup", error);
+        let stored = self
+            .shared
+            .depot
+            .pki_state_get(mttx_api_backend::services::LIMITS_STATE)
+            .await
+            .map_err(|error| fail(error.to_string()))?;
+        stored
+            .map(|record| {
+                serde_json::from_str(&record.value).map_err(|error| fail(error.to_string()))
+            })
+            .transpose()
+    }
+
     /// Cloud Services never sends a self-hosted server a limit, so none of its
     /// tenants is limited.
     async fn check_self_hosted_limits(&self) -> Result<(), Failure> {
-        let sent: Vec<(String, TenantId, Option<u32>, u64)> = {
+        let sent: Vec<(String, Limits)> = {
             let cloud = self.services.fake.cloud();
             cloud
                 .limits_sent
                 .iter()
-                .filter(|(key, _, _, _)| !cloud.hosted(key))
+                .filter(|(key, limits)| !cloud.hosted(key) && limits.limit.is_some())
                 .cloned()
                 .collect()
         };
-        if let Some((key, tenant, limit, _)) = sent.first() {
+        if let Some((key, limits)) = sent.first() {
             return Err(Failure::new(
                 "self-hosted-no-limit",
-                format!(
-                    "Cloud Services sent self-hosted server {key} limit {limit:?} for {tenant}"
-                ),
+                format!("Cloud Services sent self-hosted server {key} {limits:?}"),
             ));
         }
-        if self.config().services == ServicesMode::SelfHosted {
-            let limited: Vec<(String, Option<i64>)> = mttx_sql::query_as(
-                "SELECT id, enrollment_limit FROM tenants WHERE enrollment_limit IS NOT NULL",
-            )
-            .fetch_all(self.sqlite.pool())
-            .await
-            .map_err(|error| Failure::new("setup", error.to_string()))?;
-            if !limited.is_empty() {
-                return Err(Failure::new(
-                    "self-hosted-no-limit",
-                    format!("a self-hosted server's tenants hold enrollment limits: {limited:?}"),
-                ));
-            }
+        if self.config().services == ServicesMode::SelfHosted
+            && let Some(stored) = self.stored_limits().await?
+            && stored.limit.is_some()
+        {
+            return Err(Failure::new(
+                "self-hosted-no-limit",
+                format!("a self-hosted server stores {stored:?}"),
+            ));
         }
         Ok(())
     }
 
-    /// A stored enrollment limit is the one Cloud Services sent with the
-    /// stored version: a stale `set_limit` or `hello` never overwrites a newer
-    /// one, and nothing but Cloud Services' versioned limits is stored.
+    /// The stored limits are the ones Cloud Services sent with their version:
+    /// a stale push or `hello` never overwrites newer ones.
     async fn check_limit_versions(&self) -> Result<(), Failure> {
-        let stored: Vec<(String, Option<i64>, i64)> = mttx_sql::query_as(
-            "SELECT id, enrollment_limit, enrollment_limit_version FROM tenants",
-        )
-        .fetch_all(self.sqlite.pool())
-        .await
-        .map_err(|error| Failure::new("setup", error.to_string()))?;
+        let Some(stored) = self.stored_limits().await? else {
+            return Ok(());
+        };
         let cloud = self.services.fake.cloud();
         let Some(key) = cloud.server_key.clone() else {
             return Ok(());
         };
-        for (tenant, limit, version) in stored {
-            let version = u64::try_from(version).unwrap_or_default();
-            let sent = cloud
-                .limit_history
-                .get(&(key.clone(), tenant.clone(), version))
-                .map(|limit| limit.map(i64::from));
-            let consistent = match sent {
-                Some(sent) => sent == limit,
-                None => version == 0 && limit.is_none(),
-            };
-            if !consistent {
-                return Err(Failure::new(
-                    "limit-versions",
-                    format!(
-                        "tenant {tenant} holds limit {limit:?} at version {version}, but Cloud Services sent {sent:?} with it"
-                    ),
-                ));
-            }
+        let sent = cloud.limit_history.get(&(key, stored.version));
+        if sent != Some(&stored) {
+            return Err(Failure::new(
+                "limit-versions",
+                format!(
+                    "the server stores {stored:?}, but Cloud Services sent {sent:?} with its version"
+                ),
+            ));
         }
         Ok(())
     }
@@ -296,24 +290,13 @@ impl World {
                 }
             }
         }
-        let limits: Vec<(String, Option<i64>, Option<String>)> =
-            mttx_sql::query_as("SELECT id, enrollment_limit, deleted_at FROM tenants")
-                .fetch_all(self.sqlite.pool())
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        let cloud = self.services.fake.cloud();
-        for (tenant, limit, deleted_at) in limits {
-            if deleted_at.is_some() {
-                continue;
-            }
-            let expected = cloud.tenant_limit(&key, &tenant).map(i64::from);
-            if limit != expected {
-                return Err(fail(format!(
-                    "tenant {tenant} holds enrollment limit {limit:?}, Cloud Services' is {expected:?}"
-                )));
-            }
+        let stored = self.stored_limits().await?.unwrap_or_default();
+        let expected = self.services.fake.cloud().limits(&key);
+        if stored != expected {
+            return Err(fail(format!(
+                "the server stores limits {stored:?}, Cloud Services' are {expected:?}"
+            )));
         }
-        drop(cloud);
         self.coverage.insert("services-converged");
         Ok(())
     }

@@ -95,8 +95,6 @@ fn tenant_view() -> TenantView {
         warnings: Vec::new(),
         enrollment_url: None,
         services: TenantServices {
-            state: ServicesState::Connected,
-            key_id: Some("sha256:00".to_owned()),
             enrollment_limit: None,
             active_devices: 0,
         },
@@ -316,8 +314,7 @@ fn health(keys: &[&str], services: bool) -> Health {
                 ServicesState::Off
             },
             key_id: services.then(|| "sha256:00".to_owned()),
-            claimed: false,
-            hosted: false,
+            unclaimed: true,
         },
         tenant_creation: TenantCreation {
             services,
@@ -600,11 +597,11 @@ fn init_through_services_signs_in_to_the_account_and_asks_for_a_name() {
 
 #[test]
 fn a_refused_services_grant_explains_claiming_only_while_the_server_is_unclaimed() {
-    for claimed in [false, true] {
+    for unclaimed in [true, false] {
         let mut coverage = Coverage::new::<Init>();
         let cx = cx_at(0);
         let mut server = health(&[], true);
-        server.services.claimed = claimed;
+        server.services.unclaimed = unclaimed;
         let (state, _) = init_after_health(Some("Acme"), None, server, &cx, &mut coverage)
             .expect("creation is on");
         let (state, _) = step::<Init>(
@@ -630,10 +627,10 @@ fn a_refused_services_grant_explains_claiming_only_while_the_server_is_unclaimed
         )
         .err()
         .map(|error| error.to_string());
-        if claimed {
-            assert_eq!(refused.as_deref(), Some("refused"));
-        } else {
+        if unclaimed {
             assert!(refused.is_some_and(|message| message.contains("in its logs")));
+        } else {
+            assert_eq!(refused.as_deref(), Some("refused"));
         }
     }
 }

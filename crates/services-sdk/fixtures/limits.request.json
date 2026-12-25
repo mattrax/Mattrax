@@ -1,0 +1,12 @@
+{
+  "id": "c1",
+  "type": "limits",
+  "body": {
+    "version": 8,
+    "limit": 5,
+    "exempt": [
+      "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XC",
+      "tnt_01JH6Z3Q8YV7M2K4D9R5T0W1XD"
+    ]
+  }
+}

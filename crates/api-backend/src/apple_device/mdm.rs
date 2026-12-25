@@ -107,6 +107,16 @@ pub(super) async fn handle_checkin(
                 Ok(config) => config,
                 Err(response) => return response,
             };
+            let device_limit = match crate::services::device_limit(
+                &state,
+                &tenant,
+                tenant_max_devices(&config.config),
+            )
+            .await
+            {
+                Ok(limit) => limit,
+                Err(error) => return internal_error(error),
+            };
             let new_device_id = format!(
                 "apd_{}",
                 mttx_domain::new_ulid(&*state.clock, &*state.entropy)
@@ -118,7 +128,7 @@ pub(super) async fn handle_checkin(
                     new_device_id,
                     udid: udid.clone(),
                     certificate_id: verified.certificate.id.clone(),
-                    tenant_max_devices: tenant_max_devices(&config.config),
+                    tenant_max_devices: device_limit,
                     device_name: message.device_name.clone(),
                     model: message.model.clone().or(message.model_name.clone()),
                     model_identifier: message.model.clone(),
@@ -150,13 +160,6 @@ pub(super) async fn handle_checkin(
                         StatusCode::FORBIDDEN,
                         "device-limit-reached",
                         "the tenant has reached its device limit",
-                    );
-                }
-                Ok(AppleAuthenticateOutcome::EnrollmentLimitReached) => {
-                    return problem(
-                        StatusCode::FORBIDDEN,
-                        "enrollment-limit",
-                        "the tenant has reached its enrollment limit on Mattrax Cloud; a subscription lifts it",
                     );
                 }
                 Err(error) => return internal_error(error),

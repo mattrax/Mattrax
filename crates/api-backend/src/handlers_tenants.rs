@@ -442,13 +442,10 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?;
             let services = mttx_api::TenantServices {
-                state: services::api_state(&state),
-                key_id: services::key_id(&state).await.or_internal()?,
-                enrollment_limit: state
-                    .depot
-                    .tenant_enrollment_limit(tenant)
+                enrollment_limit: services::limits(&state)
                     .await
-                    .or_internal()?,
+                    .or_internal()?
+                    .limit_for(tenant),
                 active_devices: state
                     .depot
                     .tenant_enrolled_device_count(tenant)

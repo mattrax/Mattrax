@@ -227,18 +227,13 @@ pub struct ServicesHealth {
     pub state: ServicesState,
     /// The server key's ID (`sha256:<hex>`), which identifies this server to Cloud Services. `null` when Cloud Services is off.
     pub key_id: Option<String>,
-    /// Whether a Mattrax account has claimed this server on Cloud Services, as of the last connection.
-    pub claimed: bool,
-    /// Whether Cloud Services hosts this server (Mattrax Cloud), as of the last connection. Hosted servers are never claimed.
-    pub hosted: bool,
+    /// Whether Cloud Services, at the last connection, said this self-hosted server waits to be claimed. The claim URL is in the server's logs.
+    pub unclaimed: bool,
 }
 
 /// A tenant's use of Mattrax Cloud Services.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TenantServices {
-    pub state: ServicesState,
-    /// The server key's ID. Cloud Services identifies the tenant by this and the tenant ID. `null` when Cloud Services is off.
-    pub key_id: Option<String>,
     /// The most devices the tenant may have enrolled, set by Cloud Services. `null` for no limit.
     pub enrollment_limit: Option<u32>,
     /// The tenant's devices that count against the enrollment limit.

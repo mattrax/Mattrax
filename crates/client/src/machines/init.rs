@@ -71,7 +71,9 @@ pub struct Facts {
     pub creation: TenantCreation,
     /// Whether Cloud Services is on at the server, so tenants can name `mattrax`.
     pub mattrax: bool,
-    /// Whether the server is self-hosted, connected to Cloud Services, and no Mattrax account has claimed it.
+    /// The server key's ID, which Cloud Services grants are requested for.
+    pub server_key: Option<String>,
+    /// Whether the server is connected to Cloud Services and waits to be claimed.
     pub unclaimed: bool,
 }
 
@@ -219,7 +221,7 @@ pub enum InitEffect {
         tenant_id: TenantId,
     },
     RequestServicesGrant {
-        server: String,
+        server_key: String,
         tenant_id: TenantId,
     },
     CreateTenant {
@@ -265,30 +267,44 @@ fn creation_off(server: &str) -> InitError {
     ))
 }
 
-fn grant_effect(context: &InitContext, pending: &PendingInit) -> InitEffect {
+fn grant_effect(
+    context: &InitContext,
+    pending: &PendingInit,
+    facts: &Facts,
+) -> Result<InitEffect, InitError> {
     match &pending.creator {
-        PendingCreator::Key { id } => InitEffect::SignKeyGrant {
+        PendingCreator::Key { id } => Ok(InitEffect::SignKeyGrant {
             key_id: id.clone(),
             server: context.server.clone(),
             tenant_id: pending.tenant_id.clone(),
-        },
-        PendingCreator::Services => InitEffect::RequestServicesGrant {
-            server: context.server.clone(),
-            tenant_id: pending.tenant_id.clone(),
+        }),
+        PendingCreator::Services => match &facts.server_key {
+            Some(server_key) => Ok(InitEffect::RequestServicesGrant {
+                server_key: server_key.clone(),
+                tenant_id: pending.tenant_id.clone(),
+            }),
+            None => Err(InitError::CreationOff(format!(
+                "{} has Cloud Services off, so Mattrax accounts can't create tenants on it",
+                context.server
+            ))),
         },
     }
 }
 
-fn granting(context: &InitContext, pending: PendingInit, facts: &Facts) -> Next<Init> {
-    let effect = grant_effect(context, &pending);
-    Next::new(
+fn granting(
+    context: &InitContext,
+    pending: PendingInit,
+    facts: &Facts,
+) -> Result<Next<Init>, InitError> {
+    let effect = grant_effect(context, &pending, facts)?;
+    Ok(Next::new(
         Some(InitState::Granting {
             context: context.clone(),
             pending,
             facts: facts.clone(),
         }),
         vec![effect],
-    )
+    ))
 }
 
 fn reserving(
@@ -361,7 +377,7 @@ fn with_creator(
     creator: PendingCreator,
     facts: &Facts,
     cx: &Cx<'_>,
-) -> Next<Init> {
+) -> Result<Next<Init>, InitError> {
     if let Some(pending) = pending {
         return granting(context, pending, facts);
     }
@@ -371,15 +387,15 @@ fn with_creator(
         .map(str::trim)
         .filter(|name| !name.is_empty())
     {
-        Some(name) => named(context, name.to_owned(), creator, facts, cx),
-        None => Next::new(
+        Some(name) => Ok(named(context, name.to_owned(), creator, facts, cx)),
+        None => Ok(Next::new(
             Some(InitState::AskingName {
                 context: context.clone(),
                 creator,
                 facts: facts.clone(),
             }),
             vec![InitEffect::PromptName],
-        ),
+        )),
     }
 }
 
@@ -590,9 +606,9 @@ impl Machine for Init {
                 let facts = Facts {
                     creation: health.tenant_creation,
                     mattrax: health.services.state != ServicesState::Off,
+                    server_key: health.services.key_id,
                     unclaimed: health.services.state == ServicesState::Connected
-                        && !health.services.claimed
-                        && !health.services.hosted,
+                        && health.services.unclaimed,
                 };
                 after_health(context, pending.clone(), facts)
             }
@@ -614,16 +630,16 @@ impl Machine for Init {
                             "the creator key {id} that started this tenant isn't on this machine; run `mttx creator-key list`, or `mttx init --abandon` to start again"
                         )));
                     }
-                    return Ok(granting(context, pending.clone(), facts));
+                    return granting(context, pending.clone(), facts);
                 }
                 match local.iter().find(|id| facts.creation.keys.contains(id)) {
-                    Some(id) => Ok(with_creator(
+                    Some(id) => with_creator(
                         context,
                         None,
                         PendingCreator::Key { id: id.clone() },
                         facts,
                         cx,
-                    )),
+                    ),
                     None if facts.creation.services => Ok(checking_account(context, None, facts)),
                     None => Err(InitError::CreationOff(format!(
                         "{} only lets its creator keys create tenants ({}), and none of them is on this machine; run `mttx creator-key list`",
@@ -641,13 +657,13 @@ impl Machine for Init {
                 InitEvent::AccountChecked(signed_in),
             ) => {
                 if signed_in {
-                    Ok(with_creator(
+                    with_creator(
                         context,
                         pending.clone(),
                         PendingCreator::Services,
                         facts,
                         cx,
-                    ))
+                    )
                 } else {
                     Ok(Next::new(
                         Some(InitState::SigningInAccount {
@@ -668,13 +684,13 @@ impl Machine for Init {
                 InitEvent::AccountSignedIn(result),
             ) => {
                 result.map_err(InitError::Grant)?;
-                Ok(with_creator(
+                with_creator(
                     context,
                     pending.clone(),
                     PendingCreator::Services,
                     facts,
                     cx,
-                ))
+                )
             }
             (
                 Some(InitState::AskingName {
@@ -731,7 +747,7 @@ impl Machine for Init {
                 InitEvent::PendingWritten(result),
             ) => {
                 result.map_err(InitError::File)?;
-                Ok(granting(context, pending.clone(), facts))
+                granting(context, pending.clone(), facts)
             }
             (
                 Some(InitState::Granting {

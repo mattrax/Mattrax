@@ -77,10 +77,6 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         if let Some(url) = &view.enrollment_url {
             println!("Enrollment URL: {url}");
         }
-        println!(
-            "Cloud Services: {}",
-            super::services::state_name(view.services.state)
-        );
         super::services::print_tenant_services(&view.services);
         let warnings = view
             .warnings

@@ -17,10 +17,10 @@ Two problems with how a person reaches a Mattrax server:
   - `services`: Cloud Services may grant creation to any Mattrax account. Needs Cloud Services on.
   - `p256:<base64url>`: an operator's P-256 public key (65-byte uncompressed SEC1 point), made by `mttx creator-key create` (hardware-backed when available).
   - `none` alone: tenant creation is off (`403 tenant-creation-off`). It can't be combined with other entries (startup error).
-  - Unset or empty: `services` when Cloud Services is on (Mattrax Cloud leaves it unset); a startup error with `MATTRAX_SERVICES_URL=off`, which must name a key or `none`.
+  - Unset or empty: `services` when Cloud Services is on (Mattrax Cloud leaves it unset); a startup error with `MATTRAX_SERVICES=off`, which must name a key or `none`.
   - A set value replaces the default completely: only `p256:...` means Cloud Services grants aren't accepted.
   - One pure function, `TenantCreators::resolve`, turns the setting and whether Cloud Services is on into the creators or a startup error.
-- **Mattrax SSO is a built-in tenant provider named `mattrax`**, available to every tenant when Cloud Services is on. `provider: mattrax` replaces `provider: server` in `tenant.access`. Its identity is issuer `MATTRAX_SERVICES_URL`, audience `MATTRAX_PUBLIC_URL`. It's the only provider that signs in without a tenant, because it isn't owned by one.
+- **Mattrax SSO is a built-in tenant provider named `mattrax`**, available to every tenant when Cloud Services is on. `provider: mattrax` replaces `provider: server` in `tenant.access`. Its identity is issuer the Cloud Services URL, audience `MATTRAX_PUBLIC_URL`. It's the only provider that signs in without a tenant, because it isn't owned by one.
 - **There is no server provider.** `MATTRAX_SSO_*`, `MATTRAX_LOGIN_CLAIM`, `via_server`, `server` session origins and `TenantCreatorLayer` are deleted.
 
 ### Creation grants
@@ -29,7 +29,7 @@ Two problems with how a person reaches a Mattrax server:
 |---|---|---|
 | Signed by | an operator key in `MATTRAX_TENANT_CREATORS` | Cloud Services' JWKS (the Mattrax SSO signing keys) |
 | JWT header | `alg: ES256`, `typ: mattrax-tenant-grant+jwt`, `kid` = key ID | `alg: ES256`, `typ: mattrax-tenant-grant+jwt`, `kid` from the JWKS |
-| `iss` | `key:<key id>` | `MATTRAX_SERVICES_URL` |
+| `iss` | `key:<key id>` | the Cloud Services URL |
 | `aud` | the server's public origin | the server's public origin |
 | `tenant_id` | the tenant being created | the tenant being created |
 | `iat`, `exp` | `exp - iat` at most 600 s | `exp - iat` at most 600 s |
@@ -45,15 +45,15 @@ Two problems with how a person reaches a Mattrax server:
 
 ### Sessions from a Mattrax account
 
-- `POST /oauth/token` also accepts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token`, a Mattrax SSO ID token (issuer `MATTRAX_SERVICES_URL`, audience `MATTRAX_PUBLIC_URL`) and a DPoP proof. It returns a DPoP-bound session through `mattrax`, exactly like the device flow's.
+- `POST /oauth/token` also accepts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token`, a Mattrax SSO ID token (issuer the Cloud Services URL, audience `MATTRAX_PUBLIC_URL`) and a DPoP proof. It returns a DPoP-bound session through `mattrax`, exactly like the device flow's.
 - The session has no IdP refresh token, so it ends when its claims are due for the 5-minute recheck. The CLI exchanges again; that is the recheck.
 
 ### Mattrax Cloud Services (`apps/landing`)
 
 - **CLI sign-in:** Better Auth `deviceAuthorization` and `bearer` plugins, client ID `mttx`, approval page `/services/device`.
 - **`POST /services/api/id-token {audience}`** (account session): an ID token for `aud` = a server origin, 5 minutes, the same claims and keys as Mattrax SSO.
-- **`POST /services/api/tenant-grants {server, tenant_id}`** (account session, verified email): a services grant.
-- **`GET /services/tenant-grant?server&tenant_id&name`**: the browser flow. After sign-in it always redirects to `<server>/new#grant=<jwt>&tenant_id=<id>&name=<name>`; there is no `return_to`, so the page can't be used to send a grant anywhere but the server's `/new`.
+- **`POST /services/api/tenant-grants {server_key, tenant_id}`** (account session, verified email): a services grant for the server with that key ID, from its health endpoint. `aud` is the origin that key last reported.
+- **`GET /services/tenant-grant?server_key&tenant_id&name`**: the browser flow. After sign-in it always redirects to `<key's origin>/new#grant=<jwt>&tenant_id=<id>&name=<name>`; there is no `return_to`, so the page can't be used to send a grant anywhere but that server's `/new`.
 
 ### `mttx`
 
@@ -70,10 +70,6 @@ Two problems with how a person reaches a Mattrax server:
 - `/login` without a tenant offers Mattrax SSO when Cloud Services is on, else explains that sign-in starts at the organisation's link.
 - `/new` shows "Continue with Mattrax" when `services` creates tenants, and runs the browser grant flow. Otherwise it shows the `mttx init` instructions.
 
-### Cloud Services links
-
-- Links no longer create tenants. `Purpose::Create`, `return_to` on create and `CreateTenantResponse::AwaitingApproval` are deleted. Linking an existing tenant is unchanged. The services-simplify plan replaces links later.
-
 ## Decisions to review
 
 | Decision | Choice | Why |
@@ -85,22 +81,19 @@ Two problems with how a person reaches a Mattrax server:
 | Recovery when genesis locks everyone out | Not in this PR | `mttx init` signs in right after creating, so a broken genesis is noticed immediately. A creator-key "break glass" deployment is a follow-up. |
 | Grant transport | Body field `grant` | `Authorization: Bearer` means a token-provider identity on tenant routes. |
 | `provider: server` | Renamed `provider: mattrax` | It only ever meant Mattrax SSO once env providers go. |
-| Claims on `mattrax` entries | Still allowed | The organisation claim stays until services-simplify. |
-| Mattrax Cloud billing link on create | Dropped | Creation no longer links. Linking is a separate step until services-simplify replaces links. |
 | Migration of the credentials file | None | Sign in again. |
 | Session lifetime from exchange | Until the 5-minute recheck | Same rule as every OIDC session, with no refresh token to store. |
 | OIDC sessions with no IdP refresh token | End once older than the 5-minute recheck, for every provider | One general rule in `check_origin` instead of an exchange-only branch. Device-flow and browser sessions that hold a refresh token are unchanged. |
 | Existing `provider: server` configurations and session rows | No migration | Pre-release. `server` is now an ordinary provider ID; old deployments fail validation until renamed. |
 | Origin of a `mattrax` sign-in started from a tenant | `mattrax` | One session serves every tenant that names `mattrax`; the tenant is checked with its access rules at finish. An expired session names `mattrax`, not `<tenant>/mattrax`. |
 | Who counts for "at least one administrator" | A narrowed `administrator` entry on `mattrax` or on any sign-in (non-token) tenant provider | Replaces "on the server provider" (`server-admin-required` → `sign-in-admin-required`). |
-| Claims on `mattrax` entries | Only `https://mattrax.app/orgs` (`mattrax-claim-not-allowed`) | Kept the existing server-entry rule. Every `mattrax` entry must narrow (`mattrax-entry-not-narrowed`). |
+| Claims on `mattrax` entries | Refused (`mattrax-claim-not-allowed`) | Entries narrow only by subject, email or email domain, which Cloud Services can match. Every `mattrax` entry must narrow (`mattrax-entry-not-narrowed`). |
 | `provider: mattrax` with Cloud Services off | Validation error `mattrax-unavailable` | The provider doesn't exist without Services. A tenant provider whose identity equals Mattrax SSO's is `provider-is-mattrax`. |
 | Genesis configuration limits | No secrets (`genesis-secret`), no files (`genesis-file`), no Apple enrollment or policies (`missing-apns`) | None can exist before the tenant does. Invalid genesis is `422 invalid-config` with issues. |
 | Genesis `tenant.id` | Filled in when absent, must equal `tenant_id` when present | Keeps `mttx`'s generated config simple. |
 | Services grant claims | `sub`, `email` and `email_verified: true` required | The default genesis and the recorded creator need a verified account. |
 | `MATTRAX_TENANT_CREATORS=services` with Services off | Startup error | Misconfiguration is caught before anyone tries to create. |
 | Cloud Services unreachable while verifying a services grant | `503 services-unavailable` | Matches the synchronous Cloud Services error rule. |
-| Link approver check | A requester signed in through `mattrax` must approve as the same subject | Replaces the `via_server` Mattrax SSO check; `Purpose` is gone. |
 | Where the web UI finds the Cloud Services URL | The issuer in the `mattrax` provider's `identity` from `GET /auth/providers` | Already exposed (`oidc:{services_url}#{public_url}`), so health needs no new field. |
 | Web UI after a browser creation | `/new?tenant=<id>`, the existing "Tenant created" page with the genesis `mattrax.yaml` and an "Open tenant" button | Keeps the step that moves the tenant into Git. |
 | Web UI grant return check | The tenant ID is kept in `sessionStorage` before leaving; a returned grant for another ID isn't submitted | A crafted `/new#grant=…` link can't create a tenant the person didn't start. |
@@ -115,17 +108,13 @@ Two problems with how a person reaches a Mattrax server:
 | Genesis with a creator key | `mattrax` (when Services is on) or one OIDC provider with ID `sso` and no client secret (`mttx init` warns it must be a public client); one `administrator` entry narrowed by email or subject, chosen by the person | Genesis can't hold secrets. Subject is recommended for an OIDC provider, since email only matches when the IdP sends `email_verified: true`; email is the default for `mattrax`. |
 | `mttx init` resume | The pending file records the creator (key ID or `services`) and the genesis answers; a resume must use the same creator. Pending files from older `mttx` must be abandoned | Creation is idempotent only for the same creator. |
 | Proof after creating | `mttx init` signs in (stored, exchanged, or the device flow for the tenant) and needs at least one permission before writing the configuration | A genesis that locks everyone out is noticed before the repository is written. |
-| Cloud Services URL in `mttx` | `MATTRAX_SERVICES_URL`, default `https://mattrax.app`, `off` turns the account off | Same variable as the server. |
+| Cloud Services URL in `mttx` | `https://mattrax.app`; `MATTRAX_SERVICES=off` turns the account off, and debug builds read `MATTRAX_SERVICES_URL` | Same settings as the server. |
 | Which servers the account exchanges for | Only a server whose `mattrax` identity has the account's Cloud Services URL as issuer (normalised) and the server's origin as audience | An ID token is never minted for a server that trusts another issuer or names another audience. |
 | Device-flow bearer tokens | Full Mattrax account sessions; the approval page says the CLI gets full access | Scoping them is a follow-up. |
-| Mattrax Cloud tenants created without a link | Unbilled until services-simplify | Creation no longer links; per-tenant billing comes with services-simplify (follow-up). |
 | Account email and sign-out | From Better Auth `GET /services/auth/get-session`; `mttx auth logout` calls `POST /services/auth/sign-out` and removes the account even if that fails | Uses Better Auth's own endpoints; nothing new on Cloud Services. |
 
 ## Follow-ups
 
 - Setup token derived from `MATTRAX_SECRET_KEY` as the zero-configuration default.
 - Creator key as an audited recovery path.
-- Claiming a self-hosted server through Cloud Services.
-- services-simplify: connection, access index, per-tenant billing.
 - Scope device-flow bearer tokens. Today `mttx auth login` gets a full Mattrax account session, and the approval page says so; it should only be able to mint ID tokens and request grants.
-- Mattrax Cloud tenants created without a link are unbilled until services-simplify bills them per tenant.

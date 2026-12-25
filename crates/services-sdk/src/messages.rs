@@ -30,20 +30,24 @@ pub struct Hello {
     pub version: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TenantLimit {
-    pub tenant_id: TenantId,
-    pub limit: Option<u32>,
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
     pub version: u64,
+    pub limit: Option<u32>,
+    pub exempt: Vec<TenantId>,
+}
+
+impl Limits {
+    pub fn limit_for(&self, tenant: &TenantId) -> Option<u32> {
+        self.limit.filter(|_| !self.exempt.contains(tenant))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloReply {
-    pub hosted: bool,
-    pub claimed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_url: Option<String>,
-    pub limits: Vec<TenantLimit>,
+    pub limits: Limits,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -83,13 +87,6 @@ pub struct ApnsSign {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApnsSignReply {
     pub plist: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetLimit {
-    pub tenant_id: TenantId,
-    pub limit: Option<u32>,
-    pub version: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,7 +158,7 @@ impl ServerRequest {
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
 pub enum CloudRequest {
     Authorize(Authorize),
-    SetLimit(SetLimit),
+    Limits(Limits),
     Usage(Usage),
 }
 

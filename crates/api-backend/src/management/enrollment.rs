@@ -280,6 +280,9 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         .await
         .map_err(internal_error)?
         .and_then(|(config, _)| config.config.tenant.max_devices);
+    let max_devices = crate::services::device_limit(state, &tenant.id, max_devices)
+        .await
+        .map_err(internal_error)?;
 
     let outcome = state
         .depot
@@ -306,10 +309,6 @@ pub(super) async fn enroll_complete(state: &ApiState, raw_id: &str, body: &[u8])
         DeviceEnrollOutcome::LimitReached => Err(conflict(
             "device-limit-reached",
             "the tenant has reached its device limit",
-        )),
-        DeviceEnrollOutcome::EnrollmentLimitReached => Err(conflict(
-            "enrollment-limit",
-            "the tenant has reached its enrollment limit on Mattrax Cloud; a subscription lifts it",
         )),
     }
 }
