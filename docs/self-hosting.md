@@ -73,7 +73,8 @@ proxy in front of the container and forward to port `9005`.
 The image includes a health check against `GET /api/v1/health`. It reports the
 server's version, storage and depot state, and the Cloud Services connection
 under `services`: its `state` (`off`, `connected` or `disconnected`), the
-server's `key_id` and whether the server is `claimed`. Everything, including the web UI, API, Apple
+server's `key_id`, whether the server is `claimed`, and whether Cloud Services
+`hosted` it. Everything, including the web UI, API, Apple
 routes and Android device management, is served on port `9005`. Android devices
 use standard HTTPS plus application-layer encrypted envelopes, so no extra ports
 or client certificates are needed. See [Android](./management/android.md).
@@ -123,7 +124,7 @@ Docker. Mattrax Cloud uses a systemd `EnvironmentFile`.
 The Cloud Services URL is always `https://mattrax.app`. Debug builds read
 `MATTRAX_SERVICES_URL` for local development. A release build with it set
 refuses to start, and `MATTRAX_SERVICES_URL=off` is refused with a message to
-use `MATTRAX_SERVICES=off`.
+use `MATTRAX_SERVICES=off`. `mttx` follows the same rule.
 
 `MATTRAX_SECRET_KEY` must stay stable. It encrypts secrets, certificate keys and
 the [server key](#server-key) at rest. Losing it means re-entering every secret,
@@ -325,8 +326,9 @@ is logged after that.
 
 The account that claimed the server can create tenants on it through Cloud
 Services, as can any account with `tenants:write` on one of its tenants. The
-claim URL only appears in the logs. `GET /api/v1/health` and
-`mttx services status` say whether the server is claimed.
+claim URL only appears in the logs. `GET /api/v1/health`,
+`mttx services status` and the web UI's create tenant page say whether the
+server is claimed.
 
 ### Create the APNs certificate
 
