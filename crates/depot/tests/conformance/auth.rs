@@ -1,9 +1,9 @@
 //! Conformance tests for sessions and the tenant access index.
 
 use super::*;
-use crate::SessionClaimsUpdate;
+use mttx_depot::SessionClaimsUpdate;
 
-pub async fn run(depot: &dyn Depot) {
+pub async fn run(depot: &Depot) {
     session_is_found_only_by_its_own_secret(depot).await;
     session_claims_refresh_is_compare_and_swap(depot).await;
     revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot).await;
@@ -28,13 +28,13 @@ fn new_session(secret: [u8; 32], subject: &str, checked_at: Timestamp) -> NewSes
     }
 }
 
-async fn create(depot: &dyn Depot, session: NewSession) -> SessionId {
+async fn create(depot: &Depot, session: NewSession) -> SessionId {
     let id = session.id.clone();
     ok(depot.session_create(session).await);
     id
 }
 
-async fn session_is_found_only_by_its_own_secret(depot: &dyn Depot) {
+async fn session_is_found_only_by_its_own_secret(depot: &Depot) {
     let now = test_now();
     let secret = unique_bytes();
     let other = unique_bytes();
@@ -49,7 +49,7 @@ async fn session_is_found_only_by_its_own_secret(depot: &dyn Depot) {
     assert_eq!(ok(depot.session_by_secret(&other).await), None);
 }
 
-async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
+async fn session_claims_refresh_is_compare_and_swap(depot: &Depot) {
     let now = test_now();
     let id = create(depot, new_session(unique_bytes(), "refresh", now)).await;
     let update = |at: Timestamp| SessionClaimsUpdate {
@@ -63,7 +63,6 @@ async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
     assert!(ok(depot
         .session_refresh_claims(&id, now, update(later))
         .await));
-    // A second refresh that read the old checkpoint loses the race.
     assert!(!ok(depot
         .session_refresh_claims(&id, now, update(later.add_minutes(5)))
         .await));
@@ -78,7 +77,7 @@ async fn session_claims_refresh_is_compare_and_swap(depot: &dyn Depot) {
     assert_eq!(stored.idp_refresh_token, Some(vec![1, 2, 3]));
 }
 
-async fn revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot: &dyn Depot) {
+async fn revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot: &Depot) {
     let now = test_now();
     let id = create(depot, new_session(unique_bytes(), "revoked", now)).await;
     assert!(ok(depot.session_revoke(&id, now).await));
@@ -94,7 +93,7 @@ async fn revoked_sessions_do_not_refresh_and_revoke_is_idempotent(depot: &dyn De
     assert_eq!(stored.revoked_at, Some(now));
 }
 
-async fn session_purge_removes_revoked_and_stale_sessions(depot: &dyn Depot) {
+async fn session_purge_removes_revoked_and_stale_sessions(depot: &Depot) {
     let now = test_now();
     let fresh = create(
         depot,
@@ -116,7 +115,7 @@ async fn session_purge_removes_revoked_and_stale_sessions(depot: &dyn Depot) {
     assert_eq!(ok(depot.session_get(&revoked).await), None);
 }
 
-async fn tenant_grants_lookup_returns_exactly_the_matching_tenants(depot: &dyn Depot) {
+async fn tenant_grants_lookup_returns_exactly_the_matching_tenants(depot: &Depot) {
     let owner = email("grants-owner");
     let first = new_id::<TenantId>();
     let second = new_id::<TenantId>();
@@ -147,7 +146,7 @@ async fn tenant_grants_lookup_returns_exactly_the_matching_tenants(depot: &dyn D
     );
 }
 
-async fn tenant_grants_are_replaced_on_activation(depot: &dyn Depot) {
+async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
     let owner = email("grants-replace-owner");
     let tenant = new_id::<TenantId>();
     let old = unique_bytes();

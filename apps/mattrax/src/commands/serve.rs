@@ -298,22 +298,8 @@ fn run(parser: &mut lexopt::Parser) -> Result<(), Error> {
             let egress = ReqwestEgress::new(concat!("mattrax/", env!("CARGO_PKG_VERSION")))
                 .map_err(|error| format!("could not start outbound HTTP: {error}"))?;
             let seams = Seams::production(Arc::new(egress));
-            let depot: Arc<dyn Depot> = match depot_backend(&settings.database_url)? {
-                DepotBackend::Sqlite => Arc::new(
-                    mttx_depot_sqlite::SqliteDepot::connect(
-                        &settings.database_url,
-                        Arc::clone(&seams.clock),
-                    )
-                    .await?,
-                ),
-                DepotBackend::Mysql => Arc::new(
-                    mttx_depot_mysql::MysqlDepot::connect(
-                        &settings.database_url,
-                        Arc::clone(&seams.clock),
-                    )
-                    .await?,
-                ),
-            };
+            let depot =
+                Arc::new(Depot::connect(&settings.database_url, Arc::clone(&seams.clock)).await?);
             let crypto = SecretCrypto::from_settings(&settings, Arc::clone(&seams.entropy))
                 .map_err(|error| format!("server configuration error: {error}"))?;
             let state = ApiState::new(&settings, storage, depot, crypto, seams).await?;
@@ -342,23 +328,6 @@ fn storage_backend(url: &str) -> Result<StorageBackend, Error> {
         "fs" | "file" => Ok(StorageBackend::Fs),
         _ => Err(format!(
             "MATTRAX_STORAGE_URL must start with s3:, http:, https:, fs: or file:, found scheme '{scheme}'"
-        )
-        .into()),
-    }
-}
-
-enum DepotBackend {
-    Sqlite,
-    Mysql,
-}
-
-fn depot_backend(url: &str) -> Result<DepotBackend, Error> {
-    let scheme = url.split_once(':').map(|(scheme, _)| scheme).unwrap_or("");
-    match scheme {
-        "sqlite" => Ok(DepotBackend::Sqlite),
-        "mysql" => Ok(DepotBackend::Mysql),
-        _ => Err(format!(
-            "MATTRAX_DATABASE_URL must start with sqlite: or mysql:, found scheme '{scheme}'"
         )
         .into()),
     }

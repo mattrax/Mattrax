@@ -7,7 +7,6 @@ use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{apple_device, install_tls_provider, sessions};
 use mttx_depot::Depot;
-use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
 use mttx_egress::{Egress, ReqwestEgress};
 use mttx_storage::Storage;
@@ -123,8 +122,8 @@ impl TestServerBuilder {
             FsStorage::from_url(&format!("fs://{}", dir.join("storage").display()))
                 .expect("fs storage"),
         );
-        let depot: Arc<dyn Depot> = Arc::new(
-            SqliteDepot::connect("sqlite::memory:", Arc::clone(&clock))
+        let depot: Arc<Depot> = Arc::new(
+            Depot::connect("sqlite::memory:", Arc::clone(&clock))
                 .await
                 .expect("sqlite depot"),
         );
@@ -274,7 +273,7 @@ impl TestServer {
             .url
     }
 
-    pub fn depot(&self) -> &dyn Depot {
+    pub fn depot(&self) -> &Depot {
         self.state.depot.as_ref()
     }
 

@@ -73,7 +73,7 @@ impl Seams {
 pub struct ApiState {
     pub settings: Settings,
     pub storage: Arc<dyn Storage>,
-    pub depot: Arc<dyn Depot>,
+    pub depot: Arc<Depot>,
     pub clock: Arc<dyn Clock>,
     pub entropy: Arc<dyn Entropy>,
     pub egress: Arc<dyn Egress>,
@@ -123,7 +123,7 @@ impl ApiState {
     pub async fn new(
         settings: &Settings,
         storage: Arc<dyn Storage>,
-        depot: Arc<dyn Depot>,
+        depot: Arc<Depot>,
         crypto: SecretCrypto,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
@@ -135,7 +135,7 @@ impl ApiState {
         let mattrax = match &settings.services_url {
             Some(services_url) => {
                 let key =
-                    crate::services::load_key(&*depot, &crypto, &*seams.entropy, seams.clock.now())
+                    crate::services::load_key(&depot, &crypto, &*seams.entropy, seams.clock.now())
                         .await?;
                 let runtime = sso::mattrax_runtime(services_url, &key.fingerprint());
                 services.set_key(key);

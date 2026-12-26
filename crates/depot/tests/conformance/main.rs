@@ -1,11 +1,24 @@
 //! Shared conformance suite for every `Depot` backend.
 //!
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code reads the test database URL from the environment"
+)]
+
 //! SQLite runs this in memory and MySQL runs it when `MATTRAX_TEST_MYSQL_URL`
 //! is configured. Each case creates fresh unique identifiers so the suite can
 //! be run repeatedly against the same database.
 
 mod auth;
+#[path = "../common/mod.rs"]
+mod common;
 mod concurrency;
+
+use std::sync::Arc;
+
+use mttx_sql::Dialect;
+
+use common::new_id;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,14 +35,14 @@ use mttx_domain::{
     TenantId, Timestamp,
 };
 
-use crate::android::{EnrolledUser, StoredDevice};
-use crate::apple::{
+use mttx_depot::android::{EnrolledUser, StoredDevice};
+use mttx_depot::apple::{
     AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleTokenUpdateInput,
     NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleIssuedCertificate,
     NewAppleUserChannel,
 };
-use crate::{
+use mttx_depot::{
     ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
@@ -39,10 +52,6 @@ use crate::{
 
 fn test_now() -> Timestamp {
     SystemClock.now()
-}
-
-pub(super) fn new_id<T: Identifier>() -> T {
-    T::generate(&SystemClock, &SystemEntropy)
 }
 
 fn ok<T, E: fmt::Debug>(result: Result<T, E>) -> T {
@@ -98,7 +107,7 @@ fn account(email: &Email) -> Actor {
     actor_for(email.clone())
 }
 
-pub(super) fn actor_for(email: Email) -> Actor {
+pub(crate) fn actor_for(email: Email) -> Actor {
     Actor {
         provider: "oidc:https://idp.example.test#depot".to_owned(),
         subject: email.as_str().to_owned(),
@@ -107,9 +116,8 @@ pub(super) fn actor_for(email: Email) -> Actor {
 }
 
 /// Run every backend-independent depot test against `depot`.
-pub async fn run(depot: &dyn Depot) {
+pub async fn run(depot: &Depot) {
     ok(depot.health().await);
-    assert!(!depot.kind().is_empty());
 
     test_tenants(depot).await;
     test_tenant_list_active(depot).await;
@@ -146,8 +154,8 @@ fn genesis(tag: &str) -> NewDeployment {
 }
 
 /// Creates a tenant the way the API does: genesis activated, with its access index.
-pub(super) async fn create_tenant(
-    depot: &dyn Depot,
+pub(crate) async fn create_tenant(
+    depot: &Depot,
     id: &TenantId,
     name: &str,
     owner: &Email,
@@ -175,7 +183,7 @@ fn plan(force: bool, grants: Vec<[u8; 32]>, domain: Option<&str>) -> ActivationP
     }
 }
 
-async fn test_tenants(depot: &dyn Depot) {
+async fn test_tenants(depot: &Depot) {
     let owner = email("tenant-owner");
     let other = email("tenant-other");
     let id = new_id::<TenantId>();
@@ -217,7 +225,7 @@ async fn test_tenants(depot: &dyn Depot) {
     assert_eq!(genesis.deployment.activations[0].actor, actor_for(owner));
 }
 
-async fn test_tenant_list_active(depot: &dyn Depot) {
+async fn test_tenant_list_active(depot: &Depot) {
     let owner = email("active-list-owner");
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, "Active List", &owner, &[]).await;
@@ -228,7 +236,7 @@ async fn test_tenant_list_active(depot: &dyn Depot) {
     assert!(!listed.iter().any(|tenant| tenant.id == id));
 }
 
-async fn test_tenant_lifecycle(depot: &dyn Depot) {
+async fn test_tenant_lifecycle(depot: &Depot) {
     let owner = email("lifecycle-owner");
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, "Lifecycle", &owner, &[]).await;
@@ -261,7 +269,7 @@ async fn test_tenant_lifecycle(depot: &dyn Depot) {
     assert_eq!(ok(depot.tenant_restore(&id).await), TenantRestore::NotFound);
 }
 
-async fn test_deployments(depot: &dyn Depot) {
+async fn test_deployments(depot: &Depot) {
     let owner = email("deploy-owner");
     let other = email("deploy-other");
     let tenant_id = new_id::<TenantId>();
@@ -353,7 +361,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
-    // Version 2: pending, based on the genesis deployment.
     let dep2 = match ok(depot
         .deployment_create(
             &tenant_id,
@@ -391,7 +398,6 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(detail2.secrets, vec![ref1.clone()]);
     assert_eq!(detail2.files.len(), 1);
 
-    // Activating it logs who did it, moves the index and the active version.
     let grant2 = unique_bytes();
     let approved2 = match ok(depot
         .deployment_approve(
@@ -438,7 +444,6 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::NotFound
     );
 
-    // Version 3 and 4 both branch from version 2. Approving 4 makes 3 stale.
     let dep3 = match ok(depot
         .deployment_create(
             &tenant_id,
@@ -512,7 +517,6 @@ async fn test_deployments(depot: &dyn Depot) {
     };
     assert_eq!(approved3.state, DeploymentState::Active);
 
-    // Rolling back to version 2 needs no force: it was activated before, so it is not stale.
     let rolled_back = match ok(depot
         .deployment_approve(
             &tenant_id,
@@ -552,7 +556,6 @@ async fn test_deployments(depot: &dyn Depot) {
         ]
     );
 
-    // Stored warnings need force, even without a stale base.
     let warned = Issue {
         code: "risky-change".to_owned(),
         pointer: "/tenant/access".to_owned(),
@@ -600,7 +603,6 @@ async fn test_deployments(depot: &dyn Depot) {
     };
     assert_eq!(forced.warnings, vec![warned]);
 
-    // Domains: a tenant claims a domain on activation, and another tenant cannot take it.
     let domain = "acme.example.test";
     let dep6 = match ok(depot
         .deployment_create(
@@ -680,7 +682,7 @@ async fn test_deployments(depot: &dyn Depot) {
     assert_eq!(ok(depot.tenant_find_by_domain(domain).await), None);
 }
 
-async fn test_ephemeral_values(depot: &dyn Depot) {
+async fn test_ephemeral_values(depot: &Depot) {
     let now = test_now();
     let later = now.add_seconds(60);
     let kind = format!("test-kind-{}", new_id::<TenantId>());
@@ -808,7 +810,7 @@ fn declaration_id(tag: &str) -> DeclarationId {
 
 /// A secret's detail lists each version with the deployments that reference
 /// it. Deleting the secret keeps the versions those deployments still use.
-async fn test_secret_detail(depot: &dyn Depot) {
+async fn test_secret_detail(depot: &Depot) {
     let tenant_id = create_test_tenant(depot, "Secret detail").await;
     let name = secret("detailed");
     assert_eq!(ok(depot.secret_detail(&tenant_id, &name).await), None);
@@ -871,7 +873,7 @@ async fn test_secret_detail(depot: &dyn Depot) {
 /// Deleting a secret may remove its version rows, but a later create must
 /// not hand out one of their numbers again: \`name@version\` always refers to
 /// the same value.
-async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
+async fn test_secret_versions_are_never_reused(depot: &Depot) {
     let tenant_id = create_test_tenant(depot, "Secret versions").await;
     let name = secret("reused");
 
@@ -943,7 +945,7 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
         .await);
     assert_eq!(elsewhere.version, 1);
 }
-async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
+async fn create_test_tenant(depot: &Depot, name: &str) -> TenantId {
     let owner = email("android-owner");
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, name, &owner, &[]).await;
@@ -952,7 +954,7 @@ async fn create_test_tenant(depot: &dyn Depot, name: &str) -> TenantId {
 
 /// Creates a deployment and activates it, setting the tenant's domain.
 async fn activate_with_domain(
-    depot: &dyn Depot,
+    depot: &Depot,
     tenant: &TenantId,
     owner: &Email,
     tag: &str,
@@ -989,7 +991,7 @@ async fn activate_with_domain(
     }
 }
 
-async fn test_android_policies_and_domains(depot: &dyn Depot) {
+async fn test_android_policies_and_domains(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Policies").await;
     let source_key = format!("mdm/policies/{}.yaml", new_id::<TenantId>());
     assert_eq!(
@@ -1105,7 +1107,7 @@ async fn test_android_policies_and_domains(depot: &dyn Depot) {
 }
 
 async fn create_enrolled_device(
-    depot: &dyn Depot,
+    depot: &Depot,
     tenant: &TenantId,
     mode: ManagementMode,
 ) -> DeviceRecord {
@@ -1143,7 +1145,7 @@ fn new_enrollment(
     }
 }
 
-async fn test_android_device_enrollment(depot: &dyn Depot) {
+async fn test_android_device_enrollment(depot: &Depot) {
     let tenant = create_test_tenant(depot, "enrollment").await;
     let key = format!("spki-{}", DeviceId::generate(&SystemClock, &SystemEntropy));
     let mut first = new_enrollment(
@@ -1169,7 +1171,6 @@ async fn test_android_device_enrollment(depot: &dyn Depot) {
         Some(device.id.clone())
     );
 
-    // A retry of the same approval returns the device it created.
     let retry = new_enrollment(
         &tenant,
         ManagementMode::WorkProfile,
@@ -1182,7 +1183,6 @@ async fn test_android_device_enrollment(depot: &dyn Depot) {
         other => panic!("unexpected retry outcome: {other:?}"),
     }
 
-    // Another approval for the same key is refused, and creates nothing.
     let other = new_enrollment(
         &tenant,
         ManagementMode::WorkProfile,
@@ -1195,7 +1195,6 @@ async fn test_android_device_enrollment(depot: &dyn Depot) {
         DeviceEnrollOutcome::Retired(_)
     ));
 
-    // The tenant's device limit counts enrolled devices.
     let full = new_enrollment(
         &tenant,
         ManagementMode::WorkProfile,
@@ -1209,7 +1208,7 @@ async fn test_android_device_enrollment(depot: &dyn Depot) {
     ));
 }
 
-async fn test_android_devices(depot: &dyn Depot) {
+async fn test_android_devices(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Devices").await;
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device2 = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -1405,7 +1404,7 @@ fn stored_device_id(device: &StoredDevice) -> DeviceId {
     }
 }
 
-async fn apple_search(depot: &dyn Depot, tenant: &TenantId, search: &str) -> Vec<String> {
+async fn apple_search(depot: &Depot, tenant: &TenantId, search: &str) -> Vec<String> {
     ok(depot
         .device_list_all(
             tenant,
@@ -1445,7 +1444,7 @@ fn action_request(
     }
 }
 
-async fn test_device_actions(depot: &dyn Depot) {
+async fn test_device_actions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Device Actions").await;
     let actor = actor_for(email("actions-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2236,7 +2235,7 @@ async fn test_device_actions(depot: &dyn Depot) {
     );
 }
 
-async fn test_device_action_pages(depot: &dyn Depot) {
+async fn test_device_action_pages(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Device Action Pages").await;
     let actor = actor_for(email("action-pages-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2343,7 +2342,7 @@ async fn test_device_action_pages(depot: &dyn Depot) {
     );
 }
 
-async fn test_device_delete(depot: &dyn Depot) {
+async fn test_device_delete(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Device Delete").await;
     let actor = actor_for(email("delete-actor"));
     let android = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2458,7 +2457,7 @@ async fn test_device_delete(depot: &dyn Depot) {
     assert!(ok(depot.apple_command_list(&tenant, &apple.id).await).is_empty());
 }
 
-async fn test_android_pki_and_leases(depot: &dyn Depot) {
+async fn test_android_pki_and_leases(depot: &Depot) {
     let key = format!("pki-{}", new_id::<TenantId>());
     let now = test_now();
     assert_eq!(ok(depot.pki_state_get(&key).await), None);
@@ -2508,7 +2507,7 @@ async fn test_android_pki_and_leases(depot: &dyn Depot) {
         .await));
 }
 
-async fn test_android_wake_rows(depot: &dyn Depot) {
+async fn test_android_wake_rows(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Wake Rows").await;
     let actor = actor_for(email("wake-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2563,7 +2562,7 @@ async fn test_android_wake_rows(depot: &dyn Depot) {
     );
 }
 
-async fn test_android_cleanup(depot: &dyn Depot) {
+async fn test_android_cleanup(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Cleanup").await;
     let now = test_now();
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
@@ -2649,7 +2648,7 @@ async fn test_android_cleanup(depot: &dyn Depot) {
     assert_eq!(cleaned_device.manifest_token, Some(device_manifest_token));
 }
 
-async fn test_android_deployment_wakes(depot: &dyn Depot) {
+async fn test_android_deployment_wakes(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Deployment Wakes").await;
     let device_a = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_b = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
@@ -2789,7 +2788,7 @@ fn apple_input(
 
 /// Send `input`, first issuing its certificate if it does not exist.
 async fn apple_authenticate(
-    depot: &dyn Depot,
+    depot: &Depot,
     input: AppleAuthenticateInput,
 ) -> AppleAuthenticateOutcome {
     if ok(depot
@@ -2814,10 +2813,7 @@ async fn apple_authenticate(
     ok(depot.apple_device_authenticate(input).await)
 }
 
-async fn apple_authenticated(
-    depot: &dyn Depot,
-    input: AppleAuthenticateInput,
-) -> AppleDeviceRecord {
+async fn apple_authenticated(depot: &Depot, input: AppleAuthenticateInput) -> AppleDeviceRecord {
     match apple_authenticate(depot, input).await {
         AppleAuthenticateOutcome::Authenticated(device) => *device,
         other => panic!("Apple device was not authenticated: {other:?}"),
@@ -2828,7 +2824,7 @@ fn unique_certificate() -> String {
     format!("apple-cert-{}", new_id::<TenantId>())
 }
 
-async fn test_apple(depot: &dyn Depot) {
+async fn test_apple(depot: &Depot) {
     test_apple_devices(depot).await;
     test_apple_certificate_stays_with_its_device(depot).await;
     test_apple_device_limits(depot).await;
@@ -2840,7 +2836,7 @@ async fn test_apple(depot: &dyn Depot) {
     test_apple_purge(depot).await;
 }
 
-async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
+async fn test_apple_certificate_stays_with_its_device(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Certificate Binding").await;
     let now = test_now();
     let certificate = unique_certificate();
@@ -2870,7 +2866,7 @@ async fn test_apple_certificate_stays_with_its_device(depot: &dyn Depot) {
     assert_eq!(reenrolled.certificate_id, Some(renewed_certificate));
 }
 
-async fn test_tenant_services_allowance(depot: &dyn Depot) {
+async fn test_tenant_services_allowance(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Services Allowance").await;
     assert_eq!(ok(depot.tenant_services_allowance(&tenant).await), None);
     let allowance = r#"{"allowed_devices":5,"free_devices":5,"valid_until":10}"#;
@@ -2888,7 +2884,7 @@ async fn test_tenant_services_allowance(depot: &dyn Depot) {
     assert_eq!(ok(depot.tenant_services_allowance(&missing).await), None);
 }
 
-async fn test_apple_device_limits(depot: &dyn Depot) {
+async fn test_apple_device_limits(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Device Limits").await;
     let now = test_now();
     let through = |udid: &str| {
@@ -2908,7 +2904,7 @@ async fn test_apple_device_limits(depot: &dyn Depot) {
     apple_authenticated(depot, through("LIMIT-3")).await;
 }
 
-async fn test_apple_devices(depot: &dyn Depot) {
+async fn test_apple_devices(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Devices").await;
     let now = apple_timestamp("2026-03-01T00:00:00Z");
 
@@ -3496,7 +3492,7 @@ async fn test_apple_devices(depot: &dyn Depot) {
         .await));
 }
 
-async fn test_apple_ca_certs(depot: &dyn Depot) {
+async fn test_apple_ca_certs(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple CA").await;
     let now = apple_timestamp("2026-03-03T00:00:00Z");
     assert_eq!(ok(depot.apple_ca_current(&tenant).await), None);
@@ -3609,7 +3605,7 @@ async fn test_apple_ca_certs(depot: &dyn Depot) {
     );
 }
 
-async fn test_apple_commands(depot: &dyn Depot) {
+async fn test_apple_commands(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Commands").await;
     let now = apple_timestamp("2026-03-04T00:00:00Z");
     let device_id = "apple-device-commands";
@@ -3625,7 +3621,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
             created_at: now,
         })
         .await);
-    assert_eq!(first.state, crate::AppleCommandStatus::Queued);
+    assert_eq!(first.state, mttx_depot::AppleCommandStatus::Queued);
     assert_eq!(first.delivered_at, None);
     assert_eq!(first.acknowledged_at, None);
     assert_eq!(first.result, None);
@@ -3662,7 +3658,7 @@ async fn test_apple_commands(depot: &dyn Depot) {
         "first delivered command",
     );
     assert_eq!(delivered.id, "apple-cmd-1");
-    assert_eq!(delivered.state, crate::AppleCommandStatus::Delivered);
+    assert_eq!(delivered.state, mttx_depot::AppleCommandStatus::Delivered);
     assert_eq!(delivered.delivered_at, Some(now2));
     assert_eq!(delivered.acknowledged_at, None);
     assert_eq!(
@@ -3702,13 +3698,13 @@ async fn test_apple_commands(depot: &dyn Depot) {
     assert_eq!(listed[0].id, "apple-cmd-user");
     assert_eq!(listed[1].id, "apple-cmd-1");
     assert_eq!(listed[2].id, "apple-cmd-2");
-    assert_eq!(listed[1].state, crate::AppleCommandStatus::Done);
+    assert_eq!(listed[1].state, mttx_depot::AppleCommandStatus::Done);
     assert_eq!(listed[1].acknowledged_at, Some(now3));
     assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
-    assert_eq!(listed[2].state, crate::AppleCommandStatus::Delivered);
+    assert_eq!(listed[2].state, mttx_depot::AppleCommandStatus::Delivered);
 }
 
-async fn test_apple_command_not_now(depot: &dyn Depot) {
+async fn test_apple_command_not_now(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Command NotNow").await;
     let actor = actor_for(email("notnow-actor"));
     let now = test_now();
@@ -3762,7 +3758,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             .await),
         "initial delivery",
     );
-    assert_eq!(delivered.state, crate::AppleCommandStatus::Delivered);
+    assert_eq!(delivered.state, mttx_depot::AppleCommandStatus::Delivered);
 
     assert!(ok(depot
         .apple_command_complete(
@@ -3780,7 +3776,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
             .find(|command| command.id == "act-apple-notnow"),
         "NotNow command",
     );
-    assert_eq!(command.state, crate::AppleCommandStatus::Queued);
+    assert_eq!(command.state, mttx_depot::AppleCommandStatus::Queued);
     assert_eq!(command.acknowledged_at, None);
     assert_eq!(command.result, None);
 
@@ -3803,7 +3799,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
         "redelivered command",
     );
     assert_eq!(redelivered.id, "act-apple-notnow");
-    assert_eq!(redelivered.state, crate::AppleCommandStatus::Delivered);
+    assert_eq!(redelivered.state, mttx_depot::AppleCommandStatus::Delivered);
     assert_eq!(redelivered.delivered_at, Some(now.add_seconds(3)));
 
     assert!(ok(depot
@@ -3826,7 +3822,7 @@ async fn test_apple_command_not_now(depot: &dyn Depot) {
     assert_eq!(completed_action.failed_at, None);
 }
 
-async fn test_apple_apns_requests(depot: &dyn Depot) {
+async fn test_apple_apns_requests(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple APNs").await;
     let now = apple_timestamp("2026-03-05T00:00:00Z");
     let creator = account(&email("apple-apns-creator"));
@@ -3914,7 +3910,7 @@ async fn test_apple_apns_requests(depot: &dyn Depot) {
     assert_eq!(completed.updated_at, now4);
 }
 
-async fn test_server_key_state(depot: &dyn Depot) {
+async fn test_server_key_state(depot: &Depot) {
     let key = format!("services/server_key-{}", new_id::<TenantId>());
     let now = test_now();
     assert_eq!(
@@ -3932,7 +3928,7 @@ async fn test_server_key_state(depot: &dyn Depot) {
     assert_eq!(record.updated_at, now);
 }
 
-async fn test_apple_purge(depot: &dyn Depot) {
+async fn test_apple_purge(depot: &Depot) {
     let owner = email("apple-purge-owner");
     let tenant = new_id::<TenantId>();
     let now = test_now();
@@ -4075,4 +4071,129 @@ async fn test_apple_purge(depot: &dyn Depot) {
         .is_empty()
     );
     assert!(ok(depot.apple_apns_request_list(&tenant).await).is_empty());
+}
+
+#[tokio::test]
+async fn sqlite_memory() {
+    let depot = Depot::connect("sqlite::memory:", common::system_clock())
+        .await
+        .expect("connect sqlite depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+}
+
+#[tokio::test]
+async fn sqlite_memory_same_thread() {
+    let depot = Depot::connect_sqlite_same_thread("sqlite::memory:", common::system_clock())
+        .await
+        .expect("connect same-thread sqlite depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+}
+
+#[tokio::test]
+async fn sqlite_file() {
+    let path = common::temp_database_path();
+    let depot = Depot::connect(
+        &format!("sqlite://{}", path.display()),
+        common::system_clock(),
+    )
+    .await
+    .expect("connect file sqlite depot");
+    run(&depot).await;
+    drop(depot);
+    common::remove_database(&path);
+}
+
+#[tokio::test]
+async fn mysql() {
+    let Ok(url) = std::env::var("MATTRAX_TEST_MYSQL_URL") else {
+        return;
+    };
+    let (url, database) = fresh_database(&url).await;
+    let depot = Depot::connect(&url, Arc::new(SystemClock))
+        .await
+        .expect("connect mysql depot");
+    run(&depot).await;
+    purge_leaves_no_tenant_rows(&depot).await;
+    drop_database(&depot, &database).await;
+}
+
+/// Purging every tenant the suite created must leave no row behind in any
+/// table keyed by tenant, including tables added after the purge list.
+async fn purge_leaves_no_tenant_rows(depot: &Depot) {
+    let tenants: Vec<String> = mttx_sql::query_scalar("SELECT id FROM tenants")
+        .fetch_all(depot.pool())
+        .await
+        .expect("list tenants");
+    assert!(!tenants.is_empty());
+    for id in tenants {
+        let id = TenantId::parse(&id).expect("tenant id");
+        if depot
+            .tenant_get_any(&id)
+            .await
+            .expect("read tenant")
+            .is_some_and(|tenant| tenant.deleted_at.is_none())
+        {
+            depot.tenant_delete(&id).await.expect("delete tenant");
+        }
+        assert!(depot.tenant_purge_finish(&id).await.expect("purge tenant"));
+    }
+    let dialect = depot.pool().dialect();
+    let tables: Vec<String> = match dialect {
+        Dialect::Mysql => mttx_sql::query_scalar::<String>(
+            "SELECT CAST(table_name AS CHAR) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND column_name = 'tenant_id'",
+        ),
+        Dialect::Sqlite => mttx_sql::query_scalar::<String>(
+            "SELECT m.name FROM sqlite_master m
+             JOIN pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'tenant_id'",
+        ),
+    }
+    .fetch_all(depot.pool())
+    .await
+    .expect("list tenant tables");
+    assert!(tables.len() >= 20, "found only {tables:?}");
+    for table in tables {
+        let sql = match dialect {
+            Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),
+            Dialect::Sqlite => format!("SELECT COUNT(*) FROM \"{table}\""),
+        };
+        let rows: i64 = mttx_sql::query_scalar(sql)
+            .fetch_one(depot.pool())
+            .await
+            .expect("count rows");
+        assert_eq!(rows, 0, "purge left rows in {table}");
+    }
+}
+
+/// Create an empty database next to the one in `url`, so every run starts
+/// from a fresh migration and fixed ids in the suite never collide.
+async fn fresh_database(url: &str) -> (String, String) {
+    let database = format!("mttx_test_{}", new_id::<TenantId>().as_str().to_lowercase());
+    let pool = mttx_sql::mysql::MysqlPool::connect(url, 1, 0)
+        .await
+        .expect("connect mysql server");
+    mttx_sql::query(format!("CREATE DATABASE `{database}`"))
+        .execute(&pool)
+        .await
+        .expect("create test database");
+    pool.close().await.expect("close mysql server pool");
+    let (base, query) = url
+        .split_once('?')
+        .map_or((url, None), |(b, q)| (b, Some(q)));
+    let server = base.rsplit_once('/').map_or(base, |(server, _)| server);
+    let url = match query {
+        Some(query) => format!("{server}/{database}?{query}"),
+        None => format!("{server}/{database}"),
+    };
+    (url, database)
+}
+
+async fn drop_database(depot: &Depot, database: &str) {
+    mttx_sql::query(format!("DROP DATABASE `{database}`"))
+        .execute(depot.pool())
+        .await
+        .expect("drop test database");
 }

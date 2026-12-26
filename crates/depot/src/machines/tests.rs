@@ -531,8 +531,8 @@ fn device_transitions_cover_the_table() {
 #[test]
 fn migration_check_lists_match_stored_states() {
     use std::collections::BTreeSet;
-    let sqlite = include_str!("../../../depot-sqlite/migrations/0001_init.sql");
-    let mysql = include_str!("../../../depot-mysql/migrations/0001_init.sql");
+    let sqlite = include_str!("../../migrations/sqlite/0001_init.sql");
+    let mysql = include_str!("../../migrations/mysql/0001_init.sql");
     for migration in [sqlite, mysql] {
         let mut lists = Vec::new();
         let mut rest = migration;

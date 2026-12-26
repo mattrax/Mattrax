@@ -21,7 +21,7 @@ pub async fn run(state: Arc<ApiState>) {
 
 pub async fn run_once(state: &ApiState) {
     match lease::try_acquire(
-        &*state.depot,
+        &state.depot,
         &*state.clock,
         &*state.entropy,
         "sweep",

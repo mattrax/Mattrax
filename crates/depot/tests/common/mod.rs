@@ -1,0 +1,27 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test code uses the temp directory and removes its database files"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mttx_domain::{Clock, Identifier, SystemClock, SystemEntropy, TenantId};
+
+pub fn system_clock() -> Arc<dyn Clock> {
+    Arc::new(SystemClock)
+}
+
+pub fn new_id<T: Identifier>() -> T {
+    T::generate(&SystemClock, &SystemEntropy)
+}
+
+pub fn temp_database_path() -> PathBuf {
+    std::env::temp_dir().join(format!("mttx-depot-{}.db", new_id::<TenantId>().as_str()))
+}
+
+pub fn remove_database(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

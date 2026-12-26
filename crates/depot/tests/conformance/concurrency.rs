@@ -21,7 +21,7 @@ use super::{
     action_request, create_enrolled_device, create_test_tenant, email, envelope, ok, secret,
 };
 use super::{new_enrollment, new_id, test_now};
-use crate::{
+use mttx_depot::{
     DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, NewDeployment,
     NewTenant, TenantCreate,
 };
@@ -84,7 +84,7 @@ fn successes<T>(results: Vec<Result<T, Error>>, what: &str) -> Vec<T> {
         .collect()
 }
 
-pub(super) async fn run(depot: &dyn Depot) {
+pub(super) async fn run(depot: &Depot) {
     concurrent_creates_of_one_id_create_one_tenant(depot).await;
     concurrent_device_enrollments_of_one_key_create_one_device(depot).await;
     concurrent_device_enrollments_respect_max_devices(depot).await;
@@ -95,7 +95,7 @@ pub(super) async fn run(depot: &dyn Depot) {
     concurrent_action_creates_queue_one_action(depot).await;
 }
 
-async fn concurrent_creates_of_one_id_create_one_tenant(depot: &dyn Depot) {
+async fn concurrent_creates_of_one_id_create_one_tenant(depot: &Depot) {
     let owner = email("race-create");
     let id = new_id::<TenantId>();
     let results = race(|_| {
@@ -130,7 +130,7 @@ async fn concurrent_creates_of_one_id_create_one_tenant(depot: &dyn Depot) {
     );
 }
 
-async fn concurrent_device_enrollments_of_one_key_create_one_device(depot: &dyn Depot) {
+async fn concurrent_device_enrollments_of_one_key_create_one_device(depot: &Depot) {
     let tenant = create_test_tenant(depot, "race enrollment").await;
     let key = format!(
         "spki-race-{}",
@@ -162,7 +162,7 @@ async fn concurrent_device_enrollments_of_one_key_create_one_device(depot: &dyn 
     );
 }
 
-async fn concurrent_device_enrollments_respect_max_devices(depot: &dyn Depot) {
+async fn concurrent_device_enrollments_respect_max_devices(depot: &Depot) {
     let tenant = create_test_tenant(depot, "race limit").await;
     let results = race(|index| {
         let key = format!("spki-limit-{index}");
@@ -191,7 +191,7 @@ async fn concurrent_device_enrollments_respect_max_devices(depot: &dyn Depot) {
     );
 }
 
-async fn concurrent_lease_acquires_have_one_winner(depot: &dyn Depot) {
+async fn concurrent_lease_acquires_have_one_winner(depot: &Depot) {
     let name = format!("race-lease-{}", new_id::<TenantId>());
     let now = test_now();
     let holders: Vec<String> = (0..RACERS).map(|i| format!("replica-{i}")).collect();
@@ -200,7 +200,7 @@ async fn concurrent_lease_acquires_have_one_winner(depot: &dyn Depot) {
     assert_eq!(winners, 1, "lease granted {winners} times: {results:?}");
 }
 
-async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
+async fn concurrent_purge_claims_are_disjoint(depot: &Depot) {
     let owner = email("race-purge");
     let mut tenants = Vec::new();
     for i in 0..3 {
@@ -209,7 +209,6 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
         ok(depot.tenant_delete(&id).await);
         tenants.push(id);
     }
-    // Earlier cases leave deleted tenants behind too, so only count ours.
     let future = test_now().add_days(31);
     let results = race(|_| depot.tenant_claim_purge(future, 1000)).await;
     let mut claimed: Vec<TenantId> = successes(results, "claim tenant purge")
@@ -227,7 +226,7 @@ async fn concurrent_purge_claims_are_disjoint(depot: &dyn Depot) {
     }
 }
 
-async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
+async fn concurrent_deployments_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race deployments").await;
     let actor = actor_for(email("race-deployer"));
     let results = race(|i| {
@@ -252,7 +251,7 @@ async fn concurrent_deployments_get_distinct_versions(depot: &dyn Depot) {
     assert_eq!(versions, (2..=RACERS as u32 + 1).collect::<Vec<_>>());
 }
 
-async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
+async fn concurrent_secret_creates_get_distinct_versions(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race secrets").await;
     let name = secret("race-secret");
     let envelopes: Vec<_> = (0..RACERS)
@@ -268,7 +267,7 @@ async fn concurrent_secret_creates_get_distinct_versions(depot: &dyn Depot) {
     assert_eq!(versions, (1..=RACERS as u32).collect::<Vec<_>>());
 }
 
-async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
+async fn concurrent_action_creates_queue_one_action(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Race actions").await;
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_id = device.id.to_string();

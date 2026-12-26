@@ -12,7 +12,7 @@ use mttx_domain::{Clock, Entropy};
 /// Takes lease `name` for `duration_seconds` from the injected clock. Returns
 /// `false` while another holder's lease is still running.
 pub(crate) async fn try_acquire(
-    depot: &dyn Depot,
+    depot: &Depot,
     clock: &dyn Clock,
     entropy: &dyn Entropy,
     label: &str,
@@ -58,7 +58,6 @@ mod tests {
 
     use std::sync::{Arc, Mutex};
 
-    use mttx_depot_sqlite::SqliteDepot;
     use mttx_domain::{SystemEntropy, Timestamp};
 
     use super::*;
@@ -76,8 +75,8 @@ mod tests {
         let at = Arc::new(Mutex::new(
             Timestamp::from_unix_timestamp(1_800_000_000).unwrap(),
         ));
-        let depot: Arc<dyn Depot> = Arc::new(
-            SqliteDepot::connect("sqlite::memory:", Arc::new(SharedClock(Arc::clone(&at))))
+        let depot: Arc<Depot> = Arc::new(
+            Depot::connect("sqlite::memory:", Arc::new(SharedClock(Arc::clone(&at))))
                 .await
                 .unwrap(),
         );
@@ -86,7 +85,7 @@ mod tests {
 
         assert!(
             try_acquire(
-                &*depot,
+                &depot,
                 &first_replica,
                 &SystemEntropy,
                 "heartbeat",
@@ -98,7 +97,7 @@ mod tests {
         );
         assert!(
             !try_acquire(
-                &*depot,
+                &depot,
                 &second_replica,
                 &SystemEntropy,
                 "heartbeat",
@@ -112,7 +111,7 @@ mod tests {
         *at.lock().unwrap() = Timestamp::from_unix_timestamp(1_800_003_601).unwrap();
         assert!(
             try_acquire(
-                &*depot,
+                &depot,
                 &second_replica,
                 &SystemEntropy,
                 "heartbeat",

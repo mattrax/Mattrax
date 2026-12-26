@@ -44,7 +44,7 @@ impl StoredKey {
 
 #[derive(Clone)]
 pub struct ManagementKey {
-    depot: Arc<dyn Depot>,
+    depot: Arc<Depot>,
     crypto: SecretCrypto,
     clock: Arc<dyn Clock>,
     entropy: Arc<dyn Entropy>,
@@ -56,7 +56,7 @@ fn key_state_key(key_id: &str) -> String {
 
 impl ManagementKey {
     pub fn new(
-        depot: Arc<dyn Depot>,
+        depot: Arc<Depot>,
         crypto: SecretCrypto,
         clock: Arc<dyn Clock>,
         entropy: Arc<dyn Entropy>,

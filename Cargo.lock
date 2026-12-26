@@ -1825,8 +1825,6 @@ dependencies = [
  "lexopt",
  "mttx-api-backend",
  "mttx-depot",
- "mttx-depot-mysql",
- "mttx-depot-sqlite",
  "mttx-egress",
  "mttx-storage",
  "mttx-storage-fs",
@@ -1978,7 +1976,6 @@ dependencies = [
  "mttx-api",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -2092,42 +2089,13 @@ dependencies = [
  "android-dm-declarations",
  "android-dm-policy",
  "android-dm-protocol",
- "async-trait",
  "mttx-domain",
  "mttx-machine",
+ "mttx-sql",
  "serde",
  "serde_json",
  "tear-pbt",
  "time",
-]
-
-[[package]]
-name = "mttx-depot-mysql"
-version = "0.0.0"
-dependencies = [
- "android-dm-declarations",
- "android-dm-policy",
- "android-dm-protocol",
- "async-trait",
- "mttx-depot",
- "mttx-domain",
- "mttx-sql",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "mttx-depot-sqlite"
-version = "0.0.0"
-dependencies = [
- "android-dm-declarations",
- "android-dm-policy",
- "android-dm-protocol",
- "async-trait",
- "mttx-depot",
- "mttx-domain",
- "mttx-sql",
- "serde_json",
  "tokio",
 ]
 
@@ -2213,7 +2181,6 @@ dependencies = [
  "mttx-client",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-machine",
@@ -2314,7 +2281,6 @@ dependencies = [
  "mttx-api-backend",
  "mttx-config-schema",
  "mttx-depot",
- "mttx-depot-sqlite",
  "mttx-domain",
  "mttx-egress",
  "mttx-services-sdk",

@@ -69,7 +69,6 @@ url = "2"
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "130c9586b2a34d8070b599afb9b180dac6d25307" }
 pkcs1 = "0.8"
 spki = "0.8"
-mttx-depot-sqlite = { path = "../depot-sqlite" }
 mttx-storage-fs = { path = "../storage-fs" }
 mttx-testkit.workspace = true
 serde_json = "1"

@@ -58,8 +58,7 @@ The crates fall into a few groups. Crates prefixed `mttx-` are shared by the ser
 
 | Crate | What it is |
 | --- | --- |
-| [`crates/depot`](https://github.com/mattrax/Mattrax/tree/main/crates/depot) | The metadata store contract. |
-| [`crates/depot-sqlite`](https://github.com/mattrax/Mattrax/tree/main/crates/depot-sqlite), [`crates/depot-mysql`](https://github.com/mattrax/Mattrax/tree/main/crates/depot-mysql) | SQLite (default) and MySQL implementations of the depot. |
+| [`crates/depot`](https://github.com/mattrax/Mattrax/tree/main/crates/depot) | The metadata store: one SQL engine over SQLite (default) and MySQL. |
 | [`crates/storage`](https://github.com/mattrax/Mattrax/tree/main/crates/storage) | The file storage contract. |
 | [`crates/storage-fs`](https://github.com/mattrax/Mattrax/tree/main/crates/storage-fs), [`crates/storage-s3`](https://github.com/mattrax/Mattrax/tree/main/crates/storage-s3) | Filesystem (default) and S3 implementations of file storage. |
 

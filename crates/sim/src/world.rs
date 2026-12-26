@@ -14,7 +14,6 @@ use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::{apple_device, install_tls_provider, sessions};
 use mttx_depot::Depot;
-use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, Entropy, TenantId};
 use mttx_storage::Storage;
 use mttx_testkit::{Credential, DpopKey, TestRequest};
@@ -457,7 +456,7 @@ pub(crate) struct Shared {
     /// The settings with Cloud Services as the world's config says.
     pub settings: Settings,
     pub storage: Arc<dyn Storage>,
-    pub depot: Arc<dyn Depot>,
+    pub depot: Arc<Depot>,
     pub clock: Arc<dyn Clock>,
     pub entropy: Arc<dyn Entropy>,
     pub background: Arc<Background>,
@@ -547,7 +546,7 @@ pub struct World {
     /// Interleaves concurrent steps and records the picks.
     pub(crate) sched: Sched,
     /// The depot, typed, for reading rows the traits don't expose.
-    pub(crate) sqlite: Arc<SqliteDepot>,
+    pub(crate) sqlite: Arc<Depot>,
     /// Every transition a machine built, and whether its table allows it.
     pub(crate) observed: std::rc::Rc<std::cell::RefCell<Vec<mttx_machine::observe::Observed>>>,
     _observer: mttx_machine::observe::Installed,
@@ -582,7 +581,7 @@ impl World {
         let entropy: Arc<dyn Entropy> = Arc::new(SimEntropy::new(seed));
         let gate = Arc::new(CrashGate::default());
         let sqlite = Arc::new(
-            SqliteDepot::connect_same_thread_gated(
+            Depot::connect_sqlite_same_thread_gated(
                 "sqlite::memory:",
                 Arc::clone(&clock),
                 Arc::clone(&gate) as Arc<dyn mttx_sql::sqlite::CommitGate>,
@@ -590,7 +589,7 @@ impl World {
             .await
             .map_err(|error| Failure::new("setup", error.to_string()))?,
         );
-        let depot: Arc<dyn Depot> = Arc::clone(&sqlite) as Arc<dyn Depot>;
+        let depot: Arc<Depot> = Arc::clone(&sqlite);
         let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = std::rc::Rc::clone(&observed);
         let observer = mttx_machine::observe::install(move |transition| {

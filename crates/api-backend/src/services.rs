@@ -127,13 +127,13 @@ pub async fn server_key(state: &ApiState) -> Result<SigningKey, String> {
 }
 
 async fn load_or_create_key(state: &ApiState) -> Result<SigningKey, String> {
-    load_key(&*state.depot, &state.crypto, &*state.entropy, state.now()).await
+    load_key(&state.depot, &state.crypto, &*state.entropy, state.now()).await
 }
 
 /// The server key, loaded or created before the state is built, so Mattrax SSO
 /// knows its client ID.
 pub async fn load_key(
-    depot: &dyn mttx_depot::Depot,
+    depot: &mttx_depot::Depot,
     crypto: &crate::crypto::SecretCrypto,
     entropy: &dyn mttx_domain::Entropy,
     now: mttx_domain::Timestamp,
@@ -397,7 +397,7 @@ pub async fn report_all(state: &ApiState) {
         return;
     }
     match lease::try_acquire(
-        &*state.depot,
+        &state.depot,
         &*state.clock,
         &*state.entropy,
         "usage",
