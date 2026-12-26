@@ -183,6 +183,8 @@ async fn tenant_grants_are_replaced_on_activation(depot: &dyn Depot) {
                 force: false,
                 grants: vec![new],
                 domain: None,
+                management_host: None,
+                warnings: Vec::new(),
             },
         )
         .await);

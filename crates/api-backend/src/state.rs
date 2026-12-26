@@ -8,7 +8,7 @@ use mttx_config_schema::{ConfigIssue, ResolvedConfig};
 use mttx_depot::Depot;
 use mttx_domain::{
     Clock, DeploymentVersion, Entropy, Identifier, SecretRef, Sha256, SystemClock, SystemEntropy,
-    TenantId, Timestamp,
+    Tenant, TenantId, Timestamp,
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
@@ -21,6 +21,7 @@ use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
 use crate::fetch_cache::FetchCache;
+use crate::hosts::Hosts;
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
 use crate::settings::Settings;
@@ -80,6 +81,7 @@ pub struct ApiState {
     spawner: Arc<dyn Spawner>,
     pub crypto: SecretCrypto,
     public_url: String,
+    hosts: Hosts,
     /// Mattrax SSO, the built-in `mattrax` provider. `None` when Cloud Services is off.
     pub mattrax: Option<ProviderRuntime>,
     /// Who may create tenants, `MATTRAX_TENANT_CREATORS`.
@@ -166,6 +168,7 @@ impl ApiState {
             spawner: seams.spawner,
             crypto,
             public_url: settings.public_url.clone(),
+            hosts: Hosts::from_settings(settings),
             mattrax,
             tenant_creators,
             issuers: Issuers::default(),
@@ -213,6 +216,16 @@ impl ApiState {
     /// The server's public origin, the only base for signed and absolute URLs.
     pub fn base_url(&self) -> &str {
         &self.public_url
+    }
+
+    /// Which hostnames this server answers for, and the management origins it hands out.
+    pub fn hosts(&self) -> &Hosts {
+        &self.hosts
+    }
+
+    /// The origin devices use to reach a tenant's management endpoints.
+    pub fn management_url(&self, tenant: &Tenant) -> String {
+        self.hosts.management_origin(tenant)
     }
 
     /// Compiles a tenant's access rules for this server.

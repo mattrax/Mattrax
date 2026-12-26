@@ -37,6 +37,7 @@ pub mod handlers_deployments;
 pub mod handlers_files;
 pub mod handlers_secrets;
 pub mod handlers_tenants;
+pub mod hosts;
 mod http_util;
 mod lease;
 pub mod management;

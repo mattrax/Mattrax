@@ -437,6 +437,8 @@ impl TestServer {
                     force: true,
                     grants: access.index_rows(),
                     domain: None,
+                    management_host: None,
+                    warnings: Vec::new(),
                 },
             )
             .await

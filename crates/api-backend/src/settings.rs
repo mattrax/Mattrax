@@ -31,6 +31,12 @@ pub struct Settings {
     pub analytics: bool,
     /// Who may create tenants, `MATTRAX_TENANT_CREATORS`, required: `secret:<sha256 hex>` setup secret hashes, `services`, `mattrax:email=`, `mattrax:email_domain=` and `mattrax:subject=` entries, comma-separated, or `none`.
     pub tenant_creators: Option<String>,
+    /// `MATTRAX_MANAGEMENT_URL`: each tenant's default management origin, with `{tenant}` as the whole leftmost host label. `None`: tenants use `public_url`.
+    pub management_url: Option<String>,
+    /// `MATTRAX_DOMAIN_TARGET`, normalised: the hostname custom hostnames CNAME to. `None`: the host of `public_url`.
+    pub domain_target: Option<String>,
+    /// `MATTRAX_TRUSTED_DOMAINS`, normalised: domains whose `_mattrax.<domain>` record is not checked.
+    pub trusted_domains: Vec<String>,
 }
 
 /// The error for a setting that is missing or invalid.
@@ -133,6 +139,19 @@ impl Settings {
                 .unwrap_or_else(|| "https://cloudflare-dns.com/dns-query".to_owned()),
             analytics: on_off("MATTRAX_ANALYTICS", var("MATTRAX_ANALYTICS"), false)?,
             tenant_creators: var("MATTRAX_TENANT_CREATORS"),
+            management_url: var("MATTRAX_MANAGEMENT_URL")
+                .map(|template| parse_management_template(&template))
+                .transpose()?,
+            domain_target: var("MATTRAX_DOMAIN_TARGET")
+                .map(|target| {
+                    mttx_config_schema::normalise_hostname(&target).ok_or_else(|| {
+                        SettingsError(format!(
+                            "MATTRAX_DOMAIN_TARGET must be a hostname, not '{target}'"
+                        ))
+                    })
+                })
+                .transpose()?,
+            trusted_domains: parse_trusted_domains(var("MATTRAX_TRUSTED_DOMAINS").as_deref())?,
         })
     }
 
@@ -152,6 +171,9 @@ impl Settings {
             dns_url: "https://cloudflare-dns.com/dns-query".to_owned(),
             analytics: false,
             tenant_creators: None,
+            management_url: None,
+            domain_target: None,
+            trusted_domains: Vec::new(),
         }
     }
 }
@@ -222,21 +244,65 @@ fn development_secret_key(data_dir: &Path) -> Result<String, SettingsError> {
 /// Parses `MATTRAX_PUBLIC_URL` into its origin: https (or http for loopback),
 /// no path, query or trailing slash.
 pub fn parse_origin(value: &str) -> Result<String, SettingsError> {
+    parse_named_origin("MATTRAX_PUBLIC_URL", value)
+}
+
+/// Parses an origin setting named `name`; see `parse_origin`.
+fn parse_named_origin(name: &str, value: &str) -> Result<String, SettingsError> {
     let url = url::Url::parse(value.trim())
-        .map_err(|error| SettingsError(format!("MATTRAX_PUBLIC_URL is not a URL: {error}")))?;
+        .map_err(|error| SettingsError(format!("{name} is not a URL: {error}")))?;
     let host = url.host_str().unwrap_or_default();
     let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        return Err(SettingsError(
-            "MATTRAX_PUBLIC_URL must be an https origin (http is only allowed for localhost)"
-                .to_owned(),
-        ));
+        return Err(SettingsError(format!(
+            "{name} must be an https origin (http is only allowed for localhost)"
+        )));
     }
     let has_path = !matches!(url.path(), "" | "/");
     if has_path || url.query().is_some() || url.fragment().is_some() {
-        return Err(SettingsError(
-            "MATTRAX_PUBLIC_URL must be an origin without a path, query or fragment".to_owned(),
-        ));
+        return Err(SettingsError(format!(
+            "{name} must be an origin without a path, query or fragment"
+        )));
     }
     Ok(url.origin().ascii_serialization())
+}
+
+/// The placeholder a tenant's label replaces in `MATTRAX_MANAGEMENT_URL`.
+pub const TENANT_PLACEHOLDER: &str = "{tenant}";
+
+/// Validates `MATTRAX_MANAGEMENT_URL`, a template such as `https://{tenant}.manage.example.com`.
+/// It must be an origin once the label is filled in, and `{tenant}` must appear exactly once,
+/// as the whole leftmost host label. Returns the template without a trailing slash.
+pub fn parse_management_template(value: &str) -> Result<String, SettingsError> {
+    const NAME: &str = "MATTRAX_MANAGEMENT_URL";
+    let template = value.trim().trim_end_matches('/').to_ascii_lowercase();
+    let host = template
+        .split_once("://")
+        .map_or(template.as_str(), |(_, rest)| rest);
+    if template.matches(TENANT_PLACEHOLDER).count() != 1
+        || !host.starts_with(&format!("{TENANT_PLACEHOLDER}."))
+    {
+        return Err(SettingsError(format!(
+            "{NAME} must contain {TENANT_PLACEHOLDER} exactly once, as the whole leftmost host label, such as https://{TENANT_PLACEHOLDER}.manage.example.com"
+        )));
+    }
+    parse_named_origin(NAME, &template.replace(TENANT_PLACEHOLDER, "tenant"))?;
+    Ok(template)
+}
+
+/// Parses `MATTRAX_TRUSTED_DOMAINS`: comma-separated hostnames, normalised.
+pub fn parse_trusted_domains(value: Option<&str>) -> Result<Vec<String>, SettingsError> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|domain| !domain.is_empty())
+        .map(|domain| {
+            mttx_config_schema::normalise_hostname(domain).ok_or_else(|| {
+                SettingsError(format!(
+                    "MATTRAX_TRUSTED_DOMAINS entries must be domains, not '{domain}'"
+                ))
+            })
+        })
+        .collect()
 }

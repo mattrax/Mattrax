@@ -580,6 +580,18 @@ async fn verify_domain(
     ))
 }
 
+/// The warning for changing a tenant's management host while devices are enrolled: Apple
+/// devices keep the URL they enrolled with, so they stay on the old host.
+fn management_host_changed(enrolled: u32) -> Issue {
+    Issue {
+        code: "management-host-changed".to_owned(),
+        pointer: "/tenant/management_host".to_owned(),
+        message: format!(
+            "{enrolled} enrolled devices would be left on the old management host: Apple devices keep the management URL they enrolled with and can't move without re-enrolling. Approve with force to continue."
+        ),
+    }
+}
+
 fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
     let layer = ApprovalLayer::new(&state);
     APPROVE_DEPLOYMENT.handle_with((layer,), move |req| {
@@ -613,10 +625,29 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 .as_ref()
                 .and_then(|text| text.as_plain())
                 .and_then(normalize_domain);
+            let management_host = target
+                .config
+                .tenant
+                .management_host
+                .as_ref()
+                .and_then(|text| text.as_plain())
+                .and_then(normalize_domain);
             if let Some(domain) = &domain
+                && !state.hosts().is_trusted(domain)
                 && current.domain.as_deref() != Some(domain.as_str())
             {
                 verify_domain(&state, tenant, domain).await?;
+            }
+            let mut warnings = Vec::new();
+            if current.management_host != management_host {
+                let enrolled = state
+                    .depot
+                    .tenant_enrolled_device_count(tenant)
+                    .await
+                    .or_internal()?;
+                if enrolled > 0 {
+                    warnings.push(management_host_changed(enrolled));
+                }
             }
             let access = state
                 .cached_access(&target)
@@ -626,6 +657,8 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 force: force.unwrap_or(false),
                 grants: access.index_rows(),
                 domain,
+                management_host,
+                warnings,
             };
             match state
                 .depot
@@ -663,7 +696,7 @@ fn approve_deployment(state: Arc<ApiState>) -> Handled<Deployments> {
                 DeploymentApprove::DomainTaken => Err(problem(
                     StatusCode::CONFLICT,
                     "domain-taken",
-                    "another tenant already uses this domain",
+                    "another tenant already uses this domain or management host",
                 )),
                 DeploymentApprove::Conflict => Err(problem(
                     StatusCode::CONFLICT,

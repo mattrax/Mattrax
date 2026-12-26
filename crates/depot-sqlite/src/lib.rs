@@ -42,6 +42,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         2,
         include_str!("../migrations/0002_secret_version_creator.sql"),
     ),
+    (
+        3,
+        include_str!("../migrations/0003_tenant_management_host.sql"),
+    ),
 ];
 
 use mttx_depot::sql::*;
