@@ -1,6 +1,6 @@
 //! Shared SQL helpers and column definitions used by the SQL depot backends.
 
-use std::error::Error as StdError;
+use std::future::Future;
 
 use android_dm_declarations::{DeclarationStatus, PolicyId};
 use android_dm_policy::ManagementMode;
@@ -12,75 +12,56 @@ use crate::actions::DevicePlatform;
 use crate::android::{DeviceState, EnrolledUser};
 use crate::apple::AppleDeviceState;
 
-/// Wrap backend errors with the depot operation that failed.
-pub trait DbResult<T> {
-    fn db(self, operation: &'static str) -> Result<T, Error>;
-}
-
-impl<T, E> DbResult<T> for Result<T, E>
-where
-    E: StdError + Send + Sync + 'static,
-{
-    fn db(self, operation: &'static str) -> Result<T, Error> {
-        self.map_err(|error| Error::backend(operation, error))
-    }
-}
-
-pub fn data_error(operation: &'static str, message: String) -> Error {
-    Error::backend(
-        operation,
-        std::io::Error::new(std::io::ErrorKind::InvalidData, message),
-    )
-}
-
-pub fn decode_ts(value: &str, operation: &'static str) -> Result<Timestamp, Error> {
-    Timestamp::parse(value).db(operation)
-}
-
-pub fn opt_ts(
-    value: Option<impl AsRef<str>>,
+/// Runs a depot method's body as one unit, naming `operation` on any error it returns.
+pub(crate) async fn op<T>(
     operation: &'static str,
-) -> Result<Option<Timestamp>, Error> {
+    body: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    body.await.map_err(|error| error.during(operation))
+}
+
+pub fn decode_ts(value: &str) -> Result<Timestamp, Error> {
+    Ok(Timestamp::parse(value)?)
+}
+
+pub fn opt_ts(value: Option<impl AsRef<str>>) -> Result<Option<Timestamp>, Error> {
     match value {
-        Some(value) => Ok(Some(decode_ts(value.as_ref(), operation)?)),
+        Some(value) => Ok(Some(decode_ts(value.as_ref())?)),
         None => Ok(None),
     }
 }
 
-pub fn parse_version(value: i64, operation: &'static str) -> Result<DeploymentVersion, Error> {
+pub fn parse_version(value: i64) -> Result<DeploymentVersion, Error> {
     let value = u32::try_from(value)
-        .map_err(|_| data_error(operation, format!("invalid deployment version {value}")))?;
-    DeploymentVersion::new(value).db(operation)
+        .map_err(|_| Error::data(format!("invalid deployment version {value}")))?;
+    Ok(DeploymentVersion::new(value)?)
 }
 
-pub fn opt_version(
-    value: Option<i64>,
-    operation: &'static str,
-) -> Result<Option<DeploymentVersion>, Error> {
+pub fn opt_version(value: Option<i64>) -> Result<Option<DeploymentVersion>, Error> {
     match value {
-        Some(value) => Ok(Some(parse_version(value, operation)?)),
+        Some(value) => Ok(Some(parse_version(value)?)),
         None => Ok(None),
     }
 }
 
-pub fn decode_actor(value: &str, operation: &'static str) -> Result<Actor, Error> {
-    serde_json::from_str(value).db(operation)
+pub fn decode_actor(value: &str) -> Result<Actor, Error> {
+    Ok(serde_json::from_str(value)?)
 }
 
-pub fn decode_email(value: &str, operation: &'static str) -> Result<Email, Error> {
-    Email::parse(value).db(operation)
+pub fn decode_email(value: &str) -> Result<Email, Error> {
+    Ok(Email::parse(value)?)
 }
 
-pub fn decode_secret_name(value: &str, operation: &'static str) -> Result<SecretName, Error> {
-    SecretName::parse(value).db(operation)
+pub fn decode_secret_name(value: &str) -> Result<SecretName, Error> {
+    Ok(SecretName::parse(value)?)
 }
 
-pub fn decode_sha256(value: &str, operation: &'static str) -> Result<Sha256, Error> {
-    Sha256::from_hex(value).db(operation)
+pub fn decode_sha256(value: &str) -> Result<Sha256, Error> {
+    Ok(Sha256::from_hex(value)?)
 }
 
-pub fn decode_size(value: i64, operation: &'static str) -> Result<u64, Error> {
-    u64::try_from(value).map_err(|_| data_error(operation, format!("invalid file size {value}")))
+pub fn decode_size(value: i64) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| Error::data(format!("invalid file size {value}")))
 }
 
 pub const DEVICE_COLUMNS: &str = "tenant_id, id, platform, state, version, request_sequence, manifest_token, approval_id, mode, hardware_id, public_key_spki, serial_number, name, model, certificate_id, enrolled_user, enrolled_at, last_check_in_at, facts, platform_state";
@@ -91,24 +72,20 @@ pub fn bool_int(value: bool) -> i64 {
     if value { 1 } else { 0 }
 }
 
-pub fn decode_mode(value: &str, operation: &'static str) -> Result<ManagementMode, Error> {
+pub fn decode_mode(value: &str) -> Result<ManagementMode, Error> {
     match value {
         "work_profile" => Ok(ManagementMode::WorkProfile),
         "device_owner" => Ok(ManagementMode::DeviceOwner),
-        other => Err(data_error(
-            operation,
-            format!("invalid management mode '{other}'"),
-        )),
+        other => Err(Error::data(format!("invalid management mode '{other}'"))),
     }
 }
 
-pub fn decode_policy_id(value: &str, operation: &'static str) -> Result<PolicyId, Error> {
-    PolicyId::parse(value).map_err(|error| data_error(operation, error))
+pub fn decode_policy_id(value: &str) -> Result<PolicyId, Error> {
+    PolicyId::parse(value).map_err(Error::data)
 }
 
-pub fn decode_device_state(value: &str, operation: &'static str) -> Result<DeviceState, Error> {
-    DeviceState::parse(value)
-        .ok_or_else(|| data_error(operation, format!("invalid device state '{value}'")))
+pub fn decode_device_state(value: &str) -> Result<DeviceState, Error> {
+    DeviceState::parse(value).ok_or_else(|| Error::data(format!("invalid device state '{value}'")))
 }
 
 pub fn wake_reason_str(reason: WakeReason) -> &'static str {
@@ -120,41 +97,31 @@ pub fn wake_reason_str(reason: WakeReason) -> &'static str {
     }
 }
 
-pub fn decode_wake_reason(value: &str, operation: &'static str) -> Result<WakeReason, Error> {
+pub fn decode_wake_reason(value: &str) -> Result<WakeReason, Error> {
     match value {
         "desired_state_changed" => Ok(WakeReason::DesiredStateChanged),
         "command_queued" => Ok(WakeReason::CommandQueued),
         "certificate_revoked" => Ok(WakeReason::CertificateRevoked),
         "unenrolled" => Ok(WakeReason::Unenrolled),
-        other => Err(data_error(
-            operation,
-            format!("invalid wake reason '{other}'"),
-        )),
+        other => Err(Error::data(format!("invalid wake reason '{other}'"))),
     }
 }
 
-pub fn decode_enrolled_user(
-    raw: Option<&str>,
-    operation: &'static str,
-) -> Result<Option<EnrolledUser>, Error> {
-    raw.map(|value| serde_json::from_str(value).db(operation))
+pub fn decode_enrolled_user(raw: Option<&str>) -> Result<Option<EnrolledUser>, Error> {
+    raw.map(|value| serde_json::from_str(value).map_err(Error::from))
         .transpose()
 }
 
-pub fn encode_enrolled_user(
-    user: Option<&EnrolledUser>,
-    operation: &'static str,
-) -> Result<Option<String>, Error> {
-    user.map(|user| serde_json::to_string(user).db(operation))
+pub fn encode_enrolled_user(user: Option<&EnrolledUser>) -> Result<Option<String>, Error> {
+    user.map(|user| serde_json::to_string(user).map_err(Error::from))
         .transpose()
 }
 
 pub fn decode_optional_mode<T: AsRef<str>>(
     value: Option<T>,
-    operation: &'static str,
 ) -> Result<Option<ManagementMode>, Error> {
     match value {
-        Some(value) => Ok(Some(decode_mode(value.as_ref(), operation)?)),
+        Some(value) => Ok(Some(decode_mode(value.as_ref())?)),
         None => Ok(None),
     }
 }
@@ -211,29 +178,23 @@ pub const APPLE_COMMAND_COLUMNS: &str = "id, tenant_id, device_id, user_id, comm
 
 pub const APPLE_APNS_COLUMNS: &str = "id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, certificate_pem, topic, fingerprint, not_before, not_after, created_by, imported_by, created_at, updated_at, completed_at";
 
-pub fn decode_device_platform(
-    value: &str,
-    operation: &'static str,
-) -> Result<DevicePlatform, Error> {
+pub fn decode_device_platform(value: &str) -> Result<DevicePlatform, Error> {
     DevicePlatform::parse(value)
-        .ok_or_else(|| data_error(operation, format!("invalid device platform '{value}'")))
+        .ok_or_else(|| Error::data(format!("invalid device platform '{value}'")))
 }
 
-pub fn encode_warnings(warnings: &[Issue], operation: &'static str) -> Result<String, Error> {
-    serde_json::to_string(warnings).db(operation)
+pub fn encode_warnings(warnings: &[Issue]) -> Result<String, Error> {
+    Ok(serde_json::to_string(warnings)?)
 }
 
-pub fn decode_warnings(
-    raw: Option<impl AsRef<str>>,
-    operation: &'static str,
-) -> Result<Vec<Issue>, Error> {
+pub fn decode_warnings(raw: Option<impl AsRef<str>>) -> Result<Vec<Issue>, Error> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
     if raw.as_ref().is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(raw.as_ref()).db(operation)
+    Ok(serde_json::from_str(raw.as_ref())?)
 }
 
 pub fn stale_base_warning(
@@ -254,22 +215,18 @@ pub fn stale_base_warning(
     }
 }
 
-pub fn decode_apple_device_state(
-    value: &str,
-    operation: &'static str,
-) -> Result<AppleDeviceState, Error> {
+pub fn decode_apple_device_state(value: &str) -> Result<AppleDeviceState, Error> {
     AppleDeviceState::parse(value)
-        .ok_or_else(|| data_error(operation, format!("invalid Apple device state '{value}'")))
+        .ok_or_else(|| Error::data(format!("invalid Apple device state '{value}'")))
 }
 
-pub fn decode_u32(value: i64, operation: &'static str) -> Result<u32, Error> {
-    u32::try_from(value)
-        .map_err(|_| data_error(operation, format!("invalid unsigned integer {value}")))
+pub fn decode_u32(value: i64) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| Error::data(format!("invalid unsigned integer {value}")))
 }
 
-pub fn opt_u32(value: Option<i64>, operation: &'static str) -> Result<Option<u32>, Error> {
+pub fn opt_u32(value: Option<i64>) -> Result<Option<u32>, Error> {
     match value {
-        Some(value) => Ok(Some(decode_u32(value, operation)?)),
+        Some(value) => Ok(Some(decode_u32(value)?)),
         None => Ok(None),
     }
 }
@@ -287,12 +244,12 @@ pub struct AndroidPlatformState {
 }
 
 impl AndroidPlatformState {
-    pub fn decode(raw: &str, operation: &'static str) -> Result<Self, Error> {
-        serde_json::from_str(raw).db(operation)
+    pub fn decode(raw: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(raw)?)
     }
 
-    pub fn encode(&self, operation: &'static str) -> Result<String, Error> {
-        serde_json::to_string(self).db(operation)
+    pub fn encode(&self) -> Result<String, Error> {
+        Ok(serde_json::to_string(self)?)
     }
 }
 
@@ -317,11 +274,11 @@ pub struct ApplePlatformState {
 }
 
 impl ApplePlatformState {
-    pub fn decode(raw: &str, operation: &'static str) -> Result<Self, Error> {
-        serde_json::from_str(raw).db(operation)
+    pub fn decode(raw: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(raw)?)
     }
 
-    pub fn encode(&self, operation: &'static str) -> Result<String, Error> {
-        serde_json::to_string(self).db(operation)
+    pub fn encode(&self) -> Result<String, Error> {
+        Ok(serde_json::to_string(self)?)
     }
 }

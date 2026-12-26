@@ -150,72 +150,76 @@ impl Depot {
         clock: Arc<dyn Clock>,
         options: ConnectOptions,
     ) -> Result<Self, Error> {
-        let pool = Pool::connect(url, options).await.db("connect to depot")?;
-        let depot = Self { pool, clock };
-        depot.migrate().await?;
-        Ok(depot)
+        op("connect to depot", async {
+            let pool = Pool::connect(url, options).await?;
+            let depot = Self { pool, clock };
+            depot.migrate().await?;
+            Ok(depot)
+        })
+        .await
     }
 
     async fn migrate(&self) -> Result<(), Error> {
-        const OP: &str = "migrate depot";
-        let dialect = self.pool.dialect();
-        let (create_migrations, migrations) = match dialect {
-            Dialect::Sqlite => (
-                "CREATE TABLE IF NOT EXISTS schema_migrations (
+        op("migrate depot", async {
+            let dialect = self.pool.dialect();
+            let (create_migrations, migrations) = match dialect {
+                Dialect::Sqlite => (
+                    "CREATE TABLE IF NOT EXISTS schema_migrations (
                     version INTEGER PRIMARY KEY,
                     applied_at TEXT NOT NULL
                 )",
-                MIGRATIONS_SQLITE,
-            ),
-            Dialect::Mysql => (
-                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    MIGRATIONS_SQLITE,
+                ),
+                Dialect::Mysql => (
+                    "CREATE TABLE IF NOT EXISTS schema_migrations (
                     version BIGINT PRIMARY KEY,
                     applied_at VARCHAR(40) NOT NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
-                MIGRATIONS_MYSQL,
-            ),
-        };
-        mttx_sql::query(create_migrations)
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
+                    MIGRATIONS_MYSQL,
+                ),
+            };
+            mttx_sql::query(create_migrations)
+                .execute(&self.pool)
+                .await?;
 
-        let applied: Vec<i64> = mttx_sql::query_scalar("SELECT version FROM schema_migrations")
-            .fetch_all(&self.pool)
-            .await
-            .db(OP)?;
-        let applied: BTreeSet<i64> = applied.into_iter().collect();
+            let applied: Vec<i64> = mttx_sql::query_scalar("SELECT version FROM schema_migrations")
+                .fetch_all(&self.pool)
+                .await?;
+            let applied: BTreeSet<i64> = applied.into_iter().collect();
 
-        for (version, sql) in migrations {
-            if applied.contains(version) {
-                continue;
-            }
-            let mut tx = self.pool.begin().await.db(OP)?;
-            mttx_sql::raw_sql(sql).execute(&mut tx).await.db(OP)?;
-            mttx_sql::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+            for (version, sql) in migrations {
+                if applied.contains(version) {
+                    continue;
+                }
+                let mut tx = self.pool.begin().await?;
+                mttx_sql::raw_sql(sql).execute(&mut tx).await?;
+                mttx_sql::query(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                )
                 .bind(*version)
                 .bind(self.clock.now().to_sql_text())
                 .execute(&mut tx)
-                .await
-                .db(OP)?;
-            tx.commit().await.db(OP)?;
-        }
-        if dialect == Dialect::Sqlite {
-            mttx_sql::query("PRAGMA optimize")
-                .execute(&self.pool)
-                .await
-                .db(OP)?;
-        }
-        Ok(())
+                .await?;
+                tx.commit().await?;
+            }
+            if dialect == Dialect::Sqlite {
+                mttx_sql::query("PRAGMA optimize")
+                    .execute(&self.pool)
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Check that the database is reachable and usable.
     pub async fn health(&self) -> Result<(), Error> {
-        const OP: &str = "check depot";
-        mttx_sql::query_scalar::<i64>("SELECT 1")
-            .fetch_one(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(())
+        op("check depot", async {
+            mttx_sql::query_scalar::<i64>("SELECT 1")
+                .fetch_one(&self.pool)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 }

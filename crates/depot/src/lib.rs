@@ -225,6 +225,41 @@ impl Error {
             source: Box::new(source),
         }
     }
+
+    /// A stored value is malformed or fails a domain check.
+    pub fn data(message: impl Into<String>) -> Self {
+        Self::backend(
+            "",
+            std::io::Error::new(std::io::ErrorKind::InvalidData, message.into()),
+        )
+    }
+
+    /// Names the operation that failed, unless an inner method already did.
+    pub(crate) fn during(mut self, name: &'static str) -> Self {
+        let Self::Backend { operation, .. } = &mut self;
+        if operation.is_empty() {
+            *operation = name;
+        }
+        self
+    }
+}
+
+impl From<mttx_sql::Error> for Error {
+    fn from(source: mttx_sql::Error) -> Self {
+        Self::backend("", source)
+    }
+}
+
+impl From<mttx_domain::ParseError> for Error {
+    fn from(source: mttx_domain::ParseError) -> Self {
+        Self::backend("", source)
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(source: serde_json::Error) -> Self {
+        Self::backend("", source)
+    }
 }
 
 impl fmt::Display for Error {

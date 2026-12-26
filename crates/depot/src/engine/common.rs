@@ -1,19 +1,11 @@
 use super::*;
 
-pub(super) fn row_text<'r>(
-    row: &'r mttx_sql::Row,
-    index: usize,
-    operation: &'static str,
-) -> Result<&'r str, Error> {
-    row.get(index).db(operation)
+pub(super) fn row_text(row: &mttx_sql::Row, index: usize) -> Result<&str, Error> {
+    Ok(row.get(index)?)
 }
 
-pub(super) fn row_opt_text<'r>(
-    row: &'r mttx_sql::Row,
-    index: usize,
-    operation: &'static str,
-) -> Result<Option<&'r str>, Error> {
-    row.get(index).db(operation)
+pub(super) fn row_opt_text(row: &mttx_sql::Row, index: usize) -> Result<Option<&str>, Error> {
+    Ok(row.get(index)?)
 }
 
 pub(super) fn set_json_str(
@@ -46,6 +38,6 @@ pub(super) fn json_opt_bool(value: &serde_json::Value, key: &str) -> Option<bool
         .and_then(|value| value.as_bool())
 }
 
-pub(super) async fn begin_tx(pool: &Pool, operation: &'static str) -> Result<Transaction, Error> {
-    pool.begin().await.db(operation)
+pub(super) async fn begin_tx(pool: &Pool) -> Result<Transaction, Error> {
+    Ok(pool.begin().await?)
 }
