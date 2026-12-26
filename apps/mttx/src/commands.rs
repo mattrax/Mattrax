@@ -21,6 +21,7 @@ mod apple;
 mod auth;
 mod deployment;
 mod devices;
+mod domains;
 mod groups;
 mod init;
 mod policies;
@@ -66,6 +67,7 @@ const COMMANDS: &[Command] = &[
     services::COMMAND,
     tenants::COMMAND,
     tenant::COMMAND,
+    domains::COMMAND,
     devices::COMMAND,
     policies::COMMAND,
     groups::COMMAND,

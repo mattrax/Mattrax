@@ -128,18 +128,6 @@ fn is_not_signed_in(error: &Error) -> bool {
 /// CI identities it trusts.
 fn print_hints(resolved: &Resolved) {
     let config: &ResolvedConfig = &resolved.config;
-    let server = server_url(resolved);
-    let host = server
-        .split("://")
-        .nth(1)
-        .unwrap_or(&server)
-        .split('/')
-        .next()
-        .unwrap_or(&server)
-        .split(':')
-        .next()
-        .unwrap_or(&server)
-        .to_owned();
     if let Some(domain) = config
         .tenant
         .domain
@@ -147,14 +135,7 @@ fn print_hints(resolved: &Resolved) {
         .and_then(|text| text.as_plain())
     {
         let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        println!(
-            "hint: DNS: androidenrollment.{domain} CNAME {host} (Android work-email enrollment)"
-        );
-        if let Some(id) = &config.tenant.id {
-            println!(
-                "hint: DNS: _mattrax.{domain} TXT \"{id}\" (proves the domain belongs to this tenant)"
-            );
-        }
+        println!("hint: DNS: run `mttx domains` to see and check the records for {domain}");
     }
     for provider in &config.tenant.providers {
         let Some(oidc) = &provider.oidc else { continue };
