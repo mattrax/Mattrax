@@ -880,11 +880,11 @@ impl World {
         let due: Vec<(Vec<u8>, Option<String>)> = mttx_sql::query_as(
             "SELECT s.secret_sha256, e.expires_at FROM sessions s LEFT JOIN ephemeral_values e ON e.`key` = s.id AND e.kind = 'session-refresh' WHERE s.claims_checked_at < ?",
         )
-        .bind(mttx_depot::sql::encode_ts(now.add_seconds(-REFRESH_AFTER)))
+        .bind(now.add_seconds(-REFRESH_AFTER).to_sql_text())
         .fetch_all(self.sqlite.pool())
         .await
         .map_err(|error| Failure::new("setup", error.to_string()))?;
-        let now = mttx_depot::sql::encode_ts(now);
+        let now = now.to_sql_text();
         self.refresh_claims = due
             .iter()
             .filter(|(_, expires)| expires.as_ref().is_some_and(|expires| *expires > now))

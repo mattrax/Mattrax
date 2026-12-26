@@ -1,7 +1,6 @@
 //! Shared SQL helpers and column definitions used by the SQL depot backends.
 
 use std::error::Error as StdError;
-use std::fmt::Write as _;
 
 use android_dm_declarations::{DeclarationStatus, PolicyId};
 use android_dm_policy::ManagementMode;
@@ -32,33 +31,6 @@ pub fn data_error(operation: &'static str, message: String) -> Error {
         operation,
         std::io::Error::new(std::io::ErrorKind::InvalidData, message),
     )
-}
-
-pub fn encode_ts(timestamp: Timestamp) -> String {
-    let mut out = String::with_capacity(40);
-    let _ = write!(out, "{timestamp}");
-    let body_len = if out.ends_with("+00:00") {
-        out.len() - 6
-    } else if out.ends_with('Z') {
-        out.len() - 1
-    } else {
-        return out;
-    };
-    out.truncate(body_len);
-    match out.find('.') {
-        Some(dot) => {
-            let fraction_len = body_len - dot - 1;
-            if fraction_len > 9 {
-                out.truncate(dot + 10);
-            } else if fraction_len < 9 {
-                const ZEROS: &str = "000000000";
-                out.insert_str(body_len, &ZEROS[..9 - fraction_len]);
-            }
-        }
-        None => out.insert_str(body_len, ".000000000"),
-    }
-    out.push('Z');
-    out
 }
 
 pub fn decode_ts(value: &str, operation: &'static str) -> Result<Timestamp, Error> {

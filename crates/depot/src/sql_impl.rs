@@ -263,11 +263,11 @@ where
     )
     .bind(status)
     .bind(state_data.as_str())
-    .bind(delivered.map(encode_ts))
-    .bind(acknowledged.map(encode_ts))
-    .bind(completed.map(encode_ts))
-    .bind(cancelled.map(encode_ts))
-    .bind(failed.map(encode_ts))
+    .bind(delivered.map(Timestamp::to_sql_text))
+    .bind(acknowledged.map(Timestamp::to_sql_text))
+    .bind(completed.map(Timestamp::to_sql_text))
+    .bind(cancelled.map(Timestamp::to_sql_text))
+    .bind(failed.map(Timestamp::to_sql_text))
     .bind(error)
     .bind(record.tenant_id.as_str())
     .bind(record.device_id.as_str())
@@ -495,8 +495,8 @@ where
     )
     .bind(status)
     .bind(state_data.as_str())
-    .bind(delivered.map(encode_ts))
-    .bind(acknowledged.map(encode_ts))
+    .bind(delivered.map(Timestamp::to_sql_text))
+    .bind(acknowledged.map(Timestamp::to_sql_text))
     .bind(result)
     .bind(record.tenant_id.as_str())
     .bind(record.id.as_str())
@@ -712,8 +712,8 @@ where
     .bind(device.mode.as_str())
     .bind(device.device_public_key_spki.as_bytes())
     .bind(enrolled_user.as_deref())
-    .bind(encode_ts(device.enrolled_at))
-    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(device.enrolled_at.to_sql_text())
+    .bind(device.last_check_in_at.map(Timestamp::to_sql_text))
     .bind(facts.as_str())
     .bind(platform_state.as_str())
     .execute(executor)
@@ -741,8 +741,8 @@ where
     )
     .bind(device.state.as_str())
     .bind(device.manifest_token.as_ref().map(|token| token.as_hex()))
-    .bind(encode_ts(device.enrolled_at))
-    .bind(device.last_check_in_at.map(encode_ts))
+    .bind(device.enrolled_at.to_sql_text())
+    .bind(device.last_check_in_at.map(Timestamp::to_sql_text))
     .bind(facts.as_str())
     .bind(platform_state.as_str())
     .bind(device.tenant_id.as_str())
@@ -784,8 +784,8 @@ where
     .bind(record.model.as_deref())
     .bind(record.certificate_id.as_deref())
     .bind(enrolled_user.as_deref())
-    .bind(encode_ts(record.enrolled_at.unwrap_or(record.created_at)))
-    .bind(record.last_check_in_at.map(encode_ts))
+    .bind(record.enrolled_at.unwrap_or(record.created_at).to_sql_text())
+    .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
     .bind(facts.as_str())
     .bind(platform_state.as_str())
     .bind(record.tenant_id.as_str())
@@ -834,8 +834,8 @@ where
         .bind(record.model.as_deref())
         .bind(record.certificate_id.as_deref())
         .bind(enrolled_user.as_deref())
-        .bind(encode_ts(record.enrolled_at.unwrap_or(record.created_at)))
-        .bind(record.last_check_in_at.map(encode_ts))
+        .bind(record.enrolled_at.unwrap_or(record.created_at).to_sql_text())
+        .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
         .bind(facts.as_str())
         .bind(platform_state.as_str())
         .bind(record.tenant_id.as_str())
@@ -874,8 +874,8 @@ where
     .bind(record.model.as_deref())
     .bind(record.certificate_id.as_deref())
     .bind(enrolled_user.as_deref())
-    .bind(encode_ts(record.enrolled_at.unwrap_or(record.created_at)))
-    .bind(record.last_check_in_at.map(encode_ts))
+    .bind(record.enrolled_at.unwrap_or(record.created_at).to_sql_text())
+    .bind(record.last_check_in_at.map(Timestamp::to_sql_text))
     .bind(facts.as_str())
     .bind(platform_state.as_str())
     .execute(executor)
@@ -1021,7 +1021,7 @@ where
     .bind(tenant.as_str())
     .bind(device.as_str())
     .bind(wake_reason_str(reason))
-    .bind(encode_ts(now))
+    .bind(now.to_sql_text())
     .execute(executor)
     .await
     .db(operation)?;
@@ -1643,7 +1643,7 @@ impl Depot for $depot {
         }
         let created_by_json = serde_json::to_string(created_by).db(OP)?;
         let warnings_json = encode_warnings(&warnings, OP)?;
-        let now_text = encode_ts(created_at);
+        let now_text = created_at.to_sql_text();
 
         let mut tx = begin_tx(&self.pool, OP).await?;
         if let Some(existing) = tenant_creator_of(&mut *tx, &id, OP).await? {
@@ -1829,7 +1829,7 @@ impl Depot for $depot {
                 "UPDATE tenants SET deleted_at = ?
                  WHERE id = ? AND deleted_at IS NULL AND purge_started_at IS NULL",
             )
-            .bind(encode_ts(next_deleted_at))
+            .bind(next_deleted_at.to_sql_text())
             .bind(id.as_str())
             .execute(&mut *tx)
             .await
@@ -1839,7 +1839,7 @@ impl Depot for $depot {
                 return Ok(TenantDelete::NotFound);
             }
             let tenant = tenant_from_row(
-                (id_text, name, created_at, active_version, Some(encode_ts(next_deleted_at)), domain),
+                (id_text, name, created_at, active_version, Some(next_deleted_at.to_sql_text()), domain),
                 OP,
             )?;
             tx.commit().await.db(OP)?;
@@ -1992,8 +1992,8 @@ impl Depot for $depot {
         async fn session_create(&self, session: NewSession) -> Result<(), Error> {
             const OP: &str = "create session";
             let secret = session.secret_sha256.to_vec();
-            let created_at = encode_ts(session.created_at);
-            let checked_at = encode_ts(session.claims_checked_at);
+            let created_at = session.created_at.to_sql_text();
+            let checked_at = session.claims_checked_at.to_sql_text();
             mttx_sql::query(
                 "INSERT INTO sessions (id, secret_sha256, jkt, provider, origin, subject, email, claims, claims_checked_at, idp_refresh_token, created_at, revoked_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
@@ -2055,10 +2055,10 @@ impl Depot for $depot {
             )
             .bind(update.claims)
             .bind(update.email.map(|email| email.as_str().to_owned()))
-            .bind(encode_ts(update.claims_checked_at))
+            .bind(update.claims_checked_at.to_sql_text())
             .bind(update.idp_refresh_token)
             .bind(id.as_str())
-            .bind(encode_ts(expected))
+            .bind(expected.to_sql_text())
             .execute(&self.pool)
             .await
             .db(OP)?;
@@ -2070,7 +2070,7 @@ impl Depot for $depot {
             let result = mttx_sql::query(
                 "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
             )
-            .bind(encode_ts(now))
+            .bind(now.to_sql_text())
             .bind(id.as_str())
             .execute(&self.pool)
             .await
@@ -2083,7 +2083,7 @@ impl Depot for $depot {
             let result = mttx_sql::query(
                 "DELETE FROM sessions WHERE revoked_at IS NOT NULL OR claims_checked_at < ?",
             )
-            .bind(encode_ts(claims_checked_before))
+            .bind(claims_checked_before.to_sql_text())
             .execute(&self.pool)
             .await
             .db(OP)?;
@@ -2190,7 +2190,7 @@ impl Depot for $depot {
 
         async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error> {
         const OP: &str = "delete secret";
-        let now = encode_ts(self.clock.now());
+        let now = self.clock.now().to_sql_text();
         let mut tx = begin_tx(&self.pool, OP).await?;
         let result = mttx_sql::query(
             "UPDATE secret_versions SET deleted_at = ?
@@ -2364,7 +2364,7 @@ impl Depot for $depot {
         .bind(active_version)
         .bind(config.as_hex())
         .bind(message.as_deref())
-        .bind(encode_ts(created_at))
+        .bind(created_at.to_sql_text())
         .bind(&created_by_json)
         .bind(&warnings_json)
         .execute(&mut *tx)
@@ -2695,7 +2695,7 @@ impl Depot for $depot {
         plan: ActivationPlan,
     ) -> Result<DeploymentApprove, Error> {
         const OP: &str = "approve deployment";
-        let now_text = encode_ts(self.clock.now());
+        let now_text = self.clock.now().to_sql_text();
         let actor_json = serde_json::to_string(approved_by).db(OP)?;
         let version_value = i64::from(version.get());
         let ActivationPlan {
@@ -3320,7 +3320,7 @@ impl Depot for $depot {
         .bind(action_type.as_str())
         .bind(parameters.as_str())
         .bind(encrypted_secret.as_deref())
-        .bind(encode_ts(requested_at))
+        .bind(requested_at.to_sql_text())
         .bind(requested_by.as_str())
         .bind(created_status)
         .bind(created_data.as_str())
@@ -3402,7 +3402,7 @@ impl Depot for $depot {
             query = query.bind(state.as_str());
         }
         if let Some(cursor) = &filter.cursor {
-            let requested_at = encode_ts(cursor.requested_at);
+            let requested_at = cursor.requested_at.to_sql_text();
             query = query
                 .bind(requested_at.clone())
                 .bind(requested_at)
@@ -3874,8 +3874,8 @@ impl Depot for $depot {
             now: Timestamp,
         ) -> Result<bool, Error> {
             const OP: &str = "insert ephemeral value";
-            let now_text = encode_ts(now);
-            let expires_text = encode_ts(expires_at);
+            let now_text = now.to_sql_text();
+            let expires_text = expires_at.to_sql_text();
             let sql = format!(
                 "SELECT expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
                 row_lock_clause()
@@ -3936,7 +3936,7 @@ impl Depot for $depot {
             .await
             .db(OP)?;
             Ok(match row {
-                Some((value, expires)) if expires > encode_ts(now) => {
+                Some((value, expires)) if expires > now.to_sql_text() => {
                     Some(value.unwrap_or_default())
                 }
                 _ => None,
@@ -3952,7 +3952,7 @@ impl Depot for $depot {
             now: Timestamp,
         ) -> Result<bool, Error> {
             const OP: &str = "update ephemeral value";
-            let now_text = encode_ts(now);
+            let now_text = now.to_sql_text();
             let sql = format!(
                 "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
                 row_lock_clause()
@@ -4011,7 +4011,7 @@ impl Depot for $depot {
                         .execute(&mut *tx)
                         .await
                         .db(OP)?;
-                    (expires > encode_ts(now)).then(|| value.unwrap_or_default())
+                    (expires > now.to_sql_text()).then(|| value.unwrap_or_default())
                 }
                 None => None,
             };
@@ -4027,7 +4027,7 @@ impl Depot for $depot {
             now: Timestamp,
         ) -> Result<bool, Error> {
             const OP: &str = "take ephemeral value if unchanged";
-            let now_text = encode_ts(now);
+            let now_text = now.to_sql_text();
             let sql = format!(
                 "SELECT value, expires_at FROM ephemeral_values WHERE kind = ? AND `key` = ?{}",
                 row_lock_clause()
@@ -4060,7 +4060,7 @@ impl Depot for $depot {
         async fn ephemeral_purge(&self, now: Timestamp) -> Result<u64, Error> {
             const OP: &str = "purge ephemeral values";
             let result = mttx_sql::query("DELETE FROM ephemeral_values WHERE expires_at <= ?")
-                .bind(encode_ts(now))
+                .bind(now.to_sql_text())
                 .execute(&self.pool)
                 .await
                 .db(OP)?;
@@ -4074,8 +4074,8 @@ impl Depot for $depot {
         unenroll_window_cutoff: Timestamp,
     ) -> Result<CleanupCounts, Error> {
         const OP: &str = "Android cleanup";
-        let manifest_cutoff_text = encode_ts(manifest_cutoff);
-        let window_cutoff = encode_ts(unenroll_window_cutoff);
+        let manifest_cutoff_text = manifest_cutoff.to_sql_text();
+        let window_cutoff = unenroll_window_cutoff.to_sql_text();
         let mut tx = begin_tx(&self.pool, OP).await?;
         let manifests = mttx_sql::query(
             "DELETE FROM android_manifests
@@ -4796,7 +4796,7 @@ impl Depot for $depot {
             "UPDATE apple_ca SET is_current = 0, retired_at = COALESCE(retired_at, ?)
              WHERE tenant_id = ? AND is_current = 1",
         )
-        .bind(encode_ts(ca.created_at))
+        .bind(ca.created_at.to_sql_text())
         .bind(ca.tenant_id.as_str())
         .execute(&mut *tx)
         .await
@@ -4812,8 +4812,8 @@ impl Depot for $depot {
         .bind(i64::from(ca.generation))
         .bind(ca.cert_pem.as_str())
         .bind(ca.key_storage_key.as_str())
-        .bind(encode_ts(ca.created_at))
-        .bind(encode_ts(ca.not_after))
+        .bind(ca.created_at.to_sql_text())
+        .bind(ca.not_after.to_sql_text())
         .execute(&mut *tx)
         .await
         .db(OP)?;
@@ -4860,8 +4860,8 @@ impl Depot for $depot {
         .bind(record.serial.as_str())
         .bind(record.issuer_id.as_str())
         .bind(record.certificate_chain_pem.as_str())
-        .bind(encode_ts(record.issued_at))
-        .bind(encode_ts(record.expires_at))
+        .bind(record.issued_at.to_sql_text())
+        .bind(record.expires_at.to_sql_text())
         .bind(record.binding.udid.as_str())
         .bind(record.binding.serial_number.as_str())
         .bind(encode_enrolled_user(record.binding.enrolled_user.as_ref(), OP)?.as_deref())
@@ -4909,7 +4909,7 @@ impl Depot for $depot {
             "UPDATE apple_issued_certificates SET revoked_at = ?
              WHERE tenant_id = ? AND device_id = ? AND revoked_at IS NULL",
         )
-        .bind(encode_ts(now))
+        .bind(now.to_sql_text())
         .bind(tenant.as_str())
         .bind(device_id)
         .execute(&self.pool)
@@ -4975,7 +4975,7 @@ impl Depot for $depot {
         .bind(record.state_data.as_str())
         .bind(record.version as i64)
         .bind(record.device_action_id.as_deref())
-        .bind(encode_ts(record.created_at))
+        .bind(record.created_at.to_sql_text())
         .execute(&self.pool)
         .await
         .db(OP)?;
@@ -5118,8 +5118,8 @@ impl Depot for $depot {
         .bind(record.state.as_str())
         .bind(record.plist.as_deref())
         .bind(created_by)
-        .bind(encode_ts(record.created_at))
-        .bind(encode_ts(record.updated_at))
+        .bind(record.created_at.to_sql_text())
+        .bind(record.updated_at.to_sql_text())
         .execute(&self.pool)
         .await
         .db(OP)?;
@@ -5162,7 +5162,7 @@ impl Depot for $depot {
     ) -> Result<bool, Error> {
         const OP: &str = "complete Apple APNs request";
         let imported_by = serde_json::to_string(&import.imported_by).db(OP)?;
-        let now_text = encode_ts(import.imported_at);
+        let now_text = import.imported_at.to_sql_text();
         let result = mttx_sql::query(
             "UPDATE apple_apns_requests SET
                 state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
@@ -5172,8 +5172,8 @@ impl Depot for $depot {
         .bind(import.certificate_pem.as_str())
         .bind(import.topic.as_str())
         .bind(import.fingerprint.as_str())
-        .bind(encode_ts(import.not_before))
-        .bind(encode_ts(import.not_after))
+        .bind(import.not_before.to_sql_text())
+        .bind(import.not_after.to_sql_text())
         .bind(imported_by)
         .bind(&now_text)
         .bind(&now_text)

@@ -93,7 +93,7 @@ impl MysqlDepot {
             mttx_sql::raw_sql(sql).execute(&mut *tx).await.db(OP)?;
             mttx_sql::query("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)")
                 .bind(*version)
-                .bind(encode_ts(self.clock.now()))
+                .bind(self.clock.now().to_sql_text())
                 .execute(&mut *tx)
                 .await
                 .db(OP)?;
@@ -117,9 +117,9 @@ async fn backend_tenant_claim_purge(
     limit: u32,
 ) -> Result<Vec<TenantId>, Error> {
     const OP: &str = "claim tenant purge";
-    let due_before = encode_ts(now.add_days(-30));
-    let stale_before = encode_ts(now.add_seconds(-3600));
-    let now_text = encode_ts(now);
+    let due_before = now.add_days(-30).to_sql_text();
+    let stale_before = now.add_seconds(-3600).to_sql_text();
+    let now_text = now.to_sql_text();
     let mut tx = pool.begin().await.db(OP)?;
     let rows: Vec<(String,)> = mttx_sql::query_as(
         "SELECT id FROM tenants
@@ -161,8 +161,8 @@ async fn backend_lease_acquire(
     expires_at: Timestamp,
 ) -> Result<bool, Error> {
     const OP: &str = "acquire depot lease";
-    let now_text = encode_ts(now);
-    let expires_text = encode_ts(expires_at);
+    let now_text = now.to_sql_text();
+    let expires_text = expires_at.to_sql_text();
     let mut tx = pool.begin().await.db(OP)?;
     let inserted = mttx_sql::query(
         "INSERT IGNORE INTO depot_leases (name, holder, expires_at) VALUES (?, ?, ?)",
@@ -261,7 +261,7 @@ async fn backend_secret_create(
     .bind(name.as_str())
     .bind(version)
     .bind(envelope_bytes)
-    .bind(encode_ts(now))
+    .bind(now.to_sql_text())
     .bind(&created_by_json)
     .execute(&mut *tx)
     .await
@@ -363,7 +363,7 @@ async fn backend_file_record(
     .bind(tenant.as_str())
     .bind(file.sha256.as_hex())
     .bind(size)
-    .bind(encode_ts(clock.now()))
+    .bind(clock.now().to_sql_text())
     .execute(pool)
     .await
     .db(OP)?;
@@ -413,7 +413,7 @@ async fn backend_declaration_put(
     .bind(declaration.id().as_str())
     .bind(declaration.token().as_hex())
     .bind(content.as_str())
-    .bind(encode_ts(clock.now()))
+    .bind(clock.now().to_sql_text())
     .execute(pool)
     .await
     .db(OP)?;
@@ -436,7 +436,7 @@ async fn backend_manifest_put(
     .bind(tenant.as_str())
     .bind(manifest.token.as_hex())
     .bind(content.as_str())
-    .bind(encode_ts(clock.now()))
+    .bind(clock.now().to_sql_text())
     .execute(pool)
     .await
     .db(OP)?;
@@ -474,7 +474,7 @@ async fn backend_pki_state_insert_if_absent(
     mttx_sql::query("INSERT IGNORE INTO pki_state (`key`, value, updated_at) VALUES (?, ?, ?)")
         .bind(key)
         .bind(value)
-        .bind(encode_ts(now))
+        .bind(now.to_sql_text())
         .execute(pool)
         .await
         .db(OP)?;
@@ -496,7 +496,7 @@ async fn backend_pki_state_put(
     )
     .bind(key)
     .bind(value)
-    .bind(encode_ts(now))
+    .bind(now.to_sql_text())
     .execute(pool)
     .await
     .db(OP)?;
@@ -533,8 +533,8 @@ async fn backend_apple_user_channel_upsert(
     .bind(channel.push_token.as_deref())
     .bind(channel.push_magic.as_deref())
     .bind(bool_int(channel.configured))
-    .bind(encode_ts(channel.now))
-    .bind(encode_ts(channel.now))
+    .bind(channel.now.to_sql_text())
+    .bind(channel.now.to_sql_text())
     .execute(&mut *tx)
     .await
     .db(OP)?;

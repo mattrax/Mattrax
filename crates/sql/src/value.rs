@@ -30,26 +30,29 @@ impl Value {
 }
 
 /// A Rust value that can be bound to a `?` placeholder.
+///
+/// Encoding fails only for values with no SQL form, such as a JSON value that
+/// serde cannot serialise. The error surfaces when the statement runs.
 pub trait Encode {
-    fn encode(self) -> Value;
+    fn encode(self) -> Result<Value, Error>;
 }
 
 impl Encode for Value {
-    fn encode(self) -> Value {
-        self
+    fn encode(self) -> Result<Value, Error> {
+        Ok(self)
     }
 }
 
 macro_rules! encode_int {
     ($($ty:ty),*) => {$(
         impl Encode for $ty {
-            fn encode(self) -> Value {
-                Value::Int(i64::from(self))
+            fn encode(self) -> Result<Value, Error> {
+                Ok(Value::Int(i64::from(self)))
             }
         }
         impl Encode for &$ty {
-            fn encode(self) -> Value {
-                Value::Int(i64::from(*self))
+            fn encode(self) -> Result<Value, Error> {
+                Ok(Value::Int(i64::from(*self)))
             }
         }
     )*};
@@ -58,58 +61,58 @@ macro_rules! encode_int {
 encode_int!(i64, i32, i16, i8, u32, u16, u8, bool);
 
 impl Encode for f64 {
-    fn encode(self) -> Value {
-        Value::Real(self)
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Real(self))
     }
 }
 
 impl Encode for String {
-    fn encode(self) -> Value {
-        Value::Text(self)
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Text(self))
     }
 }
 
 impl Encode for &String {
-    fn encode(self) -> Value {
-        Value::Text(self.clone())
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Text(self.clone()))
     }
 }
 
 impl Encode for &str {
-    fn encode(self) -> Value {
-        Value::Text(self.to_owned())
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Text(self.to_owned()))
     }
 }
 
 impl Encode for Vec<u8> {
-    fn encode(self) -> Value {
-        Value::Blob(self)
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Blob(self))
     }
 }
 
 impl Encode for &Vec<u8> {
-    fn encode(self) -> Value {
-        Value::Blob(self.clone())
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Blob(self.clone()))
     }
 }
 
 impl Encode for &[u8] {
-    fn encode(self) -> Value {
-        Value::Blob(self.to_vec())
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Blob(self.to_vec()))
     }
 }
 
 impl<const N: usize> Encode for &[u8; N] {
-    fn encode(self) -> Value {
-        Value::Blob(self.to_vec())
+    fn encode(self) -> Result<Value, Error> {
+        Ok(Value::Blob(self.to_vec()))
     }
 }
 
 impl<T: Encode> Encode for Option<T> {
-    fn encode(self) -> Value {
+    fn encode(self) -> Result<Value, Error> {
         match self {
             Some(value) => value.encode(),
-            None => Value::Null,
+            None => Ok(Value::Null),
         }
     }
 }
@@ -118,10 +121,10 @@ impl<'a, T> Encode for &'a Option<T>
 where
     &'a T: Encode,
 {
-    fn encode(self) -> Value {
+    fn encode(self) -> Result<Value, Error> {
         match self {
             Some(value) => value.encode(),
-            None => Value::Null,
+            None => Ok(Value::Null),
         }
     }
 }

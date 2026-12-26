@@ -15,6 +15,8 @@ mod seams;
 pub use seams::{Entropy, EntropyRng, Identifier, SystemEntropy, new_ulid};
 mod percent;
 pub use percent::{PercentDecodeError, percent_decode, percent_encode};
+#[cfg(feature = "sql")]
+mod sql;
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -567,6 +569,34 @@ impl Timestamp {
             .map(|parsed| Self(parsed.to_offset(time::UtcOffset::UTC)))
             .map_err(|error| ParseError::new(format!("invalid timestamp '{value}': {error}")))
     }
+
+    /// The SQL text form: RFC 3339 in UTC with nine fractional digits, so text
+    /// order matches time order.
+    pub fn to_sql_text(self) -> String {
+        let mut out = self.to_string();
+        let body_len = if out.ends_with("+00:00") {
+            out.len() - 6
+        } else if out.ends_with('Z') {
+            out.len() - 1
+        } else {
+            return out;
+        };
+        out.truncate(body_len);
+        match out.find('.') {
+            Some(dot) => {
+                let fraction_len = body_len - dot - 1;
+                if fraction_len > 9 {
+                    out.truncate(dot + 10);
+                } else if fraction_len < 9 {
+                    const ZEROS: &str = "000000000";
+                    out.insert_str(body_len, &ZEROS[..9 - fraction_len]);
+                }
+            }
+            None => out.insert_str(body_len, ".000000000"),
+        }
+        out.push('Z');
+        out
+    }
 }
 
 impl fmt::Display for Timestamp {
@@ -964,6 +994,27 @@ mod tests {
         for invalid in ["", "v", "0", "v0", "vv1", "V1", "1v", "-1"] {
             assert!(invalid.parse::<DeploymentVersion>().is_err(), "{invalid}");
         }
+    }
+
+    #[tear_pbt::test]
+    fn sql_text_keeps_time_order_and_round_trips(
+        a_secs: i32,
+        a_nanos: u32,
+        b_secs: i32,
+        b_nanos: u32,
+    ) {
+        let a = timestamp_at(a_secs, a_nanos);
+        let b = timestamp_at(b_secs, b_nanos);
+        assert_eq!(a < b, a.to_sql_text() < b.to_sql_text());
+        assert_eq!(a == b, a.to_sql_text() == b.to_sql_text());
+        assert_eq!(Timestamp::parse(&a.to_sql_text()), Ok(a));
+    }
+
+    fn timestamp_at(secs: i32, nanos: u32) -> Timestamp {
+        let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nanos % 1_000_000_000);
+        Timestamp::from_offset_date_time(
+            OffsetDateTime::from_unix_timestamp_nanos(nanos).expect("timestamp in range"),
+        )
     }
 
     #[test]

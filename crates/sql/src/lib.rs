@@ -10,6 +10,9 @@ use std::future::Future;
 use std::marker::PhantomData;
 
 mod error;
+#[cfg(feature = "serde")]
+mod json;
+#[cfg(any(feature = "sqlite", feature = "mysql"))]
 mod pool;
 mod row;
 mod value;
@@ -20,8 +23,11 @@ pub mod mysql;
 pub mod sqlite;
 
 pub use error::{Error, ErrorKind};
+#[cfg(feature = "serde")]
+pub use json::Json;
+#[cfg(any(feature = "sqlite", feature = "mysql"))]
 pub use pool::{ConnectOptions, Dialect, Pool, Transaction};
-pub use row::{FromRow, Row};
+pub use row::{FromRow, Row, take_value};
 pub use value::{Decode, Encode, FromValue, Value};
 
 /// A pool, connection or transaction that statements run on.
@@ -70,6 +76,7 @@ impl QueryResult {
 pub struct Query<'q> {
     sql: Cow<'q, str>,
     params: Vec<Value>,
+    error: Option<Error>,
 }
 
 /// Starts a statement whose rows are read as [`Row`]s.
@@ -77,32 +84,51 @@ pub fn query<'q>(sql: impl Into<Cow<'q, str>>) -> Query<'q> {
     Query {
         sql: sql.into(),
         params: Vec::new(),
+        error: None,
     }
 }
 
-impl Query<'_> {
-    /// Binds the next `?` placeholder.
+impl<'q> Query<'q> {
+    /// Binds the next `?` placeholder. A value that cannot be encoded fails the statement when it runs.
     pub fn bind(mut self, value: impl Encode) -> Self {
-        self.params.push(value.encode());
+        match value.encode() {
+            Ok(value) => self.params.push(value),
+            Err(error) => {
+                if self.error.is_none() {
+                    self.error = Some(error);
+                }
+            }
+        }
         self
     }
 
+    fn statement(self) -> Result<(Cow<'q, str>, Vec<Value>), Error> {
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok((self.sql, self.params)),
+        }
+    }
+
     pub async fn execute(self, executor: impl Executor) -> Result<QueryResult, Error> {
-        let rows_affected = executor.execute(&self.sql, self.params).await?;
+        let (sql, params) = self.statement()?;
+        let rows_affected = executor.execute(&sql, params).await?;
         Ok(QueryResult { rows_affected })
     }
 
     pub async fn fetch_all(self, executor: impl Executor) -> Result<Vec<Row>, Error> {
-        executor.fetch_all(&self.sql, self.params).await
+        let (sql, params) = self.statement()?;
+        executor.fetch_all(&sql, params).await
     }
 
     pub async fn fetch_optional(self, executor: impl Executor) -> Result<Option<Row>, Error> {
-        executor.fetch_optional(&self.sql, self.params).await
+        let (sql, params) = self.statement()?;
+        executor.fetch_optional(&sql, params).await
     }
 
     pub async fn fetch_one(self, executor: impl Executor) -> Result<Row, Error> {
+        let (sql, params) = self.statement()?;
         executor
-            .fetch_optional(&self.sql, self.params)
+            .fetch_optional(&sql, params)
             .await?
             .ok_or_else(Error::row_not_found)
     }
