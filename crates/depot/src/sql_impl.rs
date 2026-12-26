@@ -3490,6 +3490,88 @@ impl Depot for $depot {
             .collect()
     }
 
+        async fn device_action_page(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        filter: DeviceActionListFilter,
+    ) -> Result<DeviceActionPage, Error> {
+        const OP: &str = "list device action page";
+        let limit = i64::from(filter.limit.clamp(1, 100));
+        let mut sql = format!(
+            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions WHERE tenant_id = ? AND device_id = ?"
+        );
+        if filter.state.is_some() {
+            sql.push_str(" AND state = ?");
+        }
+        if filter.cursor.is_some() {
+            sql.push_str(" AND (requested_at < ? OR (requested_at = ? AND id < ?))");
+        }
+        sql.push_str(" ORDER BY requested_at DESC, id DESC LIMIT ?");
+        let mut query = mttx_sql::query(sql.as_str())
+            .bind(tenant.as_str())
+            .bind(device_id);
+        if let Some(state) = filter.state {
+            query = query.bind(state.as_str());
+        }
+        if let Some(cursor) = &filter.cursor {
+            let requested_at = encode_ts(cursor.requested_at);
+            query = query
+                .bind(requested_at.clone())
+                .bind(requested_at)
+                .bind(cursor.id.as_str());
+        }
+        query = query.bind(limit + 1);
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut items = Vec::new();
+        let mut has_more = false;
+        for row in &rows {
+            if items.len() == limit as usize {
+                has_more = true;
+                break;
+            }
+            items.push(device_action_from_row(row, OP)?);
+        }
+        let next_cursor = if has_more {
+            items.last().map(|record: &DeviceActionRecord| record.id.clone())
+        } else {
+            None
+        };
+        Ok(DeviceActionPage { items, next_cursor })
+    }
+
+        async fn device_action_pending_counts(
+        &self,
+        tenant: &TenantId,
+        device_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, u32>, Error> {
+        const OP: &str = "count pending device actions";
+        if device_ids.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let placeholders = vec!["?"; device_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT device_id, COUNT(*) FROM device_actions
+             WHERE tenant_id = ? AND device_id IN ({placeholders})
+               AND state IN ('queued', 'delivered', 'acknowledged')
+             GROUP BY device_id"
+        );
+        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
+        for device_id in device_ids {
+            query = query.bind(device_id.as_str());
+        }
+        let rows = query.fetch_all(&self.pool).await.db(OP)?;
+        let mut counts = std::collections::BTreeMap::new();
+        for row in &rows {
+            let device_id = row_text(row, 0, OP)?.to_owned();
+            let count: i64 = row.get(1).db(OP)?;
+            let count = u32::try_from(count)
+                .map_err(|_| data_error(OP, format!("invalid pending action count {count}")))?;
+            counts.insert(device_id, count);
+        }
+        Ok(counts)
+    }
+
         async fn device_action_cancel(
         &self,
         tenant: &TenantId,

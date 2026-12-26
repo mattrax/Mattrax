@@ -936,6 +936,31 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
+    pub async fn list_device_actions(
+        &self,
+        tenant: &TenantId,
+        device: &str,
+        state: Option<DeviceActionState>,
+        limit: Option<u32>,
+        cursor: Option<String>,
+    ) -> Result<DeviceActionList, Error> {
+        let query = ListDeviceActionsQuery {
+            state,
+            limit,
+            cursor,
+        };
+        api!(
+            self,
+            LIST_DEVICE_ACTIONS,
+            ListDeviceActionsError,
+            device_path(tenant, device),
+            query,
+            ruse::NoPayload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
+    }
+
     pub async fn cancel_device_action(
         &self,
         tenant: &TenantId,

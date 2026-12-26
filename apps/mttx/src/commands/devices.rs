@@ -432,11 +432,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
                 .last_check_in_at
                 .map(|at| at.to_string())
                 .unwrap_or_else(|| "never".to_owned());
-            let state_label = if device.actions.iter().any(|action| {
-                action.delivered_at.is_none()
-                    && action.completed_at.is_none()
-                    && action.cancelled_at.is_none()
-            }) {
+            let state_label = if device.pending_actions > 0 {
                 "action pending"
             } else {
                 state_text(device.state)
@@ -460,7 +456,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     })
 }
 
-fn print_detail(device: &DeviceDetail) {
+fn print_detail(device: &DeviceDetail, actions: &[DeviceAction]) {
     println!("Device: {}", device.summary.id);
     println!("Platform: {}", platform_text(device.summary.platform));
     println!("Mode: {}", mode_text(device.summary.mode));
@@ -500,17 +496,14 @@ fn print_detail(device: &DeviceDetail) {
             .map(|token| token.to_string())
             .unwrap_or_else(|| "none".to_owned())
     );
-    if !device.summary.actions.is_empty() {
+    if !actions.is_empty() {
         println!("Actions:");
-        for action in &device.summary.actions {
+        for action in actions {
             println!(
                 "  {} {} requested {}, delivered {}, acknowledged {}, completed {}, cancelled {}",
                 action.id,
                 action_type_text(&action.action_type),
-                action
-                    .requested_at
-                    .map(|at| at.to_string())
-                    .unwrap_or_else(|| "-".to_owned()),
+                action.requested_at,
                 action
                     .delivered_at
                     .map(|at| at.to_string())
@@ -630,7 +623,10 @@ fn get(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Error
         .ok_or_else(|| Usage::new("a device id is required"))?;
     with_tenant(async |client, tenant| {
         let device = client.get_device(tenant, &id).await?;
-        print_detail(&device);
+        let actions = client
+            .list_device_actions(tenant, &id, None, None, None)
+            .await?;
+        print_detail(&device, &actions.items);
         Ok::<(), Error>(())
     })
 }
@@ -954,11 +950,7 @@ fn print_action(device_id: &str, device_action: &DeviceAction) {
     println!("Type: {}", describe_action(&device_action.action_type));
     println!(
         "Requested: {} by {}",
-        device_action
-            .requested_at
-            .map(|at| at.to_string())
-            .unwrap_or_else(|| "-".to_owned()),
-        device_action.requested_by
+        device_action.requested_at, device_action.requested_by
     );
     println!(
         "Delivered: {}",

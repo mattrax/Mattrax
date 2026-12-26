@@ -264,6 +264,10 @@ endpoint_error!(ListDevicesError [tenant] {
 endpoint_error!(GetDeviceError [tenant] {
     "device-not-found" => DeviceNotFound {} @ 404,
 });
+endpoint_error!(ListDeviceActionsError [tenant] {
+    "device-not-found" => DeviceNotFound {} @ 404,
+    "invalid-cursor" => InvalidCursor {} @ 400,
+});
 endpoint_error!(CreateDeviceActionError [tenant] {
     "device-not-found" => DeviceNotFound {} @ 404,
     "action-pending" => ActionPending {} @ 409,
@@ -417,6 +421,7 @@ error_operations! {
     "deleteSecret" => DeleteSecretError,
     "listDevices" => ListDevicesError,
     "getDevice" => GetDeviceError,
+    "listDeviceActions" => ListDeviceActionsError,
     "createDeviceAction" => CreateDeviceActionError,
     "getDeviceAction" => GetDeviceActionError,
     "cancelDeviceAction" => CancelDeviceActionError,

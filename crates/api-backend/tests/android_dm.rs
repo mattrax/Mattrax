@@ -452,7 +452,7 @@ async fn unsupported_actions_and_parameters_are_refused() {
         .send()
         .await
         .json_value();
-    assert!(detail["actions"].as_array().unwrap().is_empty());
+    assert_eq!(detail["pending_actions"], 0);
 }
 
 #[tokio::test]

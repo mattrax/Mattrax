@@ -24,9 +24,9 @@ use mttx_depot::apple::{
 use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{
     ActivationPlan, DeploymentApprove, DeploymentCreate, DeploymentPage, Depot,
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
-    DevicePlatform, Error, NewDeployment, NewDeviceAction, NewSession, NewTenant, Page,
-    SessionRecord, TenantCreate, TenantDelete, TenantRestore,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionListFilter, DeviceActionPage,
+    DeviceActionRecord, DeviceDeleteOutcome, DevicePlatform, Error, NewDeployment, NewDeviceAction,
+    NewSession, NewTenant, Page, SessionRecord, TenantCreate, TenantDelete, TenantRestore,
 };
 use mttx_domain::Clock;
 use mttx_domain::{

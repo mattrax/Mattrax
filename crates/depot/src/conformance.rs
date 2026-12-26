@@ -30,9 +30,10 @@ use crate::apple::{
     NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use crate::{
-    ActivationPlan, DeploymentApprove, DeploymentCreate, Depot, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter,
-    DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
+    ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceFilter, DevicePlatform,
+    DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
     NewDeviceEnrollment, NewSession, NewTenant, Page, TenantCreate, TenantDelete, TenantRestore,
 };
 
@@ -120,6 +121,7 @@ pub async fn run(depot: &dyn Depot) {
     test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
     test_device_actions(depot).await;
+    test_device_action_pages(depot).await;
     test_device_delete(depot).await;
     test_android_pki_and_leases(depot).await;
     test_android_wake_rows(depot).await;
@@ -2229,6 +2231,120 @@ async fn test_device_actions(depot: &dyn Depot) {
             .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8))
             .await)
         .is_none()
+    );
+}
+
+async fn test_device_action_pages(depot: &dyn Depot) {
+    let tenant = create_test_tenant(depot, "Device Action Pages").await;
+    let actor = actor_for(email("action-pages-actor"));
+    let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let device_id = device.id.to_string();
+    let other = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    let other_id = other.id.to_string();
+    let now = test_now();
+    for (id, action_type, offset) in [
+        ("act-page-1", "wipe", 0),
+        ("act-page-2", "lock", 1),
+        ("act-page-3", "restart", 2),
+    ] {
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                id,
+                &device_id,
+                DevicePlatform::Android,
+                action_type,
+                now.add_seconds(offset),
+                &actor,
+            ))
+            .await);
+    }
+    let completed = ok(depot
+        .device_action_complete_pending(
+            &tenant,
+            &device_id,
+            DevicePlatform::Android,
+            "wipe",
+            now.add_seconds(3),
+        )
+        .await);
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].id, "act-page-1");
+
+    assert_eq!(
+        ok(depot
+            .device_action_pending_counts(&tenant, std::slice::from_ref(&device_id))
+            .await),
+        BTreeMap::from([(device_id.clone(), 2)])
+    );
+    assert_eq!(
+        ok(depot
+            .device_action_pending_counts(&tenant, &[device_id.clone(), other_id])
+            .await),
+        BTreeMap::from([(device_id.clone(), 2)])
+    );
+    assert!(ok(depot.device_action_pending_counts(&tenant, &[]).await).is_empty());
+
+    let page_filter = |state, cursor| DeviceActionListFilter {
+        state,
+        limit: 2,
+        cursor,
+    };
+    let first = ok(depot
+        .device_action_page(&tenant, &device_id, page_filter(None, None))
+        .await);
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-3", "act-page-2"]
+    );
+    let cursor_id = some(first.next_cursor.clone(), "next cursor");
+    let cursor_action = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, &cursor_id)
+            .await),
+        "cursor action",
+    );
+    let second = ok(depot
+        .device_action_page(
+            &tenant,
+            &device_id,
+            page_filter(
+                None,
+                Some(DeviceActionCursor {
+                    requested_at: cursor_action.requested_at,
+                    id: cursor_action.id,
+                }),
+            ),
+        )
+        .await);
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-1"]
+    );
+    assert_eq!(second.next_cursor, None);
+
+    let completed_only = ok(depot
+        .device_action_page(
+            &tenant,
+            &device_id,
+            page_filter(Some(CommandState::Completed), None),
+        )
+        .await);
+    assert_eq!(
+        completed_only
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        ["act-page-1"]
     );
 }
 

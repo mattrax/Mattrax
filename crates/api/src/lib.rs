@@ -906,13 +906,33 @@ impl DeviceActionKind {
     }
 }
 
+/// Where a device action is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceActionState {
+    /// Waiting for the device to check in.
+    Queued,
+    /// The device was woken for the action.
+    Delivered,
+    /// The device received the action and has not finished it.
+    Acknowledged,
+    /// The device finished the action.
+    Completed,
+    /// The action failed on the device or could not be delivered.
+    Failed,
+    /// The action was cancelled before it reached the device.
+    Cancelled,
+}
+
 /// A server-initiated action on a device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceAction {
     pub id: String,
     #[serde(flatten)]
     pub action_type: DeviceActionType,
-    pub requested_at: Option<Timestamp>,
+    /// Where the action is in its lifecycle. The timestamps below record when each stage happened.
+    pub state: DeviceActionState,
+    pub requested_at: Timestamp,
     pub requested_by: Actor,
     pub delivered_at: Option<Timestamp>,
     pub acknowledged_at: Option<Timestamp>,
@@ -973,8 +993,8 @@ pub struct DeviceSummary {
     pub desired_manifest_token: Option<Sha256>,
     /// Whether the device has applied the active deployment. True when its manifest token matches and no declaration failed or is unsupported.
     pub converged: bool,
-    /// Actions requested for the device, including completed and cancelled ones.
-    pub actions: Vec<DeviceAction>,
+    /// Actions for the device that have not completed, failed or been cancelled.
+    pub pending_actions: u32,
     /// The most recent error the device reported.
     pub last_error: Option<String>,
     /// Display name. Absent when the device has not reported a name.
@@ -1076,6 +1096,25 @@ pub struct DevicePath {
     pub device: String,
 }
 
+/// Filters and paging for listing a device's actions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct ListDeviceActionsQuery {
+    /// Only return actions in this state.
+    pub state: Option<DeviceActionState>,
+    /// Maximum number of actions to return, from 1 to 100. Defaults to 20.
+    pub limit: Option<u32>,
+    /// The `next_cursor` from the previous page.
+    pub cursor: Option<String>,
+}
+
+/// A page of a device's actions, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeviceActionList {
+    pub items: Vec<DeviceAction>,
+    /// Cursor for the next page. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// Path addressing one device action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeviceActionPath {
@@ -1093,6 +1132,20 @@ pub const LIST_DEVICES: OkRoute<
     "List devices",
     "Lists the tenant's managed devices, optionally filtered by mode, state or search text.",
     "A page of devices.",
+);
+
+pub const LIST_DEVICE_ACTIONS: OkRoute<
+    Input<DevicePath, ListDeviceActionsQuery>,
+    DeviceActionList,
+    With<Devices, (TenantPermission<DevicesRead>,)>,
+> = described(
+    Endpoint::get(
+        "listDeviceActions",
+        "/tenants/:tenant/devices/:device/actions",
+    ),
+    "List device actions",
+    "Lists a device's actions, newest first, optionally filtered by state. The macOS PIN is never included; get the action to read it.",
+    "A page of device actions.",
 );
 
 pub const GET_DEVICE: OkRoute<

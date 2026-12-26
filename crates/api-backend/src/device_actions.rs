@@ -2,9 +2,10 @@
 
 use apple_dm_policy::Os;
 use mttx_api::{
-    DeviceAction, DeviceActionKind, DeviceActionType, DeviceMode, DevicePlatform, DeviceState,
+    DeviceAction, DeviceActionKind, DeviceActionState, DeviceActionType, DeviceMode,
+    DevicePlatform, DeviceState,
 };
-use mttx_depot::{AppleDeviceRecord, DeviceActionRecord, DeviceRecord};
+use mttx_depot::{AppleDeviceRecord, CommandState, DeviceActionRecord, DeviceRecord};
 
 /// Everything that decides which actions a device accepts.
 #[derive(Clone, Debug)]
@@ -302,7 +303,8 @@ pub fn record_to_api(
     Ok(DeviceAction {
         id: record.id.clone(),
         action_type: action_from_record(record)?,
-        requested_at: Some(record.requested_at),
+        state: action_state_to_wire(record.state),
+        requested_at: record.requested_at,
         requested_by: record.requested_by.clone(),
         delivered_at: record.delivered_at,
         acknowledged_at: record.acknowledged_at,
@@ -312,6 +314,28 @@ pub fn record_to_api(
         error: record.error.clone(),
         pin,
     })
+}
+
+pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
+    match state {
+        CommandState::Queued => DeviceActionState::Queued,
+        CommandState::Delivered => DeviceActionState::Delivered,
+        CommandState::Acknowledged => DeviceActionState::Acknowledged,
+        CommandState::Completed => DeviceActionState::Completed,
+        CommandState::Failed => DeviceActionState::Failed,
+        CommandState::Cancelled => DeviceActionState::Cancelled,
+    }
+}
+
+pub fn action_state_from_wire(state: DeviceActionState) -> CommandState {
+    match state {
+        DeviceActionState::Queued => CommandState::Queued,
+        DeviceActionState::Delivered => CommandState::Delivered,
+        DeviceActionState::Acknowledged => CommandState::Acknowledged,
+        DeviceActionState::Completed => CommandState::Completed,
+        DeviceActionState::Failed => CommandState::Failed,
+        DeviceActionState::Cancelled => CommandState::Cancelled,
+    }
 }
 
 pub fn pin_purpose(action_id: &str) -> String {

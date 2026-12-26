@@ -9,7 +9,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_api::{DeviceAction, DeviceActionKind, DeviceDetail};
+use mttx_api::{DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionState, DeviceDetail};
 use mttx_depot::AppleDeviceState;
 use mttx_testkit::{
     AppleCommand, AppleDevice, AppleTenant, FakeHttp, StatusCode, TestResponseExt, TestServer,
@@ -46,6 +46,23 @@ async fn get_action(
     server
         .get_as(
             format!("{}/{action_id}", apple.actions_path(&device.id().await)),
+            apple.token(),
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json()
+}
+
+async fn list_actions(
+    server: &TestServer,
+    apple: &AppleTenant,
+    device: &AppleDevice<'_>,
+    query: &str,
+) -> DeviceActionList {
+    server
+        .get_as(
+            format!("{}{query}", apple.actions_path(&device.id().await)),
             apple.token(),
         )
         .send()
@@ -458,7 +475,10 @@ async fn macos_lock_sends_a_pin_that_only_the_action_endpoint_reveals() {
         Some(pin.clone())
     );
     let summary = detail(&server, &apple, &device).await.summary;
-    assert!(summary.actions.iter().all(|action| action.pin.is_none()));
+    assert_eq!(summary.pending_actions, 1);
+    let listed = list_actions(&server, &apple, &device, "").await;
+    assert_eq!(listed.items.len(), 1);
+    assert!(listed.items.iter().all(|action| action.pin.is_none()));
 
     let command = device.next_command().await;
     assert_eq!(command.request_type, "DeviceLock");
@@ -822,4 +842,83 @@ async fn actions_on_another_tenants_device_are_not_found() {
         .send()
         .await
         .assert_error(StatusCode::NOT_FOUND, "device-not-found");
+}
+
+#[tokio::test]
+async fn device_action_list_filters_by_state_and_pages() {
+    let (server, _apns) = server().await;
+    let apple = server.apple_tenant().await;
+    let device = server
+        .apple_enrolled_device(&apple, "UDID-1", "macOS", false)
+        .await;
+    let restart = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "restart"}),
+    )
+    .await;
+    let shutdown = queue_action(
+        &server,
+        &apple,
+        &device,
+        serde_json::json!({"type": "shutdown"}),
+    )
+    .await;
+    server
+        .delete_as(
+            format!("{}/{}", apple.actions_path(&device.id().await), restart.id),
+            apple.token(),
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+
+    let cancelled = list_actions(&server, &apple, &device, "?state=cancelled").await;
+    assert_eq!(
+        cancelled
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        [restart.id.as_str()]
+    );
+    assert_eq!(cancelled.items[0].state, DeviceActionState::Cancelled);
+    let queued = list_actions(&server, &apple, &device, "?state=queued").await;
+    assert_eq!(
+        queued
+            .items
+            .iter()
+            .map(|action| action.id.as_str())
+            .collect::<Vec<_>>(),
+        [shutdown.id.as_str()]
+    );
+    assert_eq!(
+        detail(&server, &apple, &device)
+            .await
+            .summary
+            .pending_actions,
+        1
+    );
+
+    let first = list_actions(&server, &apple, &device, "?limit=1").await;
+    let cursor = first.next_cursor.clone().expect("first page has a cursor");
+    let second = list_actions(
+        &server,
+        &apple,
+        &device,
+        &format!("?limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(second.next_cursor, None);
+    let mut seen: Vec<String> = first
+        .items
+        .iter()
+        .chain(&second.items)
+        .map(|action| action.id.clone())
+        .collect();
+    seen.sort();
+    let mut expected = vec![restart.id, shutdown.id];
+    expected.sort();
+    assert_eq!(seen, expected);
 }

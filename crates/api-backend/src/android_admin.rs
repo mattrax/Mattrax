@@ -1,5 +1,6 @@
 //! Admin API handlers for Android devices.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use android_dm_declarations::DeclarationState as EngineDeclarationState;
@@ -7,15 +8,15 @@ use android_dm_policy::ManagementMode;
 use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState,
-    DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList,
-    DeviceMode, DevicePlatform, DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE,
-    GET_DEVICE_ACTION, LIST_DEVICES,
+    DeviceAction, DeviceActionKind, DeviceActionList, DeviceActionType, DeviceDetail,
+    DeviceFactsReport, DeviceList, DeviceMode, DevicePlatform, DeviceState, DeviceSummary,
+    DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
 use mttx_depot::{
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome, DeviceListFilter,
-    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState as StoredDeviceState,
-    NewAppleCommand, NewDeviceAction, StoredDevice,
+    DeviceActionCreateOutcome, DeviceActionCursor, DeviceActionListFilter, DeviceActionRecord,
+    DeviceDeleteOutcome, DeviceListFilter, DevicePlatform as DepotDevicePlatform, DeviceRecord,
+    DeviceState as StoredDeviceState, NewAppleCommand, NewDeviceAction, StoredDevice,
 };
 use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -24,8 +25,8 @@ use ruse_openapi::OpenAPI;
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantPermissionLayer, problem};
 use crate::device_actions::{
-    AppleCommandKind, action_parameters, android_capabilities, apple_capabilities,
-    available_actions, pin_purpose, record_to_api, unsupported_message,
+    AppleCommandKind, action_parameters, action_state_from_wire, android_capabilities,
+    apple_capabilities, available_actions, pin_purpose, record_to_api, unsupported_message,
 };
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
@@ -39,6 +40,7 @@ pub fn devices(state: Arc<ApiState>) -> Group<Devices> {
         .with(get_device(Arc::clone(&state)))
         .with(delete_device(Arc::clone(&state)))
         .with(create_action(Arc::clone(&state)))
+        .with(list_device_actions(Arc::clone(&state)))
         .with(get_action(Arc::clone(&state)))
         .with(cancel_action(state))
 }
@@ -108,20 +110,17 @@ fn declaration_reports(device: &DeviceRecord) -> Vec<DeclarationReport> {
         .collect()
 }
 
-async fn load_actions<L: ruse::ResponseSet>(
-    state: &ApiState,
-    tenant: &TenantId,
-    device_id: &str,
+fn action_views<L: ruse::ResponseSet>(
+    records: &[DeviceActionRecord],
 ) -> Result<Vec<DeviceAction>, ruse::Errors<L>> {
-    let records = state
-        .depot
-        .device_action_list(tenant, device_id)
-        .await
-        .or_internal()?;
     records
         .iter()
         .map(|record| record_to_api(record, None).or_internal())
         .collect()
+}
+
+fn pending_of(counts: &BTreeMap<String, u32>, device_id: &str) -> u32 {
+    counts.get(device_id).copied().unwrap_or(0)
 }
 
 fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha256>) -> bool {
@@ -142,7 +141,7 @@ fn converged(device: &DeviceRecord, desired_manifest: Option<&mttx_domain::Sha25
 fn summary(
     device: &DeviceRecord,
     desired_manifest: Option<&mttx_domain::Sha256>,
-    actions: Vec<DeviceAction>,
+    pending_actions: u32,
 ) -> DeviceSummary {
     DeviceSummary {
         id: device.id.to_string(),
@@ -154,7 +153,7 @@ fn summary(
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: desired_manifest.cloned(),
         converged: converged(device, desired_manifest),
-        actions,
+        pending_actions,
         last_error: device.last_error.clone(),
         name: None,
     }
@@ -177,7 +176,7 @@ pub(crate) fn device_user_view(
 fn detail(
     device: &DeviceRecord,
     desired_manifest: Option<&mttx_domain::Sha256>,
-    actions: Vec<DeviceAction>,
+    pending_actions: u32,
 ) -> DeviceDetail {
     let facts = DeviceFactsReport {
         name: None,
@@ -195,7 +194,7 @@ fn detail(
         supervised: None,
     };
     DeviceDetail {
-        summary: summary(device, desired_manifest, actions),
+        summary: summary(device, desired_manifest, pending_actions),
         facts,
         declarations: declaration_reports(device),
         certificate: None,
@@ -227,8 +226,16 @@ async fn load_detail<L: ruse::ResponseSet>(
     device: &DeviceRecord,
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
     let desired = desired_manifest_token(state, tenant).await?;
-    let actions = load_actions(state, tenant, device.id.as_str()).await?;
-    Ok(detail(device, desired.as_ref(), actions))
+    let counts = state
+        .depot
+        .device_action_pending_counts(tenant, &[device.id.to_string()])
+        .await
+        .or_internal()?;
+    Ok(detail(
+        device,
+        desired.as_ref(),
+        pending_of(&counts, &device.id.to_string()),
+    ))
 }
 
 fn apple_state_to_wire(state: AppleDeviceState) -> DeviceState {
@@ -241,7 +248,7 @@ fn apple_state_to_wire(state: AppleDeviceState) -> DeviceState {
     }
 }
 
-fn apple_summary(device: &AppleDeviceRecord, actions: Vec<DeviceAction>) -> DeviceSummary {
+fn apple_summary(device: &AppleDeviceRecord, pending_actions: u32) -> DeviceSummary {
     DeviceSummary {
         id: device.id.clone(),
         platform: DevicePlatform::Apple,
@@ -252,19 +259,10 @@ fn apple_summary(device: &AppleDeviceRecord, actions: Vec<DeviceAction>) -> Devi
         manifest_token: device.manifest_token.clone(),
         desired_manifest_token: None,
         converged: device.manifest_token.is_some(),
-        actions,
+        pending_actions,
         last_error: None,
         name: device.device_name.clone(),
     }
-}
-
-async fn apple_summary_with_actions<L: ruse::ResponseSet>(
-    state: &ApiState,
-    tenant: &TenantId,
-    device: &AppleDeviceRecord,
-) -> Result<DeviceSummary, ruse::Errors<L>> {
-    let actions = load_actions(state, tenant, &device.id).await?;
-    Ok(apple_summary(device, actions))
 }
 
 async fn load_apple_detail<L: ruse::ResponseSet>(
@@ -272,8 +270,12 @@ async fn load_apple_detail<L: ruse::ResponseSet>(
     tenant: &TenantId,
     device: &AppleDeviceRecord,
 ) -> Result<DeviceDetail, ruse::Errors<L>> {
-    let actions = load_actions(state, tenant, &device.id).await?;
-    let summary = apple_summary(device, actions);
+    let counts = state
+        .depot
+        .device_action_pending_counts(tenant, std::slice::from_ref(&device.id))
+        .await
+        .or_internal()?;
+    let summary = apple_summary(device, pending_of(&counts, &device.id));
     let certificate = match &device.certificate_id {
         Some(id) => state
             .depot
@@ -333,21 +335,89 @@ fn list_devices(state: Arc<ApiState>) -> Handled<Devices> {
                 .await
                 .or_internal()?;
             let desired = desired_manifest_token(&state, &tenant).await?;
-            let mut items = Vec::with_capacity(page.items.len());
-            for device in &page.items {
-                match device {
-                    StoredDevice::Android(device) => {
-                        let actions = load_actions(&state, &tenant, device.id.as_str()).await?;
-                        items.push(summary(device, desired.as_ref(), actions));
-                    }
+            let device_ids: Vec<String> = page
+                .items
+                .iter()
+                .map(|device| match device {
+                    StoredDevice::Android(device) => device.id.to_string(),
+                    StoredDevice::Apple(device) => device.id.clone(),
+                })
+                .collect();
+            let counts = state
+                .depot
+                .device_action_pending_counts(&tenant, &device_ids)
+                .await
+                .or_internal()?;
+            let items = page
+                .items
+                .iter()
+                .map(|device| match device {
+                    StoredDevice::Android(device) => summary(
+                        device,
+                        desired.as_ref(),
+                        pending_of(&counts, &device.id.to_string()),
+                    ),
                     StoredDevice::Apple(device) => {
-                        items.push(apple_summary_with_actions(&state, &tenant, device).await?);
+                        apple_summary(device, pending_of(&counts, &device.id))
                     }
-                }
-            }
+                })
+                .collect();
             Ok(Responses::new(DeviceList {
                 items,
                 next_cursor: page.next_cursor.map(|cursor| cursor.to_string()),
+            }))
+        }
+    })
+}
+
+fn list_device_actions(state: Arc<ApiState>) -> Handled<Devices> {
+    let layer = TenantPermissionLayer::<DevicesRead>::new(&state);
+    LIST_DEVICE_ACTIONS.handle_with((layer,), move |req| {
+        let state = Arc::clone(&state);
+        async move {
+            let tenant = req.path.tenant.clone();
+            let device_id = req.path.device.clone();
+            let query = req.query;
+            if !device_exists(&state, &tenant, &device_id).await? {
+                return Err(device_not_found());
+            }
+            let cursor = match query.cursor {
+                Some(action_id) => {
+                    let Some(record) = state
+                        .depot
+                        .device_action_get(&tenant, &device_id, &action_id)
+                        .await
+                        .or_internal()?
+                    else {
+                        return Err(problem(
+                            StatusCode::BAD_REQUEST,
+                            "invalid-cursor",
+                            "the cursor is not an action of this device",
+                        ));
+                    };
+                    Some(DeviceActionCursor {
+                        requested_at: record.requested_at,
+                        id: record.id,
+                    })
+                }
+                None => None,
+            };
+            let page = state
+                .depot
+                .device_action_page(
+                    &tenant,
+                    &device_id,
+                    DeviceActionListFilter {
+                        state: query.state.map(action_state_from_wire),
+                        limit: query.limit.unwrap_or(20).clamp(1, 100),
+                        cursor,
+                    },
+                )
+                .await
+                .or_internal()?;
+            Ok(Responses::new(DeviceActionList {
+                items: action_views(&page.items)?,
+                next_cursor: page.next_cursor,
             }))
         }
     })

@@ -4,6 +4,7 @@
 //! one domain operation executed as a single transaction. Backends live in
 //! mttx-depot-sqlite and mttx-depot-mysql.
 
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 
@@ -26,7 +27,8 @@ pub mod sql;
 mod sql_impl;
 
 pub use actions::{
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
 pub use admission::admit;
@@ -404,6 +406,26 @@ pub trait Depot: Send + Sync {
     ) -> Result<Vec<DeviceActionRecord>, Error> {
         let _ = (tenant, device_id);
         Err(unsupported("device action list"))
+    }
+
+    async fn device_action_page(
+        &self,
+        tenant: &TenantId,
+        device_id: &str,
+        filter: DeviceActionListFilter,
+    ) -> Result<DeviceActionPage, Error> {
+        let _ = (tenant, device_id, filter);
+        Err(unsupported("device action page"))
+    }
+
+    /// Count the actions of each device that have not reached a final state. Devices with none are absent.
+    async fn device_action_pending_counts(
+        &self,
+        tenant: &TenantId,
+        device_ids: &[String],
+    ) -> Result<BTreeMap<String, u32>, Error> {
+        let _ = (tenant, device_ids);
+        Err(unsupported("device action pending counts"))
     }
 
     async fn device_action_cancel(
