@@ -36,7 +36,13 @@ use mttx_domain::{
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (
+        2,
+        include_str!("../migrations/0002_secret_version_creator.sql"),
+    ),
+];
 
 use mttx_depot::sql::*;
 
@@ -799,6 +805,100 @@ mod tests {
         .await
         .expect("read schema");
         assert!(index.is_some());
+        drop(depot);
+        remove_database(&path);
+    }
+
+    /// A database from before migration 2 reads its old versions without a
+    /// creator, and versions written after the upgrade record theirs.
+    #[tokio::test]
+    async fn versions_from_before_creator_was_recorded_read_without_creator() {
+        let path = temp_database_path();
+        let url = format!("sqlite://{}", path.display());
+        let clock = system_clock();
+        let depot = SqliteDepot::connect(&url, clock.clone())
+            .await
+            .expect("connect file sqlite depot");
+        let tenant: TenantId = new_id();
+        let owner = Email::parse("upgrade-owner@example.test").expect("parse email");
+        let owner_actor = Actor {
+            provider: "oidc:https://idp.example.test#upgrade".to_owned(),
+            subject: owner.as_str().to_owned(),
+            email: Some(owner.clone()),
+        };
+        depot
+            .tenant_create(
+                NewTenant {
+                    id: tenant.clone(),
+                    name: "Upgrade".to_owned(),
+                    enrollment_token: "upgrade-token".to_owned(),
+                    created_at: clock.now(),
+                },
+                genesis_for_test(),
+                &owner_actor,
+                &[],
+            )
+            .await
+            .expect("create tenant");
+
+        mttx_sql::query("ALTER TABLE secret_versions DROP COLUMN created_by")
+            .execute(&depot.pool)
+            .await
+            .expect("drop creator column");
+        mttx_sql::query("DELETE FROM schema_migrations WHERE version = 2")
+            .execute(&depot.pool)
+            .await
+            .expect("forget migration 2");
+        let name = SecretName::parse("legacy").expect("parse secret name");
+        let envelope = Envelope {
+            v: 1,
+            kid: "01234567".to_owned(),
+            nonce: "legacy-nonce".to_owned(),
+            ciphertext: "legacy".to_owned(),
+        };
+        mttx_sql::query(
+            "INSERT INTO secret_names (tenant_id, name, last_version) VALUES (?, ?, 1)",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .execute(&depot.pool)
+        .await
+        .expect("insert secret name");
+        mttx_sql::query(
+            "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
+             VALUES (?, ?, 1, ?, ?, NULL)",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .bind(serde_json::to_vec(&envelope).expect("encode envelope"))
+        .bind(encode_ts(clock.now()))
+        .execute(&depot.pool)
+        .await
+        .expect("insert version without creator");
+        drop(depot);
+
+        let depot = SqliteDepot::connect(&url, clock.clone())
+            .await
+            .expect("reconnect after upgrade");
+        let legacy = depot
+            .secret_detail(&tenant, &name)
+            .await
+            .expect("read legacy secret")
+            .expect("legacy secret exists");
+        assert_eq!(legacy.versions.len(), 1);
+        assert_eq!(legacy.versions[0].created_by, None);
+
+        depot
+            .secret_create(&tenant, &name, &envelope, &owner_actor)
+            .await
+            .expect("create version after upgrade");
+        let upgraded = depot
+            .secret_detail(&tenant, &name)
+            .await
+            .expect("read upgraded secret")
+            .expect("upgraded secret exists");
+        assert_eq!(upgraded.versions[0].created_by, None);
+        assert_eq!(upgraded.versions[1].created_by, Some(owner_actor));
         drop(depot);
         remove_database(&path);
     }

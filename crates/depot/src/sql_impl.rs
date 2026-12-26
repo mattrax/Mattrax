@@ -2273,7 +2273,7 @@ impl Depot for $depot {
         else {
             return Ok(None);
         };
-        let rows: Vec<(i64, String, String, Option<String>)> = mttx_sql::query_as(
+        let rows: Vec<(i64, String, Option<String>, Option<String>)> = mttx_sql::query_as(
             "SELECT version, created_at, created_by, deleted_at FROM secret_versions
              WHERE tenant_id = ? AND name = ?
              ORDER BY version",
@@ -2309,7 +2309,9 @@ impl Depot for $depot {
             versions.push(SecretVersionDetail {
                 version: number,
                 created_at: decode_ts(&created_at, OP)?,
-                created_by: decode_actor(&created_by, OP)?,
+                created_by: created_by
+                    .map(|created_by| decode_actor(&created_by, OP))
+                    .transpose()?,
                 deleted_at: opt_ts(deleted_at, OP)?,
                 deployments,
             });

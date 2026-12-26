@@ -79,7 +79,6 @@ CREATE TABLE secret_versions (
   version    INT NOT NULL,
   envelope   LONGBLOB NOT NULL,
   created_at VARCHAR(40) NOT NULL,
-  created_by TEXT NOT NULL,
   deleted_at VARCHAR(40) NULL,
   PRIMARY KEY (tenant_id, name, version),
   CONSTRAINT fk_secret_versions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)

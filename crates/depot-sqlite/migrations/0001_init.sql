@@ -71,7 +71,6 @@ CREATE TABLE secret_versions (
   version    INTEGER NOT NULL,
   envelope   BLOB NOT NULL,
   created_at TEXT NOT NULL,
-  created_by TEXT NOT NULL,
   deleted_at TEXT NULL,
   PRIMARY KEY (tenant_id, name, version)
 );

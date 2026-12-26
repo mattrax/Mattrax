@@ -853,10 +853,10 @@ async fn test_secret_detail(depot: &dyn Depot) {
     assert_eq!(detail.versions[0].version, 1);
     assert_eq!(detail.versions[0].deployments, vec![created.version]);
     assert_eq!(detail.versions[0].deleted_at, None);
-    assert_eq!(detail.versions[0].created_by, first_by);
+    assert_eq!(detail.versions[0].created_by, Some(first_by));
     assert_eq!(detail.versions[1].version, 2);
     assert!(detail.versions[1].deployments.is_empty());
-    assert_eq!(detail.versions[1].created_by, second_by);
+    assert_eq!(detail.versions[1].created_by, Some(second_by));
 
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
     let deleted = some(
