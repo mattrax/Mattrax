@@ -33,8 +33,8 @@ pub use actions::{
 pub use admission::admit;
 pub use android::{
     CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord, DeviceState,
-    DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment, PkiStateRecord,
-    StoredDevice, WakeRow,
+    DeviceSyncOutcome, DeviceSyncUpdate, DeviceWake, EnrolledUser, NewDeviceEnrollment,
+    PkiStateRecord, StoredDevice,
 };
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,

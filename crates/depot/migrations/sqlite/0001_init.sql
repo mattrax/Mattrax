@@ -142,6 +142,9 @@ CREATE TABLE devices (
   last_check_in_at  TEXT NULL,
   facts             TEXT NOT NULL,
   platform_state    TEXT NOT NULL,
+  wake_seq          INTEGER NOT NULL DEFAULT 0,
+  wake_reason       TEXT NULL,
+  wake_at           TEXT NULL,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, hardware_id),
   UNIQUE (tenant_id, public_key_spki)
@@ -149,15 +152,6 @@ CREATE TABLE devices (
 CREATE INDEX devices_certificate ON devices (certificate_id);
 CREATE INDEX devices_state ON devices (tenant_id, state, last_check_in_at);
 
-
-CREATE TABLE wake_rows (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  tenant_id  TEXT NOT NULL,
-  device_id  TEXT NOT NULL,
-  reason     TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX idx_wake_rows_device_id ON wake_rows(device_id, id);
 
 CREATE TABLE pki_state (
   "key"      TEXT PRIMARY KEY,

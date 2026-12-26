@@ -389,87 +389,85 @@ pub(super) async fn events(
         Err(response) => return response,
     };
     let depot = Arc::clone(&state.depot);
+    let tenant = authenticated.device.tenant_id.clone();
     let device = authenticated.device.id.clone();
     let response_key = authenticated.opened.response_key;
     let context_hash = authenticated.opened.context_hash;
-    let initial = match depot.wake_latest_id().await {
-        Ok(id) => id,
+    let initial = match depot.device_wake_get(&tenant, &device).await {
+        Ok(Some(wake)) => wake.seq,
+        Ok(None) => return not_found(),
         Err(error) => return internal_error(error),
     };
     let entropy = Arc::clone(&state.entropy);
-    let stream_state = (depot, device, initial, tokio::time::Instant::now());
-    let stream =
-        futures_util::stream::unfold(stream_state, move |(depot, device, last_id, heartbeat)| {
+    let stream_state = (depot, tenant, device, initial, tokio::time::Instant::now());
+    let stream = futures_util::stream::unfold(
+        stream_state,
+        move |(depot, tenant, device, last_seq, heartbeat)| {
             let response_key = response_key;
             let context_hash = context_hash;
             let entropy = Arc::clone(&entropy);
             async move {
                 loop {
-                    let rows = match depot.wake_list_after(&device, last_id, 50).await {
-                        Ok(rows) => rows,
+                    let wake = match depot.device_wake_get(&tenant, &device).await {
+                        Ok(Some(wake)) => wake,
+                        Ok(None) => return None,
                         Err(error) => {
                             return Some((
                                 Err(std::io::Error::other(error.to_string())),
-                                (depot, device, last_id, heartbeat),
+                                (depot, tenant, device, last_seq, heartbeat),
                             ));
                         }
                     };
-                    if !rows.is_empty() {
-                        let mut frames = String::new();
-                        let mut next_id = last_id;
-                        let mut failed = None;
-                        for row in rows {
-                            next_id = row.id;
-                            let event = WakeEvent {
-                                id: row.id.to_string(),
-                                reason: row.reason,
-                                occurred_at: row.created_at,
-                            };
-                            let plaintext = match serde_json::to_vec(&event) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    failed = Some(error.to_string());
-                                    break;
-                                }
-                            };
-                            match envelope::seal_response(
-                                &mut EntropyRng::new(&*entropy),
-                                &response_key,
-                                &context_hash,
-                                &plaintext,
-                            ) {
-                                Ok(sealed) => {
-                                    if let Ok(json) = serde_json::to_string(&sealed) {
-                                        frames.push_str(&format!("event: wake\ndata: {json}\n\n"));
-                                    }
-                                }
-                                Err(error) => {
-                                    failed = Some(error.to_string());
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(error) = failed {
+                    if wake.seq > last_seq {
+                        let Some((reason, occurred_at)) = wake.latest else {
                             return Some((
-                                Err(std::io::Error::other(error)),
-                                (depot, device, last_id, heartbeat),
+                                Err(std::io::Error::other("device wake has no reason")),
+                                (depot, tenant, device, last_seq, heartbeat),
                             ));
-                        }
-                        return Some((
-                            Ok::<_, std::io::Error>(Bytes::from(frames)),
-                            (depot, device, next_id, tokio::time::Instant::now()),
-                        ));
+                        };
+                        let event = WakeEvent {
+                            id: wake.seq.to_string(),
+                            reason,
+                            occurred_at,
+                        };
+                        let sealed = serde_json::to_vec(&event)
+                            .map_err(|error| error.to_string())
+                            .and_then(|plaintext| {
+                                envelope::seal_response(
+                                    &mut EntropyRng::new(&*entropy),
+                                    &response_key,
+                                    &context_hash,
+                                    &plaintext,
+                                )
+                                .map_err(|error| error.to_string())
+                            })
+                            .and_then(|sealed| {
+                                serde_json::to_string(&sealed).map_err(|error| error.to_string())
+                            });
+                        return Some(match sealed {
+                            Ok(json) => (
+                                Ok::<_, std::io::Error>(Bytes::from(format!(
+                                    "event: wake\ndata: {json}\n\n"
+                                ))),
+                                (depot, tenant, device, wake.seq, tokio::time::Instant::now()),
+                            ),
+                            Err(error) => (
+                                Err(std::io::Error::other(error)),
+                                (depot, tenant, device, last_seq, heartbeat),
+                            ),
+                        });
                     }
                     if heartbeat.elapsed() >= Duration::from_secs(15) {
                         return Some((
                             Ok(Bytes::from_static(SSE_HEARTBEAT.as_bytes())),
-                            (depot, device, last_id, tokio::time::Instant::now()),
+                            (depot, tenant, device, last_seq, tokio::time::Instant::now()),
                         ));
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
             }
-        });
+        },
+    );
     let body = Body::from_stream(stream);
     Response::builder()
         .status(StatusCode::OK)

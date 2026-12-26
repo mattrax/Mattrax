@@ -269,10 +269,10 @@ impl Depot {
             .execute(&mut tx)
             .await?;
             if device_platform == DevicePlatform::Android {
-                insert_wake_row(
+                wake_device(
                     &mut tx,
                     &tenant_id,
-                    &DeviceId::new(device_id.as_str()),
+                    device_id.as_str(),
                     WakeReason::CommandQueued,
                     requested_at,
                 )

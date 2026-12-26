@@ -155,6 +155,9 @@ CREATE TABLE devices (
   last_check_in_at  VARCHAR(40) NULL,
   facts             LONGTEXT NOT NULL,
   platform_state    LONGTEXT NOT NULL,
+  wake_seq          BIGINT NOT NULL DEFAULT 0,
+  wake_reason       VARCHAR(32) NULL,
+  wake_at           VARCHAR(40) NULL,
   PRIMARY KEY (tenant_id, id),
   CONSTRAINT fk_devices_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   CONSTRAINT uq_devices_tenant_hardware UNIQUE (tenant_id, hardware_id),
@@ -163,16 +166,6 @@ CREATE TABLE devices (
   CONSTRAINT chk_devices_state CHECK (state IN ('enrolling','enrolled','unenrolling','unenroll_unconfirmed','unenrolled','revoked')),
   INDEX devices_certificate (certificate_id),
   INDEX devices_state (tenant_id, state, last_check_in_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE wake_rows (
-  id         BIGINT NOT NULL AUTO_INCREMENT,
-  tenant_id  VARCHAR(64) NOT NULL,
-  device_id  VARCHAR(128) NOT NULL,
-  reason     VARCHAR(64) NOT NULL,
-  created_at VARCHAR(40) NOT NULL,
-  PRIMARY KEY (id),
-  INDEX idx_wake_rows_device_id (device_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE pki_state (

@@ -43,7 +43,7 @@ use mttx_domain::{
     TenantId, Timestamp,
 };
 
-use mttx_depot::android::{EnrolledUser, StoredDevice};
+use mttx_depot::android::{DeviceWake, EnrolledUser, StoredDevice};
 use mttx_depot::apple::{
     AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleTokenUpdateInput,
@@ -140,7 +140,7 @@ pub async fn run(depot: &Depot) {
     test_device_action_pages(depot).await;
     test_device_delete(depot).await;
     test_android_pki_state(depot).await;
-    test_android_wake_rows(depot).await;
+    test_android_wake_sequence(depot).await;
     test_android_deployment_wakes(depot).await;
     test_apple(depot).await;
     test_server_key_state(depot).await;
@@ -1441,7 +1441,7 @@ async fn test_device_actions(depot: &Depot) {
             .await),
         DeviceActionCreateOutcome::DeviceNotFound
     );
-    let before_wake = ok(depot.wake_latest_id().await);
+    let before_wake = device_wake(depot, &tenant, &device.id).await.seq;
     let wipe = expect!(depot
         .device_action_create(action_request(
             &tenant,
@@ -1474,9 +1474,12 @@ async fn test_device_actions(depot: &Depot) {
         ok(depot.device_action_list(&tenant, &device_id).await),
         vec![wipe.clone()]
     );
-    let wakes = ok(depot.wake_list_after(&device.id, before_wake, 10).await);
-    assert_eq!(wakes.len(), 1);
-    assert_eq!(wakes[0].reason, WakeReason::CommandQueued);
+    let wake = device_wake(depot, &tenant, &device.id).await;
+    assert_eq!(wake.seq, before_wake + 1);
+    assert_eq!(
+        wake.latest.map(|(reason, _)| reason),
+        Some(WakeReason::CommandQueued)
+    );
 
     expect!(depot
     .device_action_create(action_request(
@@ -2422,11 +2425,25 @@ async fn test_android_pki_state(depot: &Depot) {
     );
 }
 
-async fn test_android_wake_rows(depot: &Depot) {
-    let tenant = create_test_tenant(depot, "Android Wake Rows").await;
+async fn device_wake(depot: &Depot, tenant: &TenantId, device: &DeviceId) -> DeviceWake {
+    ok(depot.device_wake_get(tenant, device).await).unwrap_or_else(|| panic!("device is missing"))
+}
+
+async fn wake_seqs(depot: &Depot, tenant: &TenantId, devices: &[&DeviceId]) -> Vec<u64> {
+    let mut seqs = Vec::new();
+    for device in devices {
+        seqs.push(device_wake(depot, tenant, device).await.seq);
+    }
+    seqs
+}
+
+async fn test_android_wake_sequence(depot: &Depot) {
+    let tenant = create_test_tenant(depot, "Android Wake Sequence").await;
     let actor = actor_for(email("wake-actor"));
     let device = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
-    let before = ok(depot.wake_latest_id().await);
+    let other = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
+    let before = device_wake(depot, &tenant, &device.id).await.seq;
+    let other_before = device_wake(depot, &tenant, &other.id).await.seq;
     let now = test_now();
     let mut times = Vec::new();
     for offset in 0..3 {
@@ -2453,27 +2470,18 @@ async fn test_android_wake_rows(depot: &Depot) {
         ));
         times.push(at);
     }
-    let rows = ok(depot.wake_list_after(&device.id, before, 10).await);
-    assert_eq!(rows.len(), 3);
-    for row in &rows {
-        assert_eq!(row.device_id, device.id);
-        assert_eq!(row.tenant_id, tenant);
-        assert_eq!(row.reason, WakeReason::CommandQueued);
-    }
-    assert!(rows[0].id < rows[1].id);
-    assert!(rows[1].id < rows[2].id);
-    assert_eq!(rows[0].created_at, times[0]);
-    assert_eq!(rows[1].created_at, times[1]);
-    assert_eq!(rows[2].created_at, times[2]);
-    assert!(ok(depot.wake_latest_id().await) >= rows[2].id);
-
-    let limited = ok(depot.wake_list_after(&device.id, before, 1).await);
-    assert_eq!(limited.len(), 1);
-    assert_eq!(limited[0].id, rows[0].id);
-    let after_first = ok(depot.wake_list_after(&device.id, rows[0].id, 10).await);
+    let wake = device_wake(depot, &tenant, &device.id).await;
+    assert_eq!(wake.seq, before + 3);
+    assert_eq!(wake.latest, Some((WakeReason::CommandQueued, times[2])));
     assert_eq!(
-        after_first.iter().map(|row| row.id).collect::<Vec<_>>(),
-        vec![rows[1].id, rows[2].id]
+        device_wake(depot, &tenant, &other.id).await.seq,
+        other_before
+    );
+    assert_eq!(
+        ok(depot
+            .device_wake_get(&tenant, &DeviceId::generate(&SystemClock, &SystemEntropy))
+            .await),
+        None
     );
 }
 
@@ -2481,6 +2489,10 @@ async fn test_android_deployment_wakes(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Android Deployment Wakes").await;
     let device_a = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
     let device_b = create_enrolled_device(depot, &tenant, ManagementMode::DeviceOwner).await;
+    let device_c = create_enrolled_device(depot, &tenant, ManagementMode::WorkProfile).await;
+    ok(depot
+        .device_unenrolled(&tenant, &device_c.id, test_now())
+        .await);
     let owner = email("android-deployment-wakes");
     let actor = account(&owner);
     let make_deployment = |config: Sha256| NewDeployment {
@@ -2497,60 +2509,41 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor), DeploymentCreate::Created(deployment) => deployment);
     let dep2 = expect!(depot
         .deployment_create(&tenant, make_deployment(sha("android-wake-2")), &actor), DeploymentCreate::Created(deployment) => deployment);
+    let devices = [&device_a.id, &device_b.id, &device_c.id];
 
-    let base = ok(depot.wake_latest_id().await);
+    let before = wake_seqs(depot, &tenant, &devices).await;
     expect!(depot
         .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
-    let wakes_a = ok(depot.wake_list_after(&device_a.id, base, 200).await);
-    assert_eq!(wakes_a.len(), 1);
-    assert_eq!(wakes_a[0].reason, WakeReason::DesiredStateChanged);
-    let wakes_b = ok(depot.wake_list_after(&device_b.id, base, 200).await);
-    assert_eq!(wakes_b.len(), 1);
-    assert_eq!(wakes_b[0].reason, WakeReason::DesiredStateChanged);
-    let after_approve_a = wakes_a[0].id;
-    let after_approve_b = wakes_b[0].id;
+    let after = wake_seqs(depot, &tenant, &devices).await;
+    assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
+    assert_eq!(
+        device_wake(depot, &tenant, &device_a.id)
+            .await
+            .latest
+            .map(|(reason, _)| reason),
+        Some(WakeReason::DesiredStateChanged)
+    );
 
+    let before = after;
     expect!(depot
         .deployment_approve(&tenant, dep2.version, &actor, plan(true, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
-    let wakes_a2 = ok(depot
-        .wake_list_after(&device_a.id, after_approve_a, 200)
-        .await);
-    assert_eq!(wakes_a2.len(), 1);
-    assert_eq!(wakes_a2[0].reason, WakeReason::DesiredStateChanged);
-    let wakes_b2 = ok(depot
-        .wake_list_after(&device_b.id, after_approve_b, 200)
-        .await);
-    assert_eq!(wakes_b2.len(), 1);
-    assert_eq!(wakes_b2[0].reason, WakeReason::DesiredStateChanged);
-    let after_force_a = wakes_a2[0].id;
-    let after_force_b = wakes_b2[0].id;
+    let after = wake_seqs(depot, &tenant, &devices).await;
+    assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
+    let before = after;
     expect!(depot
         .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
-    let wakes_a3 = ok(depot
-        .wake_list_after(&device_a.id, after_force_a, 200)
-        .await);
-    assert_eq!(wakes_a3.len(), 1);
-    assert_eq!(wakes_a3[0].reason, WakeReason::DesiredStateChanged);
-    let wakes_b3 = ok(depot
-        .wake_list_after(&device_b.id, after_force_b, 200)
-        .await);
-    assert_eq!(wakes_b3.len(), 1);
-    assert_eq!(wakes_b3[0].reason, WakeReason::DesiredStateChanged);
-    let after_promote_a = wakes_a3[0].id;
+    let after = wake_seqs(depot, &tenant, &devices).await;
+    assert_eq!(after, vec![before[0] + 1, before[1] + 1, before[2]]);
 
+    let before = after;
     assert_eq!(
         ok(depot
             .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
             .await),
         DeploymentApprove::AlreadyActive
     );
-    assert!(
-        ok(depot
-            .wake_list_after(&device_a.id, after_promote_a, 200)
-            .await)
-        .is_empty()
-    );
+    assert_eq!(wake_seqs(depot, &tenant, &devices).await, before);
 }
 
 fn apple_timestamp(value: &str) -> Timestamp {
@@ -3951,7 +3944,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 17, "found only {tables:?}");
+    assert!(tables.len() >= 16, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

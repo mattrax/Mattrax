@@ -5,23 +5,9 @@ use crate::sql::Text;
 
 sql_row! {
     struct WakeRecord {
-        id: i64,
-        tenant_id: TenantId,
-        device_id: Text<DeviceId>,
-        reason: Text<WakeReason>,
-        created_at: Timestamp,
-    }
-}
-
-impl From<WakeRecord> for WakeRow {
-    fn from(record: WakeRecord) -> Self {
-        Self {
-            id: record.id,
-            tenant_id: record.tenant_id,
-            device_id: record.device_id.0,
-            reason: record.reason.0,
-            created_at: record.created_at,
-        }
+        wake_seq: u64,
+        wake_reason: Option<Text<WakeReason>>,
+        wake_at: Option<Timestamp>,
     }
 }
 
@@ -93,10 +79,10 @@ impl Stored<DeviceRecord> for Device {
     }
 }
 
-pub(super) async fn insert_wake_row<E>(
+pub(super) async fn wake_device<E>(
     executor: E,
     tenant: &TenantId,
-    device: &DeviceId,
+    device: &str,
     reason: WakeReason,
     now: Timestamp,
 ) -> Result<(), Error>
@@ -104,27 +90,27 @@ where
     E: mttx_sql::Executor,
 {
     mttx_sql::query(
-        "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at) VALUES (?, ?, ?, ?)",
+        "UPDATE devices SET wake_seq = wake_seq + 1, wake_reason = ?, wake_at = ?
+         WHERE tenant_id = ? AND id = ?",
     )
-    .bind(tenant)
-    .bind(Text(device.clone()))
     .bind(Text(reason))
     .bind(now)
+    .bind(tenant)
+    .bind(device)
     .execute(executor)
     .await?;
     Ok(())
 }
 
-pub(super) async fn wake_devices_for_new_version(
+pub(super) async fn wake_android_devices(
     tx: &mut Transaction,
     tenant: &TenantId,
     now: Timestamp,
 ) -> Result<(), Error> {
     mttx_sql::query(
-        "INSERT INTO wake_rows (tenant_id, device_id, reason, created_at)
-         SELECT ?, id, ?, ? FROM devices WHERE tenant_id = ? AND platform = 'android'",
+        "UPDATE devices SET wake_seq = wake_seq + 1, wake_reason = ?, wake_at = ?
+         WHERE tenant_id = ? AND platform = 'android' AND state IN ('enrolled','unenrolling')",
     )
-    .bind(tenant)
     .bind(Text(WakeReason::DesiredStateChanged))
     .bind(now)
     .bind(tenant)
@@ -134,34 +120,27 @@ pub(super) async fn wake_devices_for_new_version(
 }
 
 impl Depot {
-    pub async fn wake_list_after(
+    /// The wake state of a device, or `None` when the device does not exist.
+    pub async fn device_wake_get(
         &self,
+        tenant: &TenantId,
         device: &DeviceId,
-        after_id: i64,
-        limit: u32,
-    ) -> Result<Vec<WakeRow>, Error> {
-        op("list wake rows", async {
-            let limit = i64::from(limit.clamp(1, 200));
-            let rows = mttx_sql::query(format!(
-                "SELECT {} FROM wake_rows WHERE device_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
-                WakeRecord::COLUMNS
-            ))
+    ) -> Result<Option<DeviceWake>, Error> {
+        op("get device wake", async {
+            let row = mttx_sql::query(
+                "SELECT wake_seq, wake_reason, wake_at FROM devices WHERE tenant_id = ? AND id = ?",
+            )
+            .bind(tenant)
             .bind(Text(device.clone()))
-            .bind(after_id)
-            .bind(limit)
-            .fetch_all::<WakeRecord>(&self.pool)
+            .fetch_optional::<WakeRecord>(&self.pool)
             .await?;
-            Ok(rows.into_iter().map(WakeRow::from).collect())
-        })
-        .await
-    }
-
-    pub async fn wake_latest_id(&self) -> Result<i64, Error> {
-        op("get latest wake row id", async {
-            let (latest,): (Option<i64>,) = mttx_sql::query("SELECT MAX(id) FROM wake_rows")
-                .fetch_one::<(Option<i64>,)>(&self.pool)
-                .await?;
-            Ok(latest.unwrap_or(0))
+            Ok(row.map(|row| DeviceWake {
+                seq: row.wake_seq,
+                latest: row
+                    .wake_reason
+                    .zip(row.wake_at)
+                    .map(|(reason, at)| (reason.0, at)),
+            }))
         })
         .await
     }

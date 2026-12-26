@@ -129,14 +129,12 @@ pub struct DeviceSyncOutcome {
     pub stored_status_token: Option<Sha256>,
 }
 
-/// A wake row for SSE fan-out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeRow {
-    pub id: i64,
-    pub tenant_id: TenantId,
-    pub device_id: DeviceId,
-    pub reason: WakeReason,
-    pub created_at: Timestamp,
+/// A device's wake state. `seq` advances on every wake; `latest` is the reason and
+/// time of the most recent one, and is `None` until the device is first woken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceWake {
+    pub seq: u64,
+    pub latest: Option<(WakeReason, Timestamp)>,
 }
 
 /// A queued command row as stored in the depot.

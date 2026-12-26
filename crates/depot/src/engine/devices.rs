@@ -638,11 +638,6 @@ impl Depot {
             .bind(device_id)
             .execute(&mut tx)
             .await?;
-            mttx_sql::query("DELETE FROM wake_rows WHERE tenant_id = ? AND device_id = ?")
-                .bind(tenant)
-                .bind(device_id)
-                .execute(&mut tx)
-                .await?;
             let result = mttx_sql::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
                 .bind(tenant)
                 .bind(device_id)

@@ -484,7 +484,7 @@ impl Depot {
 
             replace_grant_rows(&mut tx, tenant, &grants).await?;
             append_activation(&mut tx, tenant, version, approved_by, now).await?;
-            wake_devices_for_new_version(&mut tx, tenant, now).await?;
+            wake_android_devices(&mut tx, tenant, now).await?;
             tx.commit().await?;
 
             match self.deployment_get(tenant, version).await? {
