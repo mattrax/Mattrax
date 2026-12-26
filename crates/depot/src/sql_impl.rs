@@ -1539,8 +1539,9 @@ impl Depot for $depot {
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
+        created_by: &Actor,
     ) -> Result<SecretVersionInfo, Error> {
-        backend_secret_create(&self.pool, self.clock.as_ref(), tenant, name, envelope).await
+        backend_secret_create(&self.pool, self.clock.as_ref(), tenant, name, envelope, created_by).await
     }
 
     async fn apple_command_next(
@@ -2272,8 +2273,8 @@ impl Depot for $depot {
         else {
             return Ok(None);
         };
-        let rows: Vec<(i64, String, Option<String>)> = mttx_sql::query_as(
-            "SELECT version, created_at, deleted_at FROM secret_versions
+        let rows: Vec<(i64, String, String, Option<String>)> = mttx_sql::query_as(
+            "SELECT version, created_at, created_by, deleted_at FROM secret_versions
              WHERE tenant_id = ? AND name = ?
              ORDER BY version",
         )
@@ -2293,7 +2294,7 @@ impl Depot for $depot {
         .await
         .db(OP)?;
         let mut versions = Vec::with_capacity(rows.len());
-        for (version, created_at, deleted_at) in rows {
+        for (version, created_at, created_by, deleted_at) in rows {
             let number = u32::try_from(version)
                 .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
             let mut deployments = Vec::new();
@@ -2308,6 +2309,7 @@ impl Depot for $depot {
             versions.push(SecretVersionDetail {
                 version: number,
                 created_at: decode_ts(&created_at, OP)?,
+                created_by: decode_actor(&created_by, OP)?,
                 deleted_at: opt_ts(deleted_at, OP)?,
                 deployments,
             });

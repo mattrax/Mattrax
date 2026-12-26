@@ -811,6 +811,8 @@ pub struct SecretVersionDetail {
     pub version: u32,
     /// When the version was created.
     pub created_at: Timestamp,
+    /// The actor that created the version.
+    pub created_by: Actor,
     /// When the secret was soft-deleted. Present only for deleted secrets.
     pub deleted_at: Option<Timestamp>,
     /// The deployments that reference this version, oldest first.
@@ -823,6 +825,8 @@ pub struct SecretVersionInfo {
     pub name: SecretName,
     pub version: u32,
     pub created_at: Timestamp,
+    /// The actor that created the version.
+    pub created_by: Actor,
 }
 
 impl SecretVersionInfo {

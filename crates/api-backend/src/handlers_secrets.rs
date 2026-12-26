@@ -81,7 +81,7 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
         async move {
             let tenant = req.path.tenant.clone();
             let name = req.path.name.clone();
-            let _caller: &mttx_api::TenantCaller = req.provided.get();
+            let caller: &mttx_api::TenantCaller = req.provided.get();
             let CreateSecretVersionRequest { value } = req.payload;
             if value.len() > MAX_SECRET_BYTES {
                 return Err(problem(
@@ -100,7 +100,7 @@ fn create_secret_version(state: Arc<ApiState>) -> Handled<Secrets> {
             let envelope = state.crypto.encrypt(&tenant, &name, &value).or_internal()?;
             let info = state
                 .depot
-                .secret_create(&tenant, &name, &envelope)
+                .secret_create(&tenant, &name, &envelope, caller.actor())
                 .await
                 .or_internal()?;
             Ok(Responses::new(info))

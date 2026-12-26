@@ -287,10 +287,12 @@ async fn backend_secret_create(
     tenant: &TenantId,
     name: &SecretName,
     envelope: &Envelope,
+    created_by: &Actor,
 ) -> Result<SecretVersionInfo, Error> {
     const OP: &str = "create secret";
     let now = clock.now();
     let envelope_bytes = serde_json::to_vec(envelope).db(OP)?;
+    let created_by_json = serde_json::to_string(created_by).db(OP)?;
     let mut tx = pool.begin().await.db(OP)?;
     // Allocate from the high-water mark, not MAX(version): deleting a
     // secret can remove its version rows, and a version number must never
@@ -309,14 +311,15 @@ async fn backend_secret_create(
     let version_u32 = u32::try_from(version)
         .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
     mttx_sql::query(
-        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO secret_versions (tenant_id, name, version, envelope, created_at, created_by, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)",
     )
     .bind(tenant.as_str())
     .bind(name.as_str())
     .bind(version)
     .bind(envelope_bytes)
     .bind(encode_ts(now))
+    .bind(&created_by_json)
     .execute(&mut *tx)
     .await
     .db(OP)?;
@@ -325,6 +328,7 @@ async fn backend_secret_create(
         name: name.clone(),
         version: version_u32,
         created_at: now,
+        created_by: created_by.clone(),
     })
 }
 

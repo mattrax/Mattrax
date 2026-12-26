@@ -133,6 +133,7 @@ fn create(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Er
     with_tenant(async |client, tenant| {
         let info = client.create_secret_version(tenant, &name, &value).await?;
         println!("Created secret {}@{}", info.name, info.version);
+        println!("Created by {}", info.created_by);
         println!(
             "Update your configuration to reference !Secret {}@{}",
             info.name, info.version

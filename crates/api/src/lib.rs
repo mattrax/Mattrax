@@ -744,7 +744,7 @@ pub const GET_SECRET: OkRoute<
 > = described(
     Endpoint::get("getSecret", "/tenants/:tenant/secrets/:name"),
     "Get a secret",
-    "Returns the secret with every version it has, when each was created and deleted, and the deployments that reference each version. Values are never returned.",
+    "Returns the secret with every version it has, when and by whom each was created and deleted, and the deployments that reference each version. Values are never returned.",
     "The secret.",
 );
 

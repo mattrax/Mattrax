@@ -149,6 +149,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         name: &SecretName,
         envelope: &Envelope,
+        created_by: &Actor,
     ) -> Result<SecretVersionInfo, Error>;
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;

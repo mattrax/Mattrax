@@ -295,11 +295,21 @@ async fn test_deployments(depot: &dyn Depot) {
     let secret1 = secret("secret-one");
     let secret2 = secret("secret-two");
     let info1 = ok(depot
-        .secret_create(&tenant_id, &secret1, &envelope("cipher-1"))
+        .secret_create(
+            &tenant_id,
+            &secret1,
+            &envelope("cipher-1"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!((info1.name.clone(), info1.version), (secret1.clone(), 1));
     ok(depot
-        .secret_create(&tenant_id, &secret2, &envelope("cipher-2"))
+        .secret_create(
+            &tenant_id,
+            &secret2,
+            &envelope("cipher-2"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     let ref1 = SecretRef {
         name: secret1.clone(),
@@ -803,9 +813,11 @@ async fn test_secret_detail(depot: &dyn Depot) {
     let tenant_id = create_test_tenant(depot, "Secret detail").await;
     let name = secret("detailed");
     assert_eq!(ok(depot.secret_detail(&tenant_id, &name).await), None);
-    ok(depot
-        .secret_create(&tenant_id, &name, &envelope("one"))
+    let first_by = actor_for(email("secret-first-author"));
+    let first = ok(depot
+        .secret_create(&tenant_id, &name, &envelope("one"), &first_by)
         .await);
+    assert_eq!(first.created_by, first_by);
     let actor = actor_for(email("secret-detail-owner"));
     let created = match ok(depot
         .deployment_create(
@@ -828,8 +840,9 @@ async fn test_secret_detail(depot: &dyn Depot) {
         other => panic!("unexpected create outcome: {other:?}"),
     };
 
+    let second_by = actor_for(email("secret-second-author"));
     ok(depot
-        .secret_create(&tenant_id, &name, &envelope("two"))
+        .secret_create(&tenant_id, &name, &envelope("two"), &second_by)
         .await);
     let detail = some(
         ok(depot.secret_detail(&tenant_id, &name).await),
@@ -840,8 +853,10 @@ async fn test_secret_detail(depot: &dyn Depot) {
     assert_eq!(detail.versions[0].version, 1);
     assert_eq!(detail.versions[0].deployments, vec![created.version]);
     assert_eq!(detail.versions[0].deleted_at, None);
+    assert_eq!(detail.versions[0].created_by, first_by);
     assert_eq!(detail.versions[1].version, 2);
     assert!(detail.versions[1].deployments.is_empty());
+    assert_eq!(detail.versions[1].created_by, second_by);
 
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
     let deleted = some(
@@ -863,7 +878,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
 
     for value in ["one", "two"] {
         ok(depot
-            .secret_create(&tenant_id, &name, &envelope(value))
+            .secret_create(
+                &tenant_id,
+                &name,
+                &envelope(value),
+                &actor_for(email("secret-author")),
+            )
             .await);
     }
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
@@ -873,7 +893,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
     );
 
     let recreated = ok(depot
-        .secret_create(&tenant_id, &name, &envelope("three"))
+        .secret_create(
+            &tenant_id,
+            &name,
+            &envelope("three"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(recreated.version, 3);
     assert_eq!(
@@ -887,7 +912,12 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
 
     assert!(ok(depot.secret_delete(&tenant_id, &name).await));
     let again = ok(depot
-        .secret_create(&tenant_id, &name, &envelope("four"))
+        .secret_create(
+            &tenant_id,
+            &name,
+            &envelope("four"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(again.version, 4);
     let listed = ok(depot.secret_list(&tenant_id, false).await);
@@ -895,12 +925,22 @@ async fn test_secret_versions_are_never_reused(depot: &dyn Depot) {
     assert_eq!(listed[0].latest_version, 4);
 
     let other = ok(depot
-        .secret_create(&tenant_id, &secret("other"), &envelope("x"))
+        .secret_create(
+            &tenant_id,
+            &secret("other"),
+            &envelope("x"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(other.version, 1);
     let other_tenant = create_test_tenant(depot, "Other secret versions").await;
     let elsewhere = ok(depot
-        .secret_create(&other_tenant, &name, &envelope("x"))
+        .secret_create(
+            &other_tenant,
+            &name,
+            &envelope("x"),
+            &actor_for(email("secret-author")),
+        )
         .await);
     assert_eq!(elsewhere.version, 1);
 }
