@@ -10,6 +10,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 
 mod error;
+mod pool;
 mod row;
 mod value;
 
@@ -19,6 +20,7 @@ pub mod mysql;
 pub mod sqlite;
 
 pub use error::{Error, ErrorKind};
+pub use pool::{ConnectOptions, Dialect, Pool, Transaction};
 pub use row::{FromRow, Row};
 pub use value::{Decode, Encode, FromValue, Value};
 
