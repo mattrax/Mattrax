@@ -411,71 +411,39 @@ impl Depot {
         filter: DeviceListFilter,
     ) -> Result<DeviceListPage, Error> {
         op("list devices", async {
-            let limit = i64::from(filter.limit.clamp(1, 100));
-            let mut sql = format!(
+            let limit = page_limit(filter.limit);
+            let query = mttx_sql::query_as::<DeviceRow>(format!(
                 "SELECT {} FROM devices WHERE tenant_id = ?",
                 DeviceRow::COLUMNS
-            );
-            if filter.platform.is_some() {
-                sql.push_str(" AND platform = ?");
-            }
-            if filter.mode.is_some() {
-                sql.push_str(" AND mode = ?");
-            }
-            if filter.state.is_some() {
-                sql.push_str(" AND state = ?");
-            }
-            if filter.search.is_some() {
-                sql.push_str(
-                    " AND (INSTR(LOWER(id), LOWER(?)) > 0
+            ))
+            .bind(tenant)
+            .filter(" AND platform = ?", filter.platform)
+            .filter(" AND mode = ?", filter.mode.map(Text))
+            .filter(" AND state = ?", filter.state)
+            .filter_n(
+                " AND (INSTR(LOWER(id), LOWER(?)) > 0
                 OR INSTR(LOWER(COALESCE(hardware_id, '')), LOWER(?)) > 0
                 OR INSTR(LOWER(COALESCE(serial_number, '')), LOWER(?)) > 0
                 OR INSTR(LOWER(COALESCE(name, '')), LOWER(?)) > 0
                 OR INSTR(LOWER(COALESCE(model, '')), LOWER(?)) > 0
                 OR INSTR(LOWER(facts), LOWER(?)) > 0)",
-                );
-            }
-            if filter.cursor.is_some() {
-                sql.push_str(" AND id > ?");
-            }
-            sql.push_str(" ORDER BY id ASC LIMIT ?");
-            let mut query = mttx_sql::query_as::<DeviceRow>(sql.as_str()).bind(tenant);
-            if let Some(platform) = filter.platform {
-                query = query.bind(platform);
-            }
-            if let Some(mode) = filter.mode {
-                query = query.bind(Text(mode));
-            }
-            if let Some(state) = filter.state {
-                query = query.bind(state);
-            }
-            if let Some(search) = &filter.search {
-                for _ in 0..6 {
-                    query = query.bind(search);
-                }
-            }
-            if let Some(cursor) = &filter.cursor {
-                query = query.bind(Text(cursor.clone()));
-            }
-            let rows = query.bind(limit + 1).fetch_all(&self.pool).await?;
-            let mut items = Vec::new();
-            let mut has_more = false;
-            for row in rows {
-                if items.len() == limit as usize {
-                    has_more = true;
-                    break;
-                }
-                items.push(StoredDevice::try_from(row)?);
-            }
-            let next_cursor = if has_more {
-                match items.last() {
-                    Some(StoredDevice::Android(device)) => Some(device.id.clone()),
-                    Some(StoredDevice::Apple(device)) => Some(DeviceId::new(device.id.clone())),
-                    None => None,
-                }
-            } else {
-                None
-            };
+                filter.search.as_ref(),
+                6,
+            )
+            .filter(" AND id > ?", filter.cursor.map(Text));
+            let rows = query
+                .push(" ORDER BY id ASC LIMIT ?")
+                .bind(limit as i64 + 1)
+                .fetch_all(&self.pool)
+                .await?;
+            let devices = rows
+                .into_iter()
+                .map(StoredDevice::try_from)
+                .collect::<Result<Vec<_>, Error>>()?;
+            let (items, next_cursor) = split_page(devices, limit, |device| match device {
+                StoredDevice::Android(device) => device.id.clone(),
+                StoredDevice::Apple(device) => DeviceId::new(device.id.clone()),
+            });
             Ok(DeviceListPage { items, next_cursor })
         })
         .await

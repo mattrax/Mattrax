@@ -307,49 +307,19 @@ impl Depot {
         page: Page,
     ) -> Result<DeploymentPage, Error> {
         op("list deployments", async {
-            let limit = page.limit.clamp(1, 100) as i64;
-            let fetch_limit = limit + 1;
+            let limit = page_limit(page.limit);
             let active = self.active_deployment_version(tenant).await?;
-
-            let rows = match page.cursor {
-                Some(cursor) => {
-                    mttx_sql::query_as::<DeploymentRow>(format!(
-                        "SELECT {} FROM deployments
-                 WHERE tenant_id = ? AND version < ?
-                 ORDER BY version DESC
-                 LIMIT ?",
-                        DeploymentRow::COLUMNS
-                    ))
-                    .bind(tenant)
-                    .bind(cursor)
-                    .bind(fetch_limit)
-                    .fetch_all(&self.pool)
-                    .await?
-                }
-                None => {
-                    mttx_sql::query_as::<DeploymentRow>(format!(
-                        "SELECT {} FROM deployments
-                 WHERE tenant_id = ?
-                 ORDER BY version DESC
-                 LIMIT ?",
-                        DeploymentRow::COLUMNS
-                    ))
-                    .bind(tenant)
-                    .bind(fetch_limit)
-                    .fetch_all(&self.pool)
-                    .await?
-                }
-            };
-
-            let mut page_rows = Vec::new();
-            let mut has_more = false;
-            for (index, row) in rows.into_iter().enumerate() {
-                if index == limit as usize {
-                    has_more = true;
-                    break;
-                }
-                page_rows.push(row);
-            }
+            let rows = mttx_sql::query_as::<DeploymentRow>(format!(
+                "SELECT {} FROM deployments WHERE tenant_id = ?",
+                DeploymentRow::COLUMNS
+            ))
+            .bind(tenant)
+            .filter(" AND version < ?", page.cursor)
+            .push(" ORDER BY version DESC LIMIT ?")
+            .bind(limit as i64 + 1)
+            .fetch_all(&self.pool)
+            .await?;
+            let (page_rows, next_cursor) = split_page(rows, limit, |row| row.version);
             let versions: Vec<DeploymentVersion> =
                 page_rows.iter().map(|row| row.version).collect();
             let mut activations = activations_of(&self.pool, tenant, &versions).await?;
@@ -360,11 +330,6 @@ impl Depot {
                     deployment_from_row(row, active, logged)
                 })
                 .collect();
-            let next_cursor = if has_more {
-                items.last().map(|deployment| deployment.version)
-            } else {
-                None
-            };
             Ok(DeploymentPage {
                 items,
                 active,

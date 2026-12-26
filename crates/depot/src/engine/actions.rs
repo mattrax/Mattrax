@@ -328,45 +328,29 @@ impl Depot {
         filter: DeviceActionListFilter,
     ) -> Result<DeviceActionPage, Error> {
         op("list device action page", async {
-            let limit = i64::from(filter.limit.clamp(1, 100));
-            let mut sql = format!(
+            let limit = page_limit(filter.limit);
+            let mut query = mttx_sql::query_as::<DeviceActionRow>(format!(
                 "SELECT {} FROM device_actions WHERE tenant_id = ? AND device_id = ?",
                 DeviceActionRow::COLUMNS
-            );
-            if filter.state.is_some() {
-                sql.push_str(" AND state = ?");
-            }
-            if filter.cursor.is_some() {
-                sql.push_str(" AND (requested_at < ? OR (requested_at = ? AND id < ?))");
-            }
-            sql.push_str(" ORDER BY requested_at DESC, id DESC LIMIT ?");
-            let mut query = mttx_sql::query_as::<DeviceActionRow>(sql.as_str())
-                .bind(tenant)
-                .bind(device_id);
-            if let Some(state) = filter.state {
-                query = query.bind(state);
-            }
+            ))
+            .bind(tenant)
+            .bind(device_id)
+            .filter(" AND state = ?", filter.state);
             if let Some(cursor) = &filter.cursor {
                 query = query
+                    .push(" AND (requested_at < ? OR (requested_at = ? AND id < ?))")
                     .bind(cursor.requested_at)
                     .bind(cursor.requested_at)
                     .bind(cursor.id.as_str());
             }
-            let rows = query.bind(limit + 1).fetch_all(&self.pool).await?;
-            let mut items: Vec<DeviceActionRecord> = Vec::new();
-            let mut has_more = false;
-            for row in rows {
-                if items.len() == limit as usize {
-                    has_more = true;
-                    break;
-                }
-                items.push(row.into());
-            }
-            let next_cursor = if has_more {
-                items.last().map(|record| record.id.clone())
-            } else {
-                None
-            };
+            let rows = query
+                .push(" ORDER BY requested_at DESC, id DESC LIMIT ?")
+                .bind(limit as i64 + 1)
+                .fetch_all(&self.pool)
+                .await?;
+            let items: Vec<DeviceActionRecord> =
+                rows.into_iter().map(DeviceActionRecord::from).collect();
+            let (items, next_cursor) = split_page(items, limit, |record| record.id.clone());
             Ok(DeviceActionPage { items, next_cursor })
         })
         .await

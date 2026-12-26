@@ -102,6 +102,28 @@ impl<'q> Query<'q> {
         self
     }
 
+    /// Appends SQL to the statement. Bind its placeholders in the same order.
+    pub fn push(mut self, sql: &str) -> Self {
+        self.sql.to_mut().push_str(sql);
+        self
+    }
+
+    /// Appends `sql` and binds `value` to its placeholder when there is a value. Without one, neither is added.
+    pub fn filter(self, sql: &str, value: Option<impl Encode>) -> Self {
+        match value {
+            Some(value) => self.push(sql).bind(value),
+            None => self,
+        }
+    }
+
+    /// Like [`Query::filter`] for SQL with `n` placeholders that all take `value`.
+    pub fn filter_n(self, sql: &str, value: Option<impl Encode + Clone>, n: usize) -> Self {
+        match value {
+            Some(value) => (0..n).fold(self.push(sql), |query, _| query.bind(value.clone())),
+            None => self,
+        }
+    }
+
     fn statement(self) -> Result<(Cow<'q, str>, Vec<Value>), Error> {
         match self.error {
             Some(error) => Err(error),
@@ -154,6 +176,24 @@ impl<T: FromRow> QueryAs<'_, T> {
     /// Binds the next `?` placeholder.
     pub fn bind(mut self, value: impl Encode) -> Self {
         self.inner = self.inner.bind(value);
+        self
+    }
+
+    /// Appends SQL to the statement. See [`Query::push`].
+    pub fn push(mut self, sql: &str) -> Self {
+        self.inner = self.inner.push(sql);
+        self
+    }
+
+    /// See [`Query::filter`].
+    pub fn filter(mut self, sql: &str, value: Option<impl Encode>) -> Self {
+        self.inner = self.inner.filter(sql, value);
+        self
+    }
+
+    /// See [`Query::filter_n`].
+    pub fn filter_n(mut self, sql: &str, value: Option<impl Encode + Clone>, n: usize) -> Self {
+        self.inner = self.inner.filter_n(sql, value, n);
         self
     }
 
