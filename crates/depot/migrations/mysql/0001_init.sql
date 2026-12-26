@@ -71,26 +71,19 @@ CREATE TABLE deployment_activations (
     FOREIGN KEY (tenant_id, version) REFERENCES deployments (tenant_id, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- A version row is never deleted. Deleting a secret sets deleted_at, and
+-- clears the envelope once no deployment references the version.
 CREATE TABLE secret_versions (
   tenant_id  VARCHAR(64) NOT NULL,
   name       VARCHAR(255) NOT NULL,
   version    INT NOT NULL,
-  envelope   LONGBLOB NOT NULL,
+  envelope   LONGBLOB NULL,
   created_at VARCHAR(40) NOT NULL,
   created_by TEXT NOT NULL,
   deleted_at VARCHAR(40) NULL,
   PRIMARY KEY (tenant_id, name, version),
+  CONSTRAINT chk_secret_versions_value CHECK (deleted_at IS NOT NULL OR envelope IS NOT NULL),
   CONSTRAINT fk_secret_versions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
--- Highest version ever allocated per secret. Version rows can be removed
--- when a secret is deleted, but their numbers are never handed out again.
-CREATE TABLE secret_names (
-  tenant_id    VARCHAR(64) NOT NULL,
-  name         VARCHAR(255) NOT NULL,
-  last_version INT NOT NULL,
-  PRIMARY KEY (tenant_id, name),
-  CONSTRAINT fk_secret_names_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE deployment_secret_refs (
@@ -100,7 +93,9 @@ CREATE TABLE deployment_secret_refs (
   version    INT NOT NULL,
   PRIMARY KEY (tenant_id, deployment, name),
   CONSTRAINT fk_deployment_secret_refs_deployment
-    FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version)
+    FOREIGN KEY (tenant_id, deployment) REFERENCES deployments (tenant_id, version),
+  CONSTRAINT fk_deployment_secret_refs_version
+    FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions (tenant_id, name, version)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Android policies, declarations, enrollment and devices

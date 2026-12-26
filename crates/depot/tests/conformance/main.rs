@@ -823,14 +823,26 @@ async fn test_secret_detail(depot: &Depot) {
         "deleted secret detail",
     );
     assert!(deleted.secret.deleted_at.is_some());
-    assert_eq!(deleted.versions.len(), 1);
+    assert_eq!(deleted.versions.len(), 2);
     assert_eq!(deleted.versions[0].deployments, vec![created.version]);
     assert!(deleted.versions[0].deleted_at.is_some());
+    assert!(deleted.versions[1].deployments.is_empty());
+    assert!(deleted.versions[1].deleted_at.is_some());
+    assert_eq!(
+        ok(depot.deployment_secrets(&tenant_id, created.version).await),
+        vec![(
+            SecretRef {
+                name: name.clone(),
+                version: 1,
+            },
+            envelope("one"),
+        )]
+    );
 }
 
-/// Deleting a secret may remove its version rows, but a later create must
-/// not hand out one of their numbers again: \`name@version\` always refers to
-/// the same value.
+/// Deleting a secret clears the envelopes nothing references but keeps the
+/// version rows, so a later create must not hand out one of their numbers
+/// again: \`name@version\` always refers to the same value.
 async fn test_secret_versions_are_never_reused(depot: &Depot) {
     let tenant_id = create_test_tenant(depot, "Secret versions").await;
     let name = secret("reused");
@@ -4018,7 +4030,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 18, "found only {tables:?}");
+    assert!(tables.len() >= 17, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

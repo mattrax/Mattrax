@@ -64,24 +64,18 @@ CREATE TABLE deployment_activations (
 );
 CREATE INDEX deployment_activations_version ON deployment_activations (tenant_id, version);
 
+-- A version row is never deleted. Deleting a secret sets deleted_at, and
+-- clears the envelope once no deployment references the version.
 CREATE TABLE secret_versions (
   tenant_id  TEXT NOT NULL REFERENCES tenants(id),
   name       TEXT NOT NULL,
   version    INTEGER NOT NULL,
-  envelope   BLOB NOT NULL,
+  envelope   BLOB NULL,
   created_at TEXT NOT NULL,
   created_by TEXT NOT NULL,
   deleted_at TEXT NULL,
-  PRIMARY KEY (tenant_id, name, version)
-);
-
--- Highest version ever allocated per secret. Version rows can be removed
--- when a secret is deleted, but their numbers are never handed out again.
-CREATE TABLE secret_names (
-  tenant_id    TEXT NOT NULL REFERENCES tenants(id),
-  name         TEXT NOT NULL,
-  last_version INTEGER NOT NULL,
-  PRIMARY KEY (tenant_id, name)
+  PRIMARY KEY (tenant_id, name, version),
+  CHECK (deleted_at IS NOT NULL OR envelope IS NOT NULL)
 );
 
 CREATE TABLE deployment_secret_refs (
@@ -90,7 +84,8 @@ CREATE TABLE deployment_secret_refs (
   name       TEXT NOT NULL,
   version    INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, deployment, name),
-  FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version)
+  FOREIGN KEY (tenant_id, deployment) REFERENCES deployments(tenant_id, version),
+  FOREIGN KEY (tenant_id, name, version) REFERENCES secret_versions(tenant_id, name, version)
 );
 
 -- Android policies, declarations, enrollment and devices

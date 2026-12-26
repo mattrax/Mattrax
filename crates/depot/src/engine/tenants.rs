@@ -63,7 +63,6 @@ const PURGE_STATEMENTS: &[&str] = &[
     "DELETE FROM android_policies WHERE tenant_id = ?",
     "DELETE FROM deployments WHERE tenant_id = ?",
     "DELETE FROM secret_versions WHERE tenant_id = ?",
-    "DELETE FROM secret_names WHERE tenant_id = ?",
 ];
 
 pub(super) async fn tenant_creator_of<E>(executor: E, id: &TenantId) -> Result<Option<Actor>, Error>
