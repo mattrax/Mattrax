@@ -7,6 +7,8 @@ use crate::android::{DeviceRecord, DeviceSyncUpdate};
 pub enum CommandState {
     Queued,
     Delivered,
+    /// The device answered NotNow and is waiting to be sent the command again.
+    Deferred,
     Acknowledged,
     Completed,
     Failed,

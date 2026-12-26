@@ -239,15 +239,15 @@ CREATE TABLE device_actions (
   parameters       TEXT NOT NULL,
   encrypted_secret TEXT NULL,
   requested_at     TEXT NOT NULL,
-  requested_by     TEXT NOT NULL,
+  requested_by     TEXT NULL,
   delivered_at     TEXT NULL,
   acknowledged_at  TEXT NULL,
   completed_at     TEXT NULL,
   cancelled_at     TEXT NULL,
   failed_at        TEXT NULL,
   error            TEXT NULL,
-  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','acknowledged','completed','failed','cancelled')),
-  state_data       TEXT NOT NULL DEFAULT '{}',
+  result           TEXT NULL,
+  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','deferred','acknowledged','completed','failed','cancelled')),
   version          INTEGER NOT NULL DEFAULT 0,
   UNIQUE (tenant_id, id),
   FOREIGN KEY (tenant_id, device_id) REFERENCES devices(tenant_id, id)
@@ -256,27 +256,6 @@ CREATE INDEX idx_device_actions_device
   ON device_actions(tenant_id, device_id, requested_at);
 CREATE INDEX idx_device_actions_type
   ON device_actions(tenant_id, device_id, action_type);
-
-CREATE TABLE apple_commands (
-  id               TEXT PRIMARY KEY,
-  tenant_id        TEXT NOT NULL REFERENCES tenants(id),
-  device_id        TEXT NOT NULL,
-  user_id          TEXT NULL,
-  command_type     TEXT NOT NULL,
-  payload          TEXT NOT NULL,
-  state            TEXT NOT NULL CHECK (state IN ('queued','delivered','done')),
-  state_data       TEXT NOT NULL DEFAULT '{}',
-  version          INTEGER NOT NULL DEFAULT 0,
-  device_action_id TEXT NULL,
-  created_at       TEXT NOT NULL,
-  delivered_at     TEXT NULL,
-  acknowledged_at  TEXT NULL,
-  result           TEXT NULL,
-  FOREIGN KEY (tenant_id, device_action_id)
-    REFERENCES device_actions(tenant_id, id)
-);
-CREATE INDEX idx_apple_commands_device_state
-  ON apple_commands(tenant_id, device_id, state);
 
 CREATE TABLE ephemeral_values (
   kind       TEXT NOT NULL,

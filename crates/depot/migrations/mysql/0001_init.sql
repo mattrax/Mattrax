@@ -260,45 +260,23 @@ CREATE TABLE device_actions (
   parameters       LONGTEXT NOT NULL,
   encrypted_secret LONGTEXT NULL,
   requested_at     VARCHAR(40) NOT NULL,
-  requested_by     LONGTEXT NOT NULL,
+  requested_by     LONGTEXT NULL,
   delivered_at     VARCHAR(40) NULL,
   acknowledged_at  VARCHAR(40) NULL,
   completed_at     VARCHAR(40) NULL,
   cancelled_at     VARCHAR(40) NULL,
   failed_at        VARCHAR(40) NULL,
   error            TEXT NULL,
+  result           LONGTEXT NULL,
   state            VARCHAR(32) NOT NULL,
-  state_data       LONGTEXT NOT NULL,
   version          INT NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   CONSTRAINT uq_device_actions_tenant_id UNIQUE (tenant_id, id),
   CONSTRAINT fk_device_actions_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
   CONSTRAINT fk_device_actions_device FOREIGN KEY (tenant_id, device_id) REFERENCES devices (tenant_id, id),
-  CONSTRAINT chk_device_actions_state CHECK (state IN ('queued','delivered','acknowledged','completed','failed','cancelled')),
+  CONSTRAINT chk_device_actions_state CHECK (state IN ('queued','delivered','deferred','acknowledged','completed','failed','cancelled')),
   INDEX idx_device_actions_device (tenant_id, device_id, requested_at),
   INDEX idx_device_actions_type (tenant_id, device_id, action_type)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE apple_commands (
-  id               VARCHAR(128) NOT NULL,
-  tenant_id        VARCHAR(64) NOT NULL,
-  device_id        VARCHAR(128) NOT NULL,
-  user_id          VARCHAR(255) NULL,
-  command_type     VARCHAR(128) NOT NULL,
-  payload          LONGTEXT NOT NULL,
-  state            VARCHAR(32) NOT NULL,
-  state_data       LONGTEXT NOT NULL,
-  version          INT NOT NULL DEFAULT 0,
-  device_action_id VARCHAR(128) NULL,
-  created_at       VARCHAR(40) NOT NULL,
-  delivered_at     VARCHAR(40) NULL,
-  acknowledged_at  VARCHAR(40) NULL,
-  result           LONGTEXT NULL,
-  PRIMARY KEY (id),
-  CONSTRAINT fk_apple_commands_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id),
-  CONSTRAINT fk_apple_commands_device_action FOREIGN KEY (tenant_id, device_action_id) REFERENCES device_actions (tenant_id, id),
-  CONSTRAINT chk_apple_commands_state CHECK (state IN ('queued','delivered','done')),
-  INDEX idx_apple_commands_device_state (tenant_id, device_id, state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE ephemeral_values (

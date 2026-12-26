@@ -12,9 +12,9 @@ use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleCommandRecord,
-    AppleDeviceRecord, AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    NewAppleCommand, NewAppleUserChannel,
+    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleDeviceRecord,
+    AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    DeviceActionCreateOutcome, NewAppleUserChannel, NewDeviceAction,
 };
 use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
@@ -27,7 +27,7 @@ use crate::apple_deploy::{
 };
 use crate::apple_push;
 use crate::crypto;
-use crate::device_actions::{AppleCommandKind, action_from_record, pin_purpose};
+use crate::device_actions::CommandKind;
 use crate::http_util::{build, problem_body};
 use crate::state::ApiState;
 
@@ -97,34 +97,24 @@ pub(crate) async fn ensure_device_information_queued(
     device_id: &str,
     now: Timestamp,
 ) -> Result<bool, String> {
-    let commands = state
+    let outcome = state
         .depot
-        .apple_command_list(tenant, device_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    if commands.iter().any(|command| {
-        AppleCommandKind::parse(&command.command_type) == Some(AppleCommandKind::DeviceInformation)
-            && command.acknowledged_at.is_none()
-    }) {
-        return Ok(false);
-    }
-    state
-        .depot
-        .apple_command_queue(NewAppleCommand {
+        .device_action_create(NewDeviceAction {
             id: format!(
                 "cmd_{}",
                 mttx_domain::new_ulid(&*state.clock, &*state.entropy)
             ),
             tenant_id: tenant.clone(),
             device_id: device_id.to_owned(),
-            user_id: None,
-            command_type: AppleCommandKind::DeviceInformation.as_str().to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now,
+            action_type: CommandKind::DeviceInformation.as_str().to_owned(),
+            parameters: "{}".to_owned(),
+            encrypted_secret: None,
+            requested_at: now,
+            requested_by: None,
         })
         .await
         .map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok(matches!(outcome, DeviceActionCreateOutcome::Created(_)))
 }
 
 pub(super) struct VerifiedMdm {

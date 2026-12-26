@@ -614,11 +614,6 @@ impl Depot {
             if still_managed {
                 return Ok(DeviceDeleteOutcome::StillManaged);
             }
-            mttx_sql::query("DELETE FROM apple_commands WHERE tenant_id = ? AND device_id = ?")
-                .bind(tenant)
-                .bind(device_id)
-                .execute(&mut tx)
-                .await?;
             mttx_sql::query("DELETE FROM device_actions WHERE tenant_id = ? AND device_id = ?")
                 .bind(tenant)
                 .bind(device_id)

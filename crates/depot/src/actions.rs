@@ -30,26 +30,64 @@ impl DevicePlatform {
     }
 }
 
+/// The status an Apple device reports for a command it was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppleStatus {
+    Acknowledged,
+    Error,
+    CommandFormatError,
+    NotNow,
+    Idle,
+}
+
+impl AppleStatus {
+    /// Reads the status string Apple sends. Anything unrecognised is an error.
+    pub fn parse(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("Acknowledged") {
+            Self::Acknowledged
+        } else if value.eq_ignore_ascii_case("NotNow") {
+            Self::NotNow
+        } else if value.eq_ignore_ascii_case("CommandFormatError") {
+            Self::CommandFormatError
+        } else if value.eq_ignore_ascii_case("Idle") {
+            Self::Idle
+        } else {
+            Self::Error
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acknowledged => "Acknowledged",
+            Self::Error => "Error",
+            Self::CommandFormatError => "CommandFormatError",
+            Self::NotNow => "NotNow",
+            Self::Idle => "Idle",
+        }
+    }
+}
+
 /// A stored device action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceActionRecord {
     pub id: String,
     pub tenant_id: TenantId,
     pub device_id: String,
-    pub platform: DevicePlatform,
     pub action_type: String,
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
-    pub requested_by: Actor,
+    /// Who requested the action. Absent for internal commands, such as Apple's DeviceInformation query.
+    pub requested_by: Option<Actor>,
     pub delivered_at: Option<Timestamp>,
     pub acknowledged_at: Option<Timestamp>,
     pub completed_at: Option<Timestamp>,
     pub cancelled_at: Option<Timestamp>,
     pub failed_at: Option<Timestamp>,
     pub error: Option<String>,
+    /// What the device reported with its answer, as JSON, for Apple commands.
+    pub result: Option<String>,
     pub state: CommandState,
-    pub state_data: String,
     pub version: u64,
 }
 
@@ -86,7 +124,7 @@ pub struct NewDeviceAction {
     pub parameters: String,
     pub encrypted_secret: Option<String>,
     pub requested_at: Timestamp,
-    pub requested_by: Actor,
+    pub requested_by: Option<Actor>,
 }
 
 /// The outcome of creating a device action.

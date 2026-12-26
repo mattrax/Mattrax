@@ -2185,47 +2185,6 @@ fn expect_raw(reply: &Raw, property: &'static str) -> Result<(), Failure> {
     }
 }
 
-/// A stored command row must be one of its machine's states: queued (maybe
-/// after a `NotNow`), delivered with a time, or done with an outcome.
-pub(crate) fn stored_command_state(
-    command: &mttx_depot::AppleCommandRecord,
-) -> Result<(), Failure> {
-    let data = serde_json::from_str::<Value>(&command.state_data).map_err(|error| {
-        failure(
-            "stored-state",
-            format!(
-                "command {} has state data {:?}: {error}",
-                command.id, command.state_data
-            ),
-        )
-    })?;
-    let outcome = data.get("outcome").and_then(Value::as_str);
-    let valid = match command.state {
-        mttx_depot::AppleCommandStatus::Queued => {
-            matches!(outcome, None | Some("not_now"))
-        }
-        mttx_depot::AppleCommandStatus::Delivered => command.delivered_at.is_some(),
-        mttx_depot::AppleCommandStatus::Done => {
-            matches!(outcome, Some("acknowledged" | "failed")) && command.acknowledged_at.is_some()
-        }
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(failure(
-            "stored-state",
-            format!(
-                "command {} is {:?} with data {} (delivered {:?}, acknowledged {:?})",
-                command.id,
-                command.state,
-                command.state_data,
-                command.delivered_at,
-                command.acknowledged_at
-            ),
-        ))
-    }
-}
-
 /// Adds this module's part of a generated configuration.
 pub(crate) fn extend_config(_world: &World, _tenant: &str, extras: &Extras, config: &mut Value) {
     if extras.apple {

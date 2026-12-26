@@ -1,6 +1,5 @@
 use super::*;
 use crate::machines::device::Device;
-use crate::machines::device_action::DeviceAction;
 use crate::machines::{Stored, step};
 
 pub(super) fn apple_facts_with_metadata(record: &AppleDeviceRecord) -> Result<String, Error> {
@@ -110,92 +109,6 @@ impl Stored<AppleDeviceRecord> for Device {
         }
         Ok(())
     }
-}
-
-pub(super) fn apple_command_machine_state(
-    record: &AppleCommandRecord,
-) -> Result<crate::machines::apple_command::State, Error> {
-    use crate::machines::apple_command::{Outcome, State};
-    let value = serde_json::from_str::<serde_json::Value>(&record.state_data)
-        .unwrap_or_else(|_| serde_json::json!({}));
-    match record.state {
-        crate::AppleCommandStatus::Queued => Ok(State::Queued {
-            not_now: value.get("outcome").and_then(|v| v.as_str()) == Some("not_now"),
-        }),
-        crate::AppleCommandStatus::Delivered => Ok(State::Delivered {
-            at: record.delivered_at.unwrap_or(record.created_at),
-        }),
-        crate::AppleCommandStatus::Done => {
-            let status = value
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Acknowledged")
-                .to_owned();
-            let result = record.result.clone().or_else(|| {
-                value
-                    .get("result")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned)
-            });
-            let outcome = if value.get("outcome").and_then(|v| v.as_str()) == Some("acknowledged") {
-                Outcome::Acknowledged { status, result }
-            } else {
-                Outcome::Failed { status, result }
-            };
-            Ok(State::Done {
-                outcome,
-                at: record.acknowledged_at.unwrap_or(record.created_at),
-            })
-        }
-    }
-}
-
-pub(super) async fn write_apple_command_state<E>(
-    executor: E,
-    record: &AppleCommandRecord,
-    state: &crate::machines::apple_command::State,
-) -> Result<(), Error>
-where
-    E: mttx_sql::Executor,
-{
-    use crate::machines::apple_command::State;
-    let (delivered, acknowledged, result) = match state {
-        State::Queued { .. } => (None, None, None),
-        State::Delivered { at } => (Some(*at), None, None),
-        State::Done { outcome, at } => match outcome {
-            crate::machines::apple_command::Outcome::Acknowledged { result, .. }
-            | crate::machines::apple_command::Outcome::Failed { result, .. } => {
-                (None, Some(*at), result.as_deref())
-            }
-        },
-    };
-    let state_data = state.encode_data();
-    let status = state.status().as_str();
-    let updated = mttx_sql::query(
-        "UPDATE apple_commands SET
-            state = ?, state_data = ?, version = version + 1,
-            delivered_at = COALESCE(?, delivered_at),
-            acknowledged_at = COALESCE(?, acknowledged_at),
-            result = COALESCE(?, result)
-         WHERE tenant_id = ? AND id = ? AND version = ?",
-    )
-    .bind(status)
-    .bind(state_data)
-    .bind(delivered)
-    .bind(acknowledged)
-    .bind(result)
-    .bind(&record.tenant_id)
-    .bind(&record.id)
-    .bind(record.version)
-    .execute(executor)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Err(Error::data(format!(
-            "Apple command {} changed concurrently",
-            record.id
-        )));
-    }
-    Ok(())
 }
 
 pub(super) async fn write_apple_device_cas<E>(
@@ -490,25 +403,6 @@ where
     Ok(row.map(AppleIssuedCertificateRecord::from))
 }
 
-pub(super) async fn load_apple_command<E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-) -> Result<Option<AppleCommandRecord>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    mttx_sql::query(format!(
-        "SELECT {} FROM apple_commands WHERE tenant_id = ? AND id = ?",
-        AppleCommandRecord::COLUMNS
-    ))
-    .bind(tenant)
-    .bind(id)
-    .fetch_optional(executor)
-    .await
-    .map_err(Error::from)
-}
-
 pub(super) async fn load_apple_apns_request<E>(
     executor: E,
     tenant: &TenantId,
@@ -529,15 +423,6 @@ where
 }
 
 impl Depot {
-    pub async fn apple_command_next(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-        now: Timestamp,
-    ) -> Result<Option<AppleCommandRecord>, Error> {
-        backend_apple_command_next(&self.pool, tenant, device_id, now).await
-    }
-
     pub async fn apple_user_channel_upsert(
         &self,
         channel: NewAppleUserChannel,
@@ -1238,163 +1123,6 @@ impl Depot {
         .await
     }
 
-    pub async fn apple_command_queue(
-        &self,
-        command: NewAppleCommand,
-    ) -> Result<AppleCommandRecord, Error> {
-        op("queue Apple command", async {
-            let linked: Option<(i64,)> = mttx_sql::query(
-                "SELECT 1 FROM device_actions WHERE tenant_id = ? AND device_id = ? AND id = ?",
-            )
-            .bind(&command.tenant_id)
-            .bind(&command.device_id)
-            .bind(&command.id)
-            .fetch_optional(&self.pool)
-            .await?;
-            let device_action_id = linked.map(|_| command.id.clone());
-            let cx = crate::machines::machine_cx(command.created_at);
-            let created = crate::machines::machine_run::<
-                crate::machines::apple_command::AppleCommand,
-            >(None, crate::machines::apple_command::Event::Create, &cx)
-            .map_err(|_| Error::data("Apple command creation was refused"))?;
-            let created_state = created
-                .to()
-                .ok_or_else(|| Error::data("Apple command creation produced no state"))?;
-            let record = AppleCommandRecord {
-                id: command.id,
-                tenant_id: command.tenant_id,
-                device_id: command.device_id,
-                user_id: command.user_id,
-                command_type: command.command_type,
-                payload: command.payload,
-                state: created_state.status(),
-                state_data: created_state.encode_data(),
-                version: 0,
-                device_action_id,
-                created_at: command.created_at,
-                delivered_at: None,
-                acknowledged_at: None,
-                result: None,
-            };
-            mttx_sql::query(
-                "INSERT INTO apple_commands
-            (id, tenant_id, device_id, user_id, command_type, payload, state, state_data,
-             version, device_action_id, created_at, delivered_at, acknowledged_at, result)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
-            )
-            .bind(&record.id)
-            .bind(&record.tenant_id)
-            .bind(record.device_id.as_str())
-            .bind(record.user_id.as_deref())
-            .bind(record.command_type.as_str())
-            .bind(record.payload.as_str())
-            .bind(record.state)
-            .bind(record.state_data.as_str())
-            .bind(record.version)
-            .bind(record.device_action_id.as_deref())
-            .bind(record.created_at)
-            .execute(&self.pool)
-            .await?;
-            Ok(record)
-        })
-        .await
-    }
-
-    pub async fn apple_command_complete(
-        &self,
-        tenant: &TenantId,
-        command_id: &str,
-        status: &str,
-        result: Option<&str>,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        op("complete Apple command", async {
-            let mut tx = begin_tx(&self.pool).await?;
-            let Some(command) = load_apple_command(&mut tx, tenant, command_id).await? else {
-                return Ok(false);
-            };
-            let state = apple_command_machine_state(&command)?;
-            let acknowledged = status.eq_ignore_ascii_case("acknowledged");
-            let not_now = status.eq_ignore_ascii_case("notnow");
-            let event = crate::machines::apple_command::Event::Complete {
-                status: status.to_owned(),
-                result: result.map(str::to_owned),
-                acknowledged,
-                not_now,
-                at: now,
-            };
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<
-                crate::machines::apple_command::AppleCommand,
-            >(Some(&state), event, &cx)
-            {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(false);
-                }
-            };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("Apple command completion produced no state"))?
-                .clone();
-            write_apple_command_state(&mut tx, &command, &next).await?;
-            if !not_now {
-                let action_id = command
-                    .device_action_id
-                    .as_deref()
-                    .unwrap_or(command.id.as_str());
-                if let Some(action) =
-                    load_device_action(&mut tx, tenant, &command.device_id, action_id).await?
-                    && !action.state.is_terminal()
-                {
-                    let action_event = if acknowledged {
-                        crate::machines::device_action::Event::Acknowledged {
-                            outcome: CommandOutcome::Completed,
-                            detail: None,
-                            at: now,
-                        }
-                    } else {
-                        crate::machines::device_action::Event::Acknowledged {
-                            outcome: CommandOutcome::Failed,
-                            detail: Some(result.unwrap_or(status).to_owned()),
-                            at: now,
-                        }
-                    };
-                    if let Some(mut action_next) =
-                        step::<DeviceAction, _>(&action, action_event, now)?
-                    {
-                        write_device_action_state(&mut tx, &mut action_next).await?;
-                    }
-                }
-            }
-            tx.commit().await?;
-            Ok(true)
-        })
-        .await
-    }
-
-    pub async fn apple_command_list(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-    ) -> Result<Vec<AppleCommandRecord>, Error> {
-        op("list Apple commands", async {
-            let sql = format!(
-                "SELECT {columns} FROM apple_commands
-         WHERE tenant_id = ? AND device_id = ?
-         ORDER BY created_at ASC, id ASC",
-                columns = AppleCommandRecord::COLUMNS
-            );
-            let rows = mttx_sql::query(sql.as_str())
-                .bind(tenant)
-                .bind(device_id)
-                .fetch_all::<AppleCommandRecord>(&self.pool)
-                .await?;
-            Ok(rows)
-        })
-        .await
-    }
-
     pub async fn apple_apns_request_create(
         &self,
         request: NewAppleApnsRequest,
@@ -1501,67 +1229,6 @@ impl Depot {
         })
         .await
     }
-}
-
-pub(super) async fn backend_apple_command_next(
-    pool: &Pool,
-    tenant: &TenantId,
-    device_id: &str,
-    now: Timestamp,
-) -> Result<Option<AppleCommandRecord>, Error> {
-    op("take next Apple command", async {
-        let mut tx = pool.begin().await?;
-        let sql = format!(
-            "SELECT {columns} FROM apple_commands
-         WHERE tenant_id = ? AND device_id = ? AND user_id IS NULL AND state = 'queued'
-         ORDER BY created_at ASC, id ASC LIMIT 1{}",
-            pool.dialect().lock(),
-            columns = AppleCommandRecord::COLUMNS
-        );
-        let row = mttx_sql::query(sql.as_str())
-            .bind(tenant)
-            .bind(device_id)
-            .fetch_optional::<AppleCommandRecord>(&mut tx)
-            .await?;
-        let Some(command) = row else {
-            return Ok(None);
-        };
-        let state = apple_command_machine_state(&command)?;
-        let cx = crate::machines::machine_cx(now);
-        let transition =
-            match crate::machines::machine_run::<crate::machines::apple_command::AppleCommand>(
-                Some(&state),
-                crate::machines::apple_command::Event::Deliver { at: now },
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(None);
-                }
-            };
-        let next = transition
-            .to()
-            .ok_or_else(|| Error::data("Apple command delivery produced no state"))?
-            .clone();
-        write_apple_command_state(&mut tx, &command, &next).await?;
-        let action_id = command
-            .device_action_id
-            .as_deref()
-            .unwrap_or(command.id.as_str());
-        if let Some(action) =
-            load_device_action(&mut tx, tenant, &command.device_id, action_id).await?
-            && !action.state.is_terminal()
-        {
-            let event = crate::machines::device_action::Event::Delivered { at: now };
-            if let Some(mut action_next) = step::<DeviceAction, _>(&action, event, now)? {
-                write_device_action_state(&mut tx, &mut action_next).await?;
-            }
-        }
-        let record = load_apple_command(&mut tx, tenant, &command.id).await?;
-        tx.commit().await?;
-        Ok(record)
-    })
-    .await
 }
 
 pub(super) async fn backend_apple_user_channel_upsert(

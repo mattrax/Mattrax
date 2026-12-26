@@ -1,6 +1,5 @@
 //! Sans-IO server state machines and their storage encodings.
 
-pub mod apple_command;
 pub mod device;
 pub mod device_action;
 pub mod tenant;

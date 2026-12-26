@@ -1,7 +1,6 @@
 use mttx_domain::{SystemEntropy, Timestamp};
 use mttx_machine::{Coverage, Cx, Kind, drive, run};
 
-use super::apple_command::{AppleCommand, Event as AppleEvent, State as AppleState};
 use super::device::{
     Device, Effect as DeviceEffect, Event as DeviceEvent, PlatformChannel, State as DeviceState,
 };
@@ -202,6 +201,67 @@ fn device_action_transitions_cover_every_table_row() {
                 at: at(2),
             },
         ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Delivered { at: at(3) },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: at(4),
+            },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Received,
+                detail: None,
+                at: at(3),
+            },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: at(4),
+            },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Failed,
+                detail: Some("failed".to_owned()),
+                at: at(3),
+            },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Acknowledged {
+                outcome: CommandOutcome::Completed,
+                detail: None,
+                at: at(3),
+            },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::Failed {
+                code: "failed".to_owned(),
+                at: at(3),
+            },
+        ],
+        vec![
+            ActionEvent::Create,
+            ActionEvent::Delivered { at: at(1) },
+            ActionEvent::NotNow { at: at(2) },
+            ActionEvent::CheckedIn { at: at(3) },
+        ],
     ];
     let mut coverage = Coverage::new::<DeviceAction>();
     for script in scripts {
@@ -242,44 +302,6 @@ fn device_action_terminal_states_refuse_moves() {
     ] {
         assert!(run::<DeviceAction>(state.as_ref(), event, &cx.as_cx()).is_err());
     }
-}
-
-#[test]
-fn apple_command_transitions_cover_the_table() {
-    let cx = cx(at(0));
-    let scripts: Vec<Vec<AppleEvent>> = vec![
-        vec![AppleEvent::Create, AppleEvent::Cancel],
-        vec![AppleEvent::Create, AppleEvent::Deliver { at: at(1) }],
-        vec![
-            AppleEvent::Create,
-            AppleEvent::Deliver { at: at(1) },
-            AppleEvent::Complete {
-                status: "Acknowledged".to_owned(),
-                result: Some("{}".to_owned()),
-                acknowledged: true,
-                not_now: false,
-                at: at(2),
-            },
-        ],
-        vec![
-            AppleEvent::Create,
-            AppleEvent::Deliver { at: at(1) },
-            AppleEvent::Complete {
-                status: "NotNow".to_owned(),
-                result: None,
-                acknowledged: false,
-                not_now: true,
-                at: at(2),
-            },
-        ],
-    ];
-    let mut coverage = Coverage::new::<AppleCommand>();
-    for script in scripts {
-        drive::<AppleCommand>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
-    }
-    assert_eq!(coverage.missing(), Vec::new());
-    let queued = run::<AppleCommand>(None, AppleEvent::Create, &cx.as_cx()).expect("queue");
-    assert_eq!(queued.to(), Some(&AppleState::Queued { not_now: false }));
 }
 
 #[test]
@@ -552,11 +574,7 @@ fn migration_check_lists_match_stored_states() {
                 .iter()
                 .all(|value| crate::DeviceState::STORED.contains(value))
         );
-        let expected = [
-            crate::DeviceState::STORED,
-            CommandState::STORED,
-            crate::AppleCommandStatus::STORED,
-        ];
+        let expected = [crate::DeviceState::STORED, CommandState::STORED];
         for values in expected {
             let values: BTreeSet<String> = values.iter().map(|value| (*value).to_owned()).collect();
             assert!(

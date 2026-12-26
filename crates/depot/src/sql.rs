@@ -13,7 +13,6 @@ use crate::actions::DevicePlatform;
 use crate::android::DeviceState;
 use crate::apple::AppleDeviceState;
 use crate::lifecycle::CommandState;
-use crate::machines::apple_command::AppleCommandStatus;
 
 /// Runs a depot method's body as one unit, naming `operation` on any error it returns.
 pub(crate) async fn op<T>(
@@ -43,13 +42,7 @@ macro_rules! sql_text_enum {
     )*};
 }
 
-sql_text_enum!(
-    CommandState,
-    AppleCommandStatus,
-    DeviceState,
-    AppleDeviceState,
-    DevicePlatform
-);
+sql_text_enum!(CommandState, DeviceState, AppleDeviceState, DevicePlatform);
 
 /// A type from another crate that is stored as text.
 pub trait TextCode: Sized {

@@ -6,10 +6,10 @@ use crate::android::{
 };
 use crate::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleCaRecord, AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState,
+    AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate,
+    NewAppleUserChannel,
 };
 use crate::lifecycle::{CommandState, apply_sync_metadata};
 use crate::{
@@ -49,7 +49,6 @@ mod tenants;
 
 use actions::*;
 use android::*;
-use apple::*;
 use common::*;
 use deployments::*;
 use devices::*;

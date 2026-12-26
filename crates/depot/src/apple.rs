@@ -211,39 +211,6 @@ pub struct NewAppleIssuedCertificate {
     pub binding: AppleCertificateBinding,
 }
 
-sql_row! {
-    /// A queued Apple MDM command.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct AppleCommandRecord {
-        pub id: String,
-        pub tenant_id: TenantId,
-        pub device_id: String,
-        pub user_id: Option<String>,
-        pub command_type: String,
-        pub payload: String,
-        pub state: crate::AppleCommandStatus,
-        pub state_data: String,
-        pub version: u64,
-        pub device_action_id: Option<String>,
-        pub created_at: Timestamp,
-        pub delivered_at: Option<Timestamp>,
-        pub acknowledged_at: Option<Timestamp>,
-        pub result: Option<String>,
-    }
-}
-
-/// Details for queueing an Apple MDM command.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewAppleCommand {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub device_id: String,
-    pub user_id: Option<String>,
-    pub command_type: String,
-    pub payload: String,
-    pub created_at: Timestamp,
-}
-
 /// A tenant's APNs push certificate: a signing request started with
 /// `mttx apple apns setup`, or a certificate imported with its own key.
 ///

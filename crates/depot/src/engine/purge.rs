@@ -44,7 +44,6 @@ impl Depot {
             }
             const PURGE_STATEMENTS: &[&str] = &[
                 "DELETE FROM apple_apns_requests WHERE tenant_id = ?",
-                "DELETE FROM apple_commands WHERE tenant_id = ?",
                 "DELETE FROM apple_issued_certificates WHERE tenant_id = ?",
                 "DELETE FROM apple_ca WHERE tenant_id = ?",
                 "DELETE FROM apple_user_channels WHERE tenant_id = ?",

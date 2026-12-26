@@ -26,7 +26,7 @@ pub use engine::Depot;
 mod engine;
 
 pub use actions::{
-    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    AppleStatus, DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceActionPage, DeviceActionRecord, DeviceDeleteOutcome,
     DevicePlatform, NewDeviceAction,
 };
@@ -38,12 +38,11 @@ pub use android::{
 };
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleCaRecord, AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState,
+    AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate,
+    NewAppleUserChannel,
 };
-pub use machines::apple_command::AppleCommandStatus;
 
 /// A tenant to create.
 #[derive(Clone, Debug, PartialEq, Eq)]

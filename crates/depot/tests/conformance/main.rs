@@ -47,11 +47,10 @@ use mttx_depot::android::{DeviceWake, EnrolledUser, StoredDevice};
 use mttx_depot::apple::{
     AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleTokenUpdateInput,
-    NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleIssuedCertificate,
-    NewAppleUserChannel,
+    NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use mttx_depot::{
-    ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
+    ActivationPlan, AppleStatus, CommandState, DeploymentApprove, DeploymentCreate, Depot,
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceDeleteOutcome, DeviceEnrollOutcome, DeviceListFilter,
     DevicePlatform, DeviceRecord, DeviceState, DeviceSyncUpdate, NewDeployment, NewDeviceAction,
@@ -1417,7 +1416,7 @@ fn action_request(
         parameters: "{}".to_owned(),
         encrypted_secret: None,
         requested_at,
-        requested_by: actor.clone(),
+        requested_by: Some(actor.clone()),
     }
 }
 
@@ -1454,10 +1453,9 @@ async fn test_device_actions(depot: &Depot) {
     assert_eq!(wipe.id, "act-wipe-1");
     assert_eq!(wipe.tenant_id, tenant);
     assert_eq!(wipe.device_id, device_id);
-    assert_eq!(wipe.platform, DevicePlatform::Android);
     assert_eq!(wipe.action_type, "wipe");
     assert_eq!(wipe.requested_at, now);
-    assert_eq!(wipe.requested_by, actor);
+    assert_eq!(wipe.requested_by, Some(actor.clone()));
     assert_eq!(wipe.delivered_at, None);
     assert_eq!(wipe.acknowledged_at, None);
     assert_eq!(wipe.completed_at, None);
@@ -2046,20 +2044,9 @@ async fn test_device_actions(depot: &Depot) {
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
-    ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "act-apple-wipe".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: apple.id.clone(),
-            user_id: None,
-            command_type: "wipe".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: apple_now,
-        })
-        .await);
     let next = some(
         ok(depot
-            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(1))
+            .command_next(&tenant, &apple.id, apple_now.add_seconds(1))
             .await),
         "apple command next",
     );
@@ -2074,15 +2061,19 @@ async fn test_device_actions(depot: &Depot) {
         delivered_apple_action.delivered_at,
         Some(apple_now.add_seconds(1))
     );
-    assert!(ok(depot
-        .apple_command_complete(
-            &tenant,
-            "act-apple-wipe",
-            "Acknowledged",
-            Some("{}"),
-            apple_now.add_seconds(2),
-        )
-        .await));
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &apple.id,
+                "act-apple-wipe",
+                AppleStatus::parse("Acknowledged"),
+                Some("{}".to_owned()),
+                apple_now.add_seconds(2),
+            )
+            .await)
+        .is_some()
+    );
     let apple_action = some(
         ok(depot
             .device_action_get(&tenant, &apple.id, "act-apple-wipe")
@@ -2106,28 +2097,21 @@ async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::Created(_)
     ));
     ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "act-apple-error".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: apple.id.clone(),
-            user_id: None,
-            command_type: "restart".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: apple_now.add_seconds(3),
-        })
+        .command_next(&tenant, &apple.id, apple_now.add_seconds(4))
         .await);
-    ok(depot
-        .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(4))
-        .await);
-    assert!(ok(depot
-        .apple_command_complete(
-            &tenant,
-            "act-apple-error",
-            "Error",
-            Some("nope"),
-            apple_now.add_seconds(5),
-        )
-        .await));
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &apple.id,
+                "act-apple-error",
+                AppleStatus::parse("Error"),
+                Some("nope".to_owned()),
+                apple_now.add_seconds(5),
+            )
+            .await)
+        .is_some()
+    );
     let apple_error = some(
         ok(depot
             .device_action_get(&tenant, &apple.id, "act-apple-error")
@@ -2150,17 +2134,6 @@ async fn test_device_actions(depot: &Depot) {
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
-    ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "act-apple-cancel".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: apple.id.clone(),
-            user_id: None,
-            command_type: "lock".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: apple_now.add_seconds(6),
-        })
-        .await);
     assert!(matches!(
         ok(depot
             .device_action_cancel(
@@ -2174,7 +2147,7 @@ async fn test_device_actions(depot: &Depot) {
     ));
     assert!(
         ok(depot
-            .apple_command_next(&tenant, &apple.id, apple_now.add_seconds(8))
+            .command_next(&tenant, &apple.id, apple_now.add_seconds(8))
             .await)
         .is_none()
     );
@@ -2399,7 +2372,6 @@ async fn test_device_delete(depot: &Depot) {
         DeviceDeleteOutcome::Deleted
     );
     assert_eq!(ok(depot.apple_device_get(&tenant, &apple.id).await), None);
-    assert!(ok(depot.apple_command_list(&tenant, &apple.id).await).is_empty());
 }
 
 async fn test_android_pki_state(depot: &Depot) {
@@ -3395,103 +3367,192 @@ async fn test_apple_ca_certs(depot: &Depot) {
     );
 }
 
+fn apple_command_device_input(
+    tenant: &TenantId,
+    udid: &str,
+    now: Timestamp,
+) -> AppleAuthenticateInput {
+    AppleAuthenticateInput {
+        tenant_id: tenant.clone(),
+        new_device_id: format!("apple-{udid}"),
+        udid: udid.to_owned(),
+        certificate_id: format!("cert-{udid}"),
+        tenant_max_devices: None,
+        device_name: None,
+        model: None,
+        model_identifier: None,
+        product_name: None,
+        os_version: None,
+        build_version: None,
+        serial_number: None,
+        now,
+    }
+}
+
+fn internal_command(
+    tenant: &TenantId,
+    id: &str,
+    device_id: &str,
+    requested_at: Timestamp,
+) -> NewDeviceAction {
+    NewDeviceAction {
+        id: id.to_owned(),
+        tenant_id: tenant.clone(),
+        device_id: device_id.to_owned(),
+        action_type: "device_information".to_owned(),
+        parameters: "{}".to_owned(),
+        encrypted_secret: None,
+        requested_at,
+        requested_by: None,
+    }
+}
+
 async fn test_apple_commands(depot: &Depot) {
     let tenant = create_test_tenant(depot, "Apple Commands").await;
+    let actor = actor_for(email("apple-commands-actor"));
     let now = apple_timestamp("2026-03-04T00:00:00Z");
-    let device_id = "apple-device-commands";
+    let device = apple_authenticated(
+        depot,
+        apple_command_device_input(&tenant, "UDID-COMMANDS", now),
+    )
+    .await;
+    let other = apple_authenticated(
+        depot,
+        apple_command_device_input(&tenant, "UDID-OTHER", now),
+    )
+    .await;
+    let device_id = device.id.clone();
 
-    let first = ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-1".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: device_id.to_owned(),
-            user_id: None,
-            command_type: "InstalledApplicationList".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now,
-        })
-        .await);
-    assert_eq!(first.state, mttx_depot::AppleCommandStatus::Queued);
-    assert_eq!(first.delivered_at, None);
-    assert_eq!(first.acknowledged_at, None);
-    assert_eq!(first.result, None);
-
-    let user_command = ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-user".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: device_id.to_owned(),
-            user_id: Some("user-1".to_owned()),
-            command_type: "UserList".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now.add_seconds(-1),
-        })
-        .await);
-    assert_eq!(user_command.user_id, Some("user-1".to_owned()));
-
-    let second = ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "apple-cmd-2".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: device_id.to_owned(),
-            user_id: None,
-            command_type: "DeviceInformation".to_owned(),
-            payload: "{\"queries\":[]}".to_owned(),
-            created_at: now.add_seconds(1),
-        })
-        .await);
-    assert_eq!(second.id, "apple-cmd-2");
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "apple-cmd-1",
+                &device_id,
+                "restart",
+                now,
+                &actor
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    assert!(matches!(
+        ok(depot
+            .device_action_create(internal_command(
+                &tenant,
+                "apple-cmd-2",
+                &device_id,
+                now.add_seconds(1)
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    assert!(matches!(
+        ok(depot
+            .device_action_create(action_request(
+                &tenant,
+                "apple-sync",
+                &device_id,
+                "sync",
+                now.add_seconds(2),
+                &actor
+            ))
+            .await),
+        DeviceActionCreateOutcome::Created(_)
+    ));
+    let listed: Vec<String> = ok(depot.device_action_list(&tenant, &device_id).await)
+        .into_iter()
+        .map(|action| action.id)
+        .collect();
+    assert_eq!(listed, ["apple-cmd-1", "apple-sync"]);
 
     let now2 = now.add_minutes(1);
-    let delivered = some(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await),
+    let first = some(
+        ok(depot.command_next(&tenant, &device_id, now2).await),
         "first delivered command",
     );
-    assert_eq!(delivered.id, "apple-cmd-1");
-    assert_eq!(delivered.state, mttx_depot::AppleCommandStatus::Delivered);
-    assert_eq!(delivered.delivered_at, Some(now2));
-    assert_eq!(delivered.acknowledged_at, None);
+    assert_eq!(first.id, "apple-cmd-1");
+    assert_eq!(first.state, CommandState::Delivered);
+    assert_eq!(first.delivered_at, Some(now2));
     assert_eq!(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await).map(|command| command.id),
+        ok(depot.command_next(&tenant, &device_id, now2).await).map(|command| command.id),
         Some("apple-cmd-2".to_owned())
     );
     assert_eq!(
-        ok(depot.apple_command_next(&tenant, device_id, now2).await),
+        ok(depot.command_next(&tenant, &device_id, now2).await),
         None
     );
 
     let now3 = now.add_minutes(2);
-    assert!(ok(depot
-        .apple_command_complete(
-            &tenant,
-            "apple-cmd-1",
-            "acknowledged",
-            Some("{\"ok\":true}"),
-            now3
-        )
-        .await));
-    assert!(!ok(depot
-        .apple_command_complete(
-            &tenant,
-            "apple-cmd-1",
-            "acknowledged",
-            Some("{\"ok\":true}"),
-            now3
-        )
-        .await));
-    assert!(!ok(depot
-        .apple_command_complete(&tenant, "missing", "acknowledged", None, now3)
-        .await));
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &other.id,
+                "apple-cmd-2",
+                AppleStatus::Acknowledged,
+                None,
+                now3
+            )
+            .await)
+        .is_none()
+    );
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                "apple-cmd-1",
+                AppleStatus::Acknowledged,
+                Some("{\"ok\":true}".to_owned()),
+                now3,
+            )
+            .await)
+        .is_some()
+    );
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                "apple-cmd-1",
+                AppleStatus::Acknowledged,
+                None,
+                now3
+            )
+            .await)
+        .is_none()
+    );
+    assert!(
+        ok(depot
+            .command_result(
+                &tenant,
+                &device_id,
+                "missing",
+                AppleStatus::Acknowledged,
+                None,
+                now3
+            )
+            .await)
+        .is_none()
+    );
 
-    let listed = ok(depot.apple_command_list(&tenant, device_id).await);
-    assert_eq!(listed.len(), 3);
-    assert_eq!(listed[0].id, "apple-cmd-user");
-    assert_eq!(listed[1].id, "apple-cmd-1");
-    assert_eq!(listed[2].id, "apple-cmd-2");
-    assert_eq!(listed[1].state, mttx_depot::AppleCommandStatus::Done);
-    assert_eq!(listed[1].acknowledged_at, Some(now3));
-    assert_eq!(listed[1].result, Some("{\"ok\":true}".to_owned()));
-    assert_eq!(listed[2].state, mttx_depot::AppleCommandStatus::Delivered);
+    let done = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "apple-cmd-1")
+            .await),
+        "finished command",
+    );
+    assert_eq!(done.state, CommandState::Completed);
+    assert_eq!(done.completed_at, Some(now3));
+    assert_eq!(done.result, Some("{\"ok\":true}".to_owned()));
+    let pending = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "apple-cmd-2")
+            .await),
+        "pending command",
+    );
+    assert_eq!(pending.state, CommandState::Delivered);
 }
 
 async fn test_apple_command_not_now(depot: &Depot) {
@@ -3500,116 +3561,95 @@ async fn test_apple_command_not_now(depot: &Depot) {
     let now = test_now();
     let device = apple_authenticated(
         depot,
-        AppleAuthenticateInput {
-            tenant_id: tenant.clone(),
-            new_device_id: "apple-notnow-device".to_owned(),
-            udid: "UDID-NOTNOW".to_owned(),
-            certificate_id: "cert-notnow".to_owned(),
-            tenant_max_devices: None,
-            device_name: None,
-            model: None,
-            model_identifier: None,
-            product_name: None,
-            os_version: None,
-            build_version: None,
-            serial_number: None,
-            now,
-        },
+        apple_command_device_input(&tenant, "UDID-NOTNOW", now),
     )
     .await;
+    let device_id = device.id.clone();
     assert!(matches!(
         ok(depot
             .device_action_create(action_request(
                 &tenant,
                 "act-apple-notnow",
-                &device.id,
+                &device_id,
                 "restart",
                 now,
-                &actor,
+                &actor
             ))
             .await),
         DeviceActionCreateOutcome::Created(_)
     ));
-    ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "act-apple-notnow".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: device.id.clone(),
-            user_id: None,
-            command_type: "restart".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now,
-        })
-        .await);
 
     let delivered = some(
         ok(depot
-            .apple_command_next(&tenant, &device.id, now.add_seconds(1))
+            .command_next(&tenant, &device_id, now.add_seconds(1))
             .await),
         "initial delivery",
     );
-    assert_eq!(delivered.state, mttx_depot::AppleCommandStatus::Delivered);
+    assert_eq!(delivered.state, CommandState::Delivered);
 
-    assert!(ok(depot
-        .apple_command_complete(
-            &tenant,
-            "act-apple-notnow",
-            "NotNow",
-            Some("[]"),
-            now.add_seconds(2),
-        )
-        .await));
-
-    let command = some(
-        ok(depot.apple_command_list(&tenant, &device.id).await)
-            .into_iter()
-            .find(|command| command.id == "act-apple-notnow"),
-        "NotNow command",
-    );
-    assert_eq!(command.state, mttx_depot::AppleCommandStatus::Queued);
-    assert_eq!(command.acknowledged_at, None);
-    assert_eq!(command.result, None);
-
-    let action = some(
+    assert!(
         ok(depot
-            .device_action_get(&tenant, &device.id, "act-apple-notnow")
-            .await),
-        "NotNow action",
+            .command_result(
+                &tenant,
+                &device_id,
+                "act-apple-notnow",
+                AppleStatus::NotNow,
+                Some("[]".to_owned()),
+                now.add_seconds(2),
+            )
+            .await)
+        .is_some()
     );
-    assert_eq!(action.delivered_at, Some(now.add_seconds(1)));
-    assert_eq!(action.acknowledged_at, None);
-    assert_eq!(action.completed_at, None);
-    assert_eq!(action.failed_at, None);
-    assert_eq!(action.error, None);
+    let deferred = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-apple-notnow")
+            .await),
+        "deferred action",
+    );
+    assert_eq!(deferred.state, CommandState::Deferred);
+    assert_eq!(deferred.delivered_at, Some(now.add_seconds(1)));
+    assert_eq!(deferred.acknowledged_at, None);
+    assert_eq!(deferred.result, None);
+    assert!(matches!(
+        ok(depot
+            .device_action_cancel(&tenant, &device_id, "act-apple-notnow", now.add_seconds(2))
+            .await),
+        DeviceActionCancelOutcome::InvalidState(_)
+    ));
 
     let redelivered = some(
         ok(depot
-            .apple_command_next(&tenant, &device.id, now.add_seconds(3))
+            .command_next(&tenant, &device_id, now.add_seconds(3))
             .await),
         "redelivered command",
     );
     assert_eq!(redelivered.id, "act-apple-notnow");
-    assert_eq!(redelivered.state, mttx_depot::AppleCommandStatus::Delivered);
+    assert_eq!(redelivered.state, CommandState::Delivered);
     assert_eq!(redelivered.delivered_at, Some(now.add_seconds(3)));
 
-    assert!(ok(depot
-        .apple_command_complete(
-            &tenant,
-            "act-apple-notnow",
-            "Acknowledged",
-            Some("{}"),
-            now.add_seconds(4),
-        )
-        .await));
-    let completed_action = some(
+    assert!(
         ok(depot
-            .device_action_get(&tenant, &device.id, "act-apple-notnow")
+            .command_result(
+                &tenant,
+                &device_id,
+                "act-apple-notnow",
+                AppleStatus::Acknowledged,
+                Some("{}".to_owned()),
+                now.add_seconds(4),
+            )
+            .await)
+        .is_some()
+    );
+    let completed = some(
+        ok(depot
+            .device_action_get(&tenant, &device_id, "act-apple-notnow")
             .await),
         "completed action",
     );
-    assert_eq!(completed_action.acknowledged_at, Some(now.add_seconds(4)));
-    assert_eq!(completed_action.completed_at, Some(now.add_seconds(4)));
-    assert_eq!(completed_action.failed_at, None);
+    assert_eq!(completed.state, CommandState::Completed);
+    assert_eq!(completed.acknowledged_at, Some(now.add_seconds(4)));
+    assert_eq!(completed.completed_at, Some(now.add_seconds(4)));
+    assert_eq!(completed.failed_at, None);
 }
 
 async fn test_apple_apns_requests(depot: &Depot) {
@@ -3782,17 +3822,6 @@ async fn test_apple_purge(depot: &Depot) {
         })
         .await);
     ok(depot
-        .apple_command_queue(NewAppleCommand {
-            id: "apple-purge-command".to_owned(),
-            tenant_id: tenant.clone(),
-            device_id: "apple-purge-device".to_owned(),
-            user_id: None,
-            command_type: "DeviceInformation".to_owned(),
-            payload: "{}".to_owned(),
-            created_at: now,
-        })
-        .await);
-    ok(depot
         .apple_apns_request_create(NewAppleApnsRequest {
             id: "apple-purge-apns".to_owned(),
             tenant_id: tenant.clone(),
@@ -3853,12 +3882,6 @@ async fn test_apple_purge(depot: &Depot) {
     assert_eq!(
         ok(depot.apple_certificate_get(&tenant, &certificate.id).await),
         None
-    );
-    assert!(
-        ok(depot
-            .apple_command_list(&tenant, "apple-purge-device")
-            .await)
-        .is_empty()
     );
     assert!(ok(depot.apple_apns_request_list(&tenant).await).is_empty());
 }
@@ -3944,7 +3967,7 @@ async fn purge_leaves_no_tenant_rows(depot: &Depot) {
     .fetch_all(depot.pool())
     .await
     .expect("list tenant tables");
-    assert!(tables.len() >= 16, "found only {tables:?}");
+    assert!(tables.len() >= 15, "found only {tables:?}");
     for (table,) in tables {
         let sql = match dialect {
             Dialect::Mysql => format!("SELECT COUNT(*) FROM `{table}`"),

@@ -256,23 +256,6 @@ fn status_str(state: DeviceState) -> &'static str {
     }
 }
 
-pub fn parse_action_kind(value: &str) -> Option<DeviceActionKind> {
-    use DeviceActionKind as K;
-    match value {
-        "sync" => Some(K::Sync),
-        "restart" => Some(K::Restart),
-        "shutdown" => Some(K::Shutdown),
-        "lock" => Some(K::Lock),
-        "wipe" => Some(K::Wipe),
-        "unenroll" => Some(K::Unenroll),
-        "clear_passcode" => Some(K::ClearPasscode),
-        "enable_lost_mode" => Some(K::EnableLostMode),
-        "disable_lost_mode" => Some(K::DisableLostMode),
-        "play_lost_mode_sound" => Some(K::PlayLostModeSound),
-        _ => None,
-    }
-}
-
 /// Canonical JSON object of an action's per-action parameters.
 pub fn action_parameters(action_type: &DeviceActionType) -> String {
     let mut value = serde_json::to_value(action_type).unwrap_or_default();
@@ -305,7 +288,10 @@ pub fn record_to_api(
         action_type: action_from_record(record)?,
         state: action_state_to_wire(record.state),
         requested_at: record.requested_at,
-        requested_by: record.requested_by.clone(),
+        requested_by: record
+            .requested_by
+            .clone()
+            .ok_or_else(|| format!("device action {} has no requester", record.id))?,
         delivered_at: record.delivered_at,
         acknowledged_at: record.acknowledged_at,
         completed_at: record.completed_at,
@@ -319,7 +305,7 @@ pub fn record_to_api(
 pub fn action_state_to_wire(state: CommandState) -> DeviceActionState {
     match state {
         CommandState::Queued => DeviceActionState::Queued,
-        CommandState::Delivered => DeviceActionState::Delivered,
+        CommandState::Delivered | CommandState::Deferred => DeviceActionState::Delivered,
         CommandState::Acknowledged => DeviceActionState::Acknowledged,
         CommandState::Completed => DeviceActionState::Completed,
         CommandState::Failed => DeviceActionState::Failed,
@@ -342,65 +328,28 @@ pub fn pin_purpose(action_id: &str) -> String {
     format!("device action pin v1:{action_id}")
 }
 
-/// Typed Apple MDM command types stored in `apple_commands`.
+/// What a device is sent as a command: an action someone requested, or the
+/// internal DeviceInformation query Apple devices are asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppleCommandKind {
-    Unenroll,
-    Wipe,
-    Restart,
-    Shutdown,
-    Lock,
-    ClearPasscode,
-    EnableLostMode,
-    DisableLostMode,
-    PlayLostModeSound,
+pub enum CommandKind {
+    Action(DeviceActionKind),
     DeviceInformation,
 }
 
-impl AppleCommandKind {
+impl CommandKind {
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "unenroll" => Some(Self::Unenroll),
-            "wipe" => Some(Self::Wipe),
-            "restart" => Some(Self::Restart),
-            "shutdown" => Some(Self::Shutdown),
-            "lock" => Some(Self::Lock),
-            "clear_passcode" => Some(Self::ClearPasscode),
-            "enable_lost_mode" => Some(Self::EnableLostMode),
-            "disable_lost_mode" => Some(Self::DisableLostMode),
-            "play_lost_mode_sound" => Some(Self::PlayLostModeSound),
-            "device_information" | "DeviceInformation" => Some(Self::DeviceInformation),
-            _ => None,
+        if value == "device_information" {
+            return Some(Self::DeviceInformation);
         }
+        serde_json::from_value(serde_json::Value::String(value.to_owned()))
+            .ok()
+            .map(Self::Action)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Unenroll => "unenroll",
-            Self::Wipe => "wipe",
-            Self::Restart => "restart",
-            Self::Shutdown => "shutdown",
-            Self::Lock => "lock",
-            Self::ClearPasscode => "clear_passcode",
-            Self::EnableLostMode => "enable_lost_mode",
-            Self::DisableLostMode => "disable_lost_mode",
-            Self::PlayLostModeSound => "play_lost_mode_sound",
+            Self::Action(kind) => kind.as_str(),
             Self::DeviceInformation => "device_information",
-        }
-    }
-
-    pub fn from_action_kind(kind: DeviceActionKind) -> Option<Self> {
-        match kind {
-            DeviceActionKind::Sync => None,
-            DeviceActionKind::Restart => Some(Self::Restart),
-            DeviceActionKind::Shutdown => Some(Self::Shutdown),
-            DeviceActionKind::Lock => Some(Self::Lock),
-            DeviceActionKind::Wipe => Some(Self::Wipe),
-            DeviceActionKind::Unenroll => Some(Self::Unenroll),
-            DeviceActionKind::ClearPasscode => Some(Self::ClearPasscode),
-            DeviceActionKind::EnableLostMode => Some(Self::EnableLostMode),
-            DeviceActionKind::DisableLostMode => Some(Self::DisableLostMode),
-            DeviceActionKind::PlayLostModeSound => Some(Self::PlayLostModeSound),
         }
     }
 }

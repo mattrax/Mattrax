@@ -4,7 +4,6 @@
 use crate::actions::Actor;
 use crate::world::{Auth, Failure, World};
 use http::Method;
-use serde_json::Value;
 
 impl World {
     /// A deleted or purged tenant is gone for everyone: it answers no one and
@@ -76,30 +75,14 @@ impl World {
                 )));
             }
         }
-        let actions: Vec<(String, String, String)> =
-            mttx_sql::query("SELECT id, state, state_data FROM device_actions")
+        let actions: Vec<(String, String)> =
+            mttx_sql::query("SELECT id, state FROM device_actions")
                 .fetch_all(pool)
                 .await
                 .map_err(|error| fail(error.to_string()))?;
-        for (id, state, data) in actions {
+        for (id, state) in actions {
             if mttx_depot::CommandState::parse(&state).is_none() {
                 return Err(fail(format!("device action {id} is stored as {state:?}")));
-            }
-            if !serde_json::from_str::<Value>(&data).is_ok_and(|value| value.is_object()) {
-                return Err(fail(format!("device action {id} has state data {data:?}")));
-            }
-        }
-        let commands: Vec<(String, String)> =
-            mttx_sql::query("SELECT state, state_data FROM apple_commands")
-                .fetch_all(pool)
-                .await
-                .map_err(|error| fail(error.to_string()))?;
-        for (state, data) in commands {
-            if mttx_depot::AppleCommandStatus::parse(&state).is_none() {
-                return Err(fail(format!("an Apple command is stored as {state:?}")));
-            }
-            if !serde_json::from_str::<Value>(&data).is_ok_and(|value| value.is_object()) {
-                return Err(fail(format!("an Apple command has state data {data:?}")));
             }
         }
         Ok(())

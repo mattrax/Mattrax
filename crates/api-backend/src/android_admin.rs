@@ -18,7 +18,7 @@ use mttx_depot::{
     DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
     DeviceActionListFilter, DeviceActionRecord, DeviceDeleteOutcome, DeviceListFilter,
     DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState as StoredDeviceState,
-    NewAppleCommand, NewDeviceAction, StoredDevice,
+    NewDeviceAction, StoredDevice,
 };
 use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -27,7 +27,7 @@ use ruse_openapi::OpenAPI;
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantPermissionLayer, problem};
 use crate::device_actions::{
-    AppleCommandKind, action_parameters, action_state_from_wire, android_capabilities,
+    CommandKind, action_parameters, action_state_from_wire, android_capabilities,
     apple_capabilities, available_actions, pin_purpose, record_to_api, unsupported_message,
 };
 use crate::http_util::OrInternal as _;
@@ -589,7 +589,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             parameters,
                             encrypted_secret: None,
                             requested_at: now,
-                            requested_by: actor,
+                            requested_by: Some(actor),
                         })
                         .await
                         .or_internal()?;
@@ -660,7 +660,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             parameters: parameters.clone(),
                             encrypted_secret,
                             requested_at: now,
-                            requested_by: actor,
+                            requested_by: Some(actor),
                         })
                         .await
                         .or_internal()?;
@@ -673,21 +673,6 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             return Err(device_not_found());
                         }
                     };
-                    if let Some(command_kind) = AppleCommandKind::from_action_kind(kind) {
-                        state
-                            .depot
-                            .apple_command_queue(NewAppleCommand {
-                                id: action_id,
-                                tenant_id: tenant.clone(),
-                                device_id: apple.id.clone(),
-                                user_id: None,
-                                command_type: command_kind.as_str().to_owned(),
-                                payload: parameters,
-                                created_at: now,
-                            })
-                            .await
-                            .or_internal()?;
-                    }
                     if kind == DeviceActionKind::Sync {
                         ensure_device_information_queued(&state, &tenant, &apple.id, now)
                             .await
@@ -802,16 +787,16 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .or_internal()?
             {
                 DeviceActionCancelOutcome::Cancelled(record) => {
-                    if record.platform == DepotDevicePlatform::Apple
-                        && matches!(
-                            crate::device_actions::parse_action_kind(&record.action_type),
-                            Some(DeviceActionKind::Unenroll | DeviceActionKind::Wipe)
-                        )
-                        && let Some(apple) = state
-                            .depot
-                            .apple_device_get(&tenant, &device_id)
-                            .await
-                            .or_internal()?
+                    if matches!(
+                        CommandKind::parse(&record.action_type),
+                        Some(CommandKind::Action(
+                            DeviceActionKind::Unenroll | DeviceActionKind::Wipe
+                        ))
+                    ) && let Some(apple) = state
+                        .depot
+                        .apple_device_get(&tenant, &device_id)
+                        .await
+                        .or_internal()?
                         && apple.state == AppleDeviceState::Unenrolling
                     {
                         let next_state = if apple.enrolled_at.is_some() {
@@ -829,6 +814,7 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
                 DeviceActionCancelOutcome::InvalidState(record) => Err(match record.state {
                     CommandState::Delivered
+                    | CommandState::Deferred
                     | CommandState::Acknowledged
                     | CommandState::Completed => action_already_delivered(),
                     CommandState::Failed => problem(

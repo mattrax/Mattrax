@@ -2,10 +2,9 @@
 //! and check-out.
 
 use crate::actions::{Actor, Role};
-use crate::apple::{AppleActionKind, REPUSH_SECONDS, failure, stored_command_state};
+use crate::apple::{AppleActionKind, REPUSH_SECONDS, failure};
 use crate::world::{Auth, Failure, World, expect};
 use http::Method;
-use mttx_domain::TenantId;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -15,8 +14,6 @@ impl World {
     /// - devices agree: the server lists exactly the model's Apple devices,
     ///   each in the state the model expects and recorded against the right
     ///   person, which also means one device per UDID;
-    /// - stored state is a machine state: every `apple_commands` row parses
-    ///   into its machine's state;
     /// - one action, one execution: a completed action was carried out by the
     ///   device exactly once.
     pub(crate) async fn check_apple(&mut self) -> Result<(), Failure> {
@@ -80,26 +77,10 @@ impl World {
                     ),
                 ));
             }
-            let tenant_id = TenantId::parse(&model.id)
-                .map_err(|error| failure("setup", format!("{error:?}")))?;
             for (index, device) in devices.iter().enumerate() {
                 let Some(device_id) = &device.id else {
                     continue;
                 };
-                let commands = self
-                    .shared
-                    .depot
-                    .apple_command_list(&tenant_id, device_id)
-                    .await
-                    .map_err(|error| {
-                        failure(
-                            "stored-state",
-                            format!("device {device_id}'s apple_commands don't load: {error}"),
-                        )
-                    })?;
-                for command in &commands {
-                    stored_command_state(command)?;
-                }
                 let detail = self
                     .call(
                         replica,
