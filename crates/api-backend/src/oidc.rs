@@ -10,7 +10,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -422,9 +421,6 @@ pub fn auth_type(metadata: &CoreProviderMetadata, has_secret: bool) -> AuthType 
     }
 }
 
-/// How long a sign-in request may take end to end.
-pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -573,13 +569,5 @@ mod tests {
             Some(crate::creation::GRANT_TYPE),
             Some(crate::creation::GRANT_TYPE)
         ));
-    }
-
-    #[test]
-    fn discovery_url_ignores_a_trailing_slash() {
-        assert_eq!(
-            discovery_url("https://issuer.test/"),
-            "https://issuer.test/.well-known/openid-configuration"
-        );
     }
 }

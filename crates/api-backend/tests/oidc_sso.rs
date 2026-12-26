@@ -6,11 +6,10 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Clock, Email, Timestamp};
+use mttx_domain::{Clock, Email};
+use mttx_testkit::TestClock;
 use mttx_testkit::{
     OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer, TestServerBuilder,
     unique_email,
@@ -19,24 +18,6 @@ use serde_json::json;
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
 const SESSION_COOKIE: &str = "__Host-mattrax_session";
-
-struct TestClock(Mutex<i64>);
-
-impl TestClock {
-    fn start() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
-    }
-
-    fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += seconds;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
 
 fn builder(fake: &OidcIssuer) -> TestServerBuilder {
     TestServer::builder().services_url(fake.issuer())
@@ -49,30 +30,6 @@ fn query(url: &str, key: &str) -> String {
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.into_owned())
         .unwrap_or_else(|| panic!("{key} missing from {url}"))
-}
-
-fn location_param(response: &TestResponse, key: &str) -> String {
-    query(response.header("location").expect("redirect location"), key)
-}
-
-fn set_cookie(response: &TestResponse, name: &str) -> Option<String> {
-    response
-        .headers
-        .get_all("set-cookie")
-        .iter()
-        .map(|value| value.to_str().unwrap().to_owned())
-        .find(|value| value.starts_with(&format!("{name}=")))
-}
-
-fn cookie_value(set_cookie: &str) -> String {
-    set_cookie
-        .split(';')
-        .next()
-        .unwrap()
-        .split_once('=')
-        .unwrap()
-        .1
-        .to_owned()
 }
 
 async fn start(server: &TestServer) -> TestResponse {
@@ -92,9 +49,9 @@ async fn finish(
     email: &str,
     verified: bool,
 ) -> TestResponse {
-    let binding = cookie_value(&set_cookie(started, SIGNIN_COOKIE).expect("binding cookie"));
-    let nonce = location_param(started, "nonce");
-    let state = location_param(started, "state");
+    let binding = started.cookie(SIGNIN_COOKIE).expect("binding cookie");
+    let nonce = started.location_param("nonce");
+    let state = started.location_param("state");
     fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
@@ -109,7 +66,7 @@ async fn sign_in(server: &TestServer, fake: &OidcIssuer, email: &str) -> String 
     let finished = finish(server, fake, &started, email, true)
         .await
         .assert_status(StatusCode::SEE_OTHER);
-    cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"))
+    finished.cookie(SESSION_COOKIE).expect("session cookie")
 }
 
 fn session_request<'a>(server: &'a TestServer, secret: &'a str) -> mttx_testkit::TestRequest<'a> {
@@ -150,7 +107,7 @@ async fn the_sign_in_page_form_post_signs_a_browser_in() {
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, client)
         ))]
     );
-    let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
+    let secret = finished.cookie(SESSION_COOKIE).expect("session cookie");
     session_request(&server, &secret)
         .send()
         .await
@@ -185,7 +142,7 @@ async fn a_mattrax_sign_in_starts_at_cloud_services_with_pkce_state_and_nonce() 
         ["email", "offline_access", "openid", "profile"],
         "{scope}"
     );
-    let binding = set_cookie(&started, SIGNIN_COOKIE).expect("binding cookie");
+    let binding = started.set_cookie(SIGNIN_COOKIE).expect("binding cookie");
     for attribute in ["HttpOnly", "Secure", "SameSite=None"] {
         assert!(binding.contains(attribute), "{binding}");
     }
@@ -225,7 +182,7 @@ async fn the_redirect_uri_given_to_the_identity_provider_is_served_by_this_serve
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;
     let started = start(&server).await;
-    let redirect = location_param(&started, "redirect_uri");
+    let redirect = started.location_param("redirect_uri");
     let path = url::Url::parse(&redirect).unwrap().path().to_owned();
     let response = server.get(path.clone()).send().await;
     assert_ne!(
@@ -249,11 +206,12 @@ async fn signing_in_through_mattrax_creates_a_cookie_session_and_returns_to_the_
         Some(format!("{PUBLIC_URL}/").as_str())
     );
 
-    let session = set_cookie(&finished, SESSION_COOKIE).expect("session cookie");
+    let header = finished.set_cookie(SESSION_COOKIE).expect("session cookie");
     for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
-        assert!(session.contains(attribute), "{session}");
+        assert!(header.contains(attribute), "{header}");
     }
-    let body = session_request(&server, &cookie_value(&session))
+    let session = finished.cookie(SESSION_COOKIE).expect("session cookie");
+    let body = session_request(&server, &session)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -271,7 +229,7 @@ async fn any_mattrax_account_signs_in_without_a_tenant_and_an_unverified_email_d
     let finished = finish(&server, &fake, &started, outsider.as_str(), false)
         .await
         .assert_status(StatusCode::SEE_OTHER);
-    let secret = cookie_value(&set_cookie(&finished, SESSION_COOKIE).expect("session cookie"));
+    let secret = finished.cookie(SESSION_COOKIE).expect("session cookie");
     let body = session_request(&server, &secret)
         .send()
         .await
@@ -306,13 +264,9 @@ async fn the_callback_must_come_from_the_browser_that_started_sign_in() {
     let server = builder(&fake).build().await;
     let owner = unique_email("owner");
     let started = start(&server).await;
-    let state = location_param(&started, "state");
+    let state = started.location_param("state");
     fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
-    fake.set_identity(
-        Some(&location_param(&started, "nonce")),
-        owner.as_str(),
-        true,
-    );
+    fake.set_identity(Some(&started.location_param("nonce")), owner.as_str(), true);
 
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
@@ -333,14 +287,10 @@ async fn tampered_states_and_callbacks_without_a_code_or_state_are_refused() {
     let server = builder(&fake).build().await;
     let owner = unique_email("owner");
     let started = start(&server).await;
-    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
-    let state = location_param(&started, "state");
+    let binding = started.cookie(SIGNIN_COOKIE).unwrap();
+    let state = started.location_param("state");
     fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
-    fake.set_identity(
-        Some(&location_param(&started, "nonce")),
-        owner.as_str(),
-        true,
-    );
+    fake.set_identity(Some(&started.location_param("nonce")), owner.as_str(), true);
 
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}x"))
@@ -397,8 +347,8 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let owner = unique_email("owner");
 
     let started = start(&server).await;
-    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
-    let state = location_param(&started, "state");
+    let binding = started.cookie(SIGNIN_COOKIE).unwrap();
+    let state = started.location_param("state");
     server
         .get(format!(
             "/auth/sso/callback?error=access_denied&state={state}"
@@ -419,8 +369,8 @@ async fn identity_provider_failures_never_sign_anyone_in() {
     let nonce_mismatch = json!({ "aud": server.server_key_id().await, "sub": owner.as_str() });
     fake.set_claims(nonce_mismatch);
     fake.set_identity(Some("some-other-nonce"), owner.as_str(), true);
-    let binding = cookie_value(&set_cookie(&started, SIGNIN_COOKIE).unwrap());
-    let state = location_param(&started, "state");
+    let binding = started.cookie(SIGNIN_COOKIE).unwrap();
+    let state = started.location_param("state");
     server
         .get(format!("/auth/sso/callback?code=code-1&state={state}"))
         .header("cookie", format!("{SIGNIN_COOKIE}={binding}"))

@@ -2,16 +2,40 @@ use mttx_domain::EntropyRng;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Clock as _, Email, Identifier, SystemClock, SystemEntropy, TenantId, Timestamp};
+use mttx_domain::{Clock, Email, Identifier, SystemClock, SystemEntropy, TenantId, Timestamp};
 use ulid::Ulid;
 
 /// The current time, read from the wall clock. Test code that needs a clock
 /// the test controls should use `TestServerBuilder::clock` instead.
 pub fn now() -> Timestamp {
     SystemClock.now()
+}
+
+/// A clock that starts at a given time and only moves with `advance`.
+pub struct TestClock(Mutex<i64>);
+
+impl TestClock {
+    pub fn start() -> Arc<Self> {
+        Self::at(now().unix_timestamp())
+    }
+
+    pub fn at(seconds: i64) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(seconds)))
+    }
+
+    pub fn advance(&self, seconds: i64) {
+        *self.0.lock().expect("test clock lock") += seconds;
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_unix_timestamp(*self.0.lock().expect("test clock lock")).expect("test time")
+    }
 }
 
 /// A fresh identifier of type `T`, from the operating system's clock and

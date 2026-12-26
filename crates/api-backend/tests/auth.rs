@@ -6,33 +6,14 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
 use http::StatusCode;
 use mttx_api_backend::access::Origin;
 use mttx_api_backend::sessions;
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Clock, Email, TenantId, Timestamp};
+use mttx_domain::{Email, TenantId};
+use mttx_testkit::TestClock;
 use mttx_testkit::{DpopKey, PUBLIC_URL, TestResponseExt, TestServer, unique_email};
 use serde_json::json;
-
-struct TestClock(Mutex<i64>);
-
-impl TestClock {
-    fn start() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
-    }
-
-    fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += seconds;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
 
 async fn cookie_session_through(
     server: &TestServer,

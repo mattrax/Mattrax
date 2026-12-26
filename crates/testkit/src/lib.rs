@@ -60,6 +60,6 @@ pub use response::TestResponseExt;
 pub use ruse::test::{TestRequest, TestResponse};
 pub use saml::{IDP_ENTITY_ID, IDP_SSO_URL, SamlIdp, SamlPost};
 pub use server::{PUBLIC_URL, TestServer, TestServerBuilder, TestTenant, unique_email};
-pub use util::{TestDir, eventually, minimal_config, new_id, new_ulid, now, test_rng};
+pub use util::{TestClock, TestDir, eventually, minimal_config, new_id, new_ulid, now, test_rng};
 
 pub use http::{Method, StatusCode};

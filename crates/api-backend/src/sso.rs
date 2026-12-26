@@ -127,13 +127,6 @@ pub fn mattrax_runtime(services_url: &str, key_id: &str) -> ProviderRuntime {
     }
 }
 
-/// The parsed metadata of inline SAML XML and its identity key:
-/// `saml:{entity_id}#{sha256 of the sorted signing certificates}`.
-pub struct InlineSaml {
-    pub descriptor: IdpDescriptor,
-    pub identity: String,
-}
-
 /// Parses IdP metadata, refusing aggregates and documents past their
 /// `validUntil`.
 fn parse_saml_metadata(xml: &[u8]) -> Result<IdpDescriptor, String> {
@@ -173,7 +166,9 @@ fn current(descriptor: &IdpDescriptor, now: SystemTime) -> Result<(), String> {
     Ok(())
 }
 
-pub fn saml_inline(xml: &str, now: SystemTime) -> Result<InlineSaml, String> {
+/// Parses inline SAML metadata, with its identity key:
+/// `saml:{entity_id}#{sha256 of the sorted signing certificates}`.
+fn saml_inline(xml: &str, now: SystemTime) -> Result<(IdpDescriptor, String), String> {
     let descriptor = parse_saml_metadata(xml.as_bytes())?;
     current(&descriptor, now)?;
     let mut fingerprints: Vec<[u8; 32]> = descriptor
@@ -188,10 +183,7 @@ pub fn saml_inline(xml: &str, now: SystemTime) -> Result<InlineSaml, String> {
     }
     let digest = hex::encode(hasher.finalize());
     let identity = format!("saml:{}#{digest}", descriptor.entity_id);
-    Ok(InlineSaml {
-        descriptor,
-        identity,
-    })
+    Ok((descriptor, identity))
 }
 
 fn resolve_text(text: &Text, secrets: &BTreeMap<SecretRef, String>) -> Result<String, String> {
@@ -237,11 +229,11 @@ pub fn tenant_runtime(
                 )
             }
             (None, Some(xml)) => {
-                let inline = saml_inline(&resolve_text(xml, secrets)?, now)?;
-                let valid_until = inline.descriptor.valid_until.and_then(timestamp);
+                let (descriptor, identity) = saml_inline(&resolve_text(xml, secrets)?, now)?;
+                let valid_until = descriptor.valid_until.and_then(timestamp);
                 (
-                    Protocol::Saml(SamlRuntime::Inline(Arc::new(inline.descriptor))),
-                    inline.identity,
+                    Protocol::Saml(SamlRuntime::Inline(Arc::new(descriptor))),
+                    identity,
                     valid_until,
                 )
             }
@@ -268,11 +260,7 @@ fn oidc_runtime(
     config: &OidcConfig,
     secrets: &BTreeMap<SecretRef, String>,
 ) -> Result<OidcRuntime, String> {
-    let client_id = config
-        .client_id
-        .as_ref()
-        .map(|text| resolve_text(text, secrets))
-        .transpose()?
+    let client_id = resolve_opt(&config.client_id, secrets)?
         .ok_or_else(|| "a sign-in provider needs client_id".to_owned())?;
     Ok(OidcRuntime {
         issuer: resolve_text(&config.issuer, secrets)?,
@@ -408,22 +396,9 @@ pub fn safe_return(value: &str) -> Result<String, Errors<()>> {
     }
 }
 
-pub fn callback_url(state: &ApiState) -> String {
-    format!(
-        "{}/auth/sso/callback",
-        state.base_url().trim_end_matches('/')
-    )
-}
-
-pub fn acs_url(state: &ApiState) -> String {
-    format!("{}/auth/sso/acs", state.base_url().trim_end_matches('/'))
-}
-
-pub fn metadata_url(state: &ApiState) -> String {
-    format!(
-        "{}/auth/sso/metadata",
-        state.base_url().trim_end_matches('/')
-    )
+/// A URL under `/auth/sso` on this server.
+fn sso_url(state: &ApiState, path: &str) -> String {
+    format!("{}/auth/sso/{path}", state.base_url().trim_end_matches('/'))
 }
 
 /// Takes the sign-in `id` for its callback. It must exist and belong to the
@@ -486,7 +461,7 @@ pub async fn start(
         binding: hex::encode(crypto::hash_secret(&binding_secret)),
         saml_tracker: None,
     };
-    let redirect = match &provider.protocol {
+    let url = match &provider.protocol {
         Protocol::Oidc(runtime) => {
             let runtime =
                 &client_credentials(state, provider, runtime).map_err(services_unavailable)?;
@@ -520,11 +495,12 @@ pub async fn start(
             for (key, value) in &runtime.authorization_params {
                 request = request.add_extra_param(key.clone(), value.clone());
             }
-            let (url, _, _) = request.url();
-            Dispatch::Redirect(url)
+            request.url().0
         }
         Protocol::Saml(runtime) => {
-            let idp = saml_descriptor(state, provider.policy, runtime).await?;
+            let idp = saml_descriptor(state, provider.policy, runtime, false)
+                .await?
+                .ok_or_else(|| internal("the SAML metadata cache returned nothing"))?;
             let sp = service_provider(state)?;
             let result = sp
                 .start_login(
@@ -549,13 +525,13 @@ pub async fn start(
                     .seal(&saml_tracker_key(state))
                     .map_err(|error| internal(error.to_string()))?,
             );
-            result.dispatch
+            let Dispatch::Redirect(url) = result.dispatch else {
+                return Err(internal(
+                    "the identity provider needs a form post, which isn't supported",
+                ));
+            };
+            url
         }
-    };
-    let Dispatch::Redirect(url) = redirect else {
-        return Err(internal(
-            "the identity provider needs a form post, which isn't supported",
-        ));
     };
     let now = state.now();
     let bytes = serde_json::to_vec(&sign_in).map_err(internal)?;
@@ -651,45 +627,24 @@ pub async fn metadata_descriptor(
         .transpose()
 }
 
-/// The IdP's descriptor: parsed from inline metadata, or from the cached
-/// `metadata_url` document.
+/// The IdP's descriptor: inline metadata, or the cached `metadata_url` document.
+/// With `refetch`, a `metadata_url` document is fetched again when its copy is
+/// old enough, which gives `None`. Inline metadata only changes with a deployment.
 async fn saml_descriptor(
     state: &ApiState,
     policy: Policy,
     runtime: &SamlRuntime,
-) -> Result<IdpDescriptor, Errors<()>> {
-    match runtime {
-        SamlRuntime::Inline(descriptor) => Ok((**descriptor).clone()),
-        SamlRuntime::MetadataUrl(url) => metadata_descriptor(
-            &state.saml_metadata,
-            &*state.egress,
-            state.now(),
-            policy,
-            url,
-            false,
-        )
-        .await
-        .map_err(MetadataError::into_problem)?
-        .ok_or_else(|| internal("the SAML metadata cache returned nothing")),
-    }
-}
-
-/// A newly fetched descriptor for `metadata_url` providers, when a refetch is
-/// due. Inline metadata only changes with a deployment, so it gives `None`.
-async fn refetched_saml_descriptor(
-    state: &ApiState,
-    policy: Policy,
-    runtime: &SamlRuntime,
+    refetch: bool,
 ) -> Result<Option<IdpDescriptor>, Errors<()>> {
     match runtime {
-        SamlRuntime::Inline(_) => Ok(None),
+        SamlRuntime::Inline(descriptor) => Ok((!refetch).then(|| (**descriptor).clone())),
         SamlRuntime::MetadataUrl(url) => metadata_descriptor(
             &state.saml_metadata,
             &*state.egress,
             state.now(),
             policy,
             url,
-            true,
+            refetch,
         )
         .await
         .map_err(MetadataError::into_problem),
@@ -697,9 +652,9 @@ async fn refetched_saml_descriptor(
 }
 
 fn service_provider(state: &ApiState) -> Result<ServiceProvider, Errors<()>> {
-    let acs = acs_url(state);
+    let acs = sso_url(state, "acs");
     ServiceProvider::new(ServiceProviderConfig {
-        entity_id: metadata_url(state),
+        entity_id: sso_url(state, "metadata"),
         acs: vec![SsoResponseEndpoint::post(acs, 0, true)],
         slo: Vec::<Endpoint>::new(),
         name_id_formats: vec![NameIdFormat::EmailAddress],
@@ -765,7 +720,9 @@ pub async fn acs(
             format!("invalid SAML login tracker: {error}"),
         )
     })?;
-    let idp = saml_descriptor(state, provider.policy, runtime).await?;
+    let idp = saml_descriptor(state, provider.policy, runtime, false)
+        .await?
+        .ok_or_else(|| internal("the SAML metadata cache returned nothing"))?;
     let sp = service_provider(state)?;
     let response_xml = base64::engine::general_purpose::STANDARD
         .decode(saml_response)
@@ -778,7 +735,7 @@ pub async fn acs(
             binding: SsoResponseBinding::HttpPost,
             relay_state: Some(relay_state),
             tracker: Some(&tracker),
-            expected_destination: &acs_url(state),
+            expected_destination: &sso_url(state, "acs"),
             now: system_time(state.now()),
             clock_skew: Duration::from_secs(60),
             replay_cache: None,
@@ -788,7 +745,7 @@ pub async fn acs(
     };
     let assertion = match consume(&idp) {
         Ok(assertion) => assertion,
-        Err(error) => match refetched_saml_descriptor(state, provider.policy, runtime).await? {
+        Err(error) => match saml_descriptor(state, provider.policy, runtime, true).await? {
             Some(refetched) => consume(&refetched)
                 .map_err(|error| unauthorized_code("saml-rejected", error.to_string()))?,
             None => return Err(unauthorized_code("saml-rejected", error.to_string())),
@@ -828,16 +785,9 @@ pub async fn acs(
     let email = saml_email(&assertion);
     let mut claims = serde_json::Map::new();
     for attribute in assertion.attributes() {
-        let values: Vec<Value> = attribute
-            .values
-            .iter()
-            .cloned()
-            .map(Value::String)
-            .collect();
-        let value = if values.len() == 1 {
-            values[0].clone()
-        } else {
-            Value::Array(values)
+        let value = match attribute.values.as_slice() {
+            [single] => Value::String(single.clone()),
+            values => Value::Array(values.iter().cloned().map(Value::String).collect()),
         };
         claims.insert(attribute.name.clone(), value);
     }
@@ -1079,7 +1029,8 @@ fn oidc_client(
         .cloned()
         .ok_or_else(|| "the identity provider has no token endpoint".to_owned())?;
     let auth_type = oidc::auth_type(&metadata, runtime.client_secret.is_some());
-    let redirect = RedirectUrl::new(callback_url(state)).map_err(|error| error.to_string())?;
+    let redirect =
+        RedirectUrl::new(sso_url(state, "callback")).map_err(|error| error.to_string())?;
     Ok(CoreClient::from_provider_metadata(
         metadata,
         ClientId::new(runtime.client_id.clone()),

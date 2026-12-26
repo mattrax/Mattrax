@@ -19,10 +19,6 @@ use mttx_testkit::{
 };
 use serde_json::json;
 
-async fn new_server() -> TestServer {
-    TestServer::builder().fake_oidc().build().await
-}
-
 async fn started(server: &TestServer, start: &EnrollmentStart) -> EnrollmentStartResponse {
     server
         .start_enrollment(start)
@@ -42,7 +38,7 @@ async fn tenant_with_limit(server: &TestServer, max_devices: u32) -> TestTenant 
 
 #[tokio::test]
 async fn the_enrollment_url_offers_the_tenant_without_signing_in() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let info = server
@@ -75,7 +71,7 @@ async fn discover(server: &TestServer, query: &str) -> mttx_testkit::MdmResponse
 
 #[tokio::test]
 async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.tenant().await;
     let config = android_config(&tenant, ManagementMode::WorkProfile, vec![camera_policy()]);
     server.deploy(&tenant, &config).await;
@@ -117,7 +113,7 @@ async fn the_enrollment_url_token_discovers_the_server_key_and_the_tenants_mode(
 
 #[tokio::test]
 async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     discover(&server, "token=mtenr_unknown")
         .await
         .assert_error(StatusCode::NOT_FOUND, "tenant-not-found");
@@ -143,7 +139,7 @@ async fn discovery_refuses_unknown_tokens_disabled_tenants_and_ambiguous_queries
 
 #[tokio::test]
 async fn rotating_the_token_stops_the_old_enrollment_url() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let old = server.enrollment_token(&tenant.id).await;
     let rotated = server
@@ -187,7 +183,7 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
 
 #[tokio::test]
 async fn an_approved_enrollment_records_the_device_and_its_user() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let device = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -205,7 +201,7 @@ async fn an_approved_enrollment_records_the_device_and_its_user() {
 
 #[tokio::test]
 async fn completing_again_returns_the_same_device() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
@@ -234,7 +230,7 @@ async fn completing_again_returns_the_same_device() {
 
 #[tokio::test]
 async fn completion_waits_for_approval_and_stops_after_a_denial() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
@@ -263,7 +259,7 @@ async fn completion_waits_for_approval_and_stops_after_a_denial() {
 
 #[tokio::test]
 async fn completion_needs_the_proof_of_the_key_the_session_started_with() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
     let start = EnrollmentStart::token(&token, ManagementMode::DeviceOwner);
@@ -297,7 +293,7 @@ async fn completion_needs_the_proof_of_the_key_the_session_started_with() {
 
 #[tokio::test]
 async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let token = server.enrollment_token(&tenant.id).await;
 
@@ -326,7 +322,7 @@ async fn start_refuses_unknown_tokens_other_modes_and_unsigned_requests() {
 
 #[tokio::test]
 async fn a_key_that_enrolled_cannot_enroll_again_through_another_approval() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.android_tenant().await;
     let device = server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -352,7 +348,7 @@ async fn a_key_that_enrolled_cannot_enroll_again_through_another_approval() {
 
 #[tokio::test]
 async fn the_tenant_device_limit_is_enforced_at_completion() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = tenant_with_limit(&server, 1).await;
     server
         .enroll_android(&tenant, ManagementMode::DeviceOwner)
@@ -378,7 +374,7 @@ async fn the_tenant_device_limit_is_enforced_at_completion() {
 
 #[tokio::test]
 async fn only_device_managers_can_enroll_a_shared_device() {
-    let server = new_server().await;
+    let server = TestServer::builder().fake_oidc().build().await;
     let tenant = server.tenant().await;
     let member = unique_email("member");
     let mut config = android_config(&tenant, ManagementMode::DeviceOwner, vec![camera_policy()]);

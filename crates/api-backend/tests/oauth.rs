@@ -6,10 +6,9 @@
 )]
 #![allow(clippy::unwrap_used)]
 
-use std::sync::{Arc, Mutex};
-
 use http::StatusCode;
-use mttx_domain::{Clock, Timestamp};
+use mttx_domain::Clock;
+use mttx_testkit::TestClock;
 use mttx_testkit::{
     Credential, DpopKey, OidcIssuer, PUBLIC_URL, TestResponse, TestResponseExt, TestServer,
     unique_email,
@@ -22,36 +21,8 @@ const TOKEN_PATH: &str = "/oauth/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const CODE_ALPHABET: &str = "BCDFGHJKLMNPQRSTVWXZ";
 
-struct TestClock(Mutex<i64>);
-
-impl TestClock {
-    fn start() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(mttx_testkit::now().unix_timestamp())))
-    }
-
-    fn advance(&self, seconds: i64) {
-        *self.0.lock().unwrap() += seconds;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
-
 fn builder(fake: &OidcIssuer) -> mttx_testkit::TestServerBuilder {
     TestServer::builder().services_url(fake.issuer())
-}
-
-fn location_param(response: &TestResponse, key: &str) -> String {
-    let location = response.header("location").expect("redirect location");
-    url::Url::parse(location)
-        .expect("redirect URL")
-        .query_pairs()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_else(|| panic!("{key} missing from {location}"))
 }
 
 fn oauth_error(response: &TestResponse) -> String {
@@ -100,8 +71,8 @@ async fn sign_in(
         .await
         .assert_status(StatusCode::SEE_OTHER);
     let binding = start.cookie(SIGNIN_COOKIE).expect("binding cookie");
-    let nonce = location_param(&start, "nonce");
-    let state = location_param(&start, "state");
+    let nonce = start.location_param("nonce");
+    let state = start.location_param("state");
     fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": email, "name": "Person" }));
     fake.set_identity(Some(&nonce), email, verified);
     server
@@ -379,8 +350,8 @@ async fn approval_and_sign_in_cookies_are_locked_down() {
     }
 
     let owner = unique_email("owner");
-    let nonce = location_param(&start, "nonce");
-    let state = location_param(&start, "state");
+    let nonce = start.location_param("nonce");
+    let state = start.location_param("state");
     fake.set_claims(json!({ "aud": server.server_key_id().await, "sub": owner.as_str() }));
     fake.set_identity(Some(&nonce), owner.as_str(), true);
     let callback = server

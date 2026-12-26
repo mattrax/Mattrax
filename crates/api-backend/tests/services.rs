@@ -10,13 +10,12 @@
 //! `usage`, `purged` and APNs signing.
 
 use mttx_api::{Health, ServicesState, StartAppleApnsResponse, TenantView};
-use std::sync::{Arc, Mutex};
 
-use mttx_domain::{Clock, Timestamp};
 use mttx_services_sdk::{
     AccessReply, AccessRequest, Account, Allowance, ApnsSignReply, CloudRequest, HelloReply,
     HostedAllowance, Outcome, ServerRequest,
 };
+use mttx_testkit::TestClock;
 use mttx_testkit::{
     CloudSocket, Credential, DpopKey, FakeCloud, StatusCode, TestResponseExt as _, TestServer,
     eventually,
@@ -237,14 +236,6 @@ async fn answer_usage(socket: &mut CloudSocket, tenant: &mttx_domain::TenantId, 
     socket.respond(&request.id, outcome);
 }
 
-struct TestClock(Mutex<i64>);
-
-impl Clock for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_unix_timestamp(*self.0.lock().unwrap()).unwrap()
-    }
-}
-
 fn hosted(allowed_devices: Option<u32>, valid_until: i64) -> Allowance {
     Allowance::Hosted(HostedAllowance {
         allowed_devices,
@@ -291,7 +282,7 @@ async fn limit_asking(
 #[tokio::test]
 async fn a_hosted_tenant_is_held_to_its_allowance_until_it_expires() {
     let start = mttx_testkit::now().unix_timestamp();
-    let clock = Arc::new(TestClock(Mutex::new(start)));
+    let clock = TestClock::at(start);
     let cloud = FakeCloud::new();
     let server = TestServer::builder()
         .fake_oidc()
@@ -351,7 +342,7 @@ async fn a_hosted_tenant_is_held_to_its_allowance_until_it_expires() {
     );
     assert_eq!(limit_without_asking(&server, &tenant.id).await, Some(9));
 
-    *clock.0.lock().unwrap() += 60;
+    clock.advance(60);
     assert_eq!(
         limit_asking(&server, &mut socket, &tenant.id, unavailable()).await,
         Some(2)

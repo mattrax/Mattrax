@@ -470,8 +470,3 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
         }),
     })
 }
-
-/// The newest session's claims timestamp, for tests and diagnostics.
-pub fn age_seconds(now: Timestamp, checked_at: Timestamp) -> i64 {
-    now.unix_timestamp() - checked_at.unix_timestamp()
-}

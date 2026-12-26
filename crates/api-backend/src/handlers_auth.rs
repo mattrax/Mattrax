@@ -243,10 +243,7 @@ async fn finish(state: &ApiState, signed: SignedIn) -> Result<http::Response<Bod
     let clear = clear_cookie(BINDING_COOKIE, "None");
     if let Some(approval) = signed.approval.clone() {
         let secret = approvals::signed_in(state, &approval, &signed).await?;
-        let location = format!(
-            "{}/approvals/{approval}",
-            state.base_url().trim_end_matches('/')
-        );
+        let location = safe_location(state, &format!("/approvals/{approval}"));
         return redirect(&location, &[clear, approval_cookie(&secret)]);
     }
     if let Some(tenant) = &signed.tenant {

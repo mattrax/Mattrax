@@ -13,15 +13,9 @@ use tokio::sync::RwLock;
 pub const TTL_SECONDS: i64 = 600;
 pub const REFETCH_SECONDS: i64 = 60;
 
-#[derive(Clone, Debug)]
-struct Entry<T> {
-    value: T,
-    fetched_at: Timestamp,
-}
-
 #[derive(Debug)]
 pub struct FetchCache<T> {
-    entries: RwLock<BTreeMap<(String, Policy), Entry<T>>>,
+    entries: RwLock<BTreeMap<(String, Policy), (T, Timestamp)>>,
 }
 
 impl<T> Default for FetchCache<T> {
@@ -30,10 +24,6 @@ impl<T> Default for FetchCache<T> {
             entries: RwLock::new(BTreeMap::new()),
         }
     }
-}
-
-fn age(now: Timestamp, fetched_at: Timestamp) -> i64 {
-    now.unix_timestamp() - fetched_at.unix_timestamp()
 }
 
 impl<T: Clone> FetchCache<T> {
@@ -49,13 +39,10 @@ impl<T: Clone> FetchCache<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        let key = (key.to_owned(), policy);
-        if let Some(entry) = self.entries.read().await.get(&key)
-            && (0..TTL_SECONDS).contains(&age(now, entry.fetched_at))
-        {
-            return Ok(entry.value.clone());
+        match self.young(key, policy, now, TTL_SECONDS).await {
+            Some(value) => Ok(value),
+            None => self.store(key, policy, now, fetch).await,
         }
-        self.store(key, now, fetch).await
     }
 
     /// A fresh fetch of `key`, or `None` when its copy is younger than `REFETCH_SECONDS`.
@@ -70,18 +57,28 @@ impl<T: Clone> FetchCache<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        let key = (key.to_owned(), policy);
-        if let Some(entry) = self.entries.read().await.get(&key)
-            && (0..REFETCH_SECONDS).contains(&age(now, entry.fetched_at))
+        if self
+            .young(key, policy, now, REFETCH_SECONDS)
+            .await
+            .is_some()
         {
             return Ok(None);
         }
-        self.store(key, now, fetch).await.map(Some)
+        self.store(key, policy, now, fetch).await.map(Some)
+    }
+
+    async fn young(&self, key: &str, policy: Policy, now: Timestamp, window: i64) -> Option<T> {
+        let entries = self.entries.read().await;
+        let (value, fetched_at) = entries.get(&(key.to_owned(), policy))?;
+        (0..window)
+            .contains(&(now.unix_timestamp() - fetched_at.unix_timestamp()))
+            .then(|| value.clone())
     }
 
     async fn store<E, F, Fut>(
         &self,
-        key: (String, Policy),
+        key: &str,
+        policy: Policy,
         now: Timestamp,
         fetch: F,
     ) -> Result<T, E>
@@ -90,13 +87,10 @@ impl<T: Clone> FetchCache<T> {
         Fut: Future<Output = Result<T, E>>,
     {
         let value = fetch().await?;
-        self.entries.write().await.insert(
-            key,
-            Entry {
-                value: value.clone(),
-                fetched_at: now,
-            },
-        );
+        self.entries
+            .write()
+            .await
+            .insert((key.to_owned(), policy), (value.clone(), now));
         Ok(value)
     }
 }
