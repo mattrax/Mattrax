@@ -156,7 +156,7 @@ async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
         ok(depot.tenant_grants_lookup(&[old]).await),
         vec![tenant.clone()]
     );
-    let created = match ok(depot
+    let created = expect!(depot
         .deployment_create(
             &tenant,
             NewDeployment {
@@ -167,12 +167,7 @@ async fn tenant_grants_are_replaced_on_activation(depot: &Depot) {
                 warnings: Vec::new(),
             },
             &actor_for(owner.clone()),
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     ok(depot
         .deployment_approve(
             &tenant,

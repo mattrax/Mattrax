@@ -9,6 +9,15 @@
 //! is configured. Each case creates fresh unique identifiers so the suite can
 //! be run repeatedly against the same database.
 
+macro_rules! expect {
+    ($e:expr, $p:pat => $v:expr) => {
+        match ok($e.await) {
+            $p => $v,
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    };
+}
+
 mod auth;
 #[path = "../common/mod.rs"]
 mod common;
@@ -131,7 +140,7 @@ pub async fn run(depot: &Depot) {
     test_device_actions(depot).await;
     test_device_action_pages(depot).await;
     test_device_delete(depot).await;
-    test_android_pki_and_leases(depot).await;
+    test_android_pki_state(depot).await;
     test_android_wake_rows(depot).await;
     test_android_cleanup(depot).await;
     test_android_deployment_wakes(depot).await;
@@ -241,20 +250,14 @@ async fn test_tenant_lifecycle(depot: &Depot) {
     let id = new_id::<TenantId>();
     create_tenant(depot, &id, "Lifecycle", &owner, &[]).await;
 
-    let deleted = match ok(depot.tenant_delete(&id).await) {
-        TenantDelete::Deleted(tenant) => tenant,
-        TenantDelete::NotFound => panic!("the tenant exists"),
-    };
+    let deleted = expect!(depot.tenant_delete(&id), TenantDelete::Deleted(tenant) => tenant);
     let deleted_at = some(deleted.deleted_at, "deleted_at");
     assert_eq!(deleted.restore_by, Some(deleted_at.add_days(30)));
     assert_eq!(ok(depot.tenant_get(&id).await), None);
     assert_eq!(ok(depot.tenant_get_any(&id).await), Some(deleted.clone()));
     assert_eq!(ok(depot.tenant_delete(&id).await), TenantDelete::NotFound);
 
-    let restored = match ok(depot.tenant_restore(&id).await) {
-        TenantRestore::Restored(tenant) => tenant,
-        other => panic!("unexpected restore outcome: {other:?}"),
-    };
+    let restored = expect!(depot.tenant_restore(&id), TenantRestore::Restored(tenant) => tenant);
     assert_eq!(restored.deleted_at, None);
     assert_eq!(restored.active_deployment, Some(version(1)));
     assert_eq!(ok(depot.tenant_get(&id).await), Some(restored));
@@ -361,7 +364,7 @@ async fn test_deployments(depot: &Depot) {
         DeploymentCreate::MissingFiles(vec![missing_a, missing_b])
     );
 
-    let dep2 = match ok(depot
+    let dep2 = expect!(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
@@ -372,12 +375,7 @@ async fn test_deployments(depot: &Depot) {
                 warnings: vec![],
             },
             &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         dep2,
         Deployment {
@@ -399,18 +397,13 @@ async fn test_deployments(depot: &Depot) {
     assert_eq!(detail2.files.len(), 1);
 
     let grant2 = unique_bytes();
-    let approved2 = match ok(depot
+    let approved2 = expect!(depot
         .deployment_approve(
             &tenant_id,
             version(2),
             &actor_other,
             plan(false, vec![grant2], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected approve outcome: {other:?}"),
-    };
+        ), DeploymentApprove::Approved(deployment) => deployment);
     assert_eq!(approved2.state, DeploymentState::Active);
     assert_eq!(approved2.activations.len(), 1);
     assert_eq!(approved2.activations[0].seq, 2);
@@ -444,7 +437,7 @@ async fn test_deployments(depot: &Depot) {
         DeploymentApprove::NotFound
     );
 
-    let dep3 = match ok(depot
+    let dep3 = expect!(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
@@ -455,12 +448,7 @@ async fn test_deployments(depot: &Depot) {
                 warnings: vec![],
             },
             &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(dep3.base, Some(version(2)));
     ok(depot
         .deployment_create(
@@ -475,60 +463,40 @@ async fn test_deployments(depot: &Depot) {
             &actor_owner,
         )
         .await);
-    let approved4 = match ok(depot
+    let approved4 = expect!(depot
         .deployment_approve(
             &tenant_id,
             version(4),
             &actor_owner,
             plan(false, vec![], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected approve outcome: {other:?}"),
-    };
+        ), DeploymentApprove::Approved(deployment) => deployment);
     assert_eq!(approved4.state, DeploymentState::Active);
-    match ok(depot
-        .deployment_approve(
-            &tenant_id,
-            version(3),
-            &actor_owner,
-            plan(false, vec![], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Warnings(warnings) => {
-            assert_eq!(warnings.len(), 1);
-            assert_eq!(warnings[0].code, "stale-base");
-        }
-        other => panic!("a stale pending deployment needs force: {other:?}"),
-    }
-    let approved3 = match ok(depot
+    expect!(depot
+    .deployment_approve(
+        &tenant_id,
+        version(3),
+        &actor_owner,
+        plan(false, vec![], None),
+    ), DeploymentApprove::Warnings(warnings) => {
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "stale-base");
+    });
+    let approved3 = expect!(depot
         .deployment_approve(
             &tenant_id,
             version(3),
             &actor_owner,
             plan(true, vec![], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected forced approve outcome: {other:?}"),
-    };
+        ), DeploymentApprove::Approved(deployment) => deployment);
     assert_eq!(approved3.state, DeploymentState::Active);
 
-    let rolled_back = match ok(depot
+    let rolled_back = expect!(depot
         .deployment_approve(
             &tenant_id,
             version(2),
             &actor_owner,
             plan(false, vec![], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("a rollback needs no force: {other:?}"),
-    };
+        ), DeploymentApprove::Approved(deployment) => deployment);
     assert_eq!(rolled_back.state, DeploymentState::Active);
     assert_eq!(rolled_back.activations.len(), 2);
     let page = ok(depot
@@ -561,7 +529,7 @@ async fn test_deployments(depot: &Depot) {
         pointer: "/tenant/access".to_owned(),
         message: "stored warning".to_owned(),
     };
-    let dep5 = match ok(depot
+    let dep5 = expect!(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
@@ -572,12 +540,7 @@ async fn test_deployments(depot: &Depot) {
                 warnings: vec![warned.clone()],
             },
             &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         ok(depot
             .deployment_approve(
@@ -589,22 +552,17 @@ async fn test_deployments(depot: &Depot) {
             .await),
         DeploymentApprove::Warnings(vec![warned.clone()])
     );
-    let forced = match ok(depot
+    let forced = expect!(depot
         .deployment_approve(
             &tenant_id,
             dep5.version,
             &actor_owner,
             plan(true, vec![], None),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(deployment) => deployment,
-        other => panic!("unexpected forced approve outcome: {other:?}"),
-    };
+        ), DeploymentApprove::Approved(deployment) => deployment);
     assert_eq!(forced.warnings, vec![warned]);
 
     let domain = "acme.example.test";
-    let dep6 = match ok(depot
+    let dep6 = expect!(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
@@ -615,12 +573,7 @@ async fn test_deployments(depot: &Depot) {
                 warnings: vec![],
             },
             &actor_owner,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     ok(depot
         .deployment_approve(
             &tenant_id,
@@ -639,7 +592,7 @@ async fn test_deployments(depot: &Depot) {
     );
     let rival = new_id::<TenantId>();
     create_tenant(depot, &rival, "Rival", &other, &[]).await;
-    let rival_deployment = match ok(depot
+    let rival_deployment = expect!(depot
         .deployment_create(
             &rival,
             NewDeployment {
@@ -650,12 +603,7 @@ async fn test_deployments(depot: &Depot) {
                 warnings: vec![],
             },
             &actor_other,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
     assert_eq!(
         ok(depot
             .deployment_approve(
@@ -682,110 +630,136 @@ async fn test_deployments(depot: &Depot) {
     assert_eq!(ok(depot.tenant_find_by_domain(domain).await), None);
 }
 
+#[derive(Clone)]
+struct Stored {
+    value: Vec<u8>,
+    expires: Timestamp,
+}
+
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+}
+
 async fn test_ephemeral_values(depot: &Depot) {
-    let now = test_now();
-    let later = now.add_seconds(60);
-    let kind = format!("test-kind-{}", new_id::<TenantId>());
-    let other_kind = format!("other-kind-{}", new_id::<TenantId>());
-    let key = format!("key-{}", new_id::<TenantId>());
-    let short = format!("short-{}", new_id::<TenantId>());
-    let cas = format!("cas-{}", new_id::<TenantId>());
-    let taken = format!("taken-{}", new_id::<TenantId>());
+    for seed in [
+        0x9e37_79b9_7f4a_7c15_u64,
+        0x2545_f491_4f6c_dd1d,
+        0x1234_5678_9abc_def1,
+    ] {
+        ephemeral_model_run(depot, seed).await;
+    }
+}
 
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &key, b"first", later, now)
-        .await));
-    assert!(!ok(depot
-        .ephemeral_insert(&kind, &key, b"second", later, now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &key, now).await),
-        Some(b"first".to_vec())
-    );
-    assert!(ok(depot
-        .ephemeral_insert(&other_kind, &key, b"other", later, now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&other_kind, &key, now).await),
-        Some(b"other".to_vec())
-    );
+async fn ephemeral_model_run(depot: &Depot, seed: u64) {
+    let run = new_id::<TenantId>();
+    let kinds: Vec<String> = (0..2)
+        .map(|index| format!("prop-kind-{run}-{index}"))
+        .collect();
+    let keys: Vec<String> = (0..3)
+        .map(|index| format!("prop-key-{run}-{index}"))
+        .collect();
+    let lease = format!("prop-lease-{run}");
+    let holders = ["holder-a", "holder-b"];
+    let payloads: [&[u8]; 3] = [b"alpha", b"beta", b""];
+    let mut rng = Xorshift(seed);
+    let mut now = test_now();
+    let mut stored: BTreeMap<(usize, usize), Stored> = BTreeMap::new();
+    let mut lease_holder: Option<(&str, Timestamp)> = None;
 
-    let expires = now.add_seconds(10);
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &short, b"short", expires, now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &short, now).await),
-        Some(b"short".to_vec())
-    );
-    assert_eq!(ok(depot.ephemeral_get(&kind, &short, expires).await), None);
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &short, b"reborn", later, expires)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &short, expires).await),
-        Some(b"reborn".to_vec())
-    );
+    for _ in 0..150 {
+        now = now.add_seconds(rng.below(20) as i64);
+        let slot = (rng.below(2) as usize, rng.below(3) as usize);
+        let (kind, key) = (kinds[slot.0].as_str(), keys[slot.1].as_str());
+        let payload = payloads[rng.below(3) as usize];
+        let live = stored
+            .get(&slot)
+            .filter(|entry| entry.expires > now)
+            .cloned();
+        let guess = Sha256::from_bytes(
+            live.as_ref()
+                .map_or(payload, |entry| entry.value.as_slice()),
+        );
+        let expected = if rng.below(2) == 0 {
+            guess
+        } else {
+            Sha256::from_bytes(payload)
+        };
+        let matches = live
+            .as_ref()
+            .is_some_and(|entry| Sha256::from_bytes(&entry.value) == expected);
 
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &cas, b"v1", later, now)
-        .await));
-    assert!(!ok(depot
-        .ephemeral_update(&kind, &cas, &sha("not-v1"), b"v2", now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &cas, now).await),
-        Some(b"v1".to_vec())
-    );
-    assert!(ok(depot
-        .ephemeral_update(&kind, &cas, &Sha256::from_bytes(b"v1"), b"v2", now)
-        .await));
-    assert!(!ok(depot
-        .ephemeral_update(&kind, &cas, &Sha256::from_bytes(b"v1"), b"v3", now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &cas, now).await),
-        Some(b"v2".to_vec())
-    );
-    assert!(!ok(depot
-        .ephemeral_update(
-            &kind,
-            &short,
-            &Sha256::from_bytes(b"reborn"),
-            b"late",
-            later
-        )
-        .await));
-
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &taken, b"once", later, now)
-        .await));
-    assert_eq!(
-        ok(depot.ephemeral_take(&kind, &taken, now).await),
-        Some(b"once".to_vec())
-    );
-    assert_eq!(ok(depot.ephemeral_take(&kind, &taken, now).await), None);
-    assert_eq!(ok(depot.ephemeral_get(&kind, &taken, now).await), None);
-
-    let purged = format!("purged-{}", new_id::<TenantId>());
-    assert!(ok(depot
-        .ephemeral_insert(&kind, &purged, b"gone", now.add_seconds(15), now)
-        .await));
-    let purge_at = now.add_seconds(20);
-    assert!(ok(depot.ephemeral_purge(purge_at).await) >= 1);
-    assert_eq!(ok(depot.ephemeral_get(&kind, &purged, now).await), None);
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &short, purge_at).await),
-        Some(b"reborn".to_vec())
-    );
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &key, purge_at).await),
-        Some(b"first".to_vec())
-    );
-    assert_eq!(
-        ok(depot.ephemeral_get(&kind, &cas, purge_at).await),
-        Some(b"v2".to_vec())
-    );
+        match rng.below(7) {
+            0 => {
+                let expires = now.add_seconds(rng.below(40) as i64);
+                let inserted = ok(depot
+                    .ephemeral_insert(kind, key, payload, expires, now)
+                    .await);
+                assert_eq!(inserted, live.is_none());
+                if inserted {
+                    stored.insert(
+                        slot,
+                        Stored {
+                            value: payload.to_vec(),
+                            expires,
+                        },
+                    );
+                }
+            }
+            1 => assert_eq!(
+                ok(depot.ephemeral_get(kind, key, now).await),
+                live.map(|entry| entry.value)
+            ),
+            2 => {
+                let swapped = ok(depot
+                    .ephemeral_update(kind, key, &expected, payload, now)
+                    .await);
+                assert_eq!(swapped, matches);
+                if swapped {
+                    stored.get_mut(&slot).expect("live value").value = payload.to_vec();
+                }
+            }
+            3 => {
+                assert_eq!(
+                    ok(depot.ephemeral_take(kind, key, now).await),
+                    live.map(|entry| entry.value)
+                );
+                stored.remove(&slot);
+            }
+            4 => {
+                let taken = ok(depot.ephemeral_take_if(kind, key, &expected, now).await);
+                assert_eq!(taken, matches);
+                if taken {
+                    stored.remove(&slot);
+                }
+            }
+            5 => {
+                let expired = stored.values().filter(|entry| entry.expires <= now).count() as u64;
+                assert!(ok(depot.ephemeral_purge(now).await) >= expired);
+                stored.retain(|_, entry| entry.expires > now);
+            }
+            _ => {
+                let holder = holders[rng.below(2) as usize];
+                let expires = now.add_seconds(rng.below(60) as i64 + 1);
+                let free = lease_holder
+                    .as_ref()
+                    .is_none_or(|(current, until)| *current == holder || *until <= now);
+                assert_eq!(
+                    ok(depot.lease_acquire(&lease, holder, now, expires).await),
+                    free
+                );
+                if free {
+                    lease_holder = Some((holder, expires));
+                }
+            }
+        }
+    }
 }
 
 fn unique_bytes() -> [u8; 32] {
@@ -820,7 +794,7 @@ async fn test_secret_detail(depot: &Depot) {
         .await);
     assert_eq!(first.created_by, first_by);
     let actor = actor_for(email("secret-detail-owner"));
-    let created = match ok(depot
+    let created = expect!(depot
         .deployment_create(
             &tenant_id,
             NewDeployment {
@@ -834,12 +808,7 @@ async fn test_secret_detail(depot: &Depot) {
                 warnings: vec![],
             },
             &actor,
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        ), DeploymentCreate::Created(deployment) => deployment);
 
     let second_by = actor_for(email("secret-second-author"));
     ok(depot
@@ -960,7 +929,7 @@ async fn activate_with_domain(
     tag: &str,
     domain: Option<&str>,
 ) {
-    let created = match ok(depot
+    let created = expect!(depot
         .deployment_create(
             tenant,
             NewDeployment {
@@ -971,24 +940,14 @@ async fn activate_with_domain(
                 warnings: Vec::new(),
             },
             &account(owner),
-        )
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
-    match ok(depot
+        ), DeploymentCreate::Created(deployment) => deployment);
+    expect!(depot
         .deployment_approve(
             tenant,
             created.version,
             &account(owner),
             plan(false, Vec::new(), domain),
-        )
-        .await)
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected approve outcome: {other:?}"),
-    }
+        ), DeploymentApprove::Approved(_) => {})
 }
 
 async fn test_android_policies_and_domains(depot: &Depot) {
@@ -1116,13 +1075,8 @@ async fn create_enrolled_device(
         "approval-{}",
         DeviceId::generate(&SystemClock, &SystemEntropy)
     );
-    match ok(depot
-        .device_enroll(new_enrollment(tenant, mode, &key, &approval, None))
-        .await)
-    {
-        DeviceEnrollOutcome::Enrolled(device) => device,
-        other => panic!("unexpected enrollment outcome: {other:?}"),
-    }
+    expect!(depot
+        .device_enroll(new_enrollment(tenant, mode, &key, &approval, None)), DeviceEnrollOutcome::Enrolled(device) => device)
 }
 
 /// An approved enrollment for one device key.
@@ -1160,10 +1114,7 @@ async fn test_android_device_enrollment(depot: &Depot) {
         subject: "subject".to_owned(),
         email: Some("owner@example.com".to_owned()),
     });
-    let device = match ok(depot.device_enroll(first.clone()).await) {
-        DeviceEnrollOutcome::Enrolled(device) => device,
-        other => panic!("unexpected outcome: {other:?}"),
-    };
+    let device = expect!(depot.device_enroll(first.clone()), DeviceEnrollOutcome::Enrolled(device) => device);
     assert_eq!(device.enrolled_user, first.enrolled_user);
     assert_eq!(device.approval_id, "approval-a");
     assert_eq!(
@@ -1178,10 +1129,7 @@ async fn test_android_device_enrollment(depot: &Depot) {
         "approval-a",
         None,
     );
-    match ok(depot.device_enroll(retry).await) {
-        DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id),
-        other => panic!("unexpected retry outcome: {other:?}"),
-    }
+    expect!(depot.device_enroll(retry), DeviceEnrollOutcome::Existing(found) => assert_eq!(found.id, device.id));
 
     let other = new_enrollment(
         &tenant,
@@ -1465,7 +1413,7 @@ async fn test_device_actions(depot: &Depot) {
         DeviceActionCreateOutcome::DeviceNotFound
     );
     let before_wake = ok(depot.wake_latest_id().await);
-    let wipe = match ok(depot
+    let wipe = expect!(depot
         .device_action_create(action_request(
             &tenant,
             "act-wipe-1",
@@ -1473,12 +1421,7 @@ async fn test_device_actions(depot: &Depot) {
             "wipe",
             now,
             &actor,
-        ))
-        .await)
-    {
-        DeviceActionCreateOutcome::Created(record) => record,
-        other => panic!("unexpected create outcome: {other:?}"),
-    };
+        )), DeviceActionCreateOutcome::Created(record) => record);
     assert_eq!(wipe.id, "act-wipe-1");
     assert_eq!(wipe.tenant_id, tenant);
     assert_eq!(wipe.device_id, device_id);
@@ -1506,23 +1449,18 @@ async fn test_device_actions(depot: &Depot) {
     assert_eq!(wakes.len(), 1);
     assert_eq!(wakes[0].reason, WakeReason::CommandQueued);
 
-    match ok(depot
-        .device_action_create(action_request(
-            &tenant,
-            "act-wipe-duplicate",
-            &device_id,
-            "wipe",
-            now.add_seconds(1),
-            &actor,
-        ))
-        .await)
-    {
-        DeviceActionCreateOutcome::AlreadyPending(record) => {
-            assert_eq!(record.id, "act-wipe-1");
-        }
-        other => panic!("expected AlreadyPending, got {other:?}"),
-    }
-    let _lock = match ok(depot
+    expect!(depot
+    .device_action_create(action_request(
+        &tenant,
+        "act-wipe-duplicate",
+        &device_id,
+        "wipe",
+        now.add_seconds(1),
+        &actor,
+    )), DeviceActionCreateOutcome::AlreadyPending(record) => {
+        assert_eq!(record.id, "act-wipe-1");
+    });
+    let _lock = expect!(depot
         .device_action_create(action_request(
             &tenant,
             "act-lock-1",
@@ -1530,21 +1468,11 @@ async fn test_device_actions(depot: &Depot) {
             "lock",
             now,
             &actor,
-        ))
-        .await)
-    {
-        DeviceActionCreateOutcome::Created(record) => record,
-        other => panic!("unexpected lock create outcome: {other:?}"),
-    };
+        )), DeviceActionCreateOutcome::Created(record) => record);
 
     let cancel_now = now.add_seconds(2);
-    let cancelled = match ok(depot
-        .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now)
-        .await)
-    {
-        DeviceActionCancelOutcome::Cancelled(record) => record,
-        other => panic!("unexpected cancel outcome: {other:?}"),
-    };
+    let cancelled = expect!(depot
+        .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now), DeviceActionCancelOutcome::Cancelled(record) => record);
     assert_eq!(cancelled.cancelled_at, Some(cancel_now));
     assert_eq!(
         ok(depot
@@ -1552,18 +1480,13 @@ async fn test_device_actions(depot: &Depot) {
             .await),
         DeviceActionCancelOutcome::NotFound
     );
-    match ok(depot
-        .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now)
-        .await)
-    {
-        DeviceActionCancelOutcome::InvalidState(record) => {
-            assert_eq!(record.cancelled_at, Some(cancel_now));
-        }
-        other => panic!("expected InvalidState, got {other:?}"),
-    }
+    expect!(depot
+    .device_action_cancel(&tenant, &device_id, "act-wipe-1", cancel_now), DeviceActionCancelOutcome::InvalidState(record) => {
+        assert_eq!(record.cancelled_at, Some(cancel_now));
+    });
 
     let wipe_now = now.add_seconds(3);
-    match ok(depot
+    expect!(depot
         .device_action_create(action_request(
             &tenant,
             "act-wipe-2",
@@ -1571,12 +1494,7 @@ async fn test_device_actions(depot: &Depot) {
             "wipe",
             wipe_now,
             &actor,
-        ))
-        .await)
-    {
-        DeviceActionCreateOutcome::Created(_) => {}
-        other => panic!("expected retry create, got {other:?}"),
-    }
+        )), DeviceActionCreateOutcome::Created(_) => {});
 
     let deliver_now = now.add_seconds(4);
     let delivered = some(
@@ -1610,18 +1528,13 @@ async fn test_device_actions(depot: &Depot) {
         "delivered action",
     );
     assert_eq!(delivered_action.delivered_at, Some(deliver_now));
-    match ok(depot
+    expect!(depot
         .device_action_cancel(
             &tenant,
             &device_id,
             "act-wipe-2",
             deliver_now.add_seconds(1),
-        )
-        .await)
-    {
-        DeviceActionCancelOutcome::InvalidState(_) => {}
-        other => panic!("expected InvalidState after delivery, got {other:?}"),
-    }
+        ), DeviceActionCancelOutcome::InvalidState(_) => {});
 
     let ack_now = now.add_seconds(5);
     let acknowledged = some(
@@ -2457,7 +2370,7 @@ async fn test_device_delete(depot: &Depot) {
     assert!(ok(depot.apple_command_list(&tenant, &apple.id).await).is_empty());
 }
 
-async fn test_android_pki_and_leases(depot: &Depot) {
+async fn test_android_pki_state(depot: &Depot) {
     let key = format!("pki-{}", new_id::<TenantId>());
     let now = test_now();
     assert_eq!(ok(depot.pki_state_get(&key).await), None);
@@ -2478,33 +2391,6 @@ async fn test_android_pki_and_leases(depot: &Depot) {
         ok(depot.pki_state_get(&format!("{key}-missing")).await),
         None
     );
-
-    let name = format!("lease-{}", new_id::<TenantId>());
-    assert!(ok(depot
-        .lease_acquire(&name, "holder-a", now, now.add_seconds(60))
-        .await));
-    assert!(ok(depot
-        .lease_acquire(&name, "holder-a", now.add_seconds(10), now.add_seconds(120))
-        .await));
-    assert!(!ok(depot
-        .lease_acquire(&name, "holder-b", now.add_seconds(20), now.add_seconds(180))
-        .await));
-    assert!(ok(depot
-        .lease_acquire(
-            &name,
-            "holder-b",
-            now.add_seconds(121),
-            now.add_seconds(240)
-        )
-        .await));
-    assert!(!ok(depot
-        .lease_acquire(
-            &name,
-            "holder-a",
-            now.add_seconds(122),
-            now.add_seconds(300)
-        )
-        .await));
 }
 
 async fn test_android_wake_rows(depot: &Depot) {
@@ -2661,29 +2547,14 @@ async fn test_android_deployment_wakes(depot: &Depot) {
         files: Vec::new(),
         warnings: vec![],
     };
-    let dep1 = match ok(depot
-        .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor)
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
-    let dep2 = match ok(depot
-        .deployment_create(&tenant, make_deployment(sha("android-wake-2")), &actor)
-        .await)
-    {
-        DeploymentCreate::Created(deployment) => deployment,
-        other => panic!("unexpected deployment create outcome: {other:?}"),
-    };
+    let dep1 = expect!(depot
+        .deployment_create(&tenant, make_deployment(sha("android-wake-1")), &actor), DeploymentCreate::Created(deployment) => deployment);
+    let dep2 = expect!(depot
+        .deployment_create(&tenant, make_deployment(sha("android-wake-2")), &actor), DeploymentCreate::Created(deployment) => deployment);
 
     let base = ok(depot.wake_latest_id().await);
-    match ok(depot
-        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
-        .await)
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected approve outcome: {other:?}"),
-    }
+    expect!(depot
+        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
     let wakes_a = ok(depot.wake_list_after(&device_a.id, base, 200).await);
     assert_eq!(wakes_a.len(), 1);
     assert_eq!(wakes_a[0].reason, WakeReason::DesiredStateChanged);
@@ -2693,13 +2564,8 @@ async fn test_android_deployment_wakes(depot: &Depot) {
     let after_approve_a = wakes_a[0].id;
     let after_approve_b = wakes_b[0].id;
 
-    match ok(depot
-        .deployment_approve(&tenant, dep2.version, &actor, plan(true, Vec::new(), None))
-        .await)
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected force approve outcome: {other:?}"),
-    }
+    expect!(depot
+        .deployment_approve(&tenant, dep2.version, &actor, plan(true, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
     let wakes_a2 = ok(depot
         .wake_list_after(&device_a.id, after_approve_a, 200)
         .await);
@@ -2713,13 +2579,8 @@ async fn test_android_deployment_wakes(depot: &Depot) {
     let after_force_a = wakes_a2[0].id;
     let after_force_b = wakes_b2[0].id;
 
-    match ok(depot
-        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None))
-        .await)
-    {
-        DeploymentApprove::Approved(_) => {}
-        other => panic!("unexpected rollback outcome: {other:?}"),
-    }
+    expect!(depot
+        .deployment_approve(&tenant, dep1.version, &actor, plan(false, Vec::new(), None)), DeploymentApprove::Approved(_) => {});
     let wakes_a3 = ok(depot
         .wake_list_after(&device_a.id, after_force_a, 200)
         .await);
@@ -3295,23 +3156,13 @@ async fn test_apple_devices(depot: &Depot) {
     assert!(!ok(depot.apple_device_clear_push(&tenant, "missing").await));
 
     let now7 = now.add_minutes(7);
-    let unenrolling = match ok(depot
-        .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolling, now7)
-        .await)
-    {
-        AppleDeviceStateUpdate::Updated(device) => device,
-        other => panic!("unexpected unenrolling transition: {other:?}"),
-    };
+    let unenrolling = expect!(depot
+        .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolling, now7), AppleDeviceStateUpdate::Updated(device) => device);
     assert_eq!(unenrolling.state, AppleDeviceState::Unenrolling);
     assert_eq!(unenrolling.unenrolled_at, None);
     let now8 = now.add_minutes(8);
-    let unenrolled = match ok(depot
-        .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolled, now8)
-        .await)
-    {
-        AppleDeviceStateUpdate::Updated(device) => device,
-        other => panic!("unexpected unenrolled transition: {other:?}"),
-    };
+    let unenrolled = expect!(depot
+        .apple_device_set_state(&tenant, "apple-dev-1", AppleDeviceState::Unenrolled, now8), AppleDeviceStateUpdate::Updated(device) => device);
     assert_eq!(unenrolled.state, AppleDeviceState::Unenrolled);
     assert_eq!(unenrolled.unenrolled_at, Some(now8));
     assert_eq!(
