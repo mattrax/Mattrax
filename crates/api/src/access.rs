@@ -5,12 +5,14 @@
 //! [`TenantPermissionIncludingDeleted`]. The [`V1`] API's policy makes the
 //! compiler reject an endpoint without one.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
-use mttx_domain::{Actor, Email, Permission, PermissionSet, SessionId};
+use mttx_domain::{Actor, Email, Permission, PermissionSet, Timestamp};
 use ruse::middleware::list::{Cons, Nil};
 use ruse::security::{ApiKey, ApiKeyIn, ApiKeyName, Bearer, Name};
 use ruse::{ApiDef, Middleware};
+use serde::{Deserialize, Serialize};
 
 /// A permission as a type, so a route can name it.
 pub trait PermissionMarker: 'static {
@@ -98,44 +100,60 @@ pub type TenantSecurity = (
     Bearer<BearerToken>,
 );
 
-/// One caller, as the request's credential showed it. Built only by the auth guards.
+/// Who signed in or presented a token: the provider's identity and its verified claims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(flatten)]
+    pub actor: Actor,
+    /// The verified claims, as JSON.
+    #[serde(default)]
+    pub claims: BTreeMap<String, serde_json::Value>,
+}
+
+/// The stored session a request used, as the server keys it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionKey(pub String);
+
+/// A caller's sign-in: its session and when the session's claims were last
+/// checked with the provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRef {
+    /// The stored session. `None` for a Mattrax SSO ID token, which has none.
+    pub key: Option<SessionKey>,
+    pub claims_checked_at: Timestamp,
+}
+
+/// One caller, as the request's credential showed it: who it is, and the
+/// session it came through, if any. Built only by the auth guards.
 #[derive(Clone, Debug)]
 pub struct Caller {
-    actor: Actor,
-    session: Option<SessionId>,
+    identity: Identity,
+    session: Option<SessionRef>,
 }
 
 impl Caller {
-    /// A caller from a browser cookie or DPoP session.
     #[doc(hidden)]
-    pub fn __from_session(actor: Actor, session: SessionId) -> Self {
-        Self {
-            actor,
-            session: Some(session),
-        }
-    }
-
-    /// A caller from a bearer token. Tokens have no session.
-    #[doc(hidden)]
-    pub fn __from_bearer(actor: Actor) -> Self {
-        Self {
-            actor,
-            session: None,
-        }
+    pub fn __new(identity: Identity, session: Option<SessionRef>) -> Self {
+        Self { identity, session }
     }
 
     /// Who is calling: the identity the provider asserted.
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    /// Who is calling, as the audit trail records it.
     pub fn actor(&self) -> &Actor {
-        &self.actor
+        &self.identity.actor
     }
 
     /// The verified email address, if the provider asserted one.
     pub fn email(&self) -> Option<&Email> {
-        self.actor.email.as_ref()
+        self.identity.actor.email.as_ref()
     }
 
     /// The session the request used. Absent for bearer tokens.
-    pub fn session(&self) -> Option<&SessionId> {
+    pub fn session(&self) -> Option<&SessionRef> {
         self.session.as_ref()
     }
 }
@@ -168,7 +186,7 @@ impl TenantCaller {
         self.caller.email()
     }
 
-    pub fn session(&self) -> Option<&SessionId> {
+    pub fn session(&self) -> Option<&SessionRef> {
         self.caller.session()
     }
 

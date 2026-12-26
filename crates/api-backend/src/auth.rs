@@ -16,7 +16,7 @@ use mttx_domain::{DeploymentVersion, Permission, PermissionSet, Tenant, TenantId
 use ruse::{Body, Errors, LayerRequest, Next, StatusCode};
 use serde::Serialize;
 
-use crate::access::{CompiledAccess, Who};
+use crate::access::CompiledAccess;
 use crate::config_cache::CachedConfig;
 use crate::http_util::build;
 use crate::sessions;
@@ -80,14 +80,17 @@ pub fn session_expired<L: ruse::ResponseSet>(
 
 /// The `401 session-expired` for a caller a tenant's access rules no longer
 /// accept, naming the tenant's provider that matches the session.
-fn tenant_session_expired<L: ruse::ResponseSet>(context: &TenantContext, who: &Who) -> Errors<L> {
+fn tenant_session_expired<L: ruse::ResponseSet>(
+    context: &TenantContext,
+    caller: &Caller,
+) -> Errors<L> {
     let tenant = &context.tenant.id;
-    let provider = who.session.as_ref().and_then(|_| {
+    let provider = caller.session().and_then(|_| {
         context
             .access
             .providers
             .iter()
-            .find(|provider| !provider.token && provider.identity == who.identity.provider)
+            .find(|provider| !provider.token && provider.identity == caller.actor().provider)
             .map(|provider| provider.id.clone())
     });
     session_expired(
@@ -234,27 +237,6 @@ pub fn present(
     Err(unauthorized("sign in to continue"))
 }
 
-/// A checked caller: who it is and the session it came through, if any.
-#[derive(Clone, Debug)]
-pub struct Authenticated {
-    pub who: Who,
-}
-
-impl Authenticated {
-    /// The API's view of the caller.
-    pub fn caller(&self) -> Caller {
-        match self
-            .who
-            .session
-            .as_ref()
-            .and_then(|session| session.id.clone())
-        {
-            Some(session) => Caller::__from_session(self.who.identity.actor(), session),
-            None => Caller::__from_bearer(self.who.identity.actor()),
-        }
-    }
-}
-
 /// A tenant's record and compiled access, for a request.
 pub struct TenantContext {
     pub tenant: Tenant,
@@ -272,32 +254,23 @@ impl ApiState {
         method: &http::Method,
         uri: &http::Uri,
         tenant: Option<&TenantContext>,
-    ) -> Result<Authenticated, Errors<()>> {
+    ) -> Result<Caller, Errors<()>> {
         let presented = present(self, headers, method, uri)?;
-        let who = match presented {
-            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await?,
+        match presented {
+            Presented::Cookie(secret) => sessions::authenticate(self, &secret, None).await,
             Presented::Dpop { secret, jkt } => {
-                sessions::authenticate(self, &secret, Some(&jkt)).await?
+                sessions::authenticate(self, &secret, Some(&jkt)).await
             }
             Presented::MattraxToken { token, jkt } => {
-                sessions::mattrax_token(self, &token, &jkt).await?
+                sessions::mattrax_token(self, &token, &jkt).await
             }
             Presented::Bearer(token) => {
                 let context = tenant.ok_or_else(|| {
                     unauthorized("bearer tokens are only accepted by tenant routes")
                 })?;
-                sessions::bearer(self, context, &token).await?
+                sessions::bearer(self, context, &token).await
             }
-        };
-        Ok(Authenticated { who })
-    }
-
-    /// The caller of a session route, as `SessionLayer` checked it.
-    pub async fn who(&self, request: &http::request::Parts) -> Result<Who, Errors<()>> {
-        Ok(self
-            .authenticate(&request.headers, &request.method, &request.uri, None)
-            .await?
-            .who)
+        }
     }
 
     /// Loads a tenant and its active access rules. `include_deleted` finds
@@ -414,18 +387,17 @@ impl ruse::Layer for ApprovalLayer {
         let tenant = tenant_from_path(&request)?;
         let (headers, method, uri) = parts(&request);
         let context = self.state.tenant_context(&tenant, false).await?;
-        let authenticated = self
+        let caller = self
             .state
             .authenticate(&headers, &method, &uri, Some(&context))
             .await?;
-        let who = &authenticated.who;
         let now = self.state.now();
-        if !context.access.accepts(who, now) {
-            return Err(tenant_session_expired(&context, who));
+        if !context.access.accepts(&caller, now) {
+            return Err(tenant_session_expired(&context, &caller));
         }
-        let permissions = context.access.permissions(who);
+        let permissions = context.access.permissions(&caller);
         if permissions.is_empty() {
-            return Err(no_access(who));
+            return Err(no_access(&caller));
         }
         if !permissions.contains(&Permission::DeploymentsApprove) {
             return Err(forbidden(
@@ -453,9 +425,9 @@ impl ruse::Layer for ApprovalLayer {
             .cached_access(&target)
             .await
             .map_err(|_| internal("the deployment's configuration does not compile"))?;
-        if !target_access.accepts(who, now)
+        if !target_access.accepts(&caller, now)
             || !target_access
-                .permissions(who)
+                .permissions(&caller)
                 .contains(&Permission::DeploymentsApprove)
         {
             return Err(conflict(
@@ -463,7 +435,6 @@ impl ruse::Layer for ApprovalLayer {
                 "this approval would remove your access to the tenant or your deployments:approve permission",
             ));
         }
-        let caller = authenticated.caller();
         Ok(next
             .run(request, (TenantCaller::__new(caller, permissions),))
             .await)
@@ -494,11 +465,10 @@ impl ruse::Layer for SessionLayer {
         next: Next<Session>,
     ) -> Result<http::Response<Body>, Errors<()>> {
         let (headers, method, uri) = parts(&request);
-        let authenticated = self
+        let caller = self
             .state
             .authenticate(&headers, &method, &uri, None)
             .await?;
-        let caller = authenticated.caller();
         Ok(next.run(request, (caller,)).await)
     }
 }
@@ -520,8 +490,8 @@ fn tenant_from_path(request: &LayerRequest) -> Result<TenantId, Errors<()>> {
 }
 
 /// No entry of the tenant's access matches the caller.
-fn no_access(who: &Who) -> Errors<()> {
-    if who.session.is_some() {
+fn no_access(caller: &Caller) -> Errors<()> {
+    if caller.session().is_some() {
         forbidden("no-access", "this sign-in has no access to this tenant")
     } else {
         forbidden("not-allowed", "this token has no access to this tenant")
@@ -537,18 +507,16 @@ async fn tenant_caller(
     include_deleted: bool,
 ) -> Result<(TenantCaller, PermissionSet), Errors<()>> {
     let context = state.tenant_context(&tenant, include_deleted).await?;
-    let authenticated = state
+    let caller = state
         .authenticate(&headers, &method, &uri, Some(&context))
         .await?;
-    let who = &authenticated.who;
-    if !context.access.accepts(who, state.now()) {
-        return Err(tenant_session_expired(&context, who));
+    if !context.access.accepts(&caller, state.now()) {
+        return Err(tenant_session_expired(&context, &caller));
     }
-    let permissions = context.access.permissions(who);
+    let permissions = context.access.permissions(&caller);
     if permissions.is_empty() {
-        return Err(no_access(who));
+        return Err(no_access(&caller));
     }
-    let caller = authenticated.caller();
     Ok((
         TenantCaller::__new(caller, permissions.clone()),
         permissions,

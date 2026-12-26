@@ -1,4 +1,5 @@
 use android_dm_policy::ManagementMode;
+use mttx_api::access::Identity;
 use mttx_domain::Timestamp;
 use mttx_machine::{Cx, Kind, Machine, Next, transitions};
 use serde::{Deserialize, Serialize};
@@ -34,10 +35,8 @@ pub struct AndroidDevice {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredIdentity {
-    pub provider: String,
-    pub subject: String,
-    pub email: Option<String>,
-    pub claims: serde_json::Value,
+    #[serde(flatten)]
+    pub identity: Identity,
     pub origin: Origin,
     pub refresh_token: Option<String>,
 }
@@ -321,10 +320,14 @@ mod tests {
         Event::SignIn {
             binding: "binding".to_owned(),
             identity: StoredIdentity {
-                provider: "mattrax".to_owned(),
-                subject: "ada".to_owned(),
-                email: None,
-                claims: serde_json::json!({}),
+                identity: Identity {
+                    actor: mttx_domain::Actor {
+                        provider: "mattrax".to_owned(),
+                        subject: "ada".to_owned(),
+                        email: None,
+                    },
+                    claims: Default::default(),
+                },
                 origin: Origin::Mattrax,
                 refresh_token: None,
             },

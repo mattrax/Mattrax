@@ -228,7 +228,7 @@ pub(super) async fn enroll_profile_response(
             );
         }
     };
-    let permissions = context.access.permissions(&authenticated.who);
+    let permissions = context.access.permissions(&authenticated);
     let may_enroll = permissions.iter().any(|permission| {
         matches!(
             permission,
@@ -253,11 +253,11 @@ pub(super) async fn enroll_profile_response(
             "only people who manage devices can enroll a shared device",
         );
     }
-    let identity = &authenticated.who.identity;
+    let actor = authenticated.actor();
     let user = (!shared).then(|| EnrolledUser {
-        provider: identity.provider.clone(),
-        subject: identity.subject.clone(),
-        email: identity.email.clone(),
+        provider: actor.provider.clone(),
+        subject: actor.subject.clone(),
+        email: actor.email.as_ref().map(ToString::to_string),
     });
     let challenge = match seal_profile_challenge(
         state,

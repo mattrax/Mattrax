@@ -28,6 +28,7 @@ use crate::sessions;
 use crate::sso::{self, BINDING_COOKIE, SignedIn};
 use crate::state::ApiState;
 use mttx_api::access::Caller;
+use mttx_domain::SessionId;
 
 pub fn sso_protocol(state: Arc<ApiState>) -> Group<Auth> {
     Group::<Auth>::new()
@@ -297,18 +298,15 @@ fn metadata(state: Arc<ApiState>) -> Handled<Auth> {
 
 fn get_session(state: Arc<ApiState>) -> Handled<Auth> {
     let layer = SessionLayer::new(&state);
-    GET_SESSION.handle_with((layer,), move |req| {
-        let state = Arc::clone(&state);
-        async move {
-            let who = state.who(req.raw()).await?;
-            let session = who.session.ok_or_else(|| {
-                unauthorized_code("session-required", "this endpoint needs a session")
-            })?;
-            Ok(Responses::new(SessionInfo {
-                actor: who.identity.actor(),
-                claims_checked_at: session.claims_checked_at,
-            }))
-        }
+    GET_SESSION.handle_with((layer,), move |req| async move {
+        let caller: &Caller = req.provided.get();
+        let session = caller.session().ok_or_else(|| {
+            unauthorized_code("session-required", "this endpoint needs a session")
+        })?;
+        Ok(Responses::new(SessionInfo {
+            actor: caller.actor().clone(),
+            claims_checked_at: session.claims_checked_at,
+        }))
     })
 }
 
@@ -318,8 +316,9 @@ fn delete_session(state: Arc<ApiState>) -> Handled<Auth> {
         let state = Arc::clone(&state);
         async move {
             let caller: &Caller = req.provided.get();
-            if let Some(session) = caller.session() {
-                sessions::revoke(&state, session).await?;
+            if let Some(key) = caller.session().and_then(|session| session.key.as_ref()) {
+                let id = SessionId::parse(&key.0).map_err(internal)?;
+                sessions::revoke(&state, &id).await?;
             }
             Ok(Responses::new(()))
         }

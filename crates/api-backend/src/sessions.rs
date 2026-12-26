@@ -5,14 +5,15 @@
 use std::collections::BTreeMap;
 
 use mttx_api::Problem;
+use mttx_api::access::{Caller, Identity, SessionKey, SessionRef};
 use mttx_depot::{Expect, NewSession, SessionClaimsUpdate, SessionRecord};
-use mttx_domain::{Email, SessionId, Timestamp};
+use mttx_domain::{Actor, Email, SessionId, Timestamp};
 use ruse::{Errors, StatusCode};
 use serde_json::Value;
 
 use mttx_config_schema::MATTRAX_PROVIDER;
 
-use crate::access::{Identity, Origin, SessionRef, Who};
+use crate::access::Origin;
 use crate::auth::{
     TenantContext, internal, problem, problem_with, session_expired as expired, unauthorized,
     unauthorized_code,
@@ -38,9 +39,11 @@ pub fn identity_of(record: &SessionRecord) -> Identity {
         .map(|object| object.into_iter().collect())
         .unwrap_or_default();
     Identity {
-        provider: record.provider.clone(),
-        subject: record.subject.clone(),
-        email: record.email.as_ref().map(|email| email.as_str().to_owned()),
+        actor: Actor {
+            provider: record.provider.clone(),
+            subject: record.subject.clone(),
+            email: record.email.clone(),
+        },
         claims,
     }
 }
@@ -51,7 +54,7 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
     let email = (claims.get("email_verified").and_then(Value::as_bool) == Some(true))
         .then(|| claims.get("email").and_then(Value::as_str))
         .flatten()
-        .map(str::to_ascii_lowercase);
+        .and_then(|email| Email::parse(email).ok());
     let claims_map = claims
         .as_object()
         .map(|object| {
@@ -62,9 +65,11 @@ pub fn identity_from_claims(provider: &str, subject: &str, claims: &Value) -> Id
         })
         .unwrap_or_default();
     Identity {
-        provider: provider.to_owned(),
-        subject: subject.to_owned(),
-        email,
+        actor: Actor {
+            provider: provider.to_owned(),
+            subject: subject.to_owned(),
+            email,
+        },
         claims: claims_map,
     }
 }
@@ -98,13 +103,10 @@ pub async fn create(
             id,
             secret_sha256: crypto::hash_secret(&secret),
             jkt,
-            provider: identity.provider.clone(),
+            provider: identity.actor.provider.clone(),
             origin: origin.to_string(),
-            subject: identity.subject.clone(),
-            email: identity
-                .email
-                .as_deref()
-                .and_then(|email| Email::parse(email).ok()),
+            subject: identity.actor.subject.clone(),
+            email: identity.actor.email.clone(),
             claims,
             claims_checked_at: now,
             idp_refresh_token: refresh,
@@ -140,7 +142,7 @@ pub async fn authenticate(
     state: &ApiState,
     secret: &str,
     jkt: Option<&str>,
-) -> Result<Who, Errors<()>> {
+) -> Result<Caller, Errors<()>> {
     let record = state
         .depot
         .session_by_secret(&crypto::hash_secret(secret))
@@ -160,15 +162,11 @@ pub async fn authenticate(
         }
     }
     let record = check_origin(state, record).await?;
-    let identity = identity_of(&record);
     let session = SessionRef {
-        id: Some(record.id.clone()),
+        key: Some(SessionKey(record.id.to_string())),
         claims_checked_at: record.claims_checked_at,
     };
-    Ok(Who {
-        identity,
-        session: Some(session),
-    })
+    Ok(Caller::__new(identity_of(&record), Some(session)))
 }
 
 /// The provider a session's origin names.
@@ -288,8 +286,8 @@ async fn refresh(
     match sso::refresh_claims(state, provider, &record, &token).await {
         Ok(outcome) => {
             let email = identity_from_claims(&record.provider, &record.subject, &outcome.claims)
-                .email
-                .and_then(|email| Email::parse(&email).ok());
+                .actor
+                .email;
             let update = SessionClaimsUpdate {
                 claims: serde_json::to_string(&outcome.claims).map_err(internal)?,
                 email,
@@ -366,7 +364,7 @@ pub async fn bearer(
     state: &ApiState,
     context: &TenantContext,
     token: &str,
-) -> Result<Who, Errors<()>> {
+) -> Result<Caller, Errors<()>> {
     let issuer = oidc::unverified_issuer(token)
         .ok_or_else(|| unauthorized("the bearer token is malformed"))?;
     let providers = sso::token_providers(state, context, &issuer)?;
@@ -396,10 +394,7 @@ pub async fn bearer(
                     .ok_or_else(|| unauthorized("the bearer token has no subject"))?
                     .to_owned();
                 let identity = identity_from_claims(&identity_key, &subject, &claims);
-                return Ok(Who {
-                    identity,
-                    session: None,
-                });
+                return Ok(Caller::__new(identity, None));
             }
             Err(BearerError::Unreachable(message)) => {
                 return Err(problem(
@@ -421,7 +416,7 @@ pub async fn bearer(
 /// issued by Cloud Services for this server, unexpired, and bound by `cnf.jkt`
 /// to the key that signed the request's DPoP proof. Its claims were checked
 /// when it was issued.
-pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Who, Errors<()>> {
+pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<Caller, Errors<()>> {
     let rejected = || {
         expired(
             "this Mattrax sign-in has expired or isn't for this server; sign in again",
@@ -468,11 +463,11 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
     };
     let issued = time("iat")?;
     let now = state.now();
-    Ok(Who {
-        identity: identity_from_claims(&mattrax.identity, subject, &claims),
-        session: Some(SessionRef {
-            id: None,
+    Ok(Caller::__new(
+        identity_from_claims(&mattrax.identity, subject, &claims),
+        Some(SessionRef {
+            key: None,
             claims_checked_at: issued.min(now),
         }),
-    })
+    ))
 }

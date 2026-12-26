@@ -14,7 +14,6 @@ use mttx_domain::{Permission, TenantId, Timestamp};
 use mttx_machine::{Cx, run};
 use ruse::{Errors, StatusCode};
 
-use crate::access::{Identity, Who};
 pub use crate::approval_machine::AndroidDevice;
 use crate::approval_machine::{
     self, Approval, ApprovalState, Decision, DeviceUserFact, Event, StoredIdentity,
@@ -24,6 +23,7 @@ use crate::crypto::{self, SecretCrypto};
 use crate::sessions;
 use crate::sso::{self, SignedIn};
 use crate::state::ApiState;
+use mttx_api::access::Caller;
 
 pub use crate::approval_machine::normalize_code;
 
@@ -224,15 +224,7 @@ pub async fn context(
         (ApprovalState::SignedIn(signed), Some(secret))
             if signed.binding == hex::encode(crypto::hash_secret(secret)) =>
         {
-            Some(mttx_domain::Actor {
-                provider: signed.identity.provider.clone(),
-                subject: signed.identity.subject.clone(),
-                email: signed
-                    .identity
-                    .email
-                    .as_deref()
-                    .and_then(|email| mttx_domain::Email::parse(email).ok()),
-            })
+            Some(signed.identity.identity.actor.clone())
         }
         _ => None,
     };
@@ -284,10 +276,7 @@ pub async fn signed_in(
     let binding_secret = crypto::generate_secret(&*state.entropy);
     let binding = hex::encode(crypto::hash_secret(&binding_secret));
     let identity = StoredIdentity {
-        provider: signed.identity.provider.clone(),
-        subject: signed.identity.subject.clone(),
-        email: signed.identity.email.clone(),
-        claims: serde_json::Value::Object(signed.identity.claims.clone().into_iter().collect()),
+        identity: signed.identity.clone(),
         origin,
         refresh_token: match &signed.idp_refresh_token {
             Some(token) => Some(
@@ -411,19 +400,9 @@ pub async fn token(state: &ApiState, device_code: &str, jkt: &str) -> Result<Str
         ),
         None => None,
     };
-    let signed = Identity {
-        provider: identity.provider,
-        subject: identity.subject,
-        email: identity.email,
-        claims: identity
-            .claims
-            .as_object()
-            .map(|object| object.clone().into_iter().collect())
-            .unwrap_or_default(),
-    };
     sessions::create(
         state,
-        &signed,
+        &identity.identity,
         &identity.origin,
         Some(jkt.to_owned()),
         refresh.as_deref(),
@@ -436,19 +415,6 @@ pub fn cookie(secret: &str, now_max_age: i64) -> String {
     format!(
         "{APPROVAL_COOKIE}={secret}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={now_max_age}"
     )
-}
-
-fn access_identity(stored: &StoredIdentity) -> Identity {
-    Identity {
-        provider: stored.provider.clone(),
-        subject: stored.subject.clone(),
-        email: stored.email.clone(),
-        claims: stored
-            .claims
-            .as_object()
-            .map(|object| object.clone().into_iter().collect())
-            .unwrap_or_default(),
-    }
 }
 
 async fn authorize_device_user(
@@ -472,11 +438,8 @@ async fn authorize_device_user(
         .ok_or_else(|| internal("an Android approval has no tenant"))?;
     let tenant = TenantId::parse(raw_tenant).map_err(internal)?;
     let context = state.tenant_context(&tenant, false).await?;
-    let who = Who {
-        identity: access_identity(&signed.identity),
-        session: None,
-    };
-    let granted = context.access.permissions(&who);
+    let caller = Caller::__new(signed.identity.identity.clone(), None);
+    let granted = context.access.permissions(&caller);
     let may_enroll = granted.iter().any(|permission| {
         matches!(
             permission,
@@ -583,10 +546,11 @@ pub async fn android_grant(
     let enrolled_user = if approved.device_user.as_deref() == Some("shared") {
         None
     } else {
+        let actor = &approved.identity.identity.actor;
         Some(EnrolledUser {
-            provider: approved.identity.provider.clone(),
-            subject: approved.identity.subject.clone(),
-            email: approved.identity.email.clone(),
+            provider: actor.provider.clone(),
+            subject: actor.subject.clone(),
+            email: actor.email.as_ref().map(ToString::to_string),
         })
     };
     Ok(AndroidGrant {

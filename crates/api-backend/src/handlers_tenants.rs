@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use mttx_api::access::{TenantCaller, TenantsWrite};
+use mttx_api::access::{Caller, TenantCaller, TenantsWrite};
 use mttx_api::{
     CREATE_TENANT, CreateTenantRequest, DELETE_TENANT, GET_TENANT, Issue, LIST_TENANTS, ListState,
     Problem, RESTORE_TENANT, TenantEntry, TenantList, TenantPath, TenantView, Tenants,
@@ -45,7 +45,7 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
         let state = Arc::clone(&state);
         async move {
             let list_state = req.query.state.unwrap_or_default();
-            let who = state.who(req.raw()).await?;
+            let caller: &Caller = req.provided.get();
             let mut items = Vec::new();
             for (tenant, access) in crate::access::tenant_access(&state, true)
                 .await
@@ -56,10 +56,10 @@ fn list_tenants(state: Arc<ApiState>) -> Handled<Tenants> {
                     ListState::Deleted => tenant.deleted_at.is_some(),
                     ListState::All => true,
                 };
-                if !included || !access.accepts(&who, state.now()) {
+                if !included || !access.accepts(caller, state.now()) {
                     continue;
                 }
-                let permissions = access.permissions(&who);
+                let permissions = access.permissions(caller);
                 if permissions.is_empty() {
                     continue;
                 }

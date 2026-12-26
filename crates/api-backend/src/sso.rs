@@ -37,9 +37,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256 as Sha256Hasher};
 
-use crate::access::{
-    CompiledAccess, DEFAULT_MAX_SESSION_AGE, Identity, Origin, Who, max_session_age,
-};
+use mttx_api::access::{Caller, Identity};
+
+use crate::access::{CompiledAccess, DEFAULT_MAX_SESSION_AGE, Origin, max_session_age};
 use crate::auth::{TenantContext, bad_request, internal, problem, unauthorized_code};
 use crate::crypto;
 use crate::fetch_cache::FetchCache;
@@ -1190,9 +1190,7 @@ pub async fn refresh_claims(
 
 /// Whether an identity holds any permission in a tenant's access rules.
 pub fn accepts_identity(access: &CompiledAccess, identity: &Identity) -> bool {
-    let who = Who {
-        identity: identity.clone(),
-        session: None,
-    };
-    !access.permissions(&who).is_empty()
+    !access
+        .permissions(&Caller::__new(identity.clone(), None))
+        .is_empty()
 }
