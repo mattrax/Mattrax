@@ -214,19 +214,26 @@ CREATE TABLE apple_apns_requests (
   tenant_id                 TEXT NOT NULL REFERENCES tenants(id),
   apple_id                  TEXT NOT NULL,
   encrypted_key             TEXT NOT NULL,
-  csr_der                   BLOB NULL,
   state                     TEXT NOT NULL,
+  csr_der                   BLOB NULL,
   plist                     BLOB NULL,
   certificate_pem           TEXT NULL,
   topic                     TEXT NULL,
   fingerprint               TEXT NULL,
   not_before                TEXT NULL,
   not_after                 TEXT NULL,
-  created_by                TEXT NOT NULL,
   imported_by               TEXT NULL,
+  imported_at               TEXT NULL,
+  created_by                TEXT NOT NULL,
   created_at                TEXT NOT NULL,
-  updated_at                TEXT NOT NULL,
-  completed_at              TEXT NULL
+  CHECK (
+    (state = 'signed' AND csr_der IS NOT NULL AND plist IS NOT NULL
+      AND certificate_pem IS NULL AND imported_at IS NULL)
+    OR (state = 'imported' AND csr_der IS NULL AND plist IS NULL
+      AND certificate_pem IS NOT NULL AND topic IS NOT NULL AND fingerprint IS NOT NULL
+      AND not_before IS NOT NULL AND not_after IS NOT NULL AND imported_by IS NOT NULL
+      AND imported_at IS NOT NULL)
+  )
 );
 
 -- Device actions

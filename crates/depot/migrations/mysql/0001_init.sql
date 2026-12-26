@@ -233,20 +233,27 @@ CREATE TABLE apple_apns_requests (
   tenant_id               VARCHAR(64) NOT NULL,
   apple_id                VARCHAR(255) NOT NULL,
   encrypted_key           LONGTEXT NOT NULL,
-  csr_der                 LONGBLOB NULL,
   state                   VARCHAR(32) NOT NULL,
+  csr_der                 LONGBLOB NULL,
   plist                   LONGBLOB NULL,
   certificate_pem         LONGTEXT NULL,
   topic                   VARCHAR(512) NULL,
   fingerprint             VARCHAR(255) NULL,
   not_before              VARCHAR(40) NULL,
   not_after               VARCHAR(40) NULL,
-  created_by              TEXT NOT NULL,
   imported_by             TEXT NULL,
+  imported_at             VARCHAR(40) NULL,
+  created_by              TEXT NOT NULL,
   created_at              VARCHAR(40) NOT NULL,
-  updated_at              VARCHAR(40) NOT NULL,
-  completed_at            VARCHAR(40) NULL,
   PRIMARY KEY (id),
+  CONSTRAINT chk_apple_apns_requests_state CHECK (
+    (state = 'signed' AND csr_der IS NOT NULL AND plist IS NOT NULL
+      AND certificate_pem IS NULL AND imported_at IS NULL)
+    OR (state = 'imported' AND csr_der IS NULL AND plist IS NULL
+      AND certificate_pem IS NOT NULL AND topic IS NOT NULL AND fingerprint IS NOT NULL
+      AND not_before IS NOT NULL AND not_after IS NOT NULL AND imported_by IS NOT NULL
+      AND imported_at IS NOT NULL)
+  ),
   CONSTRAINT fk_apple_apns_requests_tenant FOREIGN KEY (tenant_id) REFERENCES tenants (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 

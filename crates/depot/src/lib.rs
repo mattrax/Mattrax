@@ -36,11 +36,11 @@ pub use android::{
     PkiStateRecord, StoredDevice, WakeRow,
 };
 pub use apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use machines::apple_command::AppleCommandStatus;
 

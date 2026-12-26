@@ -244,49 +244,33 @@ pub struct NewAppleCommand {
     pub created_at: Timestamp,
 }
 
-/// A tenant's APNs push certificate: a signing request started with
+/// A tenant's APNs push certificate record: a signing request started with
 /// `mttx apple apns setup`, or a certificate imported with its own key.
 ///
 /// The newest imported record is the certificate the server pushes with.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleApnsRequestRecord {
+pub struct AppleApnsRecord {
     pub id: String,
     pub tenant_id: TenantId,
     pub apple_id: String,
     pub encrypted_key: String,
-    /// Certificate request sent through Services. Absent when a certificate was imported with its own key.
-    pub csr_der: Option<Vec<u8>>,
-    pub state: String,
-    pub plist: Option<Vec<u8>>,
-    pub certificate_pem: Option<String>,
-    pub topic: Option<String>,
-    pub fingerprint: Option<String>,
-    pub not_before: Option<Timestamp>,
-    pub not_after: Option<Timestamp>,
-    pub created_by: Actor,
-    pub imported_by: Option<Actor>,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub completed_at: Option<Timestamp>,
-}
-
-/// Details for creating an APNs request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewAppleApnsRequest {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub apple_id: String,
-    pub encrypted_key: String,
-    pub csr_der: Option<Vec<u8>>,
-    /// The signed plist. Set when Services signed the request, so the row is `signed`.
-    pub plist: Option<Vec<u8>>,
     pub created_by: Actor,
     pub created_at: Timestamp,
+    pub state: ApnsState,
 }
 
-/// A validated certificate to attach to an APNs request.
+/// Where an APNs record is in its lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleApnsImport {
+pub enum ApnsState {
+    /// Signed by Mattrax Cloud Services, waiting for its certificate to be imported.
+    Signed { csr_der: Vec<u8>, plist: Vec<u8> },
+    /// The certificate imported for this key.
+    Imported(ApnsCertificate),
+}
+
+/// A validated APNs push certificate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApnsCertificate {
     pub certificate_pem: String,
     pub topic: String,
     pub fingerprint: String,
@@ -294,4 +278,32 @@ pub struct AppleApnsImport {
     pub not_after: Timestamp,
     pub imported_by: Actor,
     pub imported_at: Timestamp,
+}
+
+/// Details for creating a signed APNs request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAppleApnsRequest {
+    pub id: String,
+    pub tenant_id: TenantId,
+    pub apple_id: String,
+    pub encrypted_key: String,
+    pub csr_der: Vec<u8>,
+    pub plist: Vec<u8>,
+    pub created_by: Actor,
+    pub created_at: Timestamp,
+}
+
+/// Where an imported APNs certificate's key comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApnsImportSource {
+    /// The certificate completes the signed request `id`, whose key the server holds.
+    Pending { id: String },
+    /// The certificate was issued for a key the caller brought, recorded as a new imported record.
+    OwnKey {
+        id: String,
+        apple_id: String,
+        encrypted_key: String,
+        created_by: Actor,
+        created_at: Timestamp,
+    },
 }

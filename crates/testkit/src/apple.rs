@@ -9,7 +9,7 @@ use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
 use mttx_depot::{
-    AppleApnsImport, AppleDeviceRecord, DeviceListFilter, DevicePlatform, NewAppleApnsRequest,
+    ApnsCertificate, ApnsImportSource, AppleDeviceRecord, DeviceListFilter, DevicePlatform,
     StoredDevice,
 };
 use mttx_domain::{Actor, TenantId};
@@ -144,23 +144,16 @@ impl TestServer {
             )
             .expect("encrypt APNs key");
         self.depot()
-            .apple_apns_request_create(NewAppleApnsRequest {
-                id: id.clone(),
-                tenant_id: tenant.id.clone(),
-                apple_id: "it@example.test".to_owned(),
-                encrypted_key,
-                csr_der: None,
-                plist: None,
-                created_by: actor.clone(),
-                created_at: now,
-            })
-            .await
-            .expect("create APNs request");
-        self.depot()
-            .apple_apns_request_complete(
+            .apple_apns_import(
                 &tenant.id,
-                &id,
-                AppleApnsImport {
+                ApnsImportSource::OwnKey {
+                    id: id.clone(),
+                    apple_id: "it@example.test".to_owned(),
+                    encrypted_key,
+                    created_by: actor.clone(),
+                    created_at: now,
+                },
+                ApnsCertificate {
                     certificate_pem: identity.certificate_pem.clone(),
                     topic: topic.to_owned(),
                     fingerprint: identity.certificate.fingerprint_sha256(),

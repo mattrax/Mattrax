@@ -5,11 +5,11 @@ use crate::android::{
     PkiStateRecord, StoredDevice, WakeRow,
 };
 use crate::apple::{
-    AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
-    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
-    NewAppleIssuedCertificate, NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleApnsRecord, AppleAuthenticateInput,
+    AppleAuthenticateOutcome, AppleCaRecord, AppleCertificateBinding, AppleCommandRecord,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
+    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
+    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use crate::lifecycle::{CommandState, apply_sync_metadata};
 use crate::{

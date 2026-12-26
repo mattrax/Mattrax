@@ -365,48 +365,74 @@ impl From<AppleCertificateRow> for AppleIssuedCertificateRecord {
 }
 
 sql_row! {
-    struct AppleApnsRequestRow {
+    struct AppleApnsRow {
         id: String,
         tenant_id: TenantId,
         apple_id: String,
         encrypted_key: String,
-        csr_der: Option<Vec<u8>>,
         state: String,
+        csr_der: Option<Vec<u8>>,
         plist: Option<Vec<u8>>,
         certificate_pem: Option<String>,
         topic: Option<String>,
         fingerprint: Option<String>,
         not_before: Option<Timestamp>,
         not_after: Option<Timestamp>,
-        created_by: Json<Actor>,
         imported_by: Option<Json<Actor>>,
+        imported_at: Option<Timestamp>,
+        created_by: Json<Actor>,
         created_at: Timestamp,
-        updated_at: Timestamp,
-        completed_at: Option<Timestamp>,
     }
 }
 
-impl From<AppleApnsRequestRow> for AppleApnsRequestRecord {
-    fn from(row: AppleApnsRequestRow) -> Self {
-        Self {
+impl TryFrom<AppleApnsRow> for AppleApnsRecord {
+    type Error = Error;
+
+    fn try_from(row: AppleApnsRow) -> Result<Self, Error> {
+        let state = match row.state.as_str() {
+            "signed" => ApnsState::Signed {
+                csr_der: row
+                    .csr_der
+                    .ok_or_else(|| Error::data("signed APNs request has no CSR"))?,
+                plist: row
+                    .plist
+                    .ok_or_else(|| Error::data("signed APNs request has no plist"))?,
+            },
+            "imported" => ApnsState::Imported(ApnsCertificate {
+                certificate_pem: row
+                    .certificate_pem
+                    .ok_or_else(|| Error::data("imported APNs certificate has no PEM"))?,
+                topic: row
+                    .topic
+                    .ok_or_else(|| Error::data("imported APNs certificate has no topic"))?,
+                fingerprint: row
+                    .fingerprint
+                    .ok_or_else(|| Error::data("imported APNs certificate has no fingerprint"))?,
+                not_before: row
+                    .not_before
+                    .ok_or_else(|| Error::data("imported APNs certificate has no start"))?,
+                not_after: row
+                    .not_after
+                    .ok_or_else(|| Error::data("imported APNs certificate has no expiry"))?,
+                imported_by: row
+                    .imported_by
+                    .ok_or_else(|| Error::data("imported APNs certificate has no importer"))?
+                    .0,
+                imported_at: row
+                    .imported_at
+                    .ok_or_else(|| Error::data("imported APNs certificate has no import time"))?,
+            }),
+            other => return Err(Error::data(format!("invalid APNs state '{other}'"))),
+        };
+        Ok(Self {
             id: row.id,
             tenant_id: row.tenant_id,
             apple_id: row.apple_id,
             encrypted_key: row.encrypted_key,
-            csr_der: row.csr_der,
-            state: row.state,
-            plist: row.plist,
-            certificate_pem: row.certificate_pem,
-            topic: row.topic,
-            fingerprint: row.fingerprint,
-            not_before: row.not_before,
-            not_after: row.not_after,
             created_by: row.created_by.0,
-            imported_by: row.imported_by.map(|Json(actor)| actor),
             created_at: row.created_at,
-            updated_at: row.updated_at,
-            completed_at: row.completed_at,
-        }
+            state,
+        })
     }
 }
 
@@ -513,19 +539,19 @@ pub(super) async fn load_apple_apns_request<E>(
     executor: E,
     tenant: &TenantId,
     id: &str,
-) -> Result<Option<AppleApnsRequestRecord>, Error>
+) -> Result<Option<AppleApnsRecord>, Error>
 where
     E: mttx_sql::Executor,
 {
     let row = mttx_sql::query(format!(
         "SELECT {} FROM apple_apns_requests WHERE tenant_id = ? AND id = ?",
-        AppleApnsRequestRow::COLUMNS
+        AppleApnsRow::COLUMNS
     ))
     .bind(tenant)
     .bind(id)
-    .fetch_optional::<AppleApnsRequestRow>(executor)
+    .fetch_optional::<AppleApnsRow>(executor)
     .await?;
-    Ok(row.map(AppleApnsRequestRecord::from))
+    row.map(AppleApnsRecord::try_from).transpose()
 }
 
 impl Depot {
@@ -1398,56 +1424,35 @@ impl Depot {
     pub async fn apple_apns_request_create(
         &self,
         request: NewAppleApnsRequest,
-    ) -> Result<AppleApnsRequestRecord, Error> {
+    ) -> Result<AppleApnsRecord, Error> {
         op("create Apple APNs request", async {
-        let record = AppleApnsRequestRecord {
-            id: request.id,
-            tenant_id: request.tenant_id,
-            apple_id: request.apple_id,
-            encrypted_key: request.encrypted_key,
-            csr_der: request.csr_der,
-            state: "signed".to_owned(),
-            plist: request.plist,
-            certificate_pem: None,
-            topic: None,
-            fingerprint: None,
-            not_before: None,
-            not_after: None,
-            created_by: request.created_by,
-            imported_by: None,
-            created_at: request.created_at,
-            updated_at: request.created_at,
-            completed_at: None,
-        };
-        mttx_sql::query(
-        "INSERT INTO apple_apns_requests
-            (id, tenant_id, apple_id, encrypted_key, csr_der, state, plist, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&record.id)
-    .bind(&record.tenant_id)
-    .bind(record.apple_id.as_str())
-    .bind(record.encrypted_key.as_str())
-    .bind(record.csr_der.as_deref())
-    .bind(record.state.as_str())
-    .bind(record.plist.as_deref())
-    .bind(Json(&record.created_by))
-    .bind(record.created_at)
-    .bind(record.updated_at)
-    .execute(&self.pool)
-    .await
-    ?;
-        Ok(record)
-    }).await
-    }
-
-    pub async fn apple_apns_request_get(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-    ) -> Result<Option<AppleApnsRequestRecord>, Error> {
-        op("get Apple APNs request", async {
-            load_apple_apns_request(&self.pool, tenant, id).await
+            mttx_sql::query(
+                "INSERT INTO apple_apns_requests
+                    (id, tenant_id, apple_id, encrypted_key, state, csr_der, plist, created_by, created_at)
+                 VALUES (?, ?, ?, ?, 'signed', ?, ?, ?, ?)",
+            )
+            .bind(&request.id)
+            .bind(&request.tenant_id)
+            .bind(request.apple_id.as_str())
+            .bind(request.encrypted_key.as_str())
+            .bind(request.csr_der.as_slice())
+            .bind(request.plist.as_slice())
+            .bind(Json(&request.created_by))
+            .bind(request.created_at)
+            .execute(&self.pool)
+            .await?;
+            Ok(AppleApnsRecord {
+                id: request.id,
+                tenant_id: request.tenant_id,
+                apple_id: request.apple_id,
+                encrypted_key: request.encrypted_key,
+                created_by: request.created_by,
+                created_at: request.created_at,
+                state: ApnsState::Signed {
+                    csr_der: request.csr_der,
+                    plist: request.plist,
+                },
+            })
         })
         .await
     }
@@ -1455,49 +1460,92 @@ impl Depot {
     pub async fn apple_apns_request_list(
         &self,
         tenant: &TenantId,
-    ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
+    ) -> Result<Vec<AppleApnsRecord>, Error> {
         op("list Apple APNs requests", async {
             let sql = format!(
                 "SELECT {columns} FROM apple_apns_requests
-         WHERE tenant_id = ? ORDER BY created_at DESC, id DESC",
-                columns = AppleApnsRequestRow::COLUMNS
+                 WHERE tenant_id = ? ORDER BY created_at DESC, id DESC",
+                columns = AppleApnsRow::COLUMNS
             );
             let rows = mttx_sql::query(sql.as_str())
                 .bind(tenant)
-                .fetch_all::<AppleApnsRequestRow>(&self.pool)
+                .fetch_all::<AppleApnsRow>(&self.pool)
                 .await?;
-            Ok(rows.into_iter().map(AppleApnsRequestRecord::from).collect())
+            rows.into_iter().map(AppleApnsRecord::try_from).collect()
         })
         .await
     }
 
-    /// Attach a validated certificate to a request and mark it imported.
-    pub async fn apple_apns_request_complete(
+    /// Imports a certificate in one transaction. Returns `None` when `Pending` names no
+    /// signed request of the tenant, in which case nothing is written.
+    pub async fn apple_apns_import(
         &self,
         tenant: &TenantId,
-        id: &str,
-        import: AppleApnsImport,
-    ) -> Result<bool, Error> {
-        op("complete Apple APNs request", async {
-            let result = mttx_sql::query(
-                "UPDATE apple_apns_requests SET
-            state = 'imported', certificate_pem = ?, topic = ?, fingerprint = ?,
-            not_before = ?, not_after = ?, imported_by = ?, completed_at = ?, updated_at = ?
-         WHERE tenant_id = ? AND id = ?",
-            )
-            .bind(import.certificate_pem)
-            .bind(import.topic)
-            .bind(import.fingerprint)
-            .bind(import.not_before)
-            .bind(import.not_after)
-            .bind(Json(&import.imported_by))
-            .bind(import.imported_at)
-            .bind(import.imported_at)
-            .bind(tenant)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-            Ok(result.rows_affected() > 0)
+        source: ApnsImportSource,
+        certificate: ApnsCertificate,
+    ) -> Result<Option<AppleApnsRecord>, Error> {
+        op("import Apple APNs certificate", async {
+            let mut tx = self.pool.begin().await?;
+            let id = match source {
+                ApnsImportSource::Pending { id } => {
+                    let result = mttx_sql::query(
+                        "UPDATE apple_apns_requests SET
+                            state = 'imported', csr_der = NULL, plist = NULL,
+                            certificate_pem = ?, topic = ?, fingerprint = ?, not_before = ?,
+                            not_after = ?, imported_by = ?, imported_at = ?
+                         WHERE tenant_id = ? AND id = ? AND state = 'signed'",
+                    )
+                    .bind(certificate.certificate_pem.as_str())
+                    .bind(certificate.topic.as_str())
+                    .bind(certificate.fingerprint.as_str())
+                    .bind(certificate.not_before)
+                    .bind(certificate.not_after)
+                    .bind(Json(&certificate.imported_by))
+                    .bind(certificate.imported_at)
+                    .bind(tenant)
+                    .bind(id.as_str())
+                    .execute(&mut tx)
+                    .await?;
+                    if result.rows_affected() == 0 {
+                        return Ok(None);
+                    }
+                    id
+                }
+                ApnsImportSource::OwnKey {
+                    id,
+                    apple_id,
+                    encrypted_key,
+                    created_by,
+                    created_at,
+                } => {
+                    mttx_sql::query(
+                        "INSERT INTO apple_apns_requests
+                            (id, tenant_id, apple_id, encrypted_key, state, certificate_pem, topic,
+                             fingerprint, not_before, not_after, imported_by, imported_at,
+                             created_by, created_at)
+                         VALUES (?, ?, ?, ?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(id.as_str())
+                    .bind(tenant)
+                    .bind(apple_id.as_str())
+                    .bind(encrypted_key.as_str())
+                    .bind(certificate.certificate_pem.as_str())
+                    .bind(certificate.topic.as_str())
+                    .bind(certificate.fingerprint.as_str())
+                    .bind(certificate.not_before)
+                    .bind(certificate.not_after)
+                    .bind(Json(&certificate.imported_by))
+                    .bind(certificate.imported_at)
+                    .bind(Json(&created_by))
+                    .bind(created_at)
+                    .execute(&mut tx)
+                    .await?;
+                    id
+                }
+            };
+            let record = load_apple_apns_request(&mut tx, tenant, &id).await?;
+            tx.commit().await?;
+            Ok(record)
         })
         .await
     }

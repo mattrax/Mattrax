@@ -46,10 +46,10 @@ use mttx_domain::{
 
 use mttx_depot::android::{EnrolledUser, StoredDevice};
 use mttx_depot::apple::{
-    AppleApnsImport, AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleTokenUpdateInput,
-    NewAppleApnsRequest, NewAppleCa, NewAppleCommand, NewAppleIssuedCertificate,
-    NewAppleUserChannel,
+    ApnsCertificate, ApnsImportSource, ApnsState, AppleAuthenticateInput, AppleAuthenticateOutcome,
+    AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate,
+    AppleTokenUpdateInput, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use mttx_depot::{
     ActivationPlan, CommandState, DeploymentApprove, DeploymentCreate, Depot,
@@ -3685,82 +3685,114 @@ async fn test_apple_apns_requests(depot: &Depot) {
             tenant_id: tenant.clone(),
             apple_id: "apple-id-1".to_owned(),
             encrypted_key: "encrypted-key".to_owned(),
-            csr_der: Some(vec![0x30, 0x82, 0x01]),
-            plist: None,
+            csr_der: vec![0x30, 0x82, 0x01],
+            plist: vec![0x42],
             created_by: creator.clone(),
             created_at: now,
         })
         .await);
-    assert_eq!(created.state, "signed");
-    assert_eq!(created.created_by, creator);
-    assert_eq!(created.imported_by, None);
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
-        Some(created)
+        created.state,
+        ApnsState::Signed {
+            csr_der: vec![0x30, 0x82, 0x01],
+            plist: vec![0x42],
+        }
     );
+    assert_eq!(created.created_by, creator);
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "missing").await),
+        ok(depot.apple_apns_request_list(&tenant).await),
+        vec![created.clone()]
+    );
+
+    let importer = account(&email("apple-apns-importer"));
+    let certificate = ApnsCertificate {
+        certificate_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
+        topic: "com.apple.mgmt.External.topic".to_owned(),
+        fingerprint: "fingerprint-1".to_owned(),
+        not_before: now.add_days(-1),
+        not_after: now.add_days(364),
+        imported_by: importer.clone(),
+        imported_at: now.add_minutes(3),
+    };
+    assert_eq!(
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "missing".to_owned()
+                },
+                certificate.clone(),
+            )
+            .await),
         None
     );
     assert_eq!(
         ok(depot
-            .apple_apns_request_get(&new_id::<TenantId>(), "apple-apns-1")
+            .apple_apns_import(
+                &new_id::<TenantId>(),
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned()
+                },
+                certificate.clone(),
+            )
             .await),
         None
     );
-
-    let now2 = now.add_minutes(1);
-    let without_link = ok(depot
-        .apple_apns_request_create(NewAppleApnsRequest {
-            id: "apple-apns-2".to_owned(),
-            tenant_id: tenant.clone(),
-            apple_id: "apple-id-2".to_owned(),
-            encrypted_key: "encrypted-key-2".to_owned(),
-            csr_der: None,
-            plist: None,
-            created_by: creator.clone(),
-            created_at: now2,
-        })
-        .await);
+    let imported = some(
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned(),
+                },
+                certificate.clone(),
+            )
+            .await),
+        "imported APNs request",
+    );
+    assert_eq!(imported.id, "apple-apns-1");
+    assert_eq!(imported.state, ApnsState::Imported(certificate.clone()));
     assert_eq!(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-2").await),
-        Some(without_link)
+        ok(depot
+            .apple_apns_import(
+                &tenant,
+                ApnsImportSource::Pending {
+                    id: "apple-apns-1".to_owned()
+                },
+                certificate.clone(),
+            )
+            .await),
+        None,
+        "an imported request can't be imported again"
     );
-    let listed = ok(depot.apple_apns_request_list(&tenant).await);
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].id, "apple-apns-2");
-    assert_eq!(listed[1].id, "apple-apns-1");
 
-    let now4 = now.add_minutes(3);
-    let importer = account(&email("apple-apns-importer"));
-    let import = AppleApnsImport {
-        certificate_pem: "-----BEGIN CERTIFICATE-----".to_owned(),
-        topic: "com.apple.mgmt.External.topic".to_owned(),
-        fingerprint: "fingerprint-1".to_owned(),
-        not_before: now4.add_days(-1),
-        not_after: now4.add_days(364),
-        imported_by: importer.clone(),
-        imported_at: now4,
-    };
-    assert!(ok(depot
-        .apple_apns_request_complete(&tenant, "apple-apns-1", import.clone())
-        .await));
-    assert!(!ok(depot
-        .apple_apns_request_complete(&tenant, "missing", import.clone())
-        .await));
-    let completed = some(
-        ok(depot.apple_apns_request_get(&tenant, "apple-apns-1").await),
-        "completed APNs request",
+    let own_key = ok(depot
+        .apple_apns_import(
+            &tenant,
+            ApnsImportSource::OwnKey {
+                id: "apple-apns-2".to_owned(),
+                apple_id: "apple-id-2".to_owned(),
+                encrypted_key: "encrypted-key-2".to_owned(),
+                created_by: creator,
+                created_at: now.add_minutes(1),
+            },
+            ApnsCertificate {
+                imported_at: now.add_minutes(4),
+                ..certificate.clone()
+            },
+        )
+        .await);
+    let own_key = some(own_key, "own-key APNs request");
+    assert_eq!(
+        own_key.state,
+        ApnsState::Imported(ApnsCertificate {
+            imported_at: now.add_minutes(4),
+            ..certificate
+        })
     );
-    assert_eq!(completed.state, "imported");
-    assert_eq!(completed.certificate_pem, Some(import.certificate_pem));
-    assert_eq!(completed.topic, Some(import.topic));
-    assert_eq!(completed.fingerprint, Some(import.fingerprint));
-    assert_eq!(completed.not_before, Some(import.not_before));
-    assert_eq!(completed.not_after, Some(import.not_after));
-    assert_eq!(completed.imported_by, Some(importer));
-    assert_eq!(completed.completed_at, Some(now4));
-    assert_eq!(completed.updated_at, now4);
+
+    let listed = ok(depot.apple_apns_request_list(&tenant).await);
+    assert_eq!(listed, vec![own_key, imported]);
 }
 
 async fn test_server_key_state(depot: &Depot) {
@@ -3861,8 +3893,8 @@ async fn test_apple_purge(depot: &Depot) {
             tenant_id: tenant.clone(),
             apple_id: "apple-id".to_owned(),
             encrypted_key: "encrypted".to_owned(),
-            csr_der: None,
-            plist: None,
+            csr_der: vec![0x30],
+            plist: vec![0x31],
             created_by: account(&owner),
             created_at: now,
         })
