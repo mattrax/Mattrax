@@ -51,18 +51,10 @@ pub struct Client {
     context: Context,
 }
 
-/// A granted device sign-in. The token is bound to the key that polled for it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-pub struct DeviceGrant {
-    pub access_token: String,
-    #[serde(default)]
-    pub token_type: String,
-}
-
 /// One poll of the device sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeviceTokenOutcome {
-    Granted(DeviceGrant),
+    Granted(TokenResponse),
     Pending,
     Denied,
     Expired,
@@ -335,7 +327,7 @@ impl Client {
         &self,
         key: &DpopKey,
         device_code: &str,
-    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+    ) -> Result<TokenResponse, CallError<PostOAuthTokenError>> {
         self.oauth_token(
             key,
             &[
@@ -350,7 +342,7 @@ impl Client {
         &self,
         key: &DpopKey,
         form: &[(&str, &str)],
-    ) -> Result<DeviceGrant, CallError<PostOAuthTokenError>> {
+    ) -> Result<TokenResponse, CallError<PostOAuthTokenError>> {
         let transport = RuseTransport {
             context: self.context.clone(),
             auth: Auth::ProofOnly { key: key.clone() },
@@ -370,7 +362,7 @@ impl Client {
             CallError::Other(Error::Other(format!("could not read response: {error}")))
         })?;
         if status.is_success() {
-            return serde_json::from_slice::<DeviceGrant>(&bytes)
+            return serde_json::from_slice::<TokenResponse>(&bytes)
                 .map_err(|error| CallError::Other(Error::Json(error)));
         }
         let problem = parse_problem_bytes(status, &bytes);
@@ -427,26 +419,6 @@ impl Client {
     /// The signed-in session, as the stored credential presents it.
     pub async fn session(&self) -> Result<Session, Error> {
         self.session_typed().await.map_err(CallError::into_error)
-    }
-
-    /// The session a token and key would present, before it is stored.
-    pub async fn session_with_key_typed(
-        &self,
-        token: &str,
-        key: &DpopKey,
-    ) -> Result<Session, CallError<GetSessionError>> {
-        self.session_as(Auth::Dpop {
-            token: token.to_owned(),
-            key: key.clone(),
-        })
-        .await
-    }
-
-    /// The session a token and key would present, before it is stored.
-    pub async fn session_with_key(&self, token: &str, key: &DpopKey) -> Result<Session, Error> {
-        self.session_with_key_typed(token, key)
-            .await
-            .map_err(CallError::into_error)
     }
 
     /// The ways to sign in to `tenant`, or without a tenant, each with the

@@ -11,6 +11,7 @@ use mttx_api::{
     GET_SSO_CALLBACK, GET_SSO_METADATA, OAuth, POST_APPROVAL, POST_OAUTH_DEVICE_AUTHORIZATION,
     POST_OAUTH_TOKEN, POST_SSO_ACS, POST_SSO_START, PostOAuthTokenError, SessionInfo,
     SignInProvidersQuery, SignInProvidersResponse, SsoCallbackQuery, SsoStartRequest,
+    TokenResponse,
 };
 use mttx_config_schema::MATTRAX_PROVIDER;
 use ruse::{Body, Errors, Group, Handled, Responses, StatusCode};
@@ -382,10 +383,7 @@ fn token(state: Arc<ApiState>) -> Handled<OAuth> {
                 .map(|(key, value)| (key.into_owned(), value.into_owned()))
                 .collect();
             let response = match token_inner(&state, &headers, &method, &uri, &form).await {
-                Ok(token) => json(
-                    StatusCode::OK,
-                    &serde_json::json!({ "access_token": token, "token_type": "DPoP" }),
-                ),
+                Ok(token) => json(StatusCode::OK, &token),
                 Err(error) => {
                     let status = if error == PostOAuthTokenError::ServerError {
                         StatusCode::INTERNAL_SERVER_ERROR
@@ -406,7 +404,7 @@ async fn token_inner(
     method: &http::Method,
     uri: &http::Uri,
     form: &BTreeMap<String, String>,
-) -> Result<String, PostOAuthTokenError> {
+) -> Result<TokenResponse, PostOAuthTokenError> {
     let grant_type = form.get("grant_type").map(String::as_str);
     if grant_type != Some(DEVICE_CODE_GRANT) {
         return Err(PostOAuthTokenError::InvalidGrant);

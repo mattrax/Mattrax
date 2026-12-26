@@ -139,13 +139,6 @@ fn proof_payload(proof: &str) -> serde_json::Value {
 }
 
 /// The x coordinate of the key a DPoP proof is signed with, from its header.
-fn proof_key(proof: &str) -> String {
-    let part = proof.split('.').next().unwrap();
-    let header: serde_json::Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).unwrap()).unwrap();
-    header["jwk"]["x"].as_str().unwrap().to_owned()
-}
-
 fn session_only(seen: &Seen) -> (u16, String) {
     if seen.url.ends_with("/api/v1/auth/session") {
         return (200, SESSION.to_owned());
@@ -343,7 +336,8 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
             }
             return (
                 200,
-                r#"{"access_token":"granted-token","token_type":"DPoP"}"#.to_owned(),
+                r#"{"access_token":"granted-token","token_type":"DPoP","actor":{"provider":"oidc:https://idp.example#mdm","subject":"subject-1","email":"ada@example.com"}}"#
+                    .to_owned(),
             );
         }
         session_only(seen)
@@ -377,15 +371,10 @@ async fn a_device_sign_in_polls_until_granted_and_binds_the_session_to_its_key()
         .filter(|s| s.url.ends_with("/oauth/token"))
         .collect();
     assert_eq!(token_requests.len(), 2, "one pending poll, then the grant");
-    let session = seen
-        .iter()
-        .find(|s| s.url.ends_with("/api/v1/auth/session"))
-        .unwrap();
-    assert_eq!(session.authorization.as_deref(), Some("DPoP granted-token"));
-    assert_eq!(
-        proof_key(token_requests[0].dpop.as_deref().unwrap()),
-        proof_key(session.dpop.as_deref().unwrap()),
-        "the poll and the session use one key"
+    assert!(
+        seen.iter()
+            .all(|s| !s.url.ends_with("/api/v1/auth/session")),
+        "the grant names its identity, so no session lookup follows"
     );
 }
 

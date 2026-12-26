@@ -16,7 +16,7 @@ use crate::credentials::{StoredAccount, StoredCredential};
 use crate::dpop::{KeyStore, create_key};
 use crate::error::{CallError, Error};
 use crate::machines::{
-    Approval, Authorization, GoneReason, Identity, Poll, Save, SignIn, SignInEffect, SignInEvent,
+    Approval, Authorization, GoneReason, Grant, Poll, Save, SignIn, SignInEffect, SignInEvent,
     SignInState, Target,
 };
 use crate::services::Services;
@@ -63,12 +63,15 @@ impl Remote {
         }
     }
 
-    async fn poll(&self, device_code: &str, key: Option<&crate::DpopKey>) -> Result<String, Poll> {
+    async fn poll(&self, device_code: &str, key: Option<&crate::DpopKey>) -> Result<Grant, Poll> {
         match (self, key) {
             (Self::Server { client, .. }, Some(key)) => client
                 .device_token_typed(key, device_code)
                 .await
-                .map(|grant| grant.access_token)
+                .map(|grant| Grant::Session {
+                    token: grant.access_token,
+                    actor: grant.actor,
+                })
                 .map_err(|error| match error {
                     CallError::Api(failure) => match failure.error {
                         PostOAuthTokenError::AuthorizationPending => Poll::Pending,
@@ -82,28 +85,21 @@ impl Remote {
                     },
                     CallError::Other(error) => Poll::Failed(error.to_string()),
                 }),
-            (Self::Account(services), None) => services.device_token(device_code).await,
+            (Self::Account(services), None) => services
+                .device_token(device_code)
+                .await
+                .map(|token| Grant::Account { token }),
             _ => Err(Poll::Failed("the sign-in has no key".to_owned())),
         }
     }
 
-    async fn identify(
-        &self,
-        token: &str,
-        key: Option<&crate::DpopKey>,
-    ) -> Result<Identity, String> {
-        match (self, key) {
-            (Self::Server { client, .. }, Some(key)) => client
-                .session_with_key(token, key)
-                .await
-                .map(Identity::Session)
-                .map_err(|error| error.to_string()),
-            (Self::Account(services), None) => services
+    async fn identify(&self, token: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::Account(services) => services
                 .account_email(token)
                 .await
-                .map(|email| Identity::Account { email })
                 .map_err(|error| error.to_string()),
-            _ => Err("the sign-in has no key".to_owned()),
+            Self::Server { .. } => Err("the server sign-in is identified by its token".to_owned()),
         }
     }
 }
@@ -167,9 +163,9 @@ pub(crate) async fn sign_in_to(
                     tokio::time::sleep(duration).await;
                     Some(SignInEvent::Due)
                 }
-                SignInEffect::Identify { token, key } => Some(SignInEvent::Identified(
-                    remote.identify(&token, key.as_ref()).await,
-                )),
+                SignInEffect::Identify { token } => {
+                    Some(SignInEvent::Identified(remote.identify(&token).await))
+                }
                 SignInEffect::Save(save) => {
                     let stored = match (save, &remote) {
                         (Save::Session(credential), Remote::Server { client, .. }) => {

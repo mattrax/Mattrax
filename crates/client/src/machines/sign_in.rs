@@ -1,5 +1,4 @@
-use mttx_api::SessionInfo;
-use mttx_domain::TenantId;
+use mttx_domain::{Actor, TenantId};
 use mttx_machine::{
     Answer, Cx, Kind, Machine, Next, Wait, WaitEffect, WaitEvent, WaitFailure, WaitState,
 };
@@ -54,6 +53,13 @@ pub struct Authorization {
     pub interval: u64,
 }
 
+/// A granted device sign-in. A server session carries the identity the server
+/// issued it for; an account carries its token alone and is identified after.
+pub enum Grant {
+    Session { token: String, actor: Actor },
+    Account { token: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Poll {
     Pending,
@@ -61,12 +67,6 @@ pub enum Poll {
     Expired,
     Denied,
     Failed(String),
-}
-
-#[derive(Clone, Debug)]
-pub enum Identity {
-    Session(SessionInfo),
-    Account { email: Option<String> },
 }
 
 #[derive(Clone, Kind)]
@@ -84,7 +84,6 @@ pub enum SignInState {
     },
     Granted {
         token: String,
-        key: Option<DpopKey>,
     },
     Saving,
     Saved,
@@ -96,9 +95,9 @@ pub enum SignInEvent {
     Begin(Target),
     KeyCreated(Result<DpopKey, String>),
     Authorized(Result<Authorization, String>),
-    Polled(Result<String, Poll>),
+    Polled(Result<Grant, Poll>),
     Due,
-    Identified(Result<Identity, String>),
+    Identified(Result<Option<String>, String>),
     Saved(Result<(), String>),
 }
 
@@ -125,7 +124,6 @@ pub enum SignInEffect {
     Sleep(Duration),
     Identify {
         token: String,
-        key: Option<DpopKey>,
     },
     Save(Save),
     Abort(GoneReason),
@@ -173,7 +171,7 @@ fn advance(
     device_code: &str,
     key: &Option<DpopKey>,
     wait: WaitState,
-    event: WaitEvent<String>,
+    event: WaitEvent<Grant>,
     refusal: GoneReason,
     cx: &Cx<'_>,
 ) -> Result<Next<SignIn>, SignInError> {
@@ -190,18 +188,35 @@ fn advance(
             waiting(device_code, key, wait),
             vec![SignInEffect::Sleep(duration)],
         ),
-        WaitEffect::Done(token) => Next::new(
-            Some(SignInState::Granted {
-                token: token.clone(),
-                key: key.clone(),
-            }),
-            vec![SignInEffect::Identify {
-                token,
-                key: key.clone(),
-            }],
-        ),
+        WaitEffect::Done(grant) => granted(grant, key)?,
         WaitEffect::Failed(WaitFailure::TimedOut) => gone(GoneReason::TimedOut),
         WaitEffect::Failed(WaitFailure::Refused) => gone(refusal),
+    })
+}
+
+fn granted(grant: Grant, key: &Option<DpopKey>) -> Result<Next<SignIn>, SignInError> {
+    Ok(match grant {
+        Grant::Session { token, actor } => {
+            let key = key
+                .as_ref()
+                .ok_or(SignInError::Invalid("the session has no key"))?;
+            Next::new(
+                Some(SignInState::Saving),
+                vec![SignInEffect::Save(Save::Session(StoredCredential {
+                    email: actor.email.as_ref().map(ToString::to_string),
+                    provider: actor.provider,
+                    subject: actor.subject,
+                    token,
+                    key: StoredKey::from_key(key),
+                }))],
+            )
+        }
+        Grant::Account { token } => Next::new(
+            Some(SignInState::Granted {
+                token: token.clone(),
+            }),
+            vec![SignInEffect::Identify { token }],
+        ),
     })
 }
 
@@ -268,7 +283,7 @@ impl Machine for SignIn {
             }
             (Some(SignInState::Starting { key }), SignInEvent::Authorized(result)) => {
                 let authorization = result.map_err(SignInError::Failed)?;
-                let wait = Wait::<String>::start(
+                let wait = Wait::<Grant>::start(
                     seconds(authorization.interval.max(1)),
                     cx.now + seconds(authorization.expires_in),
                     cx,
@@ -294,7 +309,7 @@ impl Machine for SignIn {
                 SignInEvent::Polled(result),
             ) => {
                 let (answer, refusal) = match result {
-                    Ok(token) => (Answer::Ready(token), GoneReason::Denied),
+                    Ok(grant) => (Answer::Ready(grant), GoneReason::Denied),
                     Err(Poll::Pending) => (Answer::Pending, GoneReason::Denied),
                     Err(Poll::SlowDown) => return slow_down(device_code, key, *wait, cx),
                     Err(Poll::Denied) => (Answer::Refused, GoneReason::Denied),
@@ -325,24 +340,14 @@ impl Machine for SignIn {
                 GoneReason::Denied,
                 cx,
             ),
-            (Some(SignInState::Granted { token, key }), SignInEvent::Identified(result)) => {
-                let save = match (result.map_err(SignInError::Failed)?, key) {
-                    (Identity::Session(session), Some(key)) => Save::Session(StoredCredential {
-                        email: session.actor.email.as_ref().map(ToString::to_string),
-                        provider: session.actor.provider,
-                        subject: session.actor.subject,
-                        token: token.clone(),
-                        key: StoredKey::from_key(key),
-                    }),
-                    (Identity::Account { email }, None) => Save::Account {
-                        token: token.clone(),
-                        email,
-                    },
-                    _ => return Err(SignInError::Invalid("the identity is for another target")),
-                };
+            (Some(SignInState::Granted { token }), SignInEvent::Identified(result)) => {
+                let email = result.map_err(SignInError::Failed)?;
                 Ok(Next::new(
                     Some(SignInState::Saving),
-                    vec![SignInEffect::Save(save)],
+                    vec![SignInEffect::Save(Save::Account {
+                        token: token.clone(),
+                        email,
+                    })],
                 ))
             }
             (Some(SignInState::Saving), SignInEvent::Saved(result)) => {
@@ -362,6 +367,7 @@ mttx_machine::transitions! {
         Starting : Authorized => AwaitingApproval,
         AwaitingApproval : Polled => AwaitingApproval,
         AwaitingApproval : Polled => Granted,
+        AwaitingApproval : Polled => Saving,
         AwaitingApproval : Polled => Gone,
         AwaitingApproval : Due => AwaitingApproval,
         AwaitingApproval : Due => Gone,

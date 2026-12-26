@@ -1,15 +1,13 @@
 use crate::init::{AdministratorBy, GenesisProvider};
 use crate::machines::CreationCredential;
 use crate::machines::{
-    Approval, Authorization, GenesisAnswer, GoneReason, Identity, Init, InitContext, InitEffect,
+    Approval, Authorization, GenesisAnswer, GoneReason, Grant, Init, InitContext, InitEffect,
     InitError, InitEvent, InitState, Poll, Save, SignIn, SignInEffect, SignInEvent, SignInState,
     Target,
 };
 use crate::setup_secret::SetupSecret;
-use mttx_api::{
-    Health, HealthStatus, ServicesHealth, ServicesState, SessionInfo, TenantCreation, Version,
-};
-use mttx_domain::{Tenant, TenantId, Timestamp};
+use mttx_api::{Health, HealthStatus, ServicesHealth, ServicesState, TenantCreation, Version};
+use mttx_domain::{Actor, Tenant, TenantId, Timestamp};
 use mttx_machine::{Coverage, Cx, Entropy, Kind, Machine, Table, drive, run};
 use std::path::PathBuf;
 use time::{Duration, OffsetDateTime};
@@ -78,18 +76,18 @@ fn key_created() -> SignInEvent {
     .expect("key")))
 }
 
-fn identity(target: &Target) -> Identity {
+fn grant(target: &Target) -> Grant {
     match target {
-        Target::Server { .. } => Identity::Session(SessionInfo {
-            actor: mttx_domain::Actor {
+        Target::Server { .. } => Grant::Session {
+            token: "secret-token".to_owned(),
+            actor: Actor {
                 provider: "server".to_owned(),
                 subject: "subject-1".to_owned(),
                 email: None,
             },
-            claims_checked_at: timestamp(1),
-        }),
-        Target::Account => Identity::Account {
-            email: Some("ada@example.com".to_owned()),
+        },
+        Target::Account => Grant::Account {
+            token: "secret-token".to_owned(),
         },
     }
 }
@@ -138,21 +136,24 @@ fn sign_in_polls_slows_down_and_saves_what_each_target_grants() {
         let (state, _) = step::<SignIn>(state.as_ref(), SignInEvent::Due, &cx_at(7), &mut coverage);
         let (state, effects) = step::<SignIn>(
             state.as_ref(),
-            SignInEvent::Polled(Ok("secret-token".to_owned())),
+            SignInEvent::Polled(Ok(grant(&target))),
             &cx_at(7),
             &mut coverage,
         );
-        assert!(matches!(
-            effects.as_slice(),
-            [SignInEffect::Identify { token, .. }] if token == "secret-token"
-        ));
-        assert!(!format!("{effects:?}").contains("secret-token"));
-        let (state, effects) = step::<SignIn>(
-            state.as_ref(),
-            SignInEvent::Identified(Ok(identity(&target))),
-            &cx_at(7),
-            &mut coverage,
-        );
+        let (state, effects) = if target == Target::Account {
+            assert!(matches!(
+                effects.as_slice(),
+                [SignInEffect::Identify { token }] if token == "secret-token"
+            ));
+            step::<SignIn>(
+                state.as_ref(),
+                SignInEvent::Identified(Ok(Some("ada@example.com".to_owned()))),
+                &cx_at(7),
+                &mut coverage,
+            )
+        } else {
+            (state, effects)
+        };
         match (&target, effects.as_slice()) {
             (Target::Server { .. }, [SignInEffect::Save(Save::Session(credential))]) => {
                 assert_eq!(credential.token, "secret-token");
@@ -202,7 +203,7 @@ fn sign_in_event(byte: u8) -> SignInEvent {
         0 => SignInEvent::Begin(TARGETS[usize::from(byte >> 7)].clone()),
         1 => key_created(),
         2 => authorization(u64::from(byte >> 4)),
-        3 => SignInEvent::Polled(Ok("token".to_owned())),
+        3 => SignInEvent::Polled(Ok(grant(&TARGETS[usize::from(byte >> 7)]))),
         4 => SignInEvent::Polled(Err(match byte >> 6 {
             0 => Poll::Pending,
             1 => Poll::SlowDown,
@@ -210,7 +211,7 @@ fn sign_in_event(byte: u8) -> SignInEvent {
             _ => Poll::Expired,
         })),
         5 => SignInEvent::Due,
-        6 => SignInEvent::Identified(Ok(identity(&TARGETS[usize::from(byte >> 7)]))),
+        6 => SignInEvent::Identified(Ok(None)),
         7 => SignInEvent::Saved(Ok(())),
         _ => SignInEvent::Identified(Err("down".to_owned())),
     }

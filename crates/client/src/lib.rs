@@ -31,7 +31,7 @@ pub use auth::{
     AccountSignOut, SignOut, SignedOut, Stored, parse_duration, sign_out, sign_out_account,
     store_account, store_sign_in,
 };
-pub use client::{CLOUD_URL, Client, DeviceGrant, DeviceTokenOutcome, Session, normalise_server};
+pub use client::{CLOUD_URL, Client, DeviceTokenOutcome, Session, normalise_server};
 pub use context::{Context, GithubOidc};
 pub use credentials::{Credentials, StoredAccount, StoredCredential, StoredKey};
 pub use deployment::ApproveDeploymentError;

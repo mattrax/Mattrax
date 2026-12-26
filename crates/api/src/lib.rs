@@ -1377,6 +1377,18 @@ pub struct DeviceAuthorizationRequest {
     pub tenant: Option<TenantId>,
 }
 
+/// The token response for a granted device sign-in: a DPoP-bound access token
+/// and the identity it was issued for, so the caller needs no session lookup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TokenResponse {
+    /// The access token, bound to the DPoP key that polled for it.
+    pub access_token: String,
+    /// Always `DPoP`.
+    pub token_type: String,
+    /// The identity the session was issued for.
+    pub actor: Actor,
+}
+
 /// The device authorization response (RFC 8628).
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeviceAuthorization {
@@ -1495,7 +1507,7 @@ pub const POST_OAUTH_TOKEN: OkRoute<Input<(), (), (), Body>, Body, With<OAuth, (
         Endpoint::post("oauthToken", "/oauth/token"),
         "Poll for a token",
         "Exchanges an approved device code (RFC 8628, `grant_type=urn:ietf:params:oauth:grant-type:device_code`) for a DPoP-bound access token. Takes a form-encoded body and a `DPoP` proof header.",
-        "The issued token.",
+        "The issued token and the identity it was issued for.",
     );
 
 public_group!(Apple, "Apple", V1);

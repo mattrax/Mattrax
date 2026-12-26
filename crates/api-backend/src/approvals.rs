@@ -8,7 +8,7 @@ use android_dm_policy::ManagementMode;
 use mttx_api::access::{Caller, Identity};
 use mttx_api::{
     ApprovalChoice, ApprovalContext, ApprovalState as DecisionState, ApprovalSubject,
-    ApprovalTenant, DeviceAuthorization, DeviceOwnership, PostOAuthTokenError,
+    ApprovalTenant, DeviceAuthorization, DeviceOwnership, PostOAuthTokenError, TokenResponse,
 };
 use mttx_depot::{EnrolledUser, Expect};
 use mttx_domain::{Permission, TenantId, Timestamp};
@@ -317,7 +317,7 @@ pub async fn token(
     state: &ApiState,
     device_code: &str,
     jkt: &str,
-) -> Result<String, PostOAuthTokenError> {
+) -> Result<TokenResponse, PostOAuthTokenError> {
     let (id, secret) = device_code
         .split_once('.')
         .ok_or(PostOAuthTokenError::InvalidGrant)?;
@@ -342,9 +342,15 @@ pub async fn token(
     apply_transition(state, id, transition, Some(&raw))
         .await
         .map_err(|_| PostOAuthTokenError::ExpiredToken)?;
-    sessions::create(state, &sign_in, Some(jkt.to_owned()))
+    let actor = sign_in.identity.actor.clone();
+    let access_token = sessions::create(state, &sign_in, Some(jkt.to_owned()))
         .await
-        .map_err(|_| PostOAuthTokenError::ServerError)
+        .map_err(|_| PostOAuthTokenError::ServerError)?;
+    Ok(TokenResponse {
+        access_token,
+        token_type: "DPoP".to_owned(),
+        actor,
+    })
 }
 
 fn authorize_device_user(
