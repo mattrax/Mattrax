@@ -402,20 +402,6 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 .await
                 .or_internal()?
                 .ok_or_else(tenant_not_found)?;
-            let enrollment_url = if caller.has(Permission::DevicesManage) {
-                let token = state
-                    .depot
-                    .tenant_enrollment_token(tenant)
-                    .await
-                    .or_internal()?
-                    .ok_or_else(tenant_not_found)?;
-                Some(format!(
-                    "{}/enroll/{token}",
-                    state.base_url().trim_end_matches('/')
-                ))
-            } else {
-                None
-            };
             let warnings = crate::warnings::warnings(&state, tenant)
                 .await
                 .or_internal()?;
@@ -440,7 +426,6 @@ fn get_tenant(state: Arc<ApiState>) -> Handled<Tenants> {
                 tenant: record,
                 permissions: permission_names(caller.permissions().iter().copied()),
                 warnings,
-                enrollment_url,
                 services,
             }))
         }

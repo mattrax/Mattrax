@@ -375,7 +375,7 @@ impl World {
             .call(
                 replica,
                 Method::POST,
-                &format!("{}/enrollment-token", self.tenant_path(tenant)),
+                &format!("{}/enrollment/rotate", self.tenant_path(tenant)),
                 Auth::Bearer(&credential),
                 None,
             )

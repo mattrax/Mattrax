@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use mttx_api::{
-    CommonError, CreateTenantError, GetDeploymentConfigYamlError, Health, HealthStatus,
-    ServicesState,
+    CommonError, CreateTenantError, GetDeploymentConfigError, Health, HealthStatus, ServicesState,
 };
 use mttx_config::ResolvedConfig;
 use mttx_domain::{Email, Tenant, TenantId};
@@ -126,7 +125,7 @@ pub enum InitEvent {
     Granted(Result<String, String>),
     TenantCreated(Result<Tenant, CallError<CreateTenantError>>),
     SignedIn(Result<(), String>),
-    ConfigExported(Result<String, CallError<GetDeploymentConfigYamlError>>),
+    ConfigExported(Result<String, CallError<GetDeploymentConfigError>>),
     Written(Result<(), String>),
 }
 

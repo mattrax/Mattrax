@@ -796,6 +796,27 @@ pub struct SecretInfo {
     pub deleted_at: Option<Timestamp>,
 }
 
+/// A secret with every version it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SecretDetail {
+    #[serde(flatten)]
+    pub secret: SecretInfo,
+    /// Every version of the secret, oldest first.
+    pub versions: Vec<SecretVersionDetail>,
+}
+
+/// One immutable version of a secret and the deployments that reference it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SecretVersionDetail {
+    pub version: u32,
+    /// When the version was created.
+    pub created_at: Timestamp,
+    /// When the secret was soft-deleted. Present only for deleted secrets.
+    pub deleted_at: Option<Timestamp>,
+    /// The deployments that reference this version, oldest first.
+    pub deployments: Vec<DeploymentVersion>,
+}
+
 /// A newly created immutable secret version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SecretVersionInfo {
@@ -862,6 +883,8 @@ pub struct MultipartUpload {
     /// Size of each part in bytes. The last part may be smaller.
     pub part_size: u64,
     pub part_count: u32,
+    /// Presigned URLs for the first parts: all of them when there are at most 100, otherwise the first 100.
+    pub parts: Vec<PartUpload>,
     /// When the upload expires.
     pub expires_at: Timestamp,
 }

@@ -98,13 +98,17 @@ async fn a_setup_secret_creates_the_tenant_its_genesis_configuration_describes()
             .iter()
             .any(|permission| permission == "deployments:approve")
     );
-    assert!(
-        view["enrollment_url"]
-            .as_str()
-            .unwrap()
-            .contains("/enroll/")
-    );
     assert_eq!(view["warnings"], json!([]));
+    let enrollment = server
+        .get_as(
+            format!("/api/v1/tenants/{tenant_id}/enrollment"),
+            &credential,
+        )
+        .send()
+        .await
+        .assert_status(StatusCode::OK)
+        .json_value();
+    assert!(enrollment["url"].as_str().unwrap().contains("/enroll/"));
 }
 
 #[tokio::test]
@@ -525,8 +529,8 @@ async fn deleted_tenant_is_inaccessible_until_restored() {
             .assert_status(StatusCode::NOT_FOUND);
     }
     server
-        .put_as(
-            format!("{}/secrets/db", tenant_path(&tenant)),
+        .post_as(
+            format!("{}/secrets/db/versions", tenant_path(&tenant)),
             &tenant.token,
         )
         .json(json!({ "value": "x" }))
@@ -626,13 +630,19 @@ async fn enrollment_url_is_shown_only_to_callers_who_manage_devices() {
     );
     server.activate_config(&tenant.id, &config).await;
 
-    let view = server
+    server
         .get_as(tenant_path(&tenant), &viewer_credential)
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .json_value();
-    assert!(view["enrollment_url"].is_null());
+        .assert_status(StatusCode::OK);
+    server
+        .get_as(
+            format!("{}/enrollment", tenant_path(&tenant)),
+            &viewer_credential,
+        )
+        .send()
+        .await
+        .assert_error(StatusCode::FORBIDDEN, "insufficient-permission");
     let session = server
         .get_as("/auth/session", &viewer_credential)
         .send()
@@ -695,7 +705,7 @@ async fn purge_removes_tenants_whose_restore_window_has_passed() {
     let kept = server.tenant_named("Kept").await;
     let purged = server.tenant_named("Purged").await;
     for tenant in [&kept, &purged] {
-        server.put_secret(tenant, "db", "hunter2").await;
+        server.create_secret_version(tenant, "db", "hunter2").await;
         server
             .upload_file(tenant, tenant.id.as_str().as_bytes())
             .await;

@@ -51,7 +51,7 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
     with_tenant(async |client, tenant| {
         if rotate {
             let rotated = client
-                .rotate_enrollment_url(tenant)
+                .rotate_enrollment(tenant)
                 .await
                 .map_err(crate::error::client)?;
             println!("Enrollment URL: {}", rotated.url);
@@ -74,8 +74,16 @@ fn show(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         } else {
             println!("Your permissions: {}", view.permissions.join(", "));
         }
-        if let Some(url) = &view.enrollment_url {
-            println!("Enrollment URL: {url}");
+        if view
+            .permissions
+            .iter()
+            .any(|permission| permission == "devices:manage")
+        {
+            let enrollment = client
+                .get_enrollment(tenant)
+                .await
+                .map_err(crate::error::client)?;
+            println!("Enrollment URL: {}", enrollment.url);
         }
         super::services::print_tenant_services(&view.services);
         let warnings = view

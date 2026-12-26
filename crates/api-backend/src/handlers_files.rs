@@ -15,7 +15,7 @@ use mttx_api::{
 };
 use mttx_domain::{
     DownloadTarget, FileInfo, MultipartUpload as ApiMultipartUpload, PartUpload, Sha256,
-    SingleUpload, TenantId, UploadTarget,
+    SingleUpload, TenantId, Timestamp, UploadTarget,
 };
 use mttx_storage::{Expected, MultipartUpload, PartSpec, Presign};
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -33,6 +33,7 @@ const S3_SINGLE_LIMIT: u64 = 5 * 1024 * 1024 * 1024; // 5 GiB
 const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
 const TARGET_PART_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_PARTS: u64 = 10_000;
+const EMBEDDED_PARTS: u32 = 100;
 
 pub fn files(state: Arc<ApiState>) -> Group<Files> {
     Group::<Files>::new()
@@ -79,15 +80,53 @@ fn verified_upload<L: ruse::ResponseSet>(
     if &payload.tenant != tenant {
         return Err(upload_signature(blob_token::TokenError::Invalid));
     }
-    let upload = MultipartUpload {
+    let upload = storage_upload(&payload);
+    Ok((payload, upload))
+}
+
+fn storage_upload(payload: &UploadPayload) -> MultipartUpload {
+    MultipartUpload {
         key: payload.key.clone(),
         upload_id: payload.upload_id.clone(),
         expected: Expected {
             size: payload.size,
             sha256: payload.sha256.as_hex().to_owned(),
         },
+    }
+}
+
+/// Presign one part of a multipart upload. Every part but the last is `part_size` bytes.
+async fn presign_part<L: ruse::ResponseSet>(
+    state: &ApiState,
+    upload: &MultipartUpload,
+    payload: &UploadPayload,
+    part_number: u32,
+    expires_at: Timestamp,
+) -> Result<PartUpload, ruse::Errors<L>> {
+    let part_count = payload.size.div_ceil(payload.part_size);
+    let part_size = if u64::from(part_number) == part_count {
+        payload.size - payload.part_size * (part_count - 1)
+    } else {
+        payload.part_size
     };
-    Ok((payload, upload))
+    let signed = state
+        .storage
+        .presign_part(
+            upload,
+            PartSpec {
+                part_number,
+                size: part_size,
+                sha256: String::new(),
+            },
+        )
+        .await
+        .map_err(|error| internal(format!("presign part: {error}")))?;
+    Ok(PartUpload {
+        part_number,
+        url: signed.url,
+        headers: headers_to_map(signed.headers.into_iter().collect::<Vec<_>>()),
+        expires_at,
+    })
 }
 
 /// Verify a blob URL token for `op` and check its tenant still exists.
@@ -228,6 +267,14 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                         part_size,
                         exp: upload_expires.unix_timestamp(),
                     };
+                    let upload = storage_upload(&payload);
+                    let mut parts = Vec::new();
+                    for part_number in 1..=part_count_u32.min(EMBEDDED_PARTS) {
+                        parts.push(
+                            presign_part(&state, &upload, &payload, part_number, expires_at)
+                                .await?,
+                        );
+                    }
                     let token = blob_token::sign_upload(&state.crypto, &payload)
                         .map_err(|error| internal(format!("sign upload token: {error}")))?;
                     uploads.push(UploadTarget::Multipart(ApiMultipartUpload {
@@ -236,6 +283,7 @@ fn create_file_uploads(state: Arc<ApiState>) -> Handled<Files> {
                         upload_id: token,
                         part_size,
                         part_count: part_count_u32,
+                        parts,
                         expires_at: upload_expires,
                     }));
                 } else {
@@ -312,29 +360,7 @@ fn create_file_upload_parts(state: Arc<ApiState>) -> Handled<Files> {
                         format!("part number {part_number} is out of range"),
                     ));
                 }
-                let part_size = if u64::from(part_number) == part_count {
-                    payload.size - payload.part_size * (part_count - 1)
-                } else {
-                    payload.part_size
-                };
-                let signed = state
-                    .storage
-                    .presign_part(
-                        &upload,
-                        PartSpec {
-                            part_number,
-                            size: part_size,
-                            sha256: String::new(),
-                        },
-                    )
-                    .await
-                    .map_err(|error| internal(format!("presign part: {error}")))?;
-                parts.push(PartUpload {
-                    part_number,
-                    url: signed.url,
-                    headers: headers_to_map(signed.headers.into_iter().collect::<Vec<_>>()),
-                    expires_at,
-                });
+                parts.push(presign_part(&state, &upload, &payload, part_number, expires_at).await?);
             }
             Ok(Responses::new(CreateFileUploadPartsResponse { parts }))
         }

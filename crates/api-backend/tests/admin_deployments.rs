@@ -62,8 +62,12 @@ async fn try_approve(
 async fn stale_and_missing_secret_references_are_reported_by_pointer() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    server.put_secret(&tenant, "sso-secret", "one").await;
-    server.put_secret(&tenant, "sso-secret", "two").await;
+    server
+        .create_secret_version(&tenant, "sso-secret", "one")
+        .await;
+    server
+        .create_secret_version(&tenant, "sso-secret", "two")
+        .await;
 
     let with_support = |version: u32, name: &str| {
         let mut config = base_config(&tenant);
@@ -99,7 +103,9 @@ async fn stale_and_missing_secret_references_are_reported_by_pointer() {
 async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
-    let domain = server.put_secret(&tenant, "domain", "acme.example").await;
+    let domain = server
+        .create_secret_version(&tenant, "domain", "acme.example")
+        .await;
     let file_bytes = b"icon-bytes".to_vec();
     let file = FileInfo {
         sha256: Sha256::from_bytes(&file_bytes),

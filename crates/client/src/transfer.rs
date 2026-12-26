@@ -230,21 +230,26 @@ async fn upload_multipart(
     let file = read_local(context, &path)?;
     let mut parts = Vec::new();
     let batch_size = 500u32;
-    let mut next_part = 1u32;
-    while next_part <= upload.part_count {
-        let end = (next_part + batch_size - 1).min(upload.part_count);
-        let numbers: Vec<u32> = (next_part..=end).collect();
-        let urls = client
-            .create_file_upload_parts(tenant, &upload.upload_id, numbers)
-            .await;
-        let urls = match urls {
-            Ok(urls) => urls,
-            Err(error) => {
-                let _ = client.abort_file_upload(tenant, &upload.upload_id).await;
-                return Err(error);
-            }
-        };
-        let results: Vec<Result<(u32, String), Error>> = futures_util::stream::iter(urls.parts)
+    let mut targets = upload.parts.clone();
+    let mut next_part = targets.last().map_or(1, |part| part.part_number + 1);
+    while !targets.is_empty() || next_part <= upload.part_count {
+        if targets.is_empty() {
+            let end = (next_part + batch_size - 1).min(upload.part_count);
+            let numbers: Vec<u32> = (next_part..=end).collect();
+            targets = match client
+                .create_file_upload_parts(tenant, &upload.upload_id, numbers)
+                .await
+            {
+                Ok(urls) => urls.parts,
+                Err(error) => {
+                    let _ = client.abort_file_upload(tenant, &upload.upload_id).await;
+                    return Err(error);
+                }
+            };
+            next_part = end + 1;
+        }
+        let batch = std::mem::take(&mut targets);
+        let results: Vec<Result<(u32, String), Error>> = futures_util::stream::iter(batch)
             .map(|part| {
                 let context = context.clone();
                 let file = file.clone();
@@ -263,7 +268,6 @@ async fn upload_multipart(
                 }
             }
         }
-        next_part = end + 1;
     }
 
     parts.sort_by_key(|(number, _)| *number);

@@ -115,6 +115,7 @@ pub async fn run(depot: &dyn Depot) {
     test_tenant_lifecycle(depot).await;
     test_deployments(depot).await;
     test_secret_versions_are_never_reused(depot).await;
+    test_secret_detail(depot).await;
     test_android_policies_and_domains(depot).await;
     test_android_device_enrollment(depot).await;
     test_android_devices(depot).await;
@@ -792,6 +793,63 @@ fn declaration_id(tag: &str) -> DeclarationId {
         Ok(id) => id,
         Err(error) => panic!("invalid test declaration id: {error}"),
     }
+}
+
+/// A secret's detail lists each version with the deployments that reference
+/// it. Deleting the secret keeps the versions those deployments still use.
+async fn test_secret_detail(depot: &dyn Depot) {
+    let tenant_id = create_test_tenant(depot, "Secret detail").await;
+    let name = secret("detailed");
+    assert_eq!(ok(depot.secret_detail(&tenant_id, &name).await), None);
+    ok(depot
+        .secret_create(&tenant_id, &name, &envelope("one"))
+        .await);
+    let actor = actor_for(email("secret-detail-owner"));
+    let created = match ok(depot
+        .deployment_create(
+            &tenant_id,
+            NewDeployment {
+                config: sha("config-secret-detail"),
+                message: None,
+                secrets: vec![SecretRef {
+                    name: name.clone(),
+                    version: 1,
+                }],
+                files: vec![],
+                warnings: vec![],
+            },
+            &actor,
+        )
+        .await)
+    {
+        DeploymentCreate::Created(deployment) => deployment,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+
+    ok(depot
+        .secret_create(&tenant_id, &name, &envelope("two"))
+        .await);
+    let detail = some(
+        ok(depot.secret_detail(&tenant_id, &name).await),
+        "secret detail",
+    );
+    assert_eq!(detail.secret.latest_version, 2);
+    assert_eq!(detail.versions.len(), 2);
+    assert_eq!(detail.versions[0].version, 1);
+    assert_eq!(detail.versions[0].deployments, vec![created.version]);
+    assert_eq!(detail.versions[0].deleted_at, None);
+    assert_eq!(detail.versions[1].version, 2);
+    assert!(detail.versions[1].deployments.is_empty());
+
+    assert!(ok(depot.secret_delete(&tenant_id, &name).await));
+    let deleted = some(
+        ok(depot.secret_detail(&tenant_id, &name).await),
+        "deleted secret detail",
+    );
+    assert!(deleted.secret.deleted_at.is_some());
+    assert_eq!(deleted.versions.len(), 1);
+    assert_eq!(deleted.versions[0].deployments, vec![created.version]);
+    assert!(deleted.versions[0].deleted_at.is_some());
 }
 
 /// Deleting a secret may remove its version rows, but a later create must

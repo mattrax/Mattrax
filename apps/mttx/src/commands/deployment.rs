@@ -134,6 +134,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         return Ok(());
     }
     with_tenant(async |client, tenant| {
+        let active = deployment::active_deployment(client, tenant).await?;
         let page = deployment::list(client, tenant).await?;
         let rows = page.items;
         if rows.is_empty() {
@@ -146,7 +147,7 @@ fn list(parser: &mut lexopt::Parser, action: &'static Action) -> Result<(), Erro
         );
         for at in rows {
             let state = match at.state {
-                DeploymentState::Pending if at.base != page.active => "stale".to_owned(),
+                DeploymentState::Pending if at.base != active => "stale".to_owned(),
                 DeploymentState::Pending => "pending".to_owned(),
                 DeploymentState::Active => "active".to_owned(),
                 DeploymentState::Superseded => "superseded".to_owned(),

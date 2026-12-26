@@ -2258,6 +2258,63 @@ impl Depot for $depot {
         Ok(true)
     }
 
+        async fn secret_detail(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<Option<SecretDetail>, Error> {
+        const OP: &str = "get secret";
+        let Some(secret) = self
+            .secret_list(tenant, true)
+            .await?
+            .into_iter()
+            .find(|secret| &secret.name == name)
+        else {
+            return Ok(None);
+        };
+        let rows: Vec<(i64, String, Option<String>)> = mttx_sql::query_as(
+            "SELECT version, created_at, deleted_at FROM secret_versions
+             WHERE tenant_id = ? AND name = ?
+             ORDER BY version",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let references: Vec<(i64, i64)> = mttx_sql::query_as(
+            "SELECT version, deployment FROM deployment_secret_refs
+             WHERE tenant_id = ? AND name = ?
+             ORDER BY version, deployment",
+        )
+        .bind(tenant.as_str())
+        .bind(name.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .db(OP)?;
+        let mut versions = Vec::with_capacity(rows.len());
+        for (version, created_at, deleted_at) in rows {
+            let number = u32::try_from(version)
+                .map_err(|_| data_error(OP, format!("invalid secret version {version}")))?;
+            let mut deployments = Vec::new();
+            for (_, deployment) in references.iter().filter(|(referenced, _)| *referenced == version) {
+                let deployment = u32::try_from(*deployment)
+                    .map_err(|_| data_error(OP, format!("invalid deployment version {deployment}")))?;
+                deployments.push(
+                    DeploymentVersion::new(deployment)
+                        .map_err(|error| data_error(OP, error.to_string()))?,
+                );
+            }
+            versions.push(SecretVersionDetail {
+                version: number,
+                created_at: decode_ts(&created_at, OP)?,
+                deleted_at: opt_ts(deleted_at, OP)?,
+                deployments,
+            });
+        }
+        Ok(Some(SecretDetail { secret, versions }))
+    }
+
         async fn secret_version_get(
         &self,
         tenant: &TenantId,

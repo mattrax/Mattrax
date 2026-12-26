@@ -70,7 +70,7 @@ async fn apns_endpoints_need_the_apns_permissions() {
         .await;
     let base = format!("/api/v1/tenants/{}/apple/apns", apple.id());
     let requests = format!("{base}/requests");
-    let import = format!("{base}/import");
+    let import = format!("{base}/certificates");
     let certificate = ApnsIdentity::generate(APPLE_TOPIC).certificate_pem;
 
     for (email, permission) in &holders {
@@ -127,9 +127,9 @@ async fn status_reports_the_active_certificate() {
 
     let status = status(&server, &apple).await;
 
-    let active = status.active.expect("active certificate");
+    let active = status.certificates.first().expect("active certificate");
     assert_eq!(active.topic, APPLE_TOPIC);
-    assert!(status.pending.is_none());
+    assert!(status.request.is_none());
 }
 
 #[tokio::test]
@@ -138,7 +138,7 @@ async fn import_needs_a_pending_request() {
 
     server
         .post_as(
-            format!("/api/v1/tenants/{}/apple/apns/import", apple.id()),
+            format!("/api/v1/tenants/{}/apple/apns/certificates", apple.id()),
             apple.token(),
         )
         .json(
@@ -162,13 +162,13 @@ async fn signing_is_unavailable_while_the_server_is_not_connected() {
         .send()
         .await
         .assert_error(StatusCode::SERVICE_UNAVAILABLE, "services-unavailable");
-    assert!(status(&server, &apple).await.pending.is_none());
+    assert!(status(&server, &apple).await.request.is_none());
 }
 
 #[tokio::test]
 async fn import_rejects_certificates_that_are_not_for_the_key() {
     let (server, apple) = with_services().await;
-    let import = format!("/api/v1/tenants/{}/apple/apns/import", apple.id());
+    let import = format!("/api/v1/tenants/{}/apple/apns/certificates", apple.id());
     let key = ApnsIdentity::generate(APPLE_TOPIC).private_key_pem;
 
     for certificate in [

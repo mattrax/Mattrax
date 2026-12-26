@@ -46,7 +46,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     assert_eq!(list, json!({ "items": [] }));
 
     let first: Value = server
-        .put_as(secret_path.clone(), &tenant.token)
+        .post_as(format!("{secret_path}/versions"), &tenant.token)
         .json(json!({ "value": "first-secret" }))
         .send()
         .await
@@ -59,7 +59,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
 
     clock.advance_seconds(30);
     let second: Value = server
-        .put_as(secret_path.clone(), &tenant.token)
+        .post_as(format!("{secret_path}/versions"), &tenant.token)
         .json(json!({ "value": "second-secret" }))
         .send()
         .await
@@ -106,7 +106,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
 
     for value in ["x".repeat(64 * 1024 + 1), "has\0nul".to_owned()] {
         server
-            .put_as(format!("{secrets_path}/bad-value"), &tenant.token)
+            .post_as(format!("{secrets_path}/bad-value/versions"), &tenant.token)
             .json(json!({ "value": value }))
             .send()
             .await
@@ -126,7 +126,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         .await
         .assert_error(StatusCode::FORBIDDEN, "no-access");
     server
-        .put_as(secret_path.clone(), &bob)
+        .post_as(format!("{secret_path}/versions"), &bob)
         .json(json!({ "value": "stolen" }))
         .send()
         .await
@@ -168,7 +168,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
     );
 
     let third: Value = server
-        .put_as(secret_path, &tenant.token)
+        .post_as(format!("{secret_path}/versions"), &tenant.token)
         .json(json!({ "value": "third-secret" }))
         .send()
         .await

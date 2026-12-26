@@ -144,7 +144,7 @@ async fn rotating_the_token_stops_the_old_enrollment_url() {
     let old = server.enrollment_token(&tenant.id).await;
     let rotated = server
         .post_as(
-            format!("/api/v1/tenants/{}/enrollment-token", tenant.id),
+            format!("/api/v1/tenants/{}/enrollment/rotate", tenant.id),
             &tenant.token,
         )
         .send()

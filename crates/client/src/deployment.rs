@@ -45,7 +45,6 @@ pub async fn create(
 /// List every deployment for a tenant, following pagination.
 pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentList, Error> {
     let first = client.list_deployments(tenant, Some(100), None).await?;
-    let active = first.active;
     let mut items = first.items;
     let mut cursor = first.next_cursor;
     while let Some(next) = cursor {
@@ -57,7 +56,6 @@ pub async fn list(client: &mut Client, tenant: &TenantId) -> Result<DeploymentLi
     }
     Ok(DeploymentList {
         items,
-        active,
         next_cursor: None,
     })
 }
@@ -66,7 +64,7 @@ pub async fn active_deployment(
     client: &mut Client,
     tenant: &TenantId,
 ) -> Result<Option<DeploymentVersion>, Error> {
-    Ok(client.list_deployments(tenant, Some(1), None).await?.active)
+    Ok(client.get_tenant(tenant).await?.tenant.active_deployment)
 }
 
 pub async fn latest_pending(

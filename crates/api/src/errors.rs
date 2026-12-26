@@ -236,9 +236,6 @@ endpoint_error!(GetDeploymentError [tenant] {
 endpoint_error!(GetDeploymentConfigError [tenant] {
     "deployment-not-found" => DeploymentNotFound {} @ 404,
 });
-endpoint_error!(GetDeploymentConfigYamlError [tenant] {
-    "deployment-not-found" => DeploymentNotFound {} @ 404,
-});
 endpoint_error!(ApproveDeploymentError [tenant] {
     "invalid-version" => InvalidVersion {} @ 400,
     "deployment-not-found" => DeploymentNotFound {} @ 404,
@@ -251,8 +248,11 @@ endpoint_error!(ApproveDeploymentError [tenant] {
 });
 
 endpoint_error!(ListSecretsError [tenant] {});
-endpoint_error!(PutSecretError [tenant] {
+endpoint_error!(CreateSecretVersionError [tenant] {
     "invalid-secret" => InvalidSecret {} @ 422,
+});
+endpoint_error!(GetSecretError [tenant] {
+    "secret-not-found" => SecretNotFound {} @ 404,
 });
 endpoint_error!(DeleteSecretError [tenant] {
     "secret-not-found" => SecretNotFound {} @ 404,
@@ -283,6 +283,7 @@ endpoint_error!(DeleteDeviceError [tenant] {
     "device-not-found" => DeviceNotFound {} @ 404,
     "device-still-managed" => DeviceStillManaged {} @ 409,
 });
+endpoint_error!(GetEnrollmentSettingsError [tenant] {});
 endpoint_error!(RotateEnrollmentTokenError [tenant] {});
 
 endpoint_error!(GetAuthProvidersError [] {
@@ -383,7 +384,7 @@ endpoint_error!(StartAppleApnsRequestError [tenant] {
     "services-signing-unavailable" => ServicesSigningUnavailable {} @ 503,
     "services-unavailable" => ServicesUnavailable {} @ 503,
 });
-endpoint_error!(ImportAppleApnsError [tenant] {
+endpoint_error!(ImportAppleApnsCertificateError [tenant] {
     "invalid-apple-id" => InvalidAppleId {} @ 422,
     "invalid-certificate" => InvalidCertificate {} @ 422,
     "invalid-private-key" => InvalidPrivateKey {} @ 422,
@@ -409,10 +410,10 @@ error_operations! {
     "listDeployments" => ListDeploymentsError,
     "getDeployment" => GetDeploymentError,
     "getDeploymentConfig" => GetDeploymentConfigError,
-    "getDeploymentConfigYaml" => GetDeploymentConfigYamlError,
     "approveDeployment" => ApproveDeploymentError,
     "listSecrets" => ListSecretsError,
-    "putSecret" => PutSecretError,
+    "createSecretVersion" => CreateSecretVersionError,
+    "getSecret" => GetSecretError,
     "deleteSecret" => DeleteSecretError,
     "listDevices" => ListDevicesError,
     "getDevice" => GetDeviceError,
@@ -420,6 +421,7 @@ error_operations! {
     "getDeviceAction" => GetDeviceActionError,
     "cancelDeviceAction" => CancelDeviceActionError,
     "deleteDevice" => DeleteDeviceError,
+    "getEnrollmentSettings" => GetEnrollmentSettingsError,
     "rotateEnrollmentToken" => RotateEnrollmentTokenError,
     "getAuthProviders" => GetAuthProvidersError,
     "postSsoStart" => PostSsoStartError,
@@ -434,7 +436,7 @@ error_operations! {
     "oauthDeviceAuthorization" => PostOAuthDeviceAuthorizationError,
     "oauthToken" => PostOAuthTokenError,
     "startAppleApnsRequest" => StartAppleApnsRequestError,
-    "importAppleApns" => ImportAppleApnsError,
+    "importAppleApnsCertificate" => ImportAppleApnsCertificateError,
     "getAppleApns" => GetAppleApnsError,
 }
 

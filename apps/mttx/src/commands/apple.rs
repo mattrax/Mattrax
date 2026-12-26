@@ -75,7 +75,12 @@ fn setup(parser: &mut lexopt::Parser) -> Result<(), Error> {
     }
     let output_path = PathBuf::from("apple-apns-csr.plist");
     with_tenant(async |client, tenant| {
-        let active = client.get_apple_apns(tenant).await?.active;
+        let active = client
+            .get_apple_apns(tenant)
+            .await?
+            .certificates
+            .into_iter()
+            .next();
         if let Some(active) = &active {
             println!(
                 "Renewing the APNs certificate for topic {} (expires {}).",
@@ -212,23 +217,22 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
     }
     with_tenant(async |client, tenant| {
         let status = client.get_apple_apns(tenant).await?;
-        match &status.active {
+        match status.certificates.first() {
             Some(active) => {
                 println!("Active certificate:");
                 print_certificate("  ", active);
             }
             None => println!("No APNs certificate. Run `mttx apple apns setup` to create one."),
         }
-        if let Some(pending) = status.pending {
+        if let Some(request) = &status.request {
             println!("Pending request:");
-            println!("  Id: {}", pending.id);
-            println!("  State: {}", pending.state.as_str());
-            println!("  Apple ID: {}", pending.apple_id);
-            println!("  Created: {}", pending.created_at);
+            println!("  Id: {}", request.id);
+            println!("  Apple ID: {}", request.apple_id);
+            println!("  Created: {}", request.created_at);
         }
-        if status.history.len() > 1 {
+        if status.certificates.len() > 1 {
             println!("Certificate history:");
-            for item in &status.history {
+            for item in &status.certificates {
                 println!(
                     "  {} {} (valid {} to {}, imported {} by {})",
                     item.topic,

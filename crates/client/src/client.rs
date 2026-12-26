@@ -15,8 +15,8 @@ use http::{HeaderValue, Method, StatusCode};
 use mttx_api::*;
 use mttx_config::ResolvedConfig;
 use mttx_domain::{
-    Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretName, SecretVersionInfo,
-    Sha256, Tenant, TenantId,
+    Deployment, DeploymentDetail, DeploymentVersion, FileInfo, SecretDetail, SecretName,
+    SecretVersionInfo, Sha256, Tenant, TenantId,
 };
 use mttx_egress::{Policy, Request, Response};
 use ruse::client::{Args, Client as RuseClient, ClientError};
@@ -563,7 +563,21 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
-    pub async fn put_secret(
+    pub async fn get_secret(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<SecretDetail, Error> {
+        let path = SecretPath {
+            tenant: tenant.clone(),
+            name: name.clone(),
+        };
+        api!(self, GET_SECRET, GetSecretError, path)
+            .and_then(take)
+            .map_err(CallError::into_error)
+    }
+
+    pub async fn create_secret_version(
         &self,
         tenant: &TenantId,
         name: &SecretName,
@@ -573,12 +587,19 @@ impl Client {
             tenant: tenant.clone(),
             name: name.clone(),
         };
-        let payload = PutSecretRequest {
+        let payload = CreateSecretVersionRequest {
             value: value.to_owned(),
         };
-        api!(self, PUT_SECRET, PutSecretError, path, (), payload)
-            .and_then(take)
-            .map_err(CallError::into_error)
+        api!(
+            self,
+            CREATE_SECRET_VERSION,
+            CreateSecretVersionError,
+            path,
+            (),
+            payload
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
     }
 
     pub async fn delete_secret(&self, tenant: &TenantId, name: &SecretName) -> Result<(), Error> {
@@ -653,7 +674,9 @@ impl Client {
             self,
             GET_DEPLOYMENT_CONFIG,
             GetDeploymentConfigError,
-            deployment_path(tenant, version)
+            deployment_path(tenant, version),
+            DeploymentConfigQuery::default(),
+            ruse::NoPayload
         )
         .and_then(take)
         .map_err(CallError::into_error)
@@ -665,14 +688,37 @@ impl Client {
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<String, CallError<GetDeploymentConfigYamlError>> {
-        api!(
-            self,
-            GET_DEPLOYMENT_CONFIG_YAML,
-            GetDeploymentConfigYamlError,
-            deployment_path(tenant, version)
-        )
-        .and_then(take)
+    ) -> Result<String, CallError<GetDeploymentConfigError>> {
+        let auth = self.current_auth().await.map_err(CallError::Other)?;
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
+        let query = DeploymentConfigQuery {
+            format: Some(ConfigFormat::Yaml),
+        };
+        let response = GET_DEPLOYMENT_CONFIG
+            .call_raw(
+                &client,
+                Args::new(deployment_path(tenant, version), query, (), ruse::NoPayload),
+            )
+            .await
+            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)?;
+        let status = response.status();
+        let body = response.into_body().collect().await.map_err(|error| {
+            CallError::Other(Error::Other(format!(
+                "could not read the response: {error}"
+            )))
+        })?;
+        if !status.is_success() {
+            return Err(typed_failure(status, &body));
+        }
+        String::from_utf8(body.to_vec()).map_err(|_| {
+            CallError::Other(Error::Other(
+                "the server returned YAML that is not UTF-8".to_owned(),
+            ))
+        })
     }
 
     /// The deployment's configuration as YAML.
@@ -944,8 +990,8 @@ impl Client {
     ) -> Result<AppleApnsCertificateSummary, Error> {
         api!(
             self,
-            IMPORT_APPLE_APNS,
-            ImportAppleApnsError,
+            IMPORT_APPLE_APNS_CERTIFICATE,
+            ImportAppleApnsCertificateError,
             tenant_path(tenant),
             (),
             request.clone()
@@ -960,7 +1006,18 @@ impl Client {
             .map_err(CallError::into_error)
     }
 
-    pub async fn rotate_enrollment_url(&self, tenant: &TenantId) -> Result<EnrollmentUrl, Error> {
+    pub async fn get_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
+        api!(
+            self,
+            GET_ENROLLMENT_SETTINGS,
+            GetEnrollmentSettingsError,
+            tenant_path(tenant)
+        )
+        .and_then(take)
+        .map_err(CallError::into_error)
+    }
+
+    pub async fn rotate_enrollment(&self, tenant: &TenantId) -> Result<Enrollment, Error> {
         api!(
             self,
             ROTATE_ENROLLMENT_TOKEN,
@@ -1021,18 +1078,21 @@ fn map_ruse_error<E: DeserializeOwned, L: ruse::ResponseSet>(
     error: ClientError<ruse::Errors<L>>,
 ) -> CallError<E> {
     match error {
-        ClientError::Unexpected { status, body, .. } => {
-            let problem = parse_problem_bytes(status, &body);
-            match serde_json::from_slice::<E>(&body) {
-                Ok(error) => CallError::Api(Box::new(ApiFailure {
-                    status,
-                    problem,
-                    error,
-                })),
-                Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
-            }
-        }
+        ClientError::Unexpected { status, body, .. } => typed_failure(status, &body),
         other => map_ruse_error_other(other),
+    }
+}
+
+/// A failed response's typed error, or the problem alone when the body isn't one of the endpoint's errors.
+fn typed_failure<E: DeserializeOwned>(status: StatusCode, body: &[u8]) -> CallError<E> {
+    let problem = parse_problem_bytes(status, body);
+    match serde_json::from_slice::<E>(body) {
+        Ok(error) => CallError::Api(Box::new(ApiFailure {
+            status,
+            problem,
+            error,
+        })),
+        Err(_) => CallError::Other(Error::Api(Box::new(ApiError { status, problem }))),
     }
 }
 

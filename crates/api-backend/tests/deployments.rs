@@ -110,7 +110,9 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
     let icon = server.upload_file(&tenant, b"icon bytes").await;
-    let domain = server.put_secret(&tenant, "domain", "acme.example").await;
+    let domain = server
+        .create_secret_version(&tenant, "domain", "acme.example")
+        .await;
     let mut config = base_config(&tenant);
     config["tenant"]["icon"] = file_ref(&icon);
     config["tenant"]["domain"] = secret_ref(&domain.name, domain.version);
@@ -664,7 +666,7 @@ async fn deployment_exports_as_yaml_without_tenant_identity_or_empty_values() {
 
     let yaml = server
         .get_as(
-            format!("{}/1/config.yaml", deployments_path(&tenant)),
+            format!("{}/1/config?format=yaml", deployments_path(&tenant)),
             &tenant.token,
         )
         .send()

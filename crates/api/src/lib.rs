@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, DownloadTarget, FileInfo, PartUpload,
-    SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp, UploadTarget,
+    SecretDetail, SecretInfo, SecretName, SecretVersionInfo, Sha256, Tenant, TenantId, Timestamp,
+    UploadTarget,
 };
 use ruse::{
-    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, Text,
-    With, codec, response,
+    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With,
+    codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -362,8 +363,6 @@ pub struct TenantView {
     pub permissions: Vec<String>,
     /// Problems with the tenant's current state.
     pub warnings: Vec<Issue>,
-    /// The URL people enroll devices at. Present when the caller has `devices:manage`.
-    pub enrollment_url: Option<String>,
     /// The tenant's use of Mattrax Cloud Services.
     pub services: TenantServices,
 }
@@ -394,7 +393,7 @@ pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (Tena
     described(
         Endpoint::get("getTenant", "/tenants/:tenant"),
         "Get a tenant",
-        "Returns the tenant, the caller's permissions in it, its warnings, and the enrollment URL when the caller can manage devices.",
+        "Returns the tenant, the caller's permissions in it and its warnings.",
         "The tenant.",
     );
 
@@ -506,7 +505,7 @@ pub const CREATE_FILE_UPLOADS: OkRoute<
 > = described(
     Endpoint::post("createFileUploads", "/tenants/:tenant/files/uploads"),
     "Start file uploads",
-    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload.",
+    "Checks which of the given files the server already has and returns an upload target for each missing one. Small files get a single presigned URL. Large files get a multipart upload with presigned URLs for its first 100 parts.",
     "Upload targets for the missing files.",
 );
 
@@ -520,7 +519,7 @@ pub const CREATE_FILE_UPLOAD_PARTS: OkRoute<
         "/tenants/:tenant/files/uploads/:upload_id/parts",
     ),
     "Get multipart upload URLs",
-    "Returns presigned URLs for parts of a multipart upload. Call again to replace URLs that have expired.",
+    "Returns presigned URLs for parts of a multipart upload, such as those past the first 100 that `createFileUploads` presigns. Call again to replace URLs that have expired.",
     "Upload URLs for the parts.",
 );
 
@@ -610,8 +609,6 @@ pub struct ListDeploymentsQuery {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct DeploymentList {
     pub items: Vec<Deployment>,
-    /// Version of the deployment currently rolled out to devices.
-    pub active: Option<DeploymentVersion>,
     /// Cursor for the next page. Absent on the last page.
     pub next_cursor: Option<DeploymentVersion>,
 }
@@ -656,8 +653,26 @@ pub const GET_DEPLOYMENT: OkRoute<
     "The deployment.",
 );
 
+/// How a deployment's configuration is rendered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ConfigFormat {
+    /// The resolved configuration as JSON.
+    #[default]
+    Json,
+    /// The `mattrax.yaml` a tenant repository holds, as `text/yaml`.
+    Yaml,
+}
+
+/// Which rendering of a deployment's configuration to return.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+pub struct DeploymentConfigQuery {
+    /// `json` (the default) or `yaml`.
+    pub format: Option<ConfigFormat>,
+}
+
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
-    Input<DeploymentPath>,
+    Input<DeploymentPath, DeploymentConfigQuery>,
     ResolvedConfig,
     With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
@@ -666,22 +681,8 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
         "/tenants/:tenant/deployments/:version/config",
     ),
     "Get a deployment's configuration",
-    "Returns the resolved configuration stored in a deployment.",
-    "The resolved configuration.",
-);
-
-pub const GET_DEPLOYMENT_CONFIG_YAML: OkRoute<
-    Input<DeploymentPath>,
-    Text<String>,
-    With<Deployments, (TenantPermission<DeploymentsRead>,)>,
-> = described(
-    Endpoint::get(
-        "getDeploymentConfigYaml",
-        "/tenants/:tenant/deployments/:version/config.yaml",
-    ),
-    "Export a deployment's configuration as YAML",
-    "Renders the deployment's configuration as the `mattrax.yaml` a tenant repository holds. Defaults and empty values are left out. The client adds `tenant.id` and `tenant.server`.",
-    "The configuration as YAML.",
+    "Returns the resolved configuration stored in a deployment. With `format=yaml` it returns the `mattrax.yaml` a tenant repository holds, as `text/yaml`, instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
+    "The resolved configuration, as JSON or, with `format=yaml`, as YAML.",
 );
 
 pub const APPROVE_DEPLOYMENT: OkRoute<
@@ -718,9 +719,9 @@ pub struct SecretList {
     pub items: Vec<SecretInfo>,
 }
 
-/// The value to store in a secret.
+/// The value to store in a new secret version.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct PutSecretRequest {
+pub struct CreateSecretVersionRequest {
     /// The secret value. It is encrypted at rest and cannot be read back.
     pub value: String,
 }
@@ -736,14 +737,28 @@ pub const LIST_SECRETS: OkRoute<
     "The secrets.",
 );
 
-pub const PUT_SECRET: CreatedRoute<
-    Input<SecretPath, (), (), Json<PutSecretRequest>>,
+pub const GET_SECRET: OkRoute<
+    Input<SecretPath>,
+    SecretDetail,
+    With<Secrets, (TenantPermission<SecretsRead>,)>,
+> = described(
+    Endpoint::get("getSecret", "/tenants/:tenant/secrets/:name"),
+    "Get a secret",
+    "Returns the secret with every version it has, when each was created and deleted, and the deployments that reference each version. Values are never returned.",
+    "The secret.",
+);
+
+pub const CREATE_SECRET_VERSION: CreatedRoute<
+    Input<SecretPath, (), (), Json<CreateSecretVersionRequest>>,
     SecretVersionInfo,
     With<Secrets, (TenantPermission<SecretsWrite>,)>,
 > = described(
-    Endpoint::put("putSecret", "/tenants/:tenant/secrets/:name"),
+    Endpoint::post(
+        "createSecretVersion",
+        "/tenants/:tenant/secrets/:name/versions",
+    ),
     "Create a secret version",
-    "Appends a new immutable version to a secret. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
+    "Appends a new immutable version to a secret, creating the secret if it does not exist. Existing deployments keep using the versions they reference. The response identifies the new version to reference in configuration.",
     "The new secret version.",
 );
 
@@ -759,7 +774,7 @@ pub const DELETE_SECRET: NoContentRoute<
 
 public_group!(Devices, "Devices", V1);
 
-public_group!(Enrollment, "Enrollment", V1);
+public_group!(Enrollments, "Enrollment", V1);
 
 /// The platform a device runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1143,11 +1158,15 @@ pub const DELETE_DEVICE: NoContentRoute<
     "The device was removed.",
 );
 
-/// A tenant's enrollment URL. Give it to people to enroll their devices.
+/// A tenant's enrollment URL and the platforms it enrolls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct EnrollmentUrl {
-    /// The enrollment URL. Rotating the token makes earlier URLs stop working.
+pub struct Enrollment {
+    /// The enrollment URL. Give it to people to enroll their devices. Rotating the token makes earlier URLs stop working.
     pub url: String,
+    /// Whether Android enrollment is enabled in the tenant's active deployment.
+    pub android: bool,
+    /// Whether Apple enrollment is enabled in the tenant's active deployment.
+    pub apple: bool,
 }
 
 /// What an enrollment URL offers. Returned without signing in.
@@ -1172,15 +1191,29 @@ pub struct EnrollmentPath {
     pub token: String,
 }
 
+pub const GET_ENROLLMENT_SETTINGS: OkRoute<
+    Input<TenantPath>,
+    Enrollment,
+    With<Enrollments, (TenantPermission<DevicesManage>,)>,
+> = described(
+    Endpoint::get("getEnrollmentSettings", "/tenants/:tenant/enrollment"),
+    "Get the enrollment URL",
+    "Returns the tenant's enrollment URL and whether Android and Apple enrollment are enabled in the active deployment.",
+    "The enrollment URL and platforms.",
+);
+
 pub const ROTATE_ENROLLMENT_TOKEN: OkRoute<
     Input<TenantPath>,
-    EnrollmentUrl,
-    With<Enrollment, (TenantPermission<DevicesManage>,)>,
+    Enrollment,
+    With<Enrollments, (TenantPermission<DevicesManage>,)>,
 > = described(
-    Endpoint::post("rotateEnrollmentToken", "/tenants/:tenant/enrollment-token"),
+    Endpoint::post(
+        "rotateEnrollmentToken",
+        "/tenants/:tenant/enrollment/rotate",
+    ),
     "Rotate the enrollment URL",
     "Replaces the tenant's enrollment token. The previous enrollment URL stops working at once. Returns the new URL.",
-    "The new enrollment URL.",
+    "The new enrollment URL and platforms.",
 );
 
 public_group!(Auth, "Auth", V1);
@@ -1480,35 +1513,6 @@ pub struct StartAppleApnsResponse {
     pub plist: String,
 }
 
-/// Where an Apple APNs signing request is in its lifecycle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum AppleApnsRequestState {
-    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
-    Signed,
-    /// The certificate was imported and the request was moved into the history.
-    Imported,
-}
-
-impl AppleApnsRequestState {
-    /// The wire name of the state.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Signed => "signed",
-            Self::Imported => "imported",
-        }
-    }
-
-    /// Parse a wire state name.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "signed" => Some(Self::Signed),
-            "imported" => Some(Self::Imported),
-            _ => None,
-        }
-    }
-}
-
 /// Request to import an Apple APNs certificate.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ImportAppleApnsRequest {
@@ -1544,31 +1548,26 @@ pub struct AppleApnsCertificateSummary {
     pub imported_at: Timestamp,
 }
 
-/// A signed APNs signing request that has not been imported yet, shown in status.
+/// A signed APNs signing request that has not been imported yet.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct AppleApnsPending {
+pub struct AppleApnsRequest {
     /// Identifier of the signing request.
     pub id: String,
     /// The Apple ID the certificate will be created with.
     pub apple_id: String,
-    /// Where the request is in its lifecycle.
-    pub state: AppleApnsRequestState,
     /// When the request was signed.
     pub created_at: Timestamp,
-    /// The signed plist, base64 encoded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plist: Option<String>,
+    /// The signed plist, base64 encoded. Upload it to Apple's push certificate portal.
+    pub plist: String,
 }
 
 /// A tenant's Apple APNs status.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct AppleApnsStatus {
-    /// The certificate the server pushes with: the most recently imported one.
-    pub active: Option<AppleApnsCertificateSummary>,
+    /// Every imported certificate, newest first. The first is the one the server pushes with.
+    pub certificates: Vec<AppleApnsCertificateSummary>,
     /// The latest signed request that has not been imported, if any.
-    pub pending: Option<AppleApnsPending>,
-    /// Every imported certificate, newest first.
-    pub history: Vec<AppleApnsCertificateSummary>,
+    pub request: Option<AppleApnsRequest>,
     /// Warnings about the active certificate.
     #[serde(default)]
     pub warnings: Vec<Issue>,
@@ -1588,14 +1587,17 @@ pub const START_APPLE_APNS_REQUEST: CreatedRoute<
     "The signed plist.",
 );
 
-pub const IMPORT_APPLE_APNS: OkRoute<
+pub const IMPORT_APPLE_APNS_CERTIFICATE: CreatedRoute<
     Input<TenantPath, (), (), Json<ImportAppleApnsRequest>>,
     AppleApnsCertificateSummary,
     With<Apple, (TenantPermission<ApnsWrite>,)>,
 > = described(
-    Endpoint::post("importAppleApns", "/tenants/:tenant/apple/apns/import"),
+    Endpoint::post(
+        "importAppleApnsCertificate",
+        "/tenants/:tenant/apple/apns/certificates",
+    ),
     "Import an Apple APNs certificate",
-    "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
+    "Validates the certificate against the pending signing request's key, or against `private_key`, and makes it the active certificate immediately: it becomes the first of `certificates`. Fails with `409 apns-topic-change` when the topic differs from the active certificate unless `force` is set.",
     "The imported certificate.",
 );
 
@@ -1606,6 +1608,6 @@ pub const GET_APPLE_APNS: OkRoute<
 > = described(
     Endpoint::get("getAppleApns", "/tenants/:tenant/apple/apns"),
     "Get Apple APNs status",
-    "Returns the active APNs certificate, the latest signed request that hasn't been imported (with its signed plist), every imported certificate and warnings about the active certificate. Reads stored state only; nothing is sent to Mattrax Cloud Services.",
+    "Returns every imported APNs certificate, newest first (the first is the one in use), the latest signed request that hasn't been imported (with its signed plist) and warnings about the active certificate. Reads stored state only; nothing is sent to Mattrax Cloud Services.",
     "The APNs status.",
 );

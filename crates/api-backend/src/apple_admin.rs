@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use mttx_api::{
-    ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
-    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS, Issue,
-    START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
+    ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsRequest, AppleApnsStatus,
+    GET_APPLE_APNS, IMPORT_APPLE_APNS_CERTIFICATE, Issue, START_APPLE_APNS_REQUEST,
+    StartAppleApnsResponse,
 };
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
 use mttx_domain::EntropyRng;
@@ -32,6 +32,32 @@ pub fn apple(state: Arc<ApiState>) -> Group<Apple> {
         .with(start_apns_request(Arc::clone(&state)))
         .with(import_apns(Arc::clone(&state)))
         .with(get_apns(state))
+}
+
+/// Where a signing request is in its lifecycle, as the depot records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestState {
+    /// Signed by Mattrax Cloud Services. Waiting for its certificate to be imported.
+    Signed,
+    /// The certificate was imported and the request was moved into the history.
+    Imported,
+}
+
+impl RequestState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Signed => "signed",
+            Self::Imported => "imported",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "signed" => Some(Self::Signed),
+            "imported" => Some(Self::Imported),
+            _ => None,
+        }
+    }
 }
 
 fn new_request_id(state: &ApiState) -> String {
@@ -134,7 +160,7 @@ fn start_apns_request(state: Arc<ApiState>) -> Handled<Apple> {
 
 fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
     let layer = TenantPermissionLayer::<ApnsWrite>::new(&state);
-    IMPORT_APPLE_APNS.handle_with((layer,), move |req| {
+    IMPORT_APPLE_APNS_CERTIFICATE.handle_with((layer,), move |req| {
         let state = Arc::clone(&state);
         async move {
             let tenant = req.path.tenant.clone();
@@ -161,7 +187,7 @@ fn import_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 None => {
                     let Some(request) = records
                         .iter()
-                        .find(|record| record.state == AppleApnsRequestState::Signed.as_str())
+                        .find(|record| record.state == RequestState::Signed.as_str())
                     else {
                         return Err(problem(
                             StatusCode::CONFLICT,
@@ -314,37 +340,27 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                 .await
                 .or_internal()?;
 
-            let pending_index = records.iter().position(|record| {
-                record.csr_der.is_some()
-                    && AppleApnsRequestState::parse(&record.state)
-                        == Some(AppleApnsRequestState::Signed)
-            });
-            let pending = match pending_index {
-                Some(index) => {
-                    let record = &records[index];
-                    let state = AppleApnsRequestState::parse(&record.state).ok_or_else(|| {
-                        internal(format!(
-                            "unknown APNs signing request state '{}'",
-                            record.state
-                        ))
-                    })?;
-                    Some(AppleApnsPending {
+            let request = records
+                .iter()
+                .find(|record| {
+                    record.csr_der.is_some()
+                        && RequestState::parse(&record.state) == Some(RequestState::Signed)
+                })
+                .and_then(|record| {
+                    record.plist.as_ref().map(|plist| AppleApnsRequest {
                         id: record.id.clone(),
                         apple_id: record.apple_id.clone(),
-                        state,
                         created_at: record.created_at,
-                        plist: record
-                            .plist
-                            .as_ref()
-                            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                        plist: base64::engine::general_purpose::STANDARD.encode(plist),
                     })
-                }
-                None => None,
-            };
+                });
 
-            let active = active_record(&records).and_then(summary);
+            let mut certificates: Vec<AppleApnsCertificateSummary> =
+                records.iter().filter_map(summary).collect();
+            certificates.sort_by_key(|item| std::cmp::Reverse(item.imported_at));
+
             let mut warnings = Vec::new();
-            if let Some(active) = &active
+            if let Some(active) = certificates.first()
                 && let Some(warning) = crate::warnings::apns_expiry_warning(active.not_after, now)
             {
                 warnings.push(Issue {
@@ -352,12 +368,9 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
                     ..warning
                 });
             }
-            let mut history: Vec<_> = records.iter().filter_map(summary).collect();
-            history.sort_by_key(|item| std::cmp::Reverse(item.imported_at));
             Ok(Responses::new(AppleApnsStatus {
-                active,
-                pending,
-                history,
+                certificates,
+                request,
                 warnings,
             }))
         }

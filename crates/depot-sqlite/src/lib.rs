@@ -31,8 +31,8 @@ use mttx_depot::{
 use mttx_domain::Clock;
 use mttx_domain::{
     Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Email,
-    Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
-    Tenant, TenantId, Timestamp,
+    Envelope, FileInfo, SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionDetail,
+    SecretVersionInfo, SessionId, Sha256, Tenant, TenantId, Timestamp,
 };
 use mttx_sql::sqlite::{SqliteOptions, SqlitePool, SqliteTransaction};
 

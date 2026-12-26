@@ -79,7 +79,7 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
                 .map_err(crate::error::client)?;
             let warnings = if super::apple::uses_apple(&resolved.config) {
                 match client.get_apple_apns(&tenant_id).await {
-                Ok(status) if status.active.is_none() => vec![
+                Ok(status) if status.certificates.is_empty() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                 ],
                 Ok(status) => status

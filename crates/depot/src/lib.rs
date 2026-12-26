@@ -10,8 +10,8 @@ use std::fmt;
 use async_trait::async_trait;
 use mttx_domain::{
     Actor, Deployment, DeploymentDetail, DeploymentVersion, Email, Envelope, FileInfo, Issue,
-    SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant, TenantId,
-    Timestamp,
+    SecretDetail, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256, Tenant,
+    TenantId, Timestamp,
 };
 
 pub mod actions;
@@ -150,6 +150,13 @@ pub trait Depot: Send + Sync {
     ) -> Result<SecretVersionInfo, Error>;
     /// Soft-delete a secret. Versions still referenced by a deployment are kept.
     async fn secret_delete(&self, tenant: &TenantId, name: &SecretName) -> Result<bool, Error>;
+    /// One secret with each of its versions, oldest first, and the deployments
+    /// that reference each version. `None` when the name was never created.
+    async fn secret_detail(
+        &self,
+        tenant: &TenantId,
+        name: &SecretName,
+    ) -> Result<Option<SecretDetail>, Error>;
 
     /// The stored envelope for an exact secret version, including soft-deleted
     /// secrets whose version is still kept.
