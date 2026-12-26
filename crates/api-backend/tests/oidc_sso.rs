@@ -192,6 +192,35 @@ async fn a_mattrax_sign_in_starts_at_cloud_services_with_pkce_state_and_nonce() 
 }
 
 #[tokio::test]
+async fn offline_access_is_requested_only_when_the_identity_provider_lists_it() {
+    let fake = OidcIssuer::start().await;
+    fake.set_scopes_supported(&["openid", "email", "profile"]);
+    let server = builder(&fake).build().await;
+    let started = start(&server).await;
+    let scope = query(started.header("location").unwrap(), "scope");
+    let mut scopes: Vec<&str> = scope.split(' ').collect();
+    scopes.sort_unstable();
+    assert_eq!(scopes, ["email", "openid", "profile"], "{scope}");
+}
+
+#[tokio::test]
+async fn a_sign_in_without_a_refresh_token_is_refused() {
+    let fake = OidcIssuer::start().await;
+    fake.set_refresh_token(None);
+    let server = builder(&fake).build().await;
+    let started = start(&server).await;
+    finish(
+        &server,
+        &fake,
+        &started,
+        unique_email("owner").as_str(),
+        true,
+    )
+    .await
+    .assert_error(StatusCode::UNAUTHORIZED, "idp-no-refresh-token");
+}
+
+#[tokio::test]
 async fn the_redirect_uri_given_to_the_identity_provider_is_served_by_this_server() {
     let fake = OidcIssuer::start().await;
     let server = builder(&fake).build().await;

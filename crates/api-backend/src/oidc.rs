@@ -403,6 +403,14 @@ pub fn token_endpoint(metadata: &CoreProviderMetadata) -> Result<openidconnect::
 }
 
 /// The client authentication methods the provider supports.
+pub fn offers_offline_access(metadata: &CoreProviderMetadata) -> bool {
+    metadata.scopes_supported().is_some_and(|scopes| {
+        scopes
+            .iter()
+            .any(|scope| scope.as_str() == "offline_access")
+    })
+}
+
 pub fn auth_methods(metadata: &CoreProviderMetadata) -> Vec<String> {
     metadata
         .token_endpoint_auth_methods_supported()

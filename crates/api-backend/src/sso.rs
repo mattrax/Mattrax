@@ -454,7 +454,7 @@ pub struct SignedIn {
 
 /// Starts a sign-in: builds the signed state and returns where to send the browser.
 pub struct Started {
-    pub redirect: Dispatch,
+    pub redirect: url::Url,
     pub binding_secret: String,
 }
 
@@ -569,6 +569,7 @@ pub async fn start(
                 &oidc::auth_methods(&metadata),
                 runtime.client_secret.is_some(),
             );
+            let offline = oidc::offers_offline_access(&metadata);
             let redirect = RedirectUrl::new(callback_url(state))
                 .map_err(|error| internal(error.to_string()))?;
             let client = CoreClient::from_provider_metadata(
@@ -594,10 +595,12 @@ pub async fn start(
                 )
                 .add_scope(Scope::new("email".to_owned()))
                 .add_scope(Scope::new("profile".to_owned()))
-                .add_scope(Scope::new("offline_access".to_owned()))
                 .set_pkce_challenge(PkceCodeChallenge::from_code_verifier_sha256(
                     &PkceCodeVerifier::new(verifier),
                 ));
+            if offline {
+                request = request.add_scope(Scope::new("offline_access".to_owned()));
+            }
             for (key, value) in &runtime.authorization_params {
                 request = request.add_extra_param(key.clone(), value.clone());
             }
@@ -634,30 +637,26 @@ pub async fn start(
         }
     };
     let signed = sign_state(state, &sign_in)?;
-    let dispatch = match redirect {
-        Dispatch::Redirect(mut url) => {
-            if matches!(provider.protocol, Protocol::Saml(_)) {
-                url.query_pairs_mut().append_pair("RelayState", &signed);
-            } else {
-                let others: Vec<(String, String)> = url
-                    .query_pairs()
-                    .filter(|(key, _)| key != "state")
-                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                    .collect();
-                url.query_pairs_mut()
-                    .clear()
-                    .extend_pairs(others)
-                    .append_pair("state", &signed);
-            }
-            Dispatch::Redirect(url)
-        }
-        Dispatch::Post(mut form) => {
-            form.relay_state = Some(signed);
-            Dispatch::Post(form)
-        }
+    let Dispatch::Redirect(mut url) = redirect else {
+        return Err(internal(
+            "the identity provider needs a form post, which isn't supported",
+        ));
     };
+    if matches!(provider.protocol, Protocol::Saml(_)) {
+        url.query_pairs_mut().append_pair("RelayState", &signed);
+    } else {
+        let others: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "state")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(others)
+            .append_pair("state", &signed);
+    }
     Ok(Started {
-        redirect: dispatch,
+        redirect: url,
         binding_secret,
     })
 }
@@ -874,7 +873,6 @@ pub async fn acs(
     let sp = service_provider(state)?;
     let response_xml = base64::engine::general_purpose::STANDARD
         .decode(saml_response)
-        .or_else(|_| URL_SAFE_NO_PAD.decode(saml_response))
         .map_err(|_| bad_request("invalid-response", "the SAML response isn't base64"))?;
     let consume = |idp: &IdpDescriptor| {
         sp.consume_response(ConsumeResponse {
@@ -1111,14 +1109,22 @@ pub async fn callback(
         .ok_or_else(|| unauthorized_code("idp-rejected", "the ID token has no subject"))?
         .to_owned();
     let identity = identity_from_claims(&provider.identity, &subject, &claims);
-    let refresh = exchange.refresh_token().map(|token| token.secret().clone());
+    let refresh = exchange
+        .refresh_token()
+        .map(|token| token.secret().clone())
+        .ok_or_else(|| {
+            unauthorized_code(
+                "idp-no-refresh-token",
+                "the identity provider sent no refresh token; enable refresh tokens (offline access) for this client",
+            )
+        })?;
     Ok(SignedIn {
         identity,
         provider,
         tenant,
         approval: sign_in.approval,
         return_to: sign_in.return_to,
-        idp_refresh_token: refresh,
+        idp_refresh_token: Some(refresh),
         binding: sign_in.binding,
     })
 }

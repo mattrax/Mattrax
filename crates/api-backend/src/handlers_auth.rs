@@ -176,16 +176,8 @@ fn start_sign_in(state: Arc<ApiState>) -> Handled<Auth> {
                 body.approval,
             )
             .await?;
-            let location = match started.redirect {
-                saml::Dispatch::Redirect(url) => url.to_string(),
-                _ => {
-                    return Err(internal(
-                        "the identity provider needs a form post, which isn't supported",
-                    ));
-                }
-            };
             let cookies = [binding_cookie(&started.binding_secret)];
-            Ok(Responses::raw(redirect(&location, &cookies)?))
+            Ok(Responses::raw(redirect(started.redirect.as_str(), &cookies)?))
         }
     })
 }
