@@ -241,7 +241,7 @@ fn status(parser: &mut lexopt::Parser) -> Result<(), Error> {
             }
         }
         for warning in status.warnings {
-            eprintln!("warning: {warning}");
+            eprintln!("warning: [{}] {}", warning.code, warning.message);
         }
         Ok::<(), Error>(())
     })

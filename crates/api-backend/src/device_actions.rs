@@ -2,7 +2,7 @@
 
 use apple_dm_policy::Os;
 use mttx_api::{
-    DeviceAction, DeviceActionKind, DeviceActionType, DeviceMode, DevicePlatform, DeviceStatus,
+    DeviceAction, DeviceActionKind, DeviceActionType, DeviceMode, DevicePlatform, DeviceState,
 };
 use mttx_depot::{AppleDeviceRecord, DeviceActionRecord, DeviceRecord};
 
@@ -10,7 +10,7 @@ use mttx_depot::{AppleDeviceRecord, DeviceActionRecord, DeviceRecord};
 #[derive(Clone, Debug)]
 pub struct ActionCapabilities {
     pub platform: DevicePlatform,
-    pub state: DeviceStatus,
+    pub state: DeviceState,
     pub mode: Option<DeviceMode>,
     pub os: Option<Os>,
     pub has_unlock_token: bool,
@@ -21,12 +21,12 @@ pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
     ActionCapabilities {
         platform: DevicePlatform::Android,
         state: match device.state {
-            mttx_depot::DeviceState::Enrolling => DeviceStatus::Enrolling,
-            mttx_depot::DeviceState::Enrolled => DeviceStatus::Enrolled,
-            mttx_depot::DeviceState::Unenrolling => DeviceStatus::Unenrolling,
-            mttx_depot::DeviceState::Unenrolled => DeviceStatus::Unenrolled,
-            mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceStatus::UnenrollUnconfirmed,
-            mttx_depot::DeviceState::Revoked => DeviceStatus::Revoked,
+            mttx_depot::DeviceState::Enrolling => DeviceState::Enrolling,
+            mttx_depot::DeviceState::Enrolled => DeviceState::Enrolled,
+            mttx_depot::DeviceState::Unenrolling => DeviceState::Unenrolling,
+            mttx_depot::DeviceState::Unenrolled => DeviceState::Unenrolled,
+            mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
+            mttx_depot::DeviceState::Revoked => DeviceState::Revoked,
         },
         mode: Some(match device.mode {
             android_dm_policy::ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
@@ -42,11 +42,11 @@ pub fn apple_capabilities(device: &AppleDeviceRecord) -> ActionCapabilities {
     ActionCapabilities {
         platform: DevicePlatform::Apple,
         state: match device.state {
-            mttx_depot::AppleDeviceState::Enrolling => DeviceStatus::Enrolling,
-            mttx_depot::AppleDeviceState::Enrolled => DeviceStatus::Enrolled,
-            mttx_depot::AppleDeviceState::Unenrolling => DeviceStatus::Unenrolling,
-            mttx_depot::AppleDeviceState::Unenrolled => DeviceStatus::Unenrolled,
-            mttx_depot::AppleDeviceState::Revoked => DeviceStatus::Revoked,
+            mttx_depot::AppleDeviceState::Enrolling => DeviceState::Enrolling,
+            mttx_depot::AppleDeviceState::Enrolled => DeviceState::Enrolled,
+            mttx_depot::AppleDeviceState::Unenrolling => DeviceState::Unenrolling,
+            mttx_depot::AppleDeviceState::Unenrolled => DeviceState::Unenrolled,
+            mttx_depot::AppleDeviceState::Revoked => DeviceState::Revoked,
         },
         mode: None,
         os: apple_os(device),
@@ -91,7 +91,7 @@ pub fn available_actions(caps: &ActionCapabilities) -> Vec<DeviceActionKind> {
     use DeviceActionKind as K;
     let mut actions = Vec::new();
     match (caps.platform, caps.state) {
-        (DevicePlatform::Android, DeviceStatus::Enrolled) => {
+        (DevicePlatform::Android, DeviceState::Enrolled) => {
             actions.push(K::Sync);
             if caps.mode == Some(DeviceMode::DeviceOwner) {
                 actions.push(K::Restart);
@@ -100,10 +100,10 @@ pub fn available_actions(caps: &ActionCapabilities) -> Vec<DeviceActionKind> {
             actions.push(K::Wipe);
             actions.push(K::Unenroll);
         }
-        (DevicePlatform::Apple, DeviceStatus::Enrolling) => {
+        (DevicePlatform::Apple, DeviceState::Enrolling) => {
             actions.push(K::Unenroll);
         }
-        (DevicePlatform::Apple, DeviceStatus::Enrolled) => match caps.os {
+        (DevicePlatform::Apple, DeviceState::Enrolled) => match caps.os {
             Some(Os::Ios) | Some(Os::Ipados) => {
                 actions.push(K::Sync);
                 if caps.supervised == Some(true) {
@@ -147,10 +147,10 @@ pub fn available_actions(caps: &ActionCapabilities) -> Vec<DeviceActionKind> {
 pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) -> String {
     let state_ok = matches!(
         (caps.platform, caps.state),
-        (DevicePlatform::Android, DeviceStatus::Enrolled)
+        (DevicePlatform::Android, DeviceState::Enrolled)
             | (
                 DevicePlatform::Apple,
-                DeviceStatus::Enrolled | DeviceStatus::Enrolling
+                DeviceState::Enrolled | DeviceState::Enrolling
             )
     );
     if !state_ok {
@@ -179,7 +179,7 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
             _ => format!("{} is not supported on this device", kind.as_str()),
         },
         DevicePlatform::Apple => {
-            if caps.state == DeviceStatus::Enrolling {
+            if caps.state == DeviceState::Enrolling {
                 return format!(
                     "{} is not available until the device finishes enrolling",
                     kind.as_str()
@@ -244,14 +244,14 @@ pub fn unsupported_message(caps: &ActionCapabilities, kind: DeviceActionKind) ->
     }
 }
 
-fn status_str(state: DeviceStatus) -> &'static str {
+fn status_str(state: DeviceState) -> &'static str {
     match state {
-        DeviceStatus::Enrolling => "enrolling",
-        DeviceStatus::Enrolled => "enrolled",
-        DeviceStatus::Unenrolling => "unenrolling",
-        DeviceStatus::Unenrolled => "unenrolled",
-        DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceStatus::Revoked => "revoked",
+        DeviceState::Enrolling => "enrolling",
+        DeviceState::Enrolled => "enrolled",
+        DeviceState::Unenrolling => "unenrolling",
+        DeviceState::Unenrolled => "unenrolled",
+        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
+        DeviceState::Revoked => "revoked",
     }
 }
 
@@ -391,7 +391,7 @@ mod tests {
     fn apple_caps(os: Os, supervised: Option<bool>) -> ActionCapabilities {
         ActionCapabilities {
             platform: DevicePlatform::Apple,
-            state: DeviceStatus::Enrolled,
+            state: DeviceState::Enrolled,
             mode: None,
             os: Some(os),
             has_unlock_token: true,

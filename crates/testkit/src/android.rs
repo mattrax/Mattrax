@@ -449,14 +449,14 @@ impl TestServer {
     }
 
     /// Approve an enrollment in the browser: sign in as `email` through the fake
-    /// issuer, then approve with the code the device shows. `device_user` is
+    /// issuer, then approve with the code the device shows. `ownership` is
     /// `"self"` or `"shared"`. Needs [`TestServerBuilder::fake_oidc`].
     pub async fn approve_enrollment(
         &self,
         approval: &str,
         user_code: &str,
         email: &Email,
-        device_user: &str,
+        ownership: &str,
     ) -> TestResponse {
         let fake = self
             .oidc
@@ -488,7 +488,7 @@ impl TestServer {
         self.post(format!("/auth/approvals/{approval}"))
             .header("cookie", format!("{APPROVAL_COOKIE}={approval_cookie}"))
             .header("origin", PUBLIC_URL)
-            .json(json!({ "decision": "approve", "user_code": user_code, "device_user": device_user }))
+            .json(json!({ "decision": "approve", "user_code": user_code, "ownership": ownership }))
             .send()
             .await
     }

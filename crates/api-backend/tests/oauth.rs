@@ -185,7 +185,7 @@ async fn the_approval_page_shows_the_identity_only_to_the_browser_that_signed_in
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(before["kind"], json!("cli"));
+    assert_eq!(before["subject"]["kind"], json!("cli"));
     assert!(before["tenant"].is_null());
     assert!(before["signed_in"].is_null());
     assert!(
@@ -446,7 +446,7 @@ async fn a_bound_mattrax_id_token_signs_in_through_mattrax_until_it_expires() {
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(listed["items"][0]["tenant"]["id"], json!(tenant.id));
+    assert_eq!(listed["items"][0]["id"], json!(tenant.id));
 
     clock.advance(301);
     let url = format!("{PUBLIC_URL}/auth/session");

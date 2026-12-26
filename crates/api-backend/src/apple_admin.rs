@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use mttx_api::{
     ApnsRead, ApnsWrite, Apple, AppleApnsCertificateSummary, AppleApnsPending,
-    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS,
+    AppleApnsRequestState, AppleApnsStatus, GET_APPLE_APNS, IMPORT_APPLE_APNS, Issue,
     START_APPLE_APNS_REQUEST, StartAppleApnsResponse,
 };
 use mttx_depot::{AppleApnsImport, AppleApnsRequestRecord, NewAppleApnsRequest};
@@ -347,10 +347,10 @@ fn get_apns(state: Arc<ApiState>) -> Handled<Apple> {
             if let Some(active) = &active
                 && let Some(warning) = crate::warnings::apns_expiry_warning(active.not_after, now)
             {
-                warnings.push(format!(
-                    "{} (Apple ID {})",
-                    warning.message, active.apple_id
-                ));
+                warnings.push(Issue {
+                    message: format!("{} (Apple ID {})", warning.message, active.apple_id),
+                    ..warning
+                });
             }
             let mut history: Vec<_> = records.iter().filter_map(summary).collect();
             history.sort_by_key(|item| std::cmp::Reverse(item.imported_at));

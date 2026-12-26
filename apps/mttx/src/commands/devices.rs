@@ -3,7 +3,7 @@
 use lexopt::prelude::*;
 use mttx_api::{
     DeclarationState, DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceMode,
-    DevicePlatform, DeviceStatus,
+    DevicePlatform, DeviceState,
 };
 use mttx_client::Client;
 use mttx_domain::TenantId;
@@ -213,11 +213,11 @@ fn is_removable(device: &DeviceDetail) -> bool {
     match device.summary.platform {
         DevicePlatform::Android => matches!(
             device.summary.state,
-            DeviceStatus::Unenrolled | DeviceStatus::UnenrollUnconfirmed | DeviceStatus::Revoked
+            DeviceState::Unenrolled | DeviceState::UnenrollUnconfirmed | DeviceState::Revoked
         ),
         DevicePlatform::Apple => matches!(
             device.summary.state,
-            DeviceStatus::Enrolling | DeviceStatus::Unenrolled | DeviceStatus::Revoked
+            DeviceState::Enrolling | DeviceState::Unenrolled | DeviceState::Revoked
         ),
     }
 }
@@ -336,14 +336,14 @@ fn describe_action(action_type: &DeviceActionType) -> String {
     }
 }
 
-fn parse_state(value: &str) -> Result<DeviceStatus, Error> {
+fn parse_state(value: &str) -> Result<DeviceState, Error> {
     match value {
-        "enrolling" => Ok(DeviceStatus::Enrolling),
-        "enrolled" => Ok(DeviceStatus::Enrolled),
-        "unenrolling" => Ok(DeviceStatus::Unenrolling),
-        "unenrolled" => Ok(DeviceStatus::Unenrolled),
-        "unenroll_unconfirmed" => Ok(DeviceStatus::UnenrollUnconfirmed),
-        "revoked" => Ok(DeviceStatus::Revoked),
+        "enrolling" => Ok(DeviceState::Enrolling),
+        "enrolled" => Ok(DeviceState::Enrolled),
+        "unenrolling" => Ok(DeviceState::Unenrolling),
+        "unenrolled" => Ok(DeviceState::Unenrolled),
+        "unenroll_unconfirmed" => Ok(DeviceState::UnenrollUnconfirmed),
+        "revoked" => Ok(DeviceState::Revoked),
         other => Err(Usage::new(format!("unknown state '{other}'")).into()),
     }
 }
@@ -374,14 +374,14 @@ fn declaration_state_text(state: DeclarationState) -> &'static str {
     }
 }
 
-fn state_text(state: DeviceStatus) -> &'static str {
+fn state_text(state: DeviceState) -> &'static str {
     match state {
-        DeviceStatus::Enrolling => "enrolling",
-        DeviceStatus::Enrolled => "enrolled",
-        DeviceStatus::Unenrolling => "unenrolling",
-        DeviceStatus::Unenrolled => "unenrolled",
-        DeviceStatus::UnenrollUnconfirmed => "unenroll_unconfirmed",
-        DeviceStatus::Revoked => "revoked",
+        DeviceState::Enrolling => "enrolling",
+        DeviceState::Enrolled => "enrolled",
+        DeviceState::Unenrolling => "unenrolling",
+        DeviceState::Unenrolled => "unenrolled",
+        DeviceState::UnenrollUnconfirmed => "unenroll_unconfirmed",
+        DeviceState::Revoked => "revoked",
     }
 }
 

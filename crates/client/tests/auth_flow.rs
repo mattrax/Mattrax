@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, StatusCode};
-use mttx_api::{Issue, Problem};
+use mttx_api::{Issue, ListState, Problem};
 use mttx_client::Files as _;
 use mttx_client::{
     ApiError, ApproveDeploymentError, Client, Context, Credentials, DpopKey, StoredAccount,
@@ -632,15 +632,13 @@ async fn a_tenant_no_credential_can_reach_says_how_to_sign_in() {
 async fn listing_tenants_merges_every_session_on_the_server() {
     let entry = |id: &str, permission: &str| {
         serde_json::json!({
-            "tenant": {
-                "id": id,
-                "name": "Acme",
-                "domain": null,
-                "created_at": "2026-12-23T00:00:00Z",
-                "active_deployment": null,
-                "deleted_at": null,
-                "restore_by": null,
-            },
+            "id": id,
+            "name": "Acme",
+            "domain": null,
+            "created_at": "2026-12-23T00:00:00Z",
+            "active_deployment": null,
+            "deleted_at": null,
+            "restore_by": null,
             "permissions": [permission],
         })
     };
@@ -653,7 +651,7 @@ async fn listing_tenants_merges_every_session_on_the_server() {
     })
     .to_string();
     let world = world(clock_at(1_000_000), move |seen| {
-        if seen.url.ends_with("/api/v1/tenants") {
+        if seen.url.ends_with("/api/v1/tenants?state=active") {
             return match seen.authorization.as_deref() {
                 Some("DPoP one") => (200, first.clone()),
                 Some("DPoP two") => (200, second.clone()),
@@ -667,11 +665,11 @@ async fn listing_tenants_merges_every_session_on_the_server() {
     credentials.insert(SERVER, through("saml:okta", "two"));
     credentials.save(&world.context).unwrap();
 
-    let listed = mttx_client::tenants::list_all(&world.context, SERVER, false)
+    let listed = mttx_client::tenants::list_all(&world.context, SERVER, ListState::Active)
         .await
         .unwrap();
 
-    assert!(listed.skipped.is_empty());
+    assert!(listed.skipped.is_empty(), "{:?}", listed.skipped);
     assert_eq!(listed.list.items.len(), 2);
     let shared = listed
         .list

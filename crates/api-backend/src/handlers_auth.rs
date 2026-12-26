@@ -348,7 +348,7 @@ fn post_approval(state: Arc<ApiState>) -> Handled<Auth> {
                 approval_secret(&headers).as_deref(),
                 decision.decision,
                 &decision.user_code,
-                decision.device_user,
+                decision.ownership,
             )
             .await?;
             Ok(Responses::new(outcome))

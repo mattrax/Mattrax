@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use mttx_domain::{Deployment, DeploymentDetail, DeploymentStatus, Email};
+use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
     minimal_config, secret_ref, unique_email,
@@ -88,7 +88,7 @@ async fn active_deployment(server: &TestServer, tenant: &TestTenant) -> Option<u
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    view["tenant"]["active_deployment"]
+    view["active_deployment"]
         .as_u64()
         .map(|version| version as u32)
 }
@@ -121,7 +121,7 @@ async fn new_deployment_is_pending_and_records_its_inputs() {
         .json();
 
     assert_eq!(created.version.get(), 2);
-    assert_eq!(created.status, DeploymentStatus::Pending);
+    assert_eq!(created.state, DeploymentState::Pending);
     assert_eq!(created.base.map(|version| version.get()), Some(1));
     assert_eq!(created.message.as_deref(), Some("change"));
     assert_eq!(created.created_by.email.as_ref(), Some(&tenant.owner));
@@ -235,7 +235,7 @@ async fn approving_makes_the_deployment_active() {
         .assert_status(StatusCode::OK)
         .json();
 
-    assert_eq!(approved.status, DeploymentStatus::Active);
+    assert_eq!(approved.state, DeploymentState::Active);
     assert_eq!(
         approved
             .activations
@@ -282,12 +282,12 @@ async fn approve_requires_force_when_the_active_deployment_changed_since_creatio
     assert_eq!(problem["issues"][0]["code"], "stale-base");
     assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     assert_eq!(
-        get_detail(&server, &tenant, 3).await.deployment.status,
-        DeploymentStatus::Pending
+        get_detail(&server, &tenant, 3).await.deployment.state,
+        DeploymentState::Pending
     );
 
     let forced = server.approve_deployment(&tenant, &second, true).await;
-    assert_eq!(forced.status, DeploymentStatus::Active);
+    assert_eq!(forced.state, DeploymentState::Active);
     assert_eq!(active_deployment(&server, &tenant).await, Some(3));
 }
 
@@ -306,7 +306,7 @@ async fn promoting_an_earlier_deployment_rolls_back_to_it() {
         .assert_status(StatusCode::OK)
         .json();
 
-    assert_eq!(rolled_back.status, DeploymentStatus::Active);
+    assert_eq!(rolled_back.state, DeploymentState::Active);
     assert_eq!(active_deployment(&server, &tenant).await, Some(2));
     let list = server
         .get_as(deployments_path(&tenant), &tenant.token)
@@ -321,7 +321,7 @@ async fn promoting_an_earlier_deployment_rolls_back_to_it() {
         .map(|item| {
             (
                 item["version"].as_u64().unwrap(),
-                item["status"].as_str().unwrap().to_owned(),
+                item["state"].as_str().unwrap().to_owned(),
             )
         })
         .collect();

@@ -1153,8 +1153,8 @@ impl World {
         let path = format!("/auth/approvals/{approval}");
         let decide = |code: String| {
             let mut body = json!({ "decision": "approve", "user_code": code });
-            if let Some(device_user) = device_user {
-                body["device_user"] = json!(device_user);
+            if let Some(ownership) = device_user {
+                body["ownership"] = json!(ownership);
             }
             body
         };
@@ -1534,9 +1534,10 @@ impl World {
         let session_ok = self.cli_session_usable(actor);
         let sees = session_ok || (mattrax && account);
         let context = self.cli_context(actor, replica);
-        let listed = mttx_client::tenants::list_all(&context, PUBLIC_URL, false)
-            .await
-            .map(|listed| listed.list);
+        let listed =
+            mttx_client::tenants::list_all(&context, PUBLIC_URL, mttx_api::ListState::Active)
+                .await
+                .map(|listed| listed.list);
         self.cli_errors()?;
         let listed: BTreeSet<String> = listed
             .map_err(|error| Failure::new("cli", format!("listing tenants: {error}")))?

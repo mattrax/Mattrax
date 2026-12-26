@@ -131,7 +131,7 @@ function ContinueWithMattrax(props: {
     }
     setBusy(true);
     try {
-      const { tenant } = await api.createTenant({
+      const tenant = await api.createTenant({
         tenant_id: grant.tenantId,
         name: grant.name,
         grant: grant.grant,
@@ -223,7 +223,7 @@ function CreateWithSecret(props: { session: Session; mattrax: ProviderOption | n
     const tenantId = newTenantId();
     setBusy(true);
     try {
-      const { tenant } = await api.createTenant({
+      const tenant = await api.createTenant({
         tenant_id: tenantId,
         name: trimmed,
         setup_secret: secret().trim(),

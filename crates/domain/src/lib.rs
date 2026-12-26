@@ -710,7 +710,7 @@ pub struct Issue {
 /// Where a deployment is, derived from its activations and the tenant's active version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum DeploymentStatus {
+pub enum DeploymentState {
     /// Never activated.
     Pending,
     /// Rolled out to devices now.
@@ -756,7 +756,7 @@ pub struct Deployment {
     /// The deployment's version number, unique within the tenant.
     pub version: DeploymentVersion,
     /// Pending, active or superseded.
-    pub status: DeploymentStatus,
+    pub state: DeploymentState,
     /// Version that was active when this deployment was created.
     pub base: Option<DeploymentVersion>,
     /// Note describing the change.

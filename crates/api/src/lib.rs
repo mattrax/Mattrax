@@ -300,16 +300,30 @@ pub struct TenantPath {
     pub tenant: TenantId,
 }
 
+/// Which records a list includes, by soft-delete state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ListState {
+    /// Records that are not deleted.
+    #[default]
+    Active,
+    /// Soft-deleted records only.
+    Deleted,
+    /// Active and soft-deleted records.
+    All,
+}
+
 /// Filters for listing tenants.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListTenantsQuery {
-    /// List soft-deleted tenants that can still be restored, instead of active ones. Defaults to `false`.
-    pub deleted: Option<bool>,
+    /// Which tenants to list. `deleted` lists soft-deleted tenants that can still be restored. Defaults to `active`.
+    pub state: Option<ListState>,
 }
 
 /// A tenant the caller can reach, with what the caller may do in it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantEntry {
+    #[serde(flatten)]
     pub tenant: Tenant,
     /// The permission names the caller holds in this tenant, such as `deployments:approve`.
     pub permissions: Vec<String>,
@@ -339,15 +353,10 @@ pub struct CreateTenantRequest {
     pub config: Option<ResolvedConfig>,
 }
 
-/// The created tenant, activated with its genesis deployment.
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
-pub struct CreateTenantResponse {
-    pub tenant: Tenant,
-}
-
 /// A tenant as its administrators see it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct TenantView {
+    #[serde(flatten)]
     pub tenant: Tenant,
     /// The permission names the caller holds in this tenant.
     pub permissions: Vec<String>,
@@ -366,19 +375,19 @@ pub const LIST_TENANTS: OkRoute<
 > = described(
     Endpoint::get("listTenants", "/tenants"),
     "List tenants",
-    "Lists the tenants the signed-in caller has any permission in, with those permissions. Soft-deleted tenants are listed only with `deleted=true`, evaluated under their last active configuration.",
+    "Lists the tenants the signed-in caller has any permission in, with those permissions. Soft-deleted tenants are listed only with `state=deleted` or `state=all`, evaluated under their last active configuration.",
     "The tenants.",
 );
 
 pub const CREATE_TENANT: CreatedRoute<
     Input<(), (), (), Json<CreateTenantRequest>>,
-    CreateTenantResponse,
+    Tenant,
     With<Tenants, (Public,)>,
 > = described(
     Endpoint::post("createTenant", "/tenants"),
     "Create a tenant",
     "Creates a tenant with a genesis deployment, authorised by the setup secret or creation grant in the body rather than a session. A setup secret needs `config`; a services grant defaults to granting its Mattrax account administrator. Retrying with the same `tenant_id` and creator returns the existing tenant. Returns `403 tenant-creation-off` when `MATTRAX_TENANT_CREATORS` is `none`, and `403 creator-not-allowed` when it doesn't allow a services grant's Mattrax account.",
-    "The tenant.",
+    "The created tenant.",
 );
 
 pub const GET_TENANT: OkRoute<Input<TenantPath>, TenantView, With<Tenants, (TenantAdmin,)>> =
@@ -699,8 +708,8 @@ pub struct SecretPath {
 /// Filters for listing secrets.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 pub struct ListSecretsQuery {
-    /// Include soft-deleted secrets. Defaults to `false`.
-    pub include_deleted: Option<bool>,
+    /// Which secrets to list. `deleted` lists soft-deleted secrets only, `all` lists them with active ones. Defaults to `active`.
+    pub state: Option<ListState>,
 }
 
 /// The tenant's secrets. Values are never returned.
@@ -723,7 +732,7 @@ pub const LIST_SECRETS: OkRoute<
 > = described(
     Endpoint::get("listSecrets", "/tenants/:tenant/secrets"),
     "List secrets",
-    "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `include_deleted` is set. Values are never returned.",
+    "Lists the tenant's secrets and their latest versions. Soft-deleted secrets are left out unless `state` is `deleted` or `all`. Values are never returned.",
     "The secrets.",
 );
 
@@ -773,7 +782,7 @@ pub enum DeviceMode {
 /// Where a device is in its management lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
-pub enum DeviceStatus {
+pub enum DeviceState {
     /// The device is still enrolling.
     Enrolling,
     /// The device is managed.
@@ -940,7 +949,7 @@ pub struct DeviceSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<DeviceMode>,
     /// Where the device is in its management lifecycle.
-    pub state: DeviceStatus,
+    pub state: DeviceState,
     pub enrolled_at: Timestamp,
     pub last_check_in_at: Option<Timestamp>,
     /// Manifest token the device reported on its last sync.
@@ -1028,7 +1037,7 @@ pub struct ListDevicesQuery {
     /// Only return devices managed in this mode.
     pub mode: Option<DeviceMode>,
     /// Only return devices in this state.
-    pub state: Option<DeviceStatus>,
+    pub state: Option<DeviceState>,
     /// Only return devices whose identifier or reported facts contain this text, ignoring case.
     pub search: Option<String>,
     /// Maximum number of devices to return, from 1 to 100. Defaults to 20.
@@ -1242,14 +1251,19 @@ pub struct SessionInfo {
     pub claims_checked_at: Timestamp,
 }
 
-/// The kind of approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalKind {
+/// What an approval is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ApprovalSubject {
     /// A terminal running `mttx`.
     Cli,
     /// An Android device enrolling.
-    Android,
+    Android {
+        /// The device's model.
+        model: String,
+        /// The device's operating system.
+        os: String,
+    },
 }
 
 /// The tenant an approval is for.
@@ -1262,13 +1276,9 @@ pub struct ApprovalTenant {
 /// What an approval page shows.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct ApprovalContext {
-    pub kind: ApprovalKind,
+    pub subject: ApprovalSubject,
     /// The tenant the approval is for. Absent for a tenantless sign-in, such as `mttx init`.
     pub tenant: Option<ApprovalTenant>,
-    /// The device's model, for Android.
-    pub device_model: Option<String>,
-    /// The device's operating system, for Android.
-    pub device_os: Option<String>,
     /// Sign-in options for this approval.
     pub providers: Vec<SignInProvider>,
     /// The identity the browser signed in as, after sign-in. Only returned to the browser that started the sign-in.
@@ -1290,7 +1300,7 @@ pub enum ApprovalChoice {
 /// Which people may use an Android device, chosen on approval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
-pub enum DeviceUser {
+pub enum DeviceOwnership {
     /// The device belongs to the person who signed in.
     #[serde(rename = "self")]
     SelfOwned,
@@ -1305,7 +1315,7 @@ pub struct ApprovalDecision {
     /// The code shown by the terminal or the device.
     pub user_code: String,
     /// For Android, whether the device is the approver's or shared.
-    pub device_user: Option<DeviceUser>,
+    pub ownership: Option<DeviceOwnership>,
 }
 
 /// The result of an approval decision.
@@ -1561,7 +1571,7 @@ pub struct AppleApnsStatus {
     pub history: Vec<AppleApnsCertificateSummary>,
     /// Warnings about the active certificate.
     #[serde(default)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Issue>,
 }
 
 pub const START_APPLE_APNS_REQUEST: CreatedRoute<

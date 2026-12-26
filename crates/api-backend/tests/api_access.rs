@@ -151,12 +151,7 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
             .await
             .assert_status(StatusCode::CREATED)
             .json_value();
-        tenants.push(
-            created["tenant"]["id"]
-                .as_str()
-                .expect("tenant id")
-                .to_owned(),
-        );
+        tenants.push(created["id"].as_str().expect("tenant id").to_owned());
     }
 
     let deleted = tenants[0].clone();
@@ -184,10 +179,10 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|entry| entry["tenant"]["id"] != json!(deleted))
+            .all(|entry| entry["id"] != json!(deleted))
     );
     let deleted_list = server
-        .get_as("/api/v1/tenants?deleted=true", &alice_session)
+        .get_as("/api/v1/tenants?state=deleted", &alice_session)
         .send()
         .await
         .assert_status(StatusCode::OK)
@@ -198,8 +193,7 @@ async fn tenant_lifecycle_enforces_deletion_restore_and_ownership() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["tenant"]["id"] == json!(deleted)
-                && entry["tenant"]["deleted_at"].is_string())
+            .any(|entry| entry["id"] == json!(deleted) && entry["deleted_at"].is_string())
     );
 
     server

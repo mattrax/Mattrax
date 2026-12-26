@@ -10,7 +10,7 @@
 
 use mttx_api_backend::state::file_key;
 use mttx_config_schema::ResolvedConfig;
-use mttx_domain::{Deployment, DeploymentDetail, DeploymentStatus, Email, FileInfo, Sha256};
+use mttx_domain::{Deployment, DeploymentDetail, DeploymentState, Email, FileInfo, Sha256};
 use mttx_testkit::{
     StatusCode, TestResponse, TestResponseExt as _, TestServer, TestTenant, file_ref,
     minimal_config, secret_ref, unique_email,
@@ -132,7 +132,7 @@ async fn deployments_snapshot_their_files_and_the_config_they_were_given() {
         .assert_status(StatusCode::CREATED)
         .json();
     assert_eq!(created.version.get(), 2);
-    assert_eq!(created.status, DeploymentStatus::Pending);
+    assert_eq!(created.state, DeploymentState::Pending);
 
     let detail: DeploymentDetail = server
         .get_as(tenant_path(&tenant, "/deployments/2"), &tenant.token)
@@ -236,12 +236,12 @@ async fn a_stale_base_needs_force_and_forcing_makes_it_active() {
     );
 
     let forced = server.approve_deployment(&tenant, &fourth, true).await;
-    assert_eq!(forced.status, DeploymentStatus::Active);
+    assert_eq!(forced.state, DeploymentState::Active);
     let record: Value = server
         .get_as(tenant_path(&tenant, ""), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)
         .json_value();
-    assert_eq!(record["tenant"]["active_deployment"], 4);
+    assert_eq!(record["active_deployment"], 4);
 }

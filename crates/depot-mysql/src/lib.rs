@@ -29,7 +29,7 @@ use mttx_depot::{
 };
 use mttx_domain::Clock;
 use mttx_domain::{
-    Activation, Actor, Deployment, DeploymentDetail, DeploymentStatus, DeploymentVersion, Email,
+    Activation, Actor, Deployment, DeploymentDetail, DeploymentState, DeploymentVersion, Email,
     Envelope, FileInfo, SecretInfo, SecretName, SecretRef, SecretVersionInfo, SessionId, Sha256,
     Tenant, TenantId, Timestamp,
 };

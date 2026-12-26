@@ -275,16 +275,14 @@ fn inspected(account: bool) -> InitEvent {
 }
 
 fn created() -> InitEvent {
-    InitEvent::TenantCreated(Ok(mttx_api::CreateTenantResponse {
-        tenant: Tenant {
-            id: tenant_id(),
-            name: "Acme".to_owned(),
-            domain: None,
-            created_at: timestamp(1),
-            active_deployment: None,
-            deleted_at: None,
-            restore_by: None,
-        },
+    InitEvent::TenantCreated(Ok(Tenant {
+        id: tenant_id(),
+        name: "Acme".to_owned(),
+        domain: None,
+        created_at: timestamp(1),
+        active_deployment: None,
+        deleted_at: None,
+        restore_by: None,
     }))
 }
 

@@ -8,14 +8,14 @@ use android_dm_protocol::{DeviceId, EnrollmentSessionId};
 use mttx_api::{
     CANCEL_DEVICE_ACTION, CREATE_DEVICE_ACTION, DELETE_DEVICE, DeclarationReport, DeclarationState,
     DeviceAction, DeviceActionKind, DeviceActionType, DeviceDetail, DeviceFactsReport, DeviceList,
-    DeviceMode, DevicePlatform, DeviceStatus, DeviceSummary, DevicesManage, DevicesRead,
-    GET_DEVICE, GET_DEVICE_ACTION, LIST_DEVICES,
+    DeviceMode, DevicePlatform, DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE,
+    GET_DEVICE_ACTION, LIST_DEVICES,
 };
 use mttx_depot::{
     AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, DeviceActionCancelOutcome,
     DeviceActionCreateOutcome, DeviceActionRecord, DeviceDeleteOutcome, DeviceListFilter,
-    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState, NewAppleCommand,
-    NewDeviceAction, StoredDevice,
+    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState as StoredDeviceState,
+    NewAppleCommand, NewDeviceAction, StoredDevice,
 };
 use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -59,25 +59,25 @@ pub fn mode_from_wire(mode: DeviceMode) -> ManagementMode {
     }
 }
 
-fn state_to_wire(state: DeviceState) -> DeviceStatus {
+fn state_to_wire(state: StoredDeviceState) -> DeviceState {
     match state {
-        DeviceState::Enrolling => DeviceStatus::Enrolling,
-        DeviceState::Enrolled => DeviceStatus::Enrolled,
-        DeviceState::Unenrolling => DeviceStatus::Unenrolling,
-        DeviceState::Unenrolled => DeviceStatus::Unenrolled,
-        DeviceState::UnenrollUnconfirmed => DeviceStatus::UnenrollUnconfirmed,
-        DeviceState::Revoked => DeviceStatus::Revoked,
+        StoredDeviceState::Enrolling => DeviceState::Enrolling,
+        StoredDeviceState::Enrolled => DeviceState::Enrolled,
+        StoredDeviceState::Unenrolling => DeviceState::Unenrolling,
+        StoredDeviceState::Unenrolled => DeviceState::Unenrolled,
+        StoredDeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
+        StoredDeviceState::Revoked => DeviceState::Revoked,
     }
 }
 
-fn state_from_wire(state: DeviceStatus) -> DeviceState {
+fn state_from_wire(state: DeviceState) -> StoredDeviceState {
     match state {
-        DeviceStatus::Enrolling => DeviceState::Enrolling,
-        DeviceStatus::Enrolled => DeviceState::Enrolled,
-        DeviceStatus::Unenrolling => DeviceState::Unenrolling,
-        DeviceStatus::Unenrolled => DeviceState::Unenrolled,
-        DeviceStatus::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
-        DeviceStatus::Revoked => DeviceState::Revoked,
+        DeviceState::Enrolling => StoredDeviceState::Enrolling,
+        DeviceState::Enrolled => StoredDeviceState::Enrolled,
+        DeviceState::Unenrolling => StoredDeviceState::Unenrolling,
+        DeviceState::Unenrolled => StoredDeviceState::Unenrolled,
+        DeviceState::UnenrollUnconfirmed => StoredDeviceState::UnenrollUnconfirmed,
+        DeviceState::Revoked => StoredDeviceState::Revoked,
     }
 }
 
@@ -231,13 +231,13 @@ async fn load_detail<L: ruse::ResponseSet>(
     Ok(detail(device, desired.as_ref(), actions))
 }
 
-fn apple_state_to_wire(state: AppleDeviceState) -> DeviceStatus {
+fn apple_state_to_wire(state: AppleDeviceState) -> DeviceState {
     match state {
-        AppleDeviceState::Enrolling => DeviceStatus::Enrolling,
-        AppleDeviceState::Enrolled => DeviceStatus::Enrolled,
-        AppleDeviceState::Unenrolling => DeviceStatus::Unenrolling,
-        AppleDeviceState::Unenrolled => DeviceStatus::Unenrolled,
-        AppleDeviceState::Revoked => DeviceStatus::Revoked,
+        AppleDeviceState::Enrolling => DeviceState::Enrolling,
+        AppleDeviceState::Enrolled => DeviceState::Enrolled,
+        AppleDeviceState::Unenrolling => DeviceState::Unenrolling,
+        AppleDeviceState::Unenrolled => DeviceState::Unenrolled,
+        AppleDeviceState::Revoked => DeviceState::Revoked,
     }
 }
 

@@ -1,7 +1,7 @@
 //! The tenants a person can reach on a server, across every session stored
 //! there and the Mattrax account.
 
-use mttx_api::{TenantEntry, TenantList};
+use mttx_api::{ListState, TenantEntry, TenantList};
 
 use crate::client::{Client, normalise_server};
 use crate::context::Context;
@@ -41,11 +41,11 @@ pub struct Listed {
 /// the Mattrax account can reach through `mattrax` when Cloud Services is on
 /// there, in place of a stored session through `mattrax`. A token from the
 /// environment or CI lists only its own.
-pub async fn list_all(context: &Context, server: &str, deleted: bool) -> Result<Listed, Error> {
+pub async fn list_all(context: &Context, server: &str, state: ListState) -> Result<Listed, Error> {
     let server = normalise_server(server);
     if context.oidc_token.is_some() || context.github_oidc.is_some() {
         let list = Client::new(&server, context.clone())
-            .list_tenants(deleted)
+            .list_tenants(state)
             .await?;
         return Ok(Listed {
             list,
@@ -78,7 +78,7 @@ pub async fn list_all(context: &Context, server: &str, deleted: bool) -> Result<
     for credential in sessions {
         let identity = credential.provider.clone();
         let listed = Client::with_credential(&server, context.clone(), Some(credential))
-            .list_tenants(deleted)
+            .list_tenants(state)
             .await;
         match listed {
             Ok(list) => lists.push(list),

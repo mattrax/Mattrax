@@ -82,7 +82,11 @@ fn check_with_server(resolved: &Resolved) -> Result<(), Error> {
                 Ok(status) if status.active.is_none() => vec![
                     "Apple policies and enrollment need an APNs certificate; run `mttx apple apns setup`".to_owned(),
                 ],
-                Ok(status) => status.warnings,
+                Ok(status) => status
+                    .warnings
+                    .into_iter()
+                    .map(|warning| format!("[{}] {}", warning.code, warning.message))
+                    .collect(),
                 Err(error) => vec![format!("could not check APNs status: {error}")],
             }
             } else {

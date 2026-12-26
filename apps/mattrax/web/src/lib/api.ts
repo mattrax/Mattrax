@@ -59,7 +59,7 @@ export type TenantSummary = {
   permissions: string[];
 };
 
-type TenantList = { items: { tenant: Tenant; permissions: string[] }[] };
+type TenantList = { items: (Tenant & { permissions: string[] })[] };
 
 export type Issue = { code: string; pointer: string; message: string };
 
@@ -74,33 +74,32 @@ export type TenantServices = {
   allowance: DeviceAllowance | null;
 };
 
-export type TenantDetail = {
-  tenant: Tenant;
+export type TenantDetail = Tenant & {
   permissions: string[];
   warnings: Issue[];
   enrollment_url: string | null;
   services: TenantServices;
 };
 
-export type ApprovalKind = "cli" | "android";
+export type ApprovalSubject =
+  | { kind: "cli" }
+  | { kind: "android"; model: string; os: string };
 
 export type Approval = {
-  kind: ApprovalKind;
+  subject: ApprovalSubject;
   tenant: { id: string; name: string } | null;
-  device_model: string | null;
-  device_os: string | null;
   providers: ProviderOption[];
   signed_in: Actor | null;
   started_at: string;
   expires_at: string;
 };
 
-export type DeviceUser = "self" | "shared";
+export type DeviceOwnership = "self" | "shared";
 
 export type ApprovalDecision = {
   decision: "approve" | "deny";
   user_code: string;
-  device_user?: DeviceUser;
+  ownership?: DeviceOwnership;
 };
 
 export type ApprovalOutcome = "approved" | "denied";
@@ -241,11 +240,7 @@ export const api = {
     ),
   tenants: async (): Promise<TenantSummary[]> => {
     const list = await request<TenantList>("/api/v1/tenants");
-    return list.items.map(({ tenant, permissions }) => ({
-      id: tenant.id,
-      name: tenant.name,
-      permissions,
-    }));
+    return list.items.map(({ id, name, permissions }) => ({ id, name, permissions }));
   },
   tenant: (id: string) => request<TenantDetail>(tenantPath(id)),
   createTenant: (body: {
@@ -254,7 +249,7 @@ export const api = {
     grant?: string;
     setup_secret?: string;
     config?: unknown;
-  }) => request<{ tenant: Tenant }>("/api/v1/tenants", { method: "POST", body }),
+  }) => request<Tenant>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
     request<string>(`${tenantPath(id)}/deployments/1/config.yaml`, { text: true }),
   rotateEnrollmentToken: (id: string) =>

@@ -153,10 +153,10 @@ export default function TenantOverviewPage() {
             {(current) => (
               <>
                 <PageHeader
-                  title={current().tenant.name}
+                  title={current().name}
                   description={
                     <>
-                      Tenant ID <CopyValue value={current().tenant.id} label="tenant ID" />
+                      Tenant ID <CopyValue value={current().id} label="tenant ID" />
                     </>
                   }
                 />
@@ -187,7 +187,7 @@ export default function TenantOverviewPage() {
                   </dl>
                 </Panel>
 
-                <ServicesPanel tenantId={current().tenant.id} services={current().services} />
+                <ServicesPanel tenantId={current().id} services={current().services} />
 
                 <Show when={has(current(), "devices:manage") && current().enrollment_url}>
                   {(url) => (

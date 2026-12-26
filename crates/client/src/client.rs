@@ -473,10 +473,8 @@ impl Client {
         .map_err(CallError::into_error)
     }
 
-    pub async fn list_tenants(&self, deleted: bool) -> Result<TenantList, Error> {
-        let query = ListTenantsQuery {
-            deleted: deleted.then_some(true),
-        };
+    pub async fn list_tenants(&self, state: ListState) -> Result<TenantList, Error> {
+        let query = ListTenantsQuery { state: Some(state) };
         api!(
             self,
             LIST_TENANTS,
@@ -497,7 +495,7 @@ impl Client {
         name: &str,
         credential: &CreationCredential,
         config: Option<ResolvedConfig>,
-    ) -> Result<CreateTenantResponse, CallError<CreateTenantError>> {
+    ) -> Result<Tenant, CallError<CreateTenantError>> {
         let (grant, setup_secret) = match credential {
             CreationCredential::Grant(grant) => (Some(grant.clone()), None),
             CreationCredential::Secret(secret) => (None, Some(secret.expose().to_owned())),
@@ -550,11 +548,9 @@ impl Client {
     pub async fn list_secrets(
         &self,
         tenant: &TenantId,
-        include_deleted: bool,
+        state: ListState,
     ) -> Result<SecretList, Error> {
-        let query = ListSecretsQuery {
-            include_deleted: include_deleted.then_some(true),
-        };
+        let query = ListSecretsQuery { state: Some(state) };
         api!(
             self,
             LIST_SECRETS,
@@ -824,7 +820,7 @@ impl Client {
         tenant: &TenantId,
         platform: Option<DevicePlatform>,
         mode: Option<DeviceMode>,
-        state: Option<DeviceStatus>,
+        state: Option<DeviceState>,
         search: Option<String>,
         limit: Option<u32>,
         cursor: Option<String>,

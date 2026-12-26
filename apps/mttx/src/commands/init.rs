@@ -10,7 +10,6 @@ use std::path::Path;
 use std::str::FromStr as _;
 
 use lexopt::prelude::*;
-use mttx_api::CreateTenantResponse;
 use mttx_client::init::{AdministratorBy, GenesisProvider};
 use mttx_client::machines::{GenesisAnswer, Init, InitContext, InitEffect, InitEvent, InitState};
 use mttx_client::services::Services;
@@ -144,7 +143,7 @@ async fn init(init_context: InitContext) -> Result<(), Error> {
                             config.map(|config| *config),
                         )
                         .await;
-                    if let Ok(CreateTenantResponse { tenant }) = &result {
+                    if let Ok(tenant) = &result {
                         println!("Created tenant {} ({})", tenant.id, tenant.name);
                     }
                     InitEvent::TenantCreated(result)

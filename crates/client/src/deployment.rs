@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use mttx_api::DeploymentList;
+use mttx_api::{DeploymentList, ListState};
 use mttx_config::Diagnostics;
 use mttx_config::{AssetFile, Resolved};
 use mttx_domain::{Deployment, DeploymentVersion, Issue, Sha256, TenantId};
@@ -19,7 +19,7 @@ pub async fn check_secrets(
     tenant: &TenantId,
     resolved: &Resolved,
 ) -> Result<Diagnostics, Error> {
-    let known = client.list_secrets(tenant, false).await?.items;
+    let known = client.list_secrets(tenant, ListState::Active).await?.items;
     Ok(resolved.check_secrets(&known))
 }
 
@@ -77,7 +77,7 @@ pub async fn latest_pending(
         .await?
         .items
         .into_iter()
-        .filter(|deployment| deployment.status == mttx_domain::DeploymentStatus::Pending)
+        .filter(|deployment| deployment.state == mttx_domain::DeploymentState::Pending)
         .map(|deployment| deployment.version)
         .max())
 }

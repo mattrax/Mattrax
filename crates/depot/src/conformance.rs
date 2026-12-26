@@ -17,7 +17,7 @@ use android_dm_declarations::{
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, CommandOutcome, DeviceId, WakeReason};
 use mttx_domain::{
-    Actor, Clock, Deployment, DeploymentStatus, DeploymentVersion, Email, Envelope, FileInfo,
+    Actor, Clock, Deployment, DeploymentState, DeploymentVersion, Email, Envelope, FileInfo,
     Identifier, Issue, SecretName, SecretRef, SessionId, Sha256, SystemClock, SystemEntropy,
     TenantId, Timestamp,
 };
@@ -207,7 +207,7 @@ async fn test_tenants(depot: &dyn Depot) {
         ok(depot.deployment_get(&id, version(1)).await),
         "genesis deployment",
     );
-    assert_eq!(genesis.deployment.status, DeploymentStatus::Active);
+    assert_eq!(genesis.deployment.state, DeploymentState::Active);
     assert_eq!(genesis.deployment.base, None);
     assert_eq!(genesis.deployment.created_by, actor_for(owner.clone()));
     assert_eq!(genesis.deployment.activations.len(), 1);
@@ -363,7 +363,7 @@ async fn test_deployments(depot: &dyn Depot) {
         dep2,
         Deployment {
             version: version(2),
-            status: DeploymentStatus::Pending,
+            state: DeploymentState::Pending,
             base: Some(version(1)),
             message: Some("two".to_owned()),
             created_at: dep2.created_at,
@@ -393,7 +393,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected approve outcome: {other:?}"),
     };
-    assert_eq!(approved2.status, DeploymentStatus::Active);
+    assert_eq!(approved2.state, DeploymentState::Active);
     assert_eq!(approved2.activations.len(), 1);
     assert_eq!(approved2.activations[0].seq, 2);
     assert_eq!(approved2.activations[0].actor, actor_other);
@@ -470,7 +470,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected approve outcome: {other:?}"),
     };
-    assert_eq!(approved4.status, DeploymentStatus::Active);
+    assert_eq!(approved4.state, DeploymentState::Active);
     match ok(depot
         .deployment_approve(
             &tenant_id,
@@ -498,7 +498,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("unexpected forced approve outcome: {other:?}"),
     };
-    assert_eq!(approved3.status, DeploymentStatus::Active);
+    assert_eq!(approved3.state, DeploymentState::Active);
 
     // Rolling back to version 2 needs no force: it was activated before, so it is not stale.
     let rolled_back = match ok(depot
@@ -513,7 +513,7 @@ async fn test_deployments(depot: &dyn Depot) {
         DeploymentApprove::Approved(deployment) => deployment,
         other => panic!("a rollback needs no force: {other:?}"),
     };
-    assert_eq!(rolled_back.status, DeploymentStatus::Active);
+    assert_eq!(rolled_back.state, DeploymentState::Active);
     assert_eq!(rolled_back.activations.len(), 2);
     let page = ok(depot
         .deployment_list(
@@ -525,18 +525,18 @@ async fn test_deployments(depot: &dyn Depot) {
         )
         .await);
     assert_eq!(page.active, Some(version(2)));
-    let statuses: Vec<(u32, DeploymentStatus)> = page
+    let statuses: Vec<(u32, DeploymentState)> = page
         .items
         .iter()
-        .map(|deployment| (deployment.version.get(), deployment.status))
+        .map(|deployment| (deployment.version.get(), deployment.state))
         .collect();
     assert_eq!(
         statuses,
         vec![
-            (4, DeploymentStatus::Superseded),
-            (3, DeploymentStatus::Superseded),
-            (2, DeploymentStatus::Active),
-            (1, DeploymentStatus::Superseded),
+            (4, DeploymentState::Superseded),
+            (3, DeploymentState::Superseded),
+            (2, DeploymentState::Active),
+            (1, DeploymentState::Superseded),
         ]
     );
 

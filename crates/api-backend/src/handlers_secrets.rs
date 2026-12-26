@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    DELETE_SECRET, LIST_SECRETS, PUT_SECRET, PutSecretRequest, SecretList, Secrets, SecretsRead,
-    SecretsWrite,
+    DELETE_SECRET, LIST_SECRETS, ListState, PUT_SECRET, PutSecretRequest, SecretList, Secrets,
+    SecretsRead, SecretsWrite,
 };
 use ruse::{Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
@@ -30,12 +30,19 @@ fn list_secrets(state: Arc<ApiState>) -> Handled<Secrets> {
         async move {
             let tenant = &req.path.tenant;
             let _caller: &mttx_api::TenantCaller = req.provided.get();
-            let include_deleted = req.query.include_deleted.unwrap_or(false);
+            let list_state = req.query.state.unwrap_or_default();
             let items = state
                 .depot
-                .secret_list(tenant, include_deleted)
+                .secret_list(tenant, list_state != ListState::Active)
                 .await
-                .or_internal()?;
+                .or_internal()?
+                .into_iter()
+                .filter(|secret| match list_state {
+                    ListState::Active => secret.deleted_at.is_none(),
+                    ListState::Deleted => secret.deleted_at.is_some(),
+                    ListState::All => true,
+                })
+                .collect();
             Ok(Responses::new(SecretList { items }))
         }
     })

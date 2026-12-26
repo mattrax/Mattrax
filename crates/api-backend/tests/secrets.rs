@@ -28,17 +28,10 @@ fn base_config(tenant: &TestTenant) -> Value {
     serde_json::to_value(minimal_config(&tenant.id, &tenant.owner)).expect("configuration JSON")
 }
 
-async fn list_secrets(
-    server: &TestServer,
-    tenant: &TestTenant,
-    include_deleted: bool,
-) -> Vec<SecretInfo> {
+async fn list_secrets(server: &TestServer, tenant: &TestTenant, state: &str) -> Vec<SecretInfo> {
     let list = server
         .get_as(
-            format!(
-                "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
-                tenant.id
-            ),
+            format!("/api/v1/tenants/{}/secrets?state={state}", tenant.id),
             &tenant.token,
         )
         .send()
@@ -93,7 +86,7 @@ async fn each_put_appends_the_next_version() {
     .collect();
     assert_eq!(versions, [1, 2, 3]);
 
-    let secrets = list_secrets(&server, &tenant, false).await;
+    let secrets = list_secrets(&server, &tenant, "active").await;
     assert_eq!(secrets.len(), 1);
     assert_eq!(secrets[0].name, name("db"));
     assert_eq!(secrets[0].latest_version, 3);
@@ -107,13 +100,10 @@ async fn list_never_returns_secret_values() {
     let tenant = server.tenant().await;
     server.put_secret(&tenant, "db", "very-secret-value").await;
 
-    for include_deleted in [false, true] {
+    for state in ["active", "deleted", "all"] {
         let body = server
             .get_as(
-                format!(
-                    "/api/v1/tenants/{}/secrets?include_deleted={include_deleted}",
-                    tenant.id
-                ),
+                format!("/api/v1/tenants/{}/secrets?state={state}", tenant.id),
                 &tenant.token,
             )
             .send()
@@ -139,7 +129,7 @@ async fn secret_values_are_limited_to_64_kib_of_text_without_nul() {
             .await
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid-secret");
     }
-    assert_eq!(list_secrets(&server, &tenant, true).await.len(), 1);
+    assert_eq!(list_secrets(&server, &tenant, "all").await.len(), 1);
 }
 
 #[tokio::test]
@@ -170,7 +160,7 @@ async fn secret_names_must_be_lowercase_slugs() {
             response.text()
         );
     }
-    assert_eq!(list_secrets(&server, &tenant, true).await.len(), 4);
+    assert_eq!(list_secrets(&server, &tenant, "all").await.len(), 4);
 }
 
 #[tokio::test]
@@ -189,7 +179,7 @@ async fn secrets_with_the_same_name_are_separate_per_tenant() {
     delete_secret(&server, &globex, "db")
         .await
         .assert_status(StatusCode::NO_CONTENT);
-    let acme_secrets = list_secrets(&server, &acme, false).await;
+    let acme_secrets = list_secrets(&server, &acme, "active").await;
     assert_eq!(acme_secrets.len(), 1);
     assert_eq!(acme_secrets[0].latest_version, 2);
 
@@ -221,8 +211,8 @@ async fn deleted_secret_is_hidden_unless_requested() {
         .await
         .assert_status(StatusCode::NO_CONTENT);
 
-    assert!(list_secrets(&server, &tenant, false).await.is_empty());
-    let deleted = list_secrets(&server, &tenant, true).await;
+    assert!(list_secrets(&server, &tenant, "active").await.is_empty());
+    let deleted = list_secrets(&server, &tenant, "deleted").await;
     assert_eq!(deleted.len(), 1);
     assert_eq!(deleted[0].latest_version, 2);
     assert!(deleted[0].deleted_at.is_some());
@@ -346,7 +336,7 @@ async fn deleting_a_secret_keeps_versions_that_deployments_reference() {
             .version,
         2
     );
-    let live = list_secrets(&server, &tenant, false).await;
+    let live = list_secrets(&server, &tenant, "active").await;
     assert_eq!(live[0].latest_version, 2);
     assert_eq!(live[0].deleted_at, None);
 }

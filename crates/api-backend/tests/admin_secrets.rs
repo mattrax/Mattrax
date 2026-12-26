@@ -157,10 +157,7 @@ async fn secrets_are_versioned_encrypted_soft_deleted_and_tenant_scoped() {
         .json_value();
     assert!(list["items"].as_array().unwrap().is_empty());
     let history: Value = server
-        .get_as(
-            format!("{secrets_path}?include_deleted=true"),
-            &tenant.token,
-        )
+        .get_as(format!("{secrets_path}?state=all"), &tenant.token)
         .send()
         .await
         .assert_status(StatusCode::OK)

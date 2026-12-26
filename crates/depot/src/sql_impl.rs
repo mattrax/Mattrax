@@ -1183,16 +1183,16 @@ fn deployment_from_row(
 ) -> Result<Deployment, Error> {
     let (version, base, message, created_at, created_by, warnings) = row;
     let version = parse_version(version, operation)?;
-    let status = if active_version == Some(version) {
-        DeploymentStatus::Active
+    let state = if active_version == Some(version) {
+        DeploymentState::Active
     } else if activations.is_empty() {
-        DeploymentStatus::Pending
+        DeploymentState::Pending
     } else {
-        DeploymentStatus::Superseded
+        DeploymentState::Superseded
     };
     Ok(Deployment {
         version,
-        status,
+        state,
         base: opt_version(base, operation)?,
         message,
         created_at: decode_ts(&created_at, operation)?,
@@ -2440,7 +2440,7 @@ impl Depot for $depot {
         tx.commit().await.db(OP)?;
         Ok(DeploymentCreate::Created(Deployment {
             version,
-            status: DeploymentStatus::Pending,
+            state: DeploymentState::Pending,
             base,
             message,
             created_at,
