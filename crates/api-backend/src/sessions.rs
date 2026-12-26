@@ -372,16 +372,16 @@ pub async fn bearer(
         ));
     }
     let now = state.now();
-    let mut last = BearerError::NoKey;
+    let mut last = BearerError::Signature;
     for (audience, identity_key) in providers {
-        match oidc::verify_bearer(
+        match oidc::verify_token(
             &state.issuers,
             &*state.egress,
             now,
             mttx_egress::Policy::Safe,
             &issuer,
-            &audience,
             token,
+            oidc::Check::bearer(&audience),
         )
         .await
         {
@@ -427,14 +427,14 @@ pub async fn mattrax_token(state: &ApiState, token: &str, jkt: &str) -> Result<W
     };
     let mattrax = state.mattrax.as_ref().ok_or_else(rejected)?;
     let oidc = mattrax.oidc.as_ref().ok_or_else(rejected)?;
-    let claims = oidc::verify_typed(
+    let claims = oidc::verify_token(
         &state.issuers,
         &*state.egress,
         state.now(),
         mttx_egress::Policy::Trusted,
-        (&oidc.issuer, &oidc.client_id),
+        &oidc.issuer,
         token,
-        oidc::bearer_type_allowed,
+        oidc::Check::bearer(&oidc.client_id),
     )
     .await
     .map_err(|error| match error {

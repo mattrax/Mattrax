@@ -2,9 +2,8 @@
 //! carries to prove it: an operator's setup secret, or a short-lived ES256
 //! creation grant signed by Mattrax Cloud Services.
 
-use jsonwebtoken::jwk::Jwk;
-use jsonwebtoken::{Algorithm, DecodingKey, Header, Validation};
 use mttx_domain::{Actor, Email, TenantId};
+use openidconnect::core::{CoreJsonWebKeySet, CoreJwsSigningAlgorithm};
 use serde_json::Value;
 
 use crate::oidc::{self, BearerError};
@@ -299,45 +298,19 @@ pub struct GrantCheck<'a> {
     pub now: i64,
 }
 
-fn grant_header(token: &str) -> Result<Header, GrantError> {
-    let header = jsonwebtoken::decode_header(token).map_err(|_| GrantError::Malformed)?;
-    if header.alg != Algorithm::ES256 {
-        return Err(GrantError::Malformed);
+impl From<BearerError> for GrantError {
+    fn from(error: BearerError) -> Self {
+        match error {
+            BearerError::Unreachable(message) => Self::Unreachable(message),
+            BearerError::Malformed => Self::Malformed,
+            BearerError::Signature | BearerError::Invalid(_) => Self::Untrusted,
+        }
     }
-    Ok(header)
 }
 
-fn signed_claims(
-    token: &str,
-    key: &DecodingKey,
-    issuer: &str,
-    audience: &str,
-) -> Result<Value, GrantError> {
-    let mut validation = Validation::new(Algorithm::ES256);
-    validation.set_issuer(&[issuer]);
-    validation.set_audience(&[audience]);
-    validation.set_required_spec_claims(&["exp", "iss", "aud"]);
-    validation.leeway = 0;
-    validation.validate_exp = false;
-    jsonwebtoken::decode::<Value>(token, key, &validation)
-        .map(|data| data.claims)
-        .map_err(|error| match error.kind() {
-            jsonwebtoken::errors::ErrorKind::InvalidSignature
-            | jsonwebtoken::errors::ErrorKind::InvalidEcdsaKey => GrantError::Untrusted,
-            jsonwebtoken::errors::ErrorKind::InvalidIssuer => GrantError::Invalid("wrong issuer"),
-            jsonwebtoken::errors::ErrorKind::InvalidAudience => {
-                GrantError::Invalid("for a different server key")
-            }
-            _ => GrantError::Malformed,
-        })
-}
-
-/// The rules every grant shares once its signature verified: its `typ`, its
-/// lifetime, that it hasn't expired, and the tenant it names.
-fn check_claims(header: &Header, claims: &Value, check: GrantCheck<'_>) -> Result<(), GrantError> {
-    if header.typ.as_deref() != Some(GRANT_TYPE) {
-        return Err(GrantError::Invalid("not a creation grant"));
-    }
+/// The rules every grant shares once its signature verified: its lifetime,
+/// that it hasn't expired, and the tenant it names.
+fn check_claims(claims: &Value, check: GrantCheck<'_>) -> Result<(), GrantError> {
     let issued = claims
         .get("iat")
         .and_then(Value::as_i64)
@@ -386,14 +359,34 @@ pub fn verify_secret(
 /// account with a verified email.
 pub fn verify_services_grant(
     token: &str,
-    jwk: &Jwk,
+    keys: &CoreJsonWebKeySet,
     issuer: &str,
     check: GrantCheck<'_>,
 ) -> Result<VerifiedGrant, GrantError> {
-    let header = grant_header(token)?;
-    let key = DecodingKey::from_jwk(jwk).map_err(|_| GrantError::Untrusted)?;
-    let claims = signed_claims(token, &key, issuer, check.audience)?;
-    check_claims(&header, &claims, check)?;
+    let (header, claims) =
+        oidc::verify_jws(keys, &CoreJwsSigningAlgorithm::EcdsaP256Sha256, token)?;
+    if header.get("typ").and_then(Value::as_str) != Some(GRANT_TYPE) {
+        return Err(GrantError::Invalid("not a creation grant"));
+    }
+    if header.get("alg").and_then(Value::as_str) != Some("ES256") {
+        return Err(GrantError::Malformed);
+    }
+    if claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .map(mttx_config_schema::normalise_issuer)
+        != Some(mttx_config_schema::normalise_issuer(issuer))
+    {
+        return Err(GrantError::Invalid("wrong issuer"));
+    }
+    if claims.get("aud").and_then(Value::as_str) != Some(check.audience) {
+        return Err(GrantError::Invalid("for a different server key"));
+    }
+    grant_from_claims(&claims, check)
+}
+
+fn grant_from_claims(claims: &Value, check: GrantCheck<'_>) -> Result<VerifiedGrant, GrantError> {
+    check_claims(claims, check)?;
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)
@@ -455,23 +448,16 @@ async fn verify_services(
         }
         _ => return Err(GrantError::Untrusted),
     };
-    let header = grant_header(token)?;
-    let jwk = oidc::issuer_key(
+    let grant = oidc::with_keys(
         &state.issuers,
         &*state.egress,
         state.now(),
         mttx_egress::Policy::Trusted,
         services_url,
-        header.kid.as_deref(),
-        header.alg,
+        |cached| verify_services_grant(token, &cached.keys, services_url, check),
+        |error| matches!(error, GrantError::Untrusted),
     )
-    .await
-    .map_err(|error| match error {
-        BearerError::Unreachable(message) => GrantError::Unreachable(message),
-        BearerError::Malformed => GrantError::Malformed,
-        BearerError::NoKey | BearerError::Invalid => GrantError::Untrusted,
-    })?;
-    let grant = verify_services_grant(token, &jwk, services_url, check)?;
+    .await?;
     let Creator::Account { subject, email } = grant.creator() else {
         return Err(GrantError::Malformed);
     };
@@ -568,13 +554,13 @@ mod tests {
         let key = signing_key(9);
         let published = signing_key(if right_key { 9 } else { 10 });
         let point = published.verifying_key().to_sec1_point(false);
-        let jwk: Jwk = serde_json::from_value(json!({
+        let keys: CoreJsonWebKeySet = serde_json::from_value(json!({"keys": [{
             "kty": "EC",
             "crv": "P-256",
             "kid": "services-1",
             "x": URL_SAFE_NO_PAD.encode(point.x().unwrap()),
             "y": URL_SAFE_NO_PAD.encode(point.y().unwrap()),
-        }))
+        }]}))
         .unwrap();
         let wanted = tenant(0);
         let mut claims = json!({
@@ -608,7 +594,7 @@ mod tests {
             tenant: &wanted,
             now: NOW,
         };
-        let outcome = verify_services_grant(&token, &jwk, SERVICES, check);
+        let outcome = verify_services_grant(&token, &keys, SERVICES, check);
         let should_accept =
             right_typ && right_iss && right_key && right_server && has_sub && has_email && verified;
         assert_eq!(outcome.is_ok(), should_accept, "{outcome:?}");

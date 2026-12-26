@@ -31,6 +31,7 @@ pub mod device_actions;
 pub mod dns;
 pub mod dpop;
 pub mod enrollment;
+pub mod fetch_cache;
 pub mod handlers_auth;
 pub mod handlers_deployments;
 pub mod handlers_files;

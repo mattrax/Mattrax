@@ -12,6 +12,7 @@ use mttx_domain::{
 };
 use mttx_egress::Egress;
 use mttx_storage::Storage;
+use saml::IdpDescriptor;
 use std::collections::BTreeMap;
 
 use crate::access::CompiledAccess;
@@ -19,10 +20,11 @@ use crate::apple_pki::ApplePki;
 use crate::config_cache::{CachedConfig, ConfigCache};
 use crate::creation::TenantCreators;
 use crate::crypto::SecretCrypto;
+use crate::fetch_cache::FetchCache;
 use crate::management_key::ManagementKey;
 use crate::oidc::Issuers;
 use crate::settings::Settings;
-use crate::sso::{self, ProviderRuntime, SamlMetadataCache};
+use crate::sso::{self, ProviderRuntime};
 
 /// Runs background work that a response started.
 ///
@@ -85,7 +87,7 @@ pub struct ApiState {
     /// Discovery and JWKS documents, per issuer.
     pub issuers: Issuers,
     /// SAML metadata fetched from `metadata_url`s.
-    pub saml_metadata: SamlMetadataCache,
+    pub saml_metadata: FetchCache<IdpDescriptor>,
     pub management_key: ManagementKey,
     pub apple_pki: ApplePki,
     pub configs: ConfigCache,
@@ -167,7 +169,7 @@ impl ApiState {
             mattrax,
             tenant_creators,
             issuers: Issuers::default(),
-            saml_metadata: SamlMetadataCache::default(),
+            saml_metadata: FetchCache::default(),
             management_key,
             apple_pki,
             configs: ConfigCache::new(),

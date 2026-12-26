@@ -9,11 +9,12 @@
 use std::sync::{Arc, Mutex};
 
 use http::StatusCode;
-use mttx_api_backend::sso::{MetadataError, SamlMetadataCache};
+use mttx_api_backend::fetch_cache::FetchCache;
+use mttx_api_backend::sso::{MetadataError, metadata_descriptor};
 use mttx_config_schema::ResolvedConfig;
 use mttx_domain::{Clock, Email, TenantId, Timestamp};
 use mttx_testkit::{PUBLIC_URL, SamlIdp, TestResponse, TestResponseExt, TestServer, unique_email};
-use saml::SpDescriptor;
+use saml::{IdpDescriptor, SpDescriptor};
 use serde_json::json;
 
 const SIGNIN_COOKIE: &str = "__Host-mattrax_signin";
@@ -456,14 +457,13 @@ impl mttx_egress::Egress for MetadataEndpoint {
 const METADATA_URL: &str = "https://idp.example.test/metadata";
 
 async fn descriptor(
-    cache: &SamlMetadataCache,
+    cache: &FetchCache<IdpDescriptor>,
     endpoint: &MetadataEndpoint,
     at: Timestamp,
     policy: mttx_egress::Policy,
     refetch: bool,
 ) -> Result<bool, MetadataError> {
-    cache
-        .descriptor(endpoint, at, policy, METADATA_URL, refetch)
+    metadata_descriptor(cache, endpoint, at, policy, METADATA_URL, refetch)
         .await
         .map(|found| found.is_some())
 }
@@ -472,7 +472,7 @@ async fn descriptor(
 async fn metadata_url_documents_are_reused_for_ten_minutes_and_refetched_at_most_once_a_minute() {
     use mttx_egress::Policy::{Safe, Trusted};
     let endpoint = MetadataEndpoint::new(&SamlIdp::start().metadata_xml());
-    let cache = SamlMetadataCache::default();
+    let cache = FetchCache::default();
     let start = mttx_testkit::now();
 
     assert_eq!(
@@ -527,7 +527,7 @@ async fn cached_metadata_still_expires_and_bad_documents_and_failures_are_not_ke
     let start = Timestamp::from_unix_timestamp(mttx_testkit::now().unix_timestamp()).unwrap();
     let expiring = with_valid_until(&idp.metadata_xml(), &start.add_seconds(100).to_string());
     let endpoint = MetadataEndpoint::new(&expiring);
-    let cache = SamlMetadataCache::default();
+    let cache = FetchCache::default();
 
     assert_eq!(
         descriptor(&cache, &endpoint, start, Safe, false).await,
@@ -544,7 +544,7 @@ async fn cached_metadata_still_expires_and_bad_documents_and_failures_are_not_ke
         without_declaration(&idp.metadata_xml())
     );
     let endpoint = MetadataEndpoint::new(&aggregate);
-    let cache = SamlMetadataCache::default();
+    let cache = FetchCache::default();
     for fetches in 1..=2 {
         assert!(matches!(
             descriptor(&cache, &endpoint, start, Safe, false).await,
