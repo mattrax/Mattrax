@@ -14,10 +14,11 @@ use mttx_api::{
     LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
 use mttx_depot::{
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, DeviceActionCancelOutcome,
-    DeviceActionCreateOutcome, DeviceActionCursor, DeviceActionListFilter, DeviceActionRecord,
-    DeviceDeleteOutcome, DeviceListFilter, DevicePlatform as DepotDevicePlatform, DeviceRecord,
-    DeviceState as StoredDeviceState, NewAppleCommand, NewDeviceAction, StoredDevice,
+    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, CommandState,
+    DeviceActionCancelOutcome, DeviceActionCreateOutcome, DeviceActionCursor,
+    DeviceActionListFilter, DeviceActionRecord, DeviceDeleteOutcome, DeviceListFilter,
+    DevicePlatform as DepotDevicePlatform, DeviceRecord, DeviceState as StoredDeviceState,
+    NewAppleCommand, NewDeviceAction, StoredDevice,
 };
 use mttx_domain::TenantId;
 use ruse::{Group, Handled, Responses, StatusCode};
@@ -549,19 +550,6 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
             else {
                 return Err(device_not_found());
             };
-            let existing = state
-                .depot
-                .device_action_list(&tenant, &device_id)
-                .await
-                .or_internal()?;
-            if let Some(pending) = existing.iter().find(|record| {
-                record.action_type == kind.as_str()
-                    && record.completed_at.is_none()
-                    && record.cancelled_at.is_none()
-                    && record.failed_at.is_none()
-            }) {
-                return Err(action_pending(pending));
-            }
 
             match entry {
                 StoredDevice::Android(device) => {
@@ -599,7 +587,6 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             id: action_id,
                             tenant_id: tenant.clone(),
                             device_id,
-                            platform: DepotDevicePlatform::Android,
                             action_type: kind.as_str().to_owned(),
                             parameters,
                             encrypted_secret: None,
@@ -671,7 +658,6 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             id: action_id.clone(),
                             tenant_id: tenant.clone(),
                             device_id: apple.id.clone(),
-                            platform: DepotDevicePlatform::Apple,
                             action_type: kind.as_str().to_owned(),
                             parameters: parameters.clone(),
                             encrypted_secret,
@@ -811,34 +797,6 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
             if !device_exists(&state, &tenant, &device_id).await? {
                 return Err(device_not_found());
             }
-            let Some(record) = state
-                .depot
-                .device_action_get(&tenant, &device_id, &action_id)
-                .await
-                .or_internal()?
-            else {
-                return Err(action_not_found());
-            };
-            if record.delivered_at.is_some()
-                || record.acknowledged_at.is_some()
-                || record.completed_at.is_some()
-            {
-                return Err(action_already_delivered());
-            }
-            if record.failed_at.is_some() {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "action-not-cancellable",
-                    "the action has already failed",
-                ));
-            }
-            if record.cancelled_at.is_some() {
-                return Err(problem(
-                    StatusCode::CONFLICT,
-                    "action-not-cancellable",
-                    "the action has already been cancelled",
-                ));
-            }
             match state
                 .depot
                 .device_action_cancel(&tenant, &device_id, &action_id, now)
@@ -871,20 +829,26 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                     Ok(Responses::new(record_to_api(&record, None).or_internal()?))
                 }
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),
-                DeviceActionCancelOutcome::InvalidState(record) => {
-                    if record.delivered_at.is_some()
-                        || record.acknowledged_at.is_some()
-                        || record.completed_at.is_some()
-                    {
-                        Err(action_already_delivered())
-                    } else {
-                        Err(problem(
-                            StatusCode::CONFLICT,
-                            "action-not-cancellable",
-                            "the action cannot be cancelled",
-                        ))
-                    }
-                }
+                DeviceActionCancelOutcome::InvalidState(record) => Err(match record.state {
+                    CommandState::Delivered
+                    | CommandState::Acknowledged
+                    | CommandState::Completed => action_already_delivered(),
+                    CommandState::Failed => problem(
+                        StatusCode::CONFLICT,
+                        "action-not-cancellable",
+                        "the action has already failed",
+                    ),
+                    CommandState::Cancelled => problem(
+                        StatusCode::CONFLICT,
+                        "action-not-cancellable",
+                        "the action has already been cancelled",
+                    ),
+                    CommandState::Queued => problem(
+                        StatusCode::CONFLICT,
+                        "action-not-cancellable",
+                        "the action cannot be cancelled",
+                    ),
+                }),
             }
         }
     })
@@ -897,21 +861,9 @@ fn delete_device(state: Arc<ApiState>) -> Handled<Devices> {
         async move {
             let tenant = req.path.tenant.clone();
             let device_id = req.path.device.clone();
-            let Some(entry) = state
-                .depot
-                .device_get_any(&tenant, &DeviceId::new(&device_id))
-                .await
-                .or_internal()?
-            else {
-                return Err(device_not_found());
-            };
-            let platform = match entry {
-                StoredDevice::Android(_) => DepotDevicePlatform::Android,
-                StoredDevice::Apple(_) => DepotDevicePlatform::Apple,
-            };
             match state
                 .depot
-                .device_delete(&tenant, platform, &device_id)
+                .device_delete(&tenant, &device_id)
                 .await
                 .or_internal()?
             {

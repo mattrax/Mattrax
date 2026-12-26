@@ -11,7 +11,7 @@
 
 use apple_dm_policy::{ApplePolicyKind, PolicyConditions};
 use mttx_config_schema::{ApplePolicy, ApplePolicyContent, PolicyEntry};
-use mttx_depot::AppleDeviceState;
+use mttx_depot::{AppleDeviceState, DeviceListFilter, DevicePlatform};
 use mttx_testkit::{
     APPLE_TOPIC, AppleDevice, CHECKIN_CONTENT_TYPE, FakeHttp, FakeResponse, MDM_PATH, StatusCode,
     TestResponseExt, TestServer, eventually, mdm_signature, plist_xml, pstr,
@@ -122,10 +122,21 @@ async fn a_signature_over_a_different_body_is_rejected() {
     assert!(
         server
             .depot()
-            .apple_device_get_by_udid(apple.id(), "UDID-2")
+            .device_list_all(
+                apple.id(),
+                DeviceListFilter {
+                    platform: Some(DevicePlatform::Apple),
+                    mode: None,
+                    state: None,
+                    search: Some("UDID-2".to_owned()),
+                    limit: 100,
+                    cursor: None,
+                },
+            )
             .await
             .unwrap()
-            .is_none()
+            .items
+            .is_empty()
     );
 }
 

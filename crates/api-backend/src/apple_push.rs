@@ -10,7 +10,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
-use mttx_depot::{AppleApnsRequestRecord, AppleDeviceFilter, AppleDeviceRecord};
+use mttx_depot::{
+    AppleApnsRequestRecord, AppleDeviceRecord, DeviceListFilter, DevicePlatform, DeviceState,
+    StoredDevice,
+};
 use mttx_domain::TenantId;
 use mttx_egress::{ClientIdentity, Policy, Request};
 
@@ -326,13 +329,15 @@ pub async fn push_user_channel(
 pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
     let mut cursor = None;
     loop {
-        let filter = AppleDeviceFilter {
-            state: None,
+        let filter = DeviceListFilter {
+            platform: Some(DevicePlatform::Apple),
+            mode: None,
+            state: Some(DeviceState::Enrolled),
             search: None,
             limit: 100,
             cursor: cursor.clone(),
         };
-        let page = match state.depot.apple_device_list(&tenant, filter).await {
+        let page = match state.depot.device_list_all(&tenant, filter).await {
             Ok(page) => page,
             Err(error) => {
                 tracing::error!(%tenant, %error, "apple push: could not list devices");
@@ -340,9 +345,9 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             }
         };
         for device in &page.items {
-            if device.state != mttx_depot::AppleDeviceState::Enrolled {
+            let StoredDevice::Apple(device) = device else {
                 continue;
-            }
+            };
             let _ = push_device(&state, &tenant, device).await;
             push_user_channels(&state, &tenant, &device.id).await;
         }

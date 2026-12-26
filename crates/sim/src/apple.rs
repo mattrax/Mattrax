@@ -15,6 +15,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
+use mttx_depot::{DeviceListFilter, DevicePlatform, StoredDevice};
 use mttx_domain::{Clock, EntropyRng, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
@@ -1590,9 +1591,25 @@ impl World {
         let record = self
             .shared
             .depot
-            .apple_device_get_by_udid(&tenant_id, &device.udid)
+            .device_list_all(
+                &tenant_id,
+                DeviceListFilter {
+                    platform: Some(DevicePlatform::Apple),
+                    mode: None,
+                    state: None,
+                    search: Some(device.udid.clone()),
+                    limit: 100,
+                    cursor: None,
+                },
+            )
             .await
             .map_err(|error| failure("setup", error.to_string()))?
+            .items
+            .into_iter()
+            .find_map(|stored| match stored {
+                StoredDevice::Apple(record) if record.udid == device.udid => Some(*record),
+                _ => None,
+            })
             .ok_or_else(|| failure("apple-enrollment", "an authenticated device has no row"))?;
         if let Some(previous) = &device.id {
             if *previous != record.id {

@@ -58,13 +58,7 @@ pub(super) async fn mdm_response(
         let now = state.now();
         let _ = state
             .depot
-            .device_action_complete_pending(
-                &verified.tenant,
-                &device.id,
-                mttx_depot::DevicePlatform::Apple,
-                "sync",
-                now,
-            )
+            .device_action_complete_pending(&verified.tenant, &device.id, "sync", now)
             .await;
         if device.state == AppleDeviceState::Enrolled && device.supervised.is_none() {
             let _ =
@@ -682,7 +676,7 @@ pub(super) async fn handle_command_results(
         .await
     {
         let (request_type, data, extra) =
-            build_apple_command(&state, &tenant, &device, &command, now).await;
+            build_apple_command(&state, &tenant, &device, &command).await;
         let output = Command {
             command_uuid: command.id,
             command: CommandCommand {
@@ -755,7 +749,7 @@ fn default_action_type(kind: AppleCommandKind) -> Option<DeviceActionType> {
         },
         AppleCommandKind::DisableLostMode => DeviceActionType::DisableLostMode,
         AppleCommandKind::PlayLostModeSound => DeviceActionType::PlayLostModeSound,
-        AppleCommandKind::Refresh | AppleCommandKind::DeviceInformation => return None,
+        AppleCommandKind::DeviceInformation => return None,
     })
 }
 
@@ -793,7 +787,6 @@ async fn build_apple_command(
     tenant: &TenantId,
     device: &AppleDeviceRecord,
     command: &AppleCommandRecord,
-    now: Timestamp,
 ) -> (
     String,
     Option<plist::Data>,
@@ -884,25 +877,6 @@ async fn build_apple_command(
                 ),
             );
             ("DeviceInformation".to_owned(), None, extra)
-        }
-        AppleCommandKind::Refresh => {
-            let tokens = match active_manifest_for_device(state, tenant, device).await {
-                Ok(Some(manifest)) => manifest.token,
-                _ => String::new(),
-            };
-            let payload = serde_json::json!({
-                "SyncTokens": {
-                    "DeclarationsToken": tokens,
-                    "Timestamp": now.to_string(),
-                }
-            });
-            (
-                "DeclarativeManagement".to_owned(),
-                Some(plist::Data::new(
-                    serde_json::to_vec(&payload).unwrap_or_default(),
-                )),
-                extra,
-            )
         }
     }
 }

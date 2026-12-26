@@ -354,7 +354,6 @@ pub enum AppleCommandKind {
     EnableLostMode,
     DisableLostMode,
     PlayLostModeSound,
-    Refresh,
     DeviceInformation,
 }
 
@@ -370,7 +369,6 @@ impl AppleCommandKind {
             "enable_lost_mode" => Some(Self::EnableLostMode),
             "disable_lost_mode" => Some(Self::DisableLostMode),
             "play_lost_mode_sound" => Some(Self::PlayLostModeSound),
-            "refresh" => Some(Self::Refresh),
             "device_information" | "DeviceInformation" => Some(Self::DeviceInformation),
             _ => None,
         }
@@ -387,7 +385,6 @@ impl AppleCommandKind {
             Self::EnableLostMode => "enable_lost_mode",
             Self::DisableLostMode => "disable_lost_mode",
             Self::PlayLostModeSound => "play_lost_mode_sound",
-            Self::Refresh => "refresh",
             Self::DeviceInformation => "device_information",
         }
     }

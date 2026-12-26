@@ -10,16 +10,16 @@ use android_dm_protocol::{Command, CommandId, CommandOutcome, DeviceId, WakeReas
 use async_trait::async_trait;
 use mttx_depot::SessionClaimsUpdate;
 use mttx_depot::android::{
-    CleanupCounts, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage, DevicePage,
-    DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
-    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
+    CleanupCounts, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
+    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
+    PkiStateRecord, StoredDevice, WakeRow,
 };
 use mttx_depot::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
-    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
+    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 use mttx_depot::lifecycle::{CommandState, apply_sync_metadata};
 use mttx_depot::{

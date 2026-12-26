@@ -33,19 +33,19 @@ pub use actions::{
 };
 pub use admission::admit;
 pub use android::{
-    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceFilter, DeviceListFilter, DeviceListPage,
-    DevicePage, DeviceRecord, DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser,
-    NewDeviceEnrollment, PkiStateRecord, StoredDevice, WakeRow,
+    CleanupCounts, CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord,
+    DeviceState, DeviceSyncOutcome, DeviceSyncUpdate, EnrolledUser, NewDeviceEnrollment,
+    PkiStateRecord, StoredDevice, WakeRow,
 };
 use android_dm_declarations::PolicyId;
 use android_dm_declarations::{Declaration, DeclarationRef, Manifest};
 use android_dm_protocol::DeviceId;
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceFilter, AppleDevicePage,
-    AppleDeviceRecord, AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord,
-    AppleTokenUpdateInput, AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa,
-    NewAppleCommand, NewAppleDevice, NewAppleIssuedCertificate, NewAppleUserChannel,
+    AppleCaRecord, AppleCertificateBinding, AppleCommandRecord, AppleDeviceRecord,
+    AppleDeviceState, AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleCommand,
+    NewAppleIssuedCertificate, NewAppleUserChannel,
 };
 pub use machines::apple_command::AppleCommandStatus;
 
@@ -218,10 +218,7 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         source_key: &str,
-    ) -> Result<Option<(PolicyId, String)>, Error> {
-        let _ = (tenant, source_key);
-        Err(unsupported("policy mapping get"))
-    }
+    ) -> Result<Option<(PolicyId, String)>, Error>;
 
     /// Record a policy source's stable identity and current revision.
     async fn policy_mapping_put(
@@ -230,46 +227,31 @@ pub trait Depot: Send + Sync {
         source_key: &str,
         policy_id: &PolicyId,
         revision: &str,
-    ) -> Result<(), Error> {
-        let _ = (tenant, source_key, policy_id, revision);
-        Err(unsupported("policy mapping put"))
-    }
+    ) -> Result<(), Error>;
 
     /// Store an immutable compiled declaration keyed by identifier and token.
     async fn declaration_put(
         &self,
         tenant: &TenantId,
         declaration: &Declaration,
-    ) -> Result<(), Error> {
-        let _ = (tenant, declaration);
-        Err(unsupported("declaration put"))
-    }
+    ) -> Result<(), Error>;
 
     /// Load declarations by reference.
     async fn declarations_get(
         &self,
         tenant: &TenantId,
         refs: &[DeclarationRef],
-    ) -> Result<Vec<Declaration>, Error> {
-        let _ = (tenant, refs);
-        Err(unsupported("declarations get"))
-    }
+    ) -> Result<Vec<Declaration>, Error>;
 
     /// Store an immutable manifest keyed by its token.
-    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error> {
-        let _ = (tenant, manifest);
-        Err(unsupported("manifest put"))
-    }
+    async fn manifest_put(&self, tenant: &TenantId, manifest: &Manifest) -> Result<(), Error>;
 
     /// Load a manifest by token.
     async fn manifest_get(
         &self,
         tenant: &TenantId,
         token: &Sha256,
-    ) -> Result<Option<Manifest>, Error> {
-        let _ = (tenant, token);
-        Err(unsupported("manifest get"))
-    }
+    ) -> Result<Option<Manifest>, Error>;
 
     /// Associate a deployment version with the Android manifest it compiles to.
     async fn deployment_manifest_set(
@@ -277,20 +259,14 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         version: DeploymentVersion,
         manifest_token: &Sha256,
-    ) -> Result<(), Error> {
-        let _ = (tenant, version, manifest_token);
-        Err(unsupported("deployment manifest set"))
-    }
+    ) -> Result<(), Error>;
 
     /// The Android manifest token of a deployment, if it has Android policies.
     async fn deployment_manifest_get(
         &self,
         tenant: &TenantId,
         version: DeploymentVersion,
-    ) -> Result<Option<Sha256>, Error> {
-        let _ = (tenant, version);
-        Err(unsupported("deployment manifest get"))
-    }
+    ) -> Result<Option<Sha256>, Error>;
 
     /// Find an active tenant configured for a discovery domain.
     async fn tenant_find_by_domain(&self, domain: &str) -> Result<Option<Tenant>, Error> {
@@ -303,113 +279,71 @@ pub trait Depot: Send + Sync {
         &self,
         tenant: &TenantId,
         public_key_spki: &str,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, public_key_spki);
-        Err(unsupported("device by key"))
-    }
+    ) -> Result<Option<DeviceRecord>, Error>;
 
     /// Creates the device for an approved enrollment. Reads the tenant's device
     /// count under the tenant's row lock, so `max_devices` is never exceeded.
     async fn device_enroll(
         &self,
         enrollment: NewDeviceEnrollment,
-    ) -> Result<DeviceEnrollOutcome, Error> {
-        let _ = enrollment;
-        Err(unsupported("device enroll"))
-    }
+    ) -> Result<DeviceEnrollOutcome, Error>;
 
     async fn device_get(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("device get"))
-    }
+    ) -> Result<Option<DeviceRecord>, Error>;
 
     /// Any device on either platform from the merged devices table.
     async fn device_get_any(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-    ) -> Result<Option<StoredDevice>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("device get any"))
-    }
+    ) -> Result<Option<StoredDevice>, Error>;
 
     /// One page across both platforms from the merged devices table.
     async fn device_list_all(
         &self,
         tenant: &TenantId,
         filter: DeviceListFilter,
-    ) -> Result<DeviceListPage, Error> {
-        let _ = (tenant, filter);
-        Err(unsupported("list all devices"))
-    }
-
-    async fn device_list(
-        &self,
-        tenant: &TenantId,
-        filter: DeviceFilter,
-    ) -> Result<DevicePage, Error> {
-        let _ = (tenant, filter);
-        Err(unsupported("device list"))
-    }
+    ) -> Result<DeviceListPage, Error>;
 
     async fn device_sync(
         &self,
         update: DeviceSyncUpdate,
-    ) -> Result<Option<DeviceSyncOutcome>, Error> {
-        let _ = update;
-        Err(unsupported("device sync"))
-    }
+    ) -> Result<Option<DeviceSyncOutcome>, Error>;
 
     async fn device_action_create(
         &self,
         action: NewDeviceAction,
-    ) -> Result<DeviceActionCreateOutcome, Error> {
-        let _ = action;
-        Err(unsupported("device action create"))
-    }
+    ) -> Result<DeviceActionCreateOutcome, Error>;
 
     async fn device_action_get(
         &self,
         tenant: &TenantId,
         device_id: &str,
         id: &str,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id);
-        Err(unsupported("device action get"))
-    }
+    ) -> Result<Option<DeviceActionRecord>, Error>;
 
     async fn device_action_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("device action list"))
-    }
+    ) -> Result<Vec<DeviceActionRecord>, Error>;
 
     async fn device_action_page(
         &self,
         tenant: &TenantId,
         device_id: &str,
         filter: DeviceActionListFilter,
-    ) -> Result<DeviceActionPage, Error> {
-        let _ = (tenant, device_id, filter);
-        Err(unsupported("device action page"))
-    }
+    ) -> Result<DeviceActionPage, Error>;
 
     /// Count the actions of each device that have not reached a final state. Devices with none are absent.
     async fn device_action_pending_counts(
         &self,
         tenant: &TenantId,
         device_ids: &[String],
-    ) -> Result<BTreeMap<String, u32>, Error> {
-        let _ = (tenant, device_ids);
-        Err(unsupported("device action pending counts"))
-    }
+    ) -> Result<BTreeMap<String, u32>, Error>;
 
     async fn device_action_cancel(
         &self,
@@ -417,23 +351,16 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         id: &str,
         now: Timestamp,
-    ) -> Result<DeviceActionCancelOutcome, Error> {
-        let _ = (tenant, device_id, id, now);
-        Err(unsupported("device action cancel"))
-    }
+    ) -> Result<DeviceActionCancelOutcome, Error>;
 
     /// Complete pending actions of one type when the device checks in.
     async fn device_action_complete_pending(
         &self,
         tenant: &TenantId,
         device_id: &str,
-        platform: DevicePlatform,
         action_type: &str,
         now: Timestamp,
-    ) -> Result<Vec<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, platform, action_type, now);
-        Err(unsupported("device action complete pending"))
-    }
+    ) -> Result<Vec<DeviceActionRecord>, Error>;
 
     /// Record that a wake for a pending action reached the push service or device.
     async fn device_action_mark_delivered(
@@ -442,10 +369,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         id: &str,
         now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id, now);
-        Err(unsupported("device action mark delivered"))
-    }
+    ) -> Result<Option<DeviceActionRecord>, Error>;
 
     /// Fail a pending action that can no longer be delivered.
     async fn device_action_fail(
@@ -455,45 +379,22 @@ pub trait Depot: Send + Sync {
         id: &str,
         error: &str,
         now: Timestamp,
-    ) -> Result<Option<DeviceActionRecord>, Error> {
-        let _ = (tenant, device_id, id, error, now);
-        Err(unsupported("device action fail"))
-    }
+    ) -> Result<Option<DeviceActionRecord>, Error>;
 
     /// Remove a device that is no longer managed and its dependent rows.
     async fn device_delete(
         &self,
         tenant: &TenantId,
-        platform: DevicePlatform,
         device_id: &str,
-    ) -> Result<DeviceDeleteOutcome, Error> {
-        let _ = (tenant, platform, device_id);
-        Err(unsupported("device delete"))
-    }
+    ) -> Result<DeviceDeleteOutcome, Error>;
 
-    /// Record a device-initiated unenroll notice.
-    async fn device_user_unenroll(
+    /// Record that a device has left management, completing its pending unenroll and wipe actions.
+    async fn device_unenrolled(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-        reason: Option<&str>,
         now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, reason, now);
-        Err(unsupported("device user unenroll"))
-    }
-
-    /// Record a device's unenroll completion report.
-    async fn device_report_unenrolled(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        reason: Option<&str>,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        let _ = (tenant, id, reason, now);
-        Err(unsupported("device report unenrolled"))
-    }
+    ) -> Result<Option<DeviceRecord>, Error>;
 
     /// Atomically advance a device's last accepted request sequence.
     ///
@@ -503,47 +404,20 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         id: &DeviceId,
         sequence: u64,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, sequence);
-        Err(unsupported("device advance request sequence"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn wake_list_after(
         &self,
         device: &DeviceId,
         after_id: i64,
         limit: u32,
-    ) -> Result<Vec<WakeRow>, Error> {
-        let _ = (device, after_id, limit);
-        Err(unsupported("wake list"))
-    }
+    ) -> Result<Vec<WakeRow>, Error>;
 
-    async fn wake_latest_id(&self) -> Result<i64, Error> {
-        Err(unsupported("wake latest id"))
-    }
+    async fn wake_latest_id(&self) -> Result<i64, Error>;
 
-    async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error> {
-        let _ = key;
-        Err(unsupported("pki state get"))
-    }
+    async fn pki_state_get(&self, key: &str) -> Result<Option<PkiStateRecord>, Error>;
 
-    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error> {
-        let _ = (key, value, now);
-        Err(unsupported("pki state put"))
-    }
-
-    /// Replaces the value under `key` with `value` only while it is still `expected`.
-    /// Returns whether it was replaced.
-    async fn pki_state_replace(
-        &self,
-        key: &str,
-        expected: &str,
-        value: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (key, expected, value, now);
-        Err(unsupported("pki state replace"))
-    }
+    async fn pki_state_put(&self, key: &str, value: &str, now: Timestamp) -> Result<(), Error>;
 
     /// Stores `value` under `key` unless a value is already there, and returns the
     /// stored value. Racing replicas all get the first value written.
@@ -552,10 +426,7 @@ pub trait Depot: Send + Sync {
         key: &str,
         value: &str,
         now: Timestamp,
-    ) -> Result<String, Error> {
-        let _ = (key, value, now);
-        Err(unsupported("pki state insert if absent"))
-    }
+    ) -> Result<String, Error>;
 
     async fn lease_acquire(
         &self,
@@ -566,11 +437,6 @@ pub trait Depot: Send + Sync {
     ) -> Result<bool, Error> {
         let _ = (name, holder, now, expires_at);
         Err(unsupported("lease acquire"))
-    }
-
-    async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
-        let _ = (name, holder);
-        Err(unsupported("lease release"))
     }
 
     /// Insert a value unless a live one exists under `kind` and `key`. A value
@@ -638,78 +504,37 @@ pub trait Depot: Send + Sync {
         now: Timestamp,
         manifest_cutoff: Timestamp,
         unenroll_window_cutoff: Timestamp,
-    ) -> Result<CleanupCounts, Error> {
-        let _ = (now, manifest_cutoff, unenroll_window_cutoff);
-        Err(unsupported("android cleanup"))
-    }
+    ) -> Result<CleanupCounts, Error>;
 
     async fn apple_device_get(
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple device get"))
-    }
-
-    async fn apple_device_get_by_udid(
-        &self,
-        tenant: &TenantId,
-        udid: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, udid);
-        Err(unsupported("apple device get by udid"))
-    }
+    ) -> Result<Option<AppleDeviceRecord>, Error>;
 
     async fn apple_device_get_by_certificate(
         &self,
         certificate_id: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = certificate_id;
-        Err(unsupported("apple device get by certificate"))
-    }
-
-    async fn apple_device_list(
-        &self,
-        tenant: &TenantId,
-        filter: AppleDeviceFilter,
-    ) -> Result<AppleDevicePage, Error> {
-        let _ = (tenant, filter);
-        Err(unsupported("apple device list"))
-    }
-
-    async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
-        let _ = tenant;
-        Err(unsupported("apple device count"))
-    }
+    ) -> Result<Option<AppleDeviceRecord>, Error>;
 
     async fn apple_device_authenticate(
         &self,
         input: AppleAuthenticateInput,
-    ) -> Result<AppleAuthenticateOutcome, Error> {
-        let _ = input;
-        Err(unsupported("apple device authenticate"))
-    }
+    ) -> Result<AppleAuthenticateOutcome, Error>;
 
     async fn apple_device_token_update(
         &self,
         tenant: &TenantId,
         device_id: &str,
         input: AppleTokenUpdateInput,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, input);
-        Err(unsupported("apple device token update"))
-    }
+    ) -> Result<Option<AppleDeviceRecord>, Error>;
 
     async fn apple_device_checkout(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple device checkout"))
-    }
+    ) -> Result<Option<AppleDeviceRecord>, Error>;
 
     async fn apple_device_set_bootstrap_token(
         &self,
@@ -717,10 +542,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         token: Option<Vec<u8>>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, token, now);
-        Err(unsupported("apple device set bootstrap token"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_device_set_facts(
         &self,
@@ -729,10 +551,7 @@ pub trait Depot: Send + Sync {
         facts: &str,
         manifest_token: Option<&Sha256>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, facts, manifest_token, now);
-        Err(unsupported("apple device set facts"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_device_set_supervised(
         &self,
@@ -740,10 +559,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         supervised: bool,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, supervised, now);
-        Err(unsupported("apple device set supervised"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_device_set_manifest(
         &self,
@@ -751,29 +567,13 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         manifest_token: &Sha256,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, manifest_token, now);
-        Err(unsupported("apple device set manifest"))
-    }
-
-    async fn apple_device_touch(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple device touch"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_device_clear_push(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple device clear push"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_device_set_state(
         &self,
@@ -781,10 +581,7 @@ pub trait Depot: Send + Sync {
         device_id: &str,
         state: AppleDeviceState,
         now: Timestamp,
-    ) -> Result<AppleDeviceStateUpdate, Error> {
-        let _ = (tenant, device_id, state, now);
-        Err(unsupported("apple device set state"))
-    }
+    ) -> Result<AppleDeviceStateUpdate, Error>;
 
     /// Record that a push reached APNs, so the sweep waits before pushing again.
     async fn apple_device_mark_woken(
@@ -792,10 +589,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple device mark woken"))
-    }
+    ) -> Result<Option<AppleDeviceRecord>, Error>;
 
     /// Apple devices with a due action or unenroll whose last push is older than cutoff.
     async fn apple_push_due(
@@ -803,125 +597,66 @@ pub trait Depot: Send + Sync {
         now: Timestamp,
         cutoff: Timestamp,
         limit: u32,
-    ) -> Result<Vec<(TenantId, AppleDeviceRecord)>, Error> {
-        let _ = (now, cutoff, limit);
-        Err(unsupported("list due Apple pushes"))
-    }
+    ) -> Result<Vec<(TenantId, AppleDeviceRecord)>, Error>;
 
     async fn apple_user_channel_upsert(
         &self,
         channel: NewAppleUserChannel,
-    ) -> Result<AppleUserChannelRecord, Error> {
-        let _ = channel;
-        Err(unsupported("apple user channel upsert"))
-    }
+    ) -> Result<AppleUserChannelRecord, Error>;
 
     async fn apple_user_channel_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<AppleUserChannelRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple user channel list"))
-    }
-
-    async fn apple_user_channel_get(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-        user_id: &str,
-    ) -> Result<Option<AppleUserChannelRecord>, Error> {
-        let _ = (tenant, device_id, user_id);
-        Err(unsupported("apple user channel get"))
-    }
+    ) -> Result<Vec<AppleUserChannelRecord>, Error>;
 
     async fn apple_user_channel_clear_push(
         &self,
         tenant: &TenantId,
         device_id: &str,
         user_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, device_id, user_id);
-        Err(unsupported("apple user channel clear push"))
-    }
+    ) -> Result<bool, Error>;
 
-    async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple ca current"))
-    }
+    async fn apple_ca_current(&self, tenant: &TenantId) -> Result<Option<AppleCaRecord>, Error>;
 
-    async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple ca history"))
-    }
+    async fn apple_ca_history(&self, tenant: &TenantId) -> Result<Vec<AppleCaRecord>, Error>;
 
-    async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error> {
-        let _ = ca;
-        Err(unsupported("apple ca add"))
-    }
+    async fn apple_ca_add(&self, ca: NewAppleCa) -> Result<AppleCaRecord, Error>;
 
     async fn apple_certificate_create(
         &self,
         cert: NewAppleIssuedCertificate,
-    ) -> Result<AppleIssuedCertificateRecord, Error> {
-        let _ = cert;
-        Err(unsupported("apple certificate create"))
-    }
+    ) -> Result<AppleIssuedCertificateRecord, Error>;
 
     async fn apple_certificate_find_by_serial(
         &self,
         serial: &str,
-    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
-        let _ = serial;
-        Err(unsupported("apple certificate find by serial"))
-    }
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error>;
 
     async fn apple_certificate_get(
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple certificate get"))
-    }
-
-    async fn apple_certificate_bind_device(
-        &self,
-        tenant: &TenantId,
-        certificate_id: &str,
-        device_id: &str,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, certificate_id, device_id);
-        Err(unsupported("apple certificate bind device"))
-    }
+    ) -> Result<Option<AppleIssuedCertificateRecord>, Error>;
 
     async fn apple_certificate_revoke_for_device(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<u32, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple certificate revoke for device"))
-    }
+    ) -> Result<u32, Error>;
 
     async fn apple_command_queue(
         &self,
         command: NewAppleCommand,
-    ) -> Result<AppleCommandRecord, Error> {
-        let _ = command;
-        Err(unsupported("apple command queue"))
-    }
+    ) -> Result<AppleCommandRecord, Error>;
 
     async fn apple_command_next(
         &self,
         tenant: &TenantId,
         device_id: &str,
         now: Timestamp,
-    ) -> Result<Option<AppleCommandRecord>, Error> {
-        let _ = (tenant, device_id, now);
-        Err(unsupported("apple command next"))
-    }
+    ) -> Result<Option<AppleCommandRecord>, Error>;
 
     async fn apple_command_complete(
         &self,
@@ -930,56 +665,29 @@ pub trait Depot: Send + Sync {
         status: &str,
         result: Option<&str>,
         now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, command_id, status, result, now);
-        Err(unsupported("apple command complete"))
-    }
+    ) -> Result<bool, Error>;
 
     async fn apple_command_list(
         &self,
         tenant: &TenantId,
         device_id: &str,
-    ) -> Result<Vec<AppleCommandRecord>, Error> {
-        let _ = (tenant, device_id);
-        Err(unsupported("apple command list"))
-    }
+    ) -> Result<Vec<AppleCommandRecord>, Error>;
 
     async fn apple_apns_request_create(
         &self,
         request: NewAppleApnsRequest,
-    ) -> Result<AppleApnsRequestRecord, Error> {
-        let _ = request;
-        Err(unsupported("apple apns request create"))
-    }
+    ) -> Result<AppleApnsRequestRecord, Error>;
 
     async fn apple_apns_request_get(
         &self,
         tenant: &TenantId,
         id: &str,
-    ) -> Result<Option<AppleApnsRequestRecord>, Error> {
-        let _ = (tenant, id);
-        Err(unsupported("apple apns request get"))
-    }
+    ) -> Result<Option<AppleApnsRequestRecord>, Error>;
 
     async fn apple_apns_request_list(
         &self,
         tenant: &TenantId,
-    ) -> Result<Vec<AppleApnsRequestRecord>, Error> {
-        let _ = tenant;
-        Err(unsupported("apple apns request list"))
-    }
-
-    async fn apple_apns_request_set_state(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        state: &str,
-        plist: Option<&[u8]>,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, state, plist, now);
-        Err(unsupported("apple apns request set state"))
-    }
+    ) -> Result<Vec<AppleApnsRequestRecord>, Error>;
 
     /// Attach a validated certificate to a request and mark it imported.
     async fn apple_apns_request_complete(
@@ -987,10 +695,7 @@ pub trait Depot: Send + Sync {
         tenant: &TenantId,
         id: &str,
         import: AppleApnsImport,
-    ) -> Result<bool, Error> {
-        let _ = (tenant, id, import);
-        Err(unsupported("apple apns request complete"))
-    }
+    ) -> Result<bool, Error>;
 }
 
 fn unsupported(operation: &'static str) -> Error {

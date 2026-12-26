@@ -307,7 +307,7 @@ pub(super) async fn user_unenroll_request(
         Err(response) => return response,
     };
     let result = (|| async {
-        let request: UserUnenrollRequest = if authenticated.payload.is_empty() {
+        let _request: UserUnenrollRequest = if authenticated.payload.is_empty() {
             UserUnenrollRequest { reason: None }
         } else {
             decode_json(&authenticated.payload)?
@@ -315,10 +315,9 @@ pub(super) async fn user_unenroll_request(
         let now = state.now();
         let Some(device) = state
             .depot
-            .device_user_unenroll(
+            .device_unenrolled(
                 &authenticated.device.tenant_id,
                 &authenticated.device.id,
-                request.reason.as_deref(),
                 now,
             )
             .await
@@ -353,7 +352,7 @@ pub(super) async fn unenroll_report(
         Err(response) => return response,
     };
     let result = (|| async {
-        let request: UnenrollReportRequest = if authenticated.payload.is_empty() {
+        let _request: UnenrollReportRequest = if authenticated.payload.is_empty() {
             UnenrollReportRequest { reason: None }
         } else {
             decode_json(&authenticated.payload)?
@@ -361,10 +360,9 @@ pub(super) async fn unenroll_report(
         let now = state.now();
         let Some(device) = state
             .depot
-            .device_report_unenrolled(
+            .device_unenrolled(
                 &authenticated.device.tenant_id,
                 &authenticated.device.id,
-                request.reason.as_deref(),
                 now,
             )
             .await

@@ -21,32 +21,6 @@ impl AppleDeviceState {
     pub fn is_active(self) -> bool {
         matches!(self, Self::Enrolling | Self::Enrolled)
     }
-
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Unenrolled | Self::Revoked)
-    }
-
-    /// Explicit lifecycle edges. Re-authentication is handled separately and
-    /// may reset an existing device to `Enrolling`.
-    pub fn can_transition_to(self, next: Self) -> bool {
-        if self == next {
-            return true;
-        }
-        matches!(
-            (self, next),
-            (Self::Enrolling, Self::Enrolled | Self::Unenrolling)
-                | (Self::Enrolled, Self::Unenrolling)
-                | (Self::Enrolled | Self::Unenrolling, Self::Enrolled)
-                | (
-                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
-                    Self::Unenrolled
-                )
-                | (
-                    Self::Enrolling | Self::Enrolled | Self::Unenrolling,
-                    Self::Revoked
-                )
-        )
-    }
 }
 
 /// The outcome of setting an Apple device's lifecycle state.
@@ -88,16 +62,6 @@ pub struct AppleDeviceRecord {
     pub created_at: Timestamp,
     pub last_woken_at: Option<Timestamp>,
     pub version: u64,
-}
-
-/// Details for creating an Apple device row directly.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewAppleDevice {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub udid: String,
-    pub certificate_id: Option<String>,
-    pub created_at: Timestamp,
 }
 
 /// Input to an MDM Authenticate message.
@@ -323,20 +287,4 @@ pub struct AppleApnsImport {
     pub not_after: Timestamp,
     pub imported_by: Actor,
     pub imported_at: Timestamp,
-}
-
-/// Filter and pagination for Apple device listings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleDeviceFilter {
-    pub state: Option<AppleDeviceState>,
-    pub search: Option<String>,
-    pub limit: u32,
-    pub cursor: Option<String>,
-}
-
-/// One page of Apple devices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleDevicePage {
-    pub items: Vec<AppleDeviceRecord>,
-    pub next_cursor: Option<String>,
 }

@@ -1592,27 +1592,6 @@ impl Depot for $depot {
         backend_pki_state_put(&self.pool, key, value, now).await
     }
 
-    async fn pki_state_replace(
-        &self,
-        key: &str,
-        expected: &str,
-        value: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        const OP: &str = "replace PKI state";
-        let result = mttx_sql::query(
-            "UPDATE pki_state SET value = ?, updated_at = ? WHERE `key` = ? AND value = ?",
-        )
-        .bind(value)
-        .bind(encode_ts(now))
-        .bind(key)
-        .bind(expected)
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
-    }
-
     async fn pki_state_insert_if_absent(
         &self,
         key: &str,
@@ -3059,61 +3038,6 @@ impl Depot for $depot {
         load_device(&self.pool, tenant, id, OP).await
     }
 
-        async fn device_list(
-        &self,
-        tenant: &TenantId,
-        filter: DeviceFilter,
-    ) -> Result<DevicePage, Error> {
-        const OP: &str = "list Android devices";
-        let limit = i64::from(filter.limit.clamp(1, 100));
-        let mut sql = format!("SELECT {DEVICE_COLUMNS} FROM devices WHERE tenant_id = ? AND platform = 'android'");
-        if filter.mode.is_some() {
-            sql.push_str(" AND mode = ?");
-        }
-        if filter.state.is_some() {
-            sql.push_str(" AND state = ?");
-        }
-        if filter.search.is_some() {
-            sql.push_str(
-                " AND (INSTR(LOWER(id), LOWER(?)) > 0 OR INSTR(LOWER(facts), LOWER(?)) > 0)",
-            );
-        }
-        if filter.cursor.is_some() {
-            sql.push_str(" AND id > ?");
-        }
-        sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
-        if let Some(mode) = filter.mode {
-            query = query.bind(mode.as_str());
-        }
-        if let Some(state) = filter.state {
-            query = query.bind(state.as_str());
-        }
-        if let Some(search) = &filter.search {
-            query = query.bind(search.as_str()).bind(search.as_str());
-        }
-        if let Some(cursor) = &filter.cursor {
-            query = query.bind(cursor.as_str());
-        }
-        query = query.bind(limit + 1);
-        let rows = query.fetch_all(&self.pool).await.db(OP)?;
-        let mut items = Vec::new();
-        let mut has_more = false;
-        for (index, row) in rows.iter().enumerate() {
-            if index == limit as usize {
-                has_more = true;
-                break;
-            }
-            items.push(device_from_row(row, OP)?);
-        }
-        let next_cursor = if has_more {
-            items.last().map(|device| device.id.clone())
-        } else {
-            None
-        };
-        Ok(DevicePage { items, next_cursor })
-    }
-
         async fn device_list_all(
         &self,
         tenant: &TenantId,
@@ -3328,7 +3252,6 @@ impl Depot for $depot {
             id,
             tenant_id,
             device_id,
-            platform,
             action_type,
             parameters,
             encrypted_secret,
@@ -3352,10 +3275,7 @@ impl Depot for $depot {
             tx.rollback().await.db(OP)?;
             return Ok(DeviceActionCreateOutcome::DeviceNotFound);
         };
-        if decode_device_platform(device_platform.as_str(), OP)? != platform {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeviceActionCreateOutcome::DeviceNotFound);
-        }
+        let device_platform = decode_device_platform(device_platform.as_str(), OP)?;
         let pending_sql = format!(
             "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
              WHERE tenant_id = ? AND device_id = ? AND action_type = ?
@@ -3407,7 +3327,7 @@ impl Depot for $depot {
         .execute(&mut *tx)
         .await
         .db(OP)?;
-        if platform == DevicePlatform::Android {
+        if device_platform == DevicePlatform::Android {
             insert_wake_row(
                 &mut *tx,
                 &tenant_id,
@@ -3616,7 +3536,6 @@ impl Depot for $depot {
         &self,
         tenant: &TenantId,
         device_id: &str,
-        platform: DevicePlatform,
         action_type: &str,
         now: Timestamp,
     ) -> Result<Vec<DeviceActionRecord>, Error> {
@@ -3625,12 +3544,6 @@ impl Depot for $depot {
         let sql = format!(
             "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
              WHERE tenant_id = ? AND device_id = ? AND action_type = ?
-               AND EXISTS (
-                   SELECT 1 FROM devices d
-                   WHERE d.tenant_id = device_actions.tenant_id
-                     AND d.id = device_actions.device_id
-                     AND d.platform = ?
-               )
                AND state NOT IN ('completed', 'failed', 'cancelled')
              ORDER BY requested_at ASC, id ASC{}",
             row_lock_clause()
@@ -3639,7 +3552,6 @@ impl Depot for $depot {
             .bind(tenant.as_str())
             .bind(device_id)
             .bind(action_type)
-            .bind(platform.as_str())
             .fetch_all(&mut *tx)
             .await
             .db(OP)?;
@@ -3728,7 +3640,6 @@ impl Depot for $depot {
         async fn device_delete(
         &self,
         tenant: &TenantId,
-        platform: DevicePlatform,
         device_id: &str,
     ) -> Result<DeviceDeleteOutcome, Error> {
         const OP: &str = "delete device";
@@ -3746,10 +3657,6 @@ impl Depot for $depot {
             return Ok(DeviceDeleteOutcome::NotFound);
         };
         let actual_platform = decode_device_platform(row_platform.as_str(), OP)?;
-        if actual_platform != platform {
-            tx.rollback().await.db(OP)?;
-            return Ok(DeviceDeleteOutcome::NotFound);
-        }
         let still_managed = match actual_platform {
             DevicePlatform::Android => {
                 let state = decode_device_state(state.as_str(), OP)?;
@@ -3820,72 +3727,13 @@ impl Depot for $depot {
         Ok(DeviceDeleteOutcome::Deleted)
     }
 
-        async fn device_user_unenroll(
+        async fn device_unenrolled(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-        reason: Option<&str>,
         now: Timestamp,
     ) -> Result<Option<DeviceRecord>, Error> {
-        const OP: &str = "record user unenroll";
-        let _ = reason;
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(None);
-        };
-        let expected_version = device.version;
-        if !step_android_device_state(
-            &mut device,
-            mttx_depot::machines::device::Event::UnenrollCompleted,
-            now,
-            OP,
-        )? {
-            let current = load_device(&mut *tx, tenant, id, OP).await?;
-            tx.commit().await.db(OP)?;
-            return Ok(current);
-        }
-        let sql = format!(
-            "SELECT {DEVICE_ACTION_COLUMNS} FROM device_actions
-             WHERE tenant_id = ? AND device_id = ?
-               AND action_type IN ('unenroll', 'wipe')
-               AND state NOT IN ('completed', 'failed', 'cancelled')"
-        );
-        let rows = mttx_sql::query(sql.as_str())
-            .bind(tenant.as_str())
-            .bind(id.as_str())
-            .fetch_all(&mut *tx)
-            .await
-            .db(OP)?;
-        let actions = rows
-            .iter()
-            .map(|row| device_action_from_row(row, OP))
-            .collect::<Result<Vec<_>, _>>()?;
-        for action in &actions {
-            let event = mttx_depot::machines::device_action::Event::CheckedIn { at: now };
-            if let Some(transition) = step_device_action(action, event, now)? {
-                let next = transition
-                    .to()
-                    .ok_or_else(|| data_error(OP, "check-in produced no state".to_owned()))?
-                    .clone();
-                write_device_action_state(&mut *tx, action, &next, OP).await?;
-            }
-        }
-        write_device_mutable(&mut *tx, &device, expected_version, OP).await?;
-        let updated = load_device(&mut *tx, tenant, id, OP).await?;
-        tx.commit().await.db(OP)?;
-        Ok(updated)
-    }
-
-        async fn device_report_unenrolled(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-        reason: Option<&str>,
-        now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        const OP: &str = "record device unenrolled report";
-        let _ = reason;
+        const OP: &str = "record device unenrolled";
         let mut tx = begin_tx(&self.pool, OP).await?;
         let Some(mut device) = load_device(&mut *tx, tenant, id, OP).await? else {
             tx.rollback().await.db(OP)?;
@@ -4015,17 +3863,6 @@ impl Depot for $depot {
             })),
             None => Ok(None),
         }
-    }
-
-        async fn lease_release(&self, name: &str, holder: &str) -> Result<bool, Error> {
-        const OP: &str = "release depot lease";
-        let result = mttx_sql::query("DELETE FROM depot_leases WHERE name = ? AND holder = ?")
-            .bind(name)
-            .bind(holder)
-            .execute(&self.pool)
-            .await
-            .db(OP)?;
-        Ok(result.rows_affected() > 0)
     }
 
         async fn ephemeral_insert(
@@ -4307,15 +4144,6 @@ impl Depot for $depot {
         load_apple_device(&self.pool, tenant, id, OP).await
     }
 
-        async fn apple_device_get_by_udid(
-        &self,
-        tenant: &TenantId,
-        udid: &str,
-    ) -> Result<Option<AppleDeviceRecord>, Error> {
-        const OP: &str = "get Apple device by udid";
-        load_apple_device_by_udid(&self.pool, tenant, udid, OP).await
-    }
-
         async fn apple_device_get_by_certificate(
         &self,
         certificate_id: &str,
@@ -4333,80 +4161,6 @@ impl Depot for $depot {
         row.as_ref()
             .map(|row| apple_device_from_row(row, OP))
             .transpose()
-    }
-
-        async fn apple_device_list(
-        &self,
-        tenant: &TenantId,
-        filter: AppleDeviceFilter,
-    ) -> Result<AppleDevicePage, Error> {
-        const OP: &str = "list Apple devices";
-        let limit = i64::from(filter.limit.clamp(1, 100));
-        let mut sql = format!(
-            "SELECT {APPLE_DEVICE_COLUMNS} FROM devices
-             WHERE tenant_id = ? AND platform = 'apple'"
-        );
-        if filter.state.is_some() {
-            sql.push_str(" AND state = ?");
-        }
-        if filter.search.is_some() {
-            sql.push_str(
-                " AND (INSTR(LOWER(id), LOWER(?)) > 0
-                    OR INSTR(LOWER(COALESCE(hardware_id, '')), LOWER(?)) > 0
-                    OR INSTR(LOWER(COALESCE(serial_number, '')), LOWER(?)) > 0
-                    OR INSTR(LOWER(COALESCE(name, '')), LOWER(?)) > 0
-                    OR INSTR(LOWER(COALESCE(model, '')), LOWER(?)) > 0)",
-            );
-        }
-        if filter.cursor.is_some() {
-            sql.push_str(" AND id > ?");
-        }
-        sql.push_str(" ORDER BY id ASC LIMIT ?");
-        let mut query = mttx_sql::query(sql.as_str()).bind(tenant.as_str());
-        if let Some(state) = filter.state {
-            query = query.bind(state.as_str());
-        }
-        if let Some(search) = &filter.search {
-            query = query
-                .bind(search.as_str())
-                .bind(search.as_str())
-                .bind(search.as_str())
-                .bind(search.as_str())
-                .bind(search.as_str());
-        }
-        if let Some(cursor) = &filter.cursor {
-            query = query.bind(cursor.as_str());
-        }
-        query = query.bind(limit + 1);
-        let rows = query.fetch_all(&self.pool).await.db(OP)?;
-        let mut items = Vec::new();
-        let mut has_more = false;
-        for (index, row) in rows.iter().enumerate() {
-            if index == limit as usize {
-                has_more = true;
-                break;
-            }
-            items.push(apple_device_from_row(row, OP)?);
-        }
-        let next_cursor = if has_more {
-            items.last().map(|device| device.id.clone())
-        } else {
-            None
-        };
-        Ok(AppleDevicePage { items, next_cursor })
-    }
-
-        async fn apple_device_count(&self, tenant: &TenantId) -> Result<u32, Error> {
-        const OP: &str = "count Apple devices";
-        let count: i64 = mttx_sql::query_scalar(
-            "SELECT COUNT(*) FROM devices
-             WHERE tenant_id = ? AND platform = 'apple' AND state IN ('enrolling', 'enrolled')",
-        )
-        .bind(tenant.as_str())
-        .fetch_one(&self.pool)
-        .await
-        .db(OP)?;
-        decode_u32(count, OP)
     }
 
         async fn apple_device_authenticate(
@@ -4755,24 +4509,6 @@ impl Depot for $depot {
         Ok(true)
     }
 
-        async fn apple_device_touch(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        const OP: &str = "touch Apple device";
-        let mut tx = begin_tx(&self.pool, OP).await?;
-        let Some(mut record) = load_apple_device(&mut *tx, tenant, device_id, OP).await? else {
-            tx.rollback().await.db(OP)?;
-            return Ok(false);
-        };
-        record.last_check_in_at = Some(now);
-        write_apple_device(&mut *tx, &record, false, None, OP).await?;
-        tx.commit().await.db(OP)?;
-        Ok(true)
-    }
-
         async fn apple_device_clear_push(
         &self,
         tenant: &TenantId,
@@ -5000,16 +4736,6 @@ impl Depot for $depot {
             .collect()
     }
 
-        async fn apple_user_channel_get(
-        &self,
-        tenant: &TenantId,
-        device_id: &str,
-        user_id: &str,
-    ) -> Result<Option<AppleUserChannelRecord>, Error> {
-        const OP: &str = "get Apple user channel";
-        load_apple_user_channel(&self.pool, tenant, device_id, user_id, OP).await
-    }
-
         async fn apple_user_channel_clear_push(
         &self,
         tenant: &TenantId,
@@ -5170,26 +4896,6 @@ impl Depot for $depot {
     ) -> Result<Option<AppleIssuedCertificateRecord>, Error> {
         const OP: &str = "get Apple certificate";
         load_apple_certificate(&self.pool, tenant, id, OP).await
-    }
-
-        async fn apple_certificate_bind_device(
-        &self,
-        tenant: &TenantId,
-        certificate_id: &str,
-        device_id: &str,
-    ) -> Result<bool, Error> {
-        const OP: &str = "bind Apple certificate to device";
-        let result = mttx_sql::query(
-            "UPDATE apple_issued_certificates SET device_id = ?
-             WHERE tenant_id = ? AND id = ?",
-        )
-        .bind(device_id)
-        .bind(tenant.as_str())
-        .bind(certificate_id)
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
     }
 
         async fn apple_certificate_revoke_for_device(
@@ -5446,30 +5152,6 @@ impl Depot for $depot {
         rows.iter()
             .map(|row| apple_apns_request_from_row(row, OP))
             .collect()
-    }
-
-        async fn apple_apns_request_set_state(
-        &self,
-        tenant: &TenantId,
-        id: &str,
-        state: &str,
-        plist: Option<&[u8]>,
-        now: Timestamp,
-    ) -> Result<bool, Error> {
-        const OP: &str = "set Apple APNs request state";
-        let result = mttx_sql::query(
-            "UPDATE apple_apns_requests SET state = ?, plist = ?, updated_at = ?
-             WHERE tenant_id = ? AND id = ?",
-        )
-        .bind(state)
-        .bind(plist)
-        .bind(encode_ts(now))
-        .bind(tenant.as_str())
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .db(OP)?;
-        Ok(result.rows_affected() > 0)
     }
 
         async fn apple_apns_request_complete(

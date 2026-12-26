@@ -82,7 +82,6 @@ pub struct NewDeviceAction {
     pub id: String,
     pub tenant_id: TenantId,
     pub device_id: String,
-    pub platform: DevicePlatform,
     pub action_type: String,
     pub parameters: String,
     pub encrypted_secret: Option<String>,

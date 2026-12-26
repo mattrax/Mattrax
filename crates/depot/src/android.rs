@@ -1,6 +1,6 @@
 //! Android device management depot records and operations.
 
-use android_dm_declarations::{Declaration, DeclarationId, DeclarationRef, DeclarationStatus};
+use android_dm_declarations::DeclarationStatus;
 use android_dm_policy::{DeviceFacts, ManagementMode};
 use android_dm_protocol::{Command, CommandAck, CommandId, DeviceId, WakeReason};
 use mttx_domain::{Sha256, TenantId, Timestamp};
@@ -16,13 +16,6 @@ pub enum DeviceState {
     Unenrolled,
     UnenrollUnconfirmed,
     Revoked,
-}
-
-impl DeviceState {
-    /// Devices in these states count against `max_devices`.
-    pub fn counts_toward_limit(self) -> bool {
-        matches!(self, Self::Enrolled | Self::Unenrolling)
-    }
 }
 
 /// The person a device is recorded against: the identity that approved its
@@ -84,25 +77,6 @@ pub enum DeviceEnrollOutcome {
     Retired(DeviceRecord),
     /// The tenant has reached `max_devices`.
     LimitReached,
-}
-
-/// Filter and pagination for device listings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceFilter {
-    pub mode: Option<ManagementMode>,
-    pub state: Option<DeviceState>,
-    /// Optional case-insensitive search across device id and tenant facts.
-    pub search: Option<String>,
-    pub limit: u32,
-    /// Start after this device id.
-    pub cursor: Option<DeviceId>,
-}
-
-/// One page of devices.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DevicePage {
-    pub items: Vec<DeviceRecord>,
-    pub next_cursor: Option<DeviceId>,
 }
 
 /// A stored device on either platform.
@@ -192,15 +166,4 @@ pub struct PkiStateRecord {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CleanupCounts {
     pub manifests: u64,
-}
-
-pub fn declaration_ref(declaration: &Declaration) -> DeclarationRef {
-    DeclarationRef {
-        id: declaration.id().clone(),
-        token: declaration.token().clone(),
-    }
-}
-
-pub fn parse_declaration_id(value: &str) -> Result<DeclarationId, String> {
-    DeclarationId::new(value)
 }

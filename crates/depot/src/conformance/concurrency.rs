@@ -22,8 +22,8 @@ use super::{
 };
 use super::{new_enrollment, new_id, test_now};
 use crate::{
-    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, DevicePlatform, Error,
-    NewDeployment, NewTenant, TenantCreate,
+    DeploymentCreate, Depot, DeviceActionCreateOutcome, DeviceEnrollOutcome, Error, NewDeployment,
+    NewTenant, TenantCreate,
 };
 
 /// How many callers race in each case. Enough to overlap on a pool of ten
@@ -279,13 +279,7 @@ async fn concurrent_action_creates_queue_one_action(depot: &dyn Depot) {
         .collect();
     let results = race(|i| {
         depot.device_action_create(action_request(
-            &tenant,
-            &ids[i],
-            &device_id,
-            DevicePlatform::Android,
-            "lock",
-            now,
-            &actor,
+            &tenant, &ids[i], &device_id, "lock", now, &actor,
         ))
     })
     .await;
