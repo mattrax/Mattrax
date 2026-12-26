@@ -60,7 +60,7 @@ impl Egress for Dns {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
-                .map(|record| json!({ "data": format!("\"{record}\"") }))
+                .map(|record| json!({ "name": format!("{name}."), "type": 16, "data": format!("\"{record}\"") }))
                 .collect()
         } else {
             Vec::new()
