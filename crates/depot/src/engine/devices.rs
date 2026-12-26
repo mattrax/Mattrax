@@ -338,6 +338,62 @@ pub(super) fn apply_change(
     Ok(())
 }
 
+/// Applies the lifecycle move an action at `point` causes to `device`, returning
+/// whether the device changed. The caller writes the device in the same transaction.
+/// A failed or cancelled action reverts only when no other unenroll or wipe is still
+/// in progress, so it must run after the action's own state is written.
+pub(super) async fn apply_action_point<E>(
+    executor: E,
+    device: &mut Device,
+    action_type: &str,
+    point: machine::ActionPoint,
+    now: Timestamp,
+) -> Result<bool, Error>
+where
+    E: mttx_sql::Executor,
+{
+    let Some(event) = machine::device_event_for(&device.platform, action_type, point) else {
+        return Ok(false);
+    };
+    if matches!(
+        point,
+        machine::ActionPoint::Failed | machine::ActionPoint::Cancelled
+    ) {
+        let in_progress = mttx_sql::query(
+            "SELECT COUNT(*) FROM device_actions
+             WHERE tenant_id = ? AND device_id = ? AND action_type IN ('unenroll', 'wipe')
+               AND state NOT IN ('completed', 'failed', 'cancelled')",
+        )
+        .bind(&device.tenant_id)
+        .bind(Text(device.id.clone()))
+        .fetch_one::<(u32,)>(executor)
+        .await?
+        .0;
+        if in_progress > 0 {
+            return Ok(false);
+        }
+    }
+    Ok(machine::step(device, event, now).is_ok())
+}
+
+/// Applies the lifecycle move of an action at `point` to its device, in the caller's transaction.
+pub(super) async fn move_for_action(
+    tx: &mut Transaction,
+    tenant: &TenantId,
+    device_id: &str,
+    action_type: &str,
+    point: machine::ActionPoint,
+    now: Timestamp,
+) -> Result<(), Error> {
+    let Some(mut device) = load_device(&mut *tx, tenant, &DeviceId::new(device_id)).await? else {
+        return Ok(());
+    };
+    if apply_action_point(&mut *tx, &mut device, action_type, point, now).await? {
+        write_device(&mut *tx, &mut device).await?;
+    }
+    Ok(())
+}
+
 impl Depot {
     /// Devices that count against the tenant's limits: Android devices that are
     /// enrolled or unenrolling, and Apple devices that are enrolling or enrolled.
@@ -508,16 +564,15 @@ impl Depot {
                     continue;
                 };
                 write_device_action_state(&mut tx, &mut next).await?;
-                if matches!(record.action_type.as_str(), "unenroll" | "wipe") {
-                    let lifecycle = match ack.outcome {
-                        CommandOutcome::Received => machine::Event::StartUnenroll,
-                        CommandOutcome::Completed => machine::Event::UnenrollCompleted,
-                        CommandOutcome::Failed | CommandOutcome::Unsupported => {
-                            machine::Event::UnenrollReverted
-                        }
-                    };
-                    let _ = machine::step(&mut device, lifecycle, update.now);
-                }
+                let point = match ack.outcome {
+                    CommandOutcome::Received => machine::ActionPoint::Received,
+                    CommandOutcome::Completed => machine::ActionPoint::Completed,
+                    CommandOutcome::Failed | CommandOutcome::Unsupported => {
+                        machine::ActionPoint::Failed
+                    }
+                };
+                apply_action_point(&mut tx, &mut device, &record.action_type, point, update.now)
+                    .await?;
             }
 
             apply_sync_metadata(&mut device, &update)?;

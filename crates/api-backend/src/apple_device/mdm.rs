@@ -1,7 +1,5 @@
 //! Apple MDM check-in, declarative management and command results.
 
-use mttx_api::DeviceActionKind;
-use mttx_depot::machines::device::Event as DeviceEvent;
 use mttx_depot::{Apple, AppleStatus, Device, DeviceActionRecord, DeviceChange, DeviceState};
 
 use super::*;
@@ -596,7 +594,7 @@ pub(super) async fn handle_command_results(
                 Err(error) => return internal_error(error),
             }
         };
-        let answered = match state
+        if let Err(error) = state
             .depot
             .command_result(
                 &tenant,
@@ -608,34 +606,7 @@ pub(super) async fn handle_command_results(
             )
             .await
         {
-            Ok(answered) => answered,
-            Err(error) => return internal_error(error),
-        };
-        if let Some(command) = answered {
-            let terminating = matches!(
-                CommandKind::parse(&command.action_type),
-                Some(CommandKind::Action(
-                    DeviceActionKind::Unenroll | DeviceActionKind::Wipe
-                ))
-            );
-            if status == AppleStatus::Acknowledged {
-                if terminating
-                    && let Err(error) = state
-                        .depot
-                        .device_lifecycle(&tenant, &device.id, DeviceEvent::UnenrollCompleted, now)
-                        .await
-                {
-                    return internal_error(error);
-                }
-            } else if status != AppleStatus::NotNow
-                && terminating
-                && let Err(error) = state
-                    .depot
-                    .device_lifecycle(&tenant, &device.id, DeviceEvent::UnenrollReverted, now)
-                    .await
-            {
-                return internal_error(error);
-            }
+            return internal_error(error);
         }
     }
     // The device is busy, so answer NotNow with an empty response; the

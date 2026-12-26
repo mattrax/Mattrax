@@ -240,6 +240,38 @@ pub fn step(device: &mut Device, event: Event, now: Timestamp) -> Result<(), Err
     Ok(())
 }
 
+/// The point a device action has reached, as far as the device lifecycle cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionPoint {
+    Created,
+    Received,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// The lifecycle move an action at `point` causes for its device, if any.
+/// Only unenroll and wipe actions move the lifecycle.
+pub fn device_event_for(
+    platform: &Platform,
+    action_type: &str,
+    point: ActionPoint,
+) -> Option<Event> {
+    if !matches!(action_type, "unenroll" | "wipe") {
+        return None;
+    }
+    match point {
+        ActionPoint::Created => (matches!(platform, Platform::Apple(_))
+            && action_type == "unenroll")
+            .then_some(Event::StartUnenroll),
+        ActionPoint::Received => {
+            matches!(platform, Platform::Android(_)).then_some(Event::StartUnenroll)
+        }
+        ActionPoint::Completed => Some(Event::UnenrollCompleted),
+        ActionPoint::Failed | ActionPoint::Cancelled => Some(Event::UnenrollReverted),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

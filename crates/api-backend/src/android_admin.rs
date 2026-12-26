@@ -13,7 +13,6 @@ use mttx_api::{
     DeviceState, DeviceSummary, DevicesManage, DevicesRead, GET_DEVICE, GET_DEVICE_ACTION, Issue,
     LIST_DEVICE_ACTIONS, LIST_DEVICES,
 };
-use mttx_depot::machines::device::Event as DeviceEvent;
 use mttx_depot::{
     Android, Apple, CommandState, Device, DeviceActionCancelOutcome, DeviceActionCreateOutcome,
     DeviceActionCursor, DeviceActionListFilter, DeviceActionRecord, DeviceDeleteOutcome,
@@ -27,8 +26,8 @@ use ruse_openapi::OpenAPI;
 use crate::apple_device::ensure_device_information_queued;
 use crate::auth::{TenantPermissionLayer, problem};
 use crate::device_actions::{
-    CommandKind, action_parameters, action_state_from_wire, available_actions, capabilities,
-    pin_purpose, record_to_api, state_to_wire, unsupported_message,
+    action_parameters, action_state_from_wire, available_actions, capabilities, pin_purpose,
+    record_to_api, state_to_wire, unsupported_message,
 };
 use crate::http_util::OrInternal as _;
 use crate::state::ApiState;
@@ -668,20 +667,6 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                             .await
                             .or_internal()?;
                     }
-                    let mut updated = apple.clone();
-                    if kind == DeviceActionKind::Unenroll
-                        && matches!(
-                            apple.state,
-                            StoredDeviceState::Enrolling | StoredDeviceState::Enrolled
-                        )
-                        && let Some(changed) = state
-                            .depot
-                            .device_lifecycle(&tenant, &apple.id, DeviceEvent::StartUnenroll, now)
-                            .await
-                            .or_internal()?
-                    {
-                        updated = changed;
-                    }
                     let push_state = Arc::clone(&state);
                     let push_tenant = tenant.clone();
                     let sync_action = (kind == DeviceActionKind::Sync).then(|| record.id.clone());
@@ -691,7 +676,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                                 crate::apple_push::push_sync(
                                     &push_state,
                                     &push_tenant,
-                                    &updated,
+                                    &apple,
                                     &action_id,
                                 )
                                 .await;
@@ -700,7 +685,7 @@ fn create_action(state: Arc<ApiState>) -> Handled<Devices> {
                                 let _ = crate::apple_push::push_device(
                                     &push_state,
                                     &push_tenant,
-                                    &updated,
+                                    &apple,
                                 )
                                 .await;
                             }
@@ -772,29 +757,6 @@ fn cancel_action(state: Arc<ApiState>) -> Handled<Devices> {
                 .or_internal()?
             {
                 DeviceActionCancelOutcome::Cancelled(record) => {
-                    if matches!(
-                        CommandKind::parse(&record.action_type),
-                        Some(CommandKind::Action(
-                            DeviceActionKind::Unenroll | DeviceActionKind::Wipe
-                        ))
-                    ) && let Some(apple) = state
-                        .depot
-                        .device_get(&tenant, &DeviceId::new(&device_id))
-                        .await
-                        .or_internal()?
-                        && apple.apple().is_some()
-                        && apple.state == StoredDeviceState::Unenrolling
-                    {
-                        let _ = state
-                            .depot
-                            .device_lifecycle(
-                                &tenant,
-                                &apple.id,
-                                DeviceEvent::UnenrollReverted,
-                                now,
-                            )
-                            .await;
-                    }
                     Ok(Responses::new(record_to_api(&record, None).or_internal()?))
                 }
                 DeviceActionCancelOutcome::NotFound => Err(action_not_found()),

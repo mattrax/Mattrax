@@ -2,6 +2,8 @@ use android_dm_protocol::CommandOutcome;
 
 use super::*;
 use crate::AppleStatus;
+use crate::device::Device;
+use crate::machines::device as machine;
 use crate::machines::device_action::{DeviceAction, Event};
 use crate::machines::{Stored, step};
 
@@ -205,14 +207,18 @@ impl Depot {
             } = action;
             let mut tx = begin_tx(&self.pool).await?;
             let lock = self.pool.dialect().lock();
-            let exists_sql =
-                format!("SELECT platform FROM devices WHERE tenant_id = ? AND id = ?{lock}");
-            let device_platform: Option<(DevicePlatform,)> = mttx_sql::query(exists_sql.as_str())
+            let device_sql = format!(
+                "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?{lock}",
+                DeviceRow::COLUMNS
+            );
+            let Some(mut device) = mttx_sql::query(device_sql.as_str())
                 .bind(&tenant_id)
                 .bind(device_id.as_str())
-                .fetch_optional(&mut tx)
-                .await?;
-            let Some((device_platform,)) = device_platform else {
+                .fetch_optional::<DeviceRow>(&mut tx)
+                .await?
+                .map(Device::try_from)
+                .transpose()?
+            else {
                 return Ok(DeviceActionCreateOutcome::DeviceNotFound);
             };
             let pending = mttx_sql::query(format!(
@@ -253,7 +259,7 @@ impl Depot {
             .bind(created_state.status().as_str())
             .execute(&mut tx)
             .await?;
-            if device_platform == DevicePlatform::Android {
+            if device.android().is_some() {
                 wake_device(
                     &mut tx,
                     &tenant_id,
@@ -262,6 +268,17 @@ impl Depot {
                     requested_at,
                 )
                 .await?;
+            }
+            if apply_action_point(
+                &mut tx,
+                &mut device,
+                &action_type,
+                machine::ActionPoint::Created,
+                requested_at,
+            )
+            .await?
+            {
+                write_device(&mut tx, &mut device).await?;
             }
             let record = load_device_action(&mut tx, &tenant_id, &device_id, &id)
                 .await?
@@ -395,6 +412,15 @@ impl Depot {
                 return Ok(DeviceActionCancelOutcome::InvalidState(record));
             };
             write_device_action_state(&mut tx, &mut updated).await?;
+            move_for_action(
+                &mut tx,
+                tenant,
+                device_id,
+                &updated.action_type,
+                machine::ActionPoint::Cancelled,
+                now,
+            )
+            .await?;
             tx.commit().await?;
             Ok(DeviceActionCancelOutcome::Cancelled(updated))
         })
@@ -500,20 +526,24 @@ impl Depot {
             if record.delivered_at.is_none() {
                 return Ok(None);
             }
-            let event = match status {
-                AppleStatus::NotNow => Event::NotNow { at: now },
-                AppleStatus::Acknowledged => Event::Acknowledged {
-                    outcome: CommandOutcome::Completed,
-                    detail: None,
-                    at: now,
-                },
-                AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => {
+            let (event, point) = match status {
+                AppleStatus::NotNow => (Event::NotNow { at: now }, None),
+                AppleStatus::Acknowledged => (
+                    Event::Acknowledged {
+                        outcome: CommandOutcome::Completed,
+                        detail: None,
+                        at: now,
+                    },
+                    Some(machine::ActionPoint::Completed),
+                ),
+                AppleStatus::Error | AppleStatus::CommandFormatError | AppleStatus::Idle => (
                     Event::Acknowledged {
                         outcome: CommandOutcome::Failed,
                         detail: Some(result.clone().unwrap_or_else(|| status.as_str().to_owned())),
                         at: now,
-                    }
-                }
+                    },
+                    Some(machine::ActionPoint::Failed),
+                ),
             };
             let Some(mut next) = step::<DeviceAction, _>(&record, event, now)? else {
                 return Ok(None);
@@ -522,6 +552,9 @@ impl Depot {
                 next.result = result;
             }
             write_device_action_state(&mut tx, &mut next).await?;
+            if let Some(point) = point {
+                move_for_action(&mut tx, tenant, device_id, &next.action_type, point, now).await?;
+            }
             tx.commit().await?;
             Ok(Some(next))
         })
@@ -576,6 +609,15 @@ impl Depot {
             let updated = match step::<DeviceAction, _>(&record, event, now)? {
                 Some(mut next) => {
                     write_device_action_state(&mut tx, &mut next).await?;
+                    move_for_action(
+                        &mut tx,
+                        tenant,
+                        device_id,
+                        &next.action_type,
+                        machine::ActionPoint::Failed,
+                        now,
+                    )
+                    .await?;
                     Some(next)
                 }
                 None => Some(record),
