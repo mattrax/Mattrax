@@ -5,7 +5,7 @@ use mttx_api::{
     DeviceAction, DeviceActionKind, DeviceActionState, DeviceActionType, DeviceMode,
     DevicePlatform, DeviceState,
 };
-use mttx_depot::{AppleDeviceRecord, CommandState, DeviceActionRecord, DeviceRecord};
+use mttx_depot::{Apple, CommandState, Device, DeviceActionRecord, Platform};
 
 /// Everything that decides which actions a device accepts.
 #[derive(Clone, Debug)]
@@ -18,59 +18,51 @@ pub struct ActionCapabilities {
     pub supervised: Option<bool>,
 }
 
-pub fn android_capabilities(device: &DeviceRecord) -> ActionCapabilities {
-    ActionCapabilities {
-        platform: DevicePlatform::Android,
-        state: match device.state {
-            mttx_depot::DeviceState::Enrolling => DeviceState::Enrolling,
-            mttx_depot::DeviceState::Enrolled => DeviceState::Enrolled,
-            mttx_depot::DeviceState::Unenrolling => DeviceState::Unenrolling,
-            mttx_depot::DeviceState::Unenrolled => DeviceState::Unenrolled,
-            mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
-            mttx_depot::DeviceState::Revoked => DeviceState::Revoked,
-        },
-        mode: Some(match device.mode {
-            android_dm_policy::ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
-            android_dm_policy::ManagementMode::WorkProfile => DeviceMode::WorkProfile,
-        }),
-        os: None,
-        has_unlock_token: false,
-        supervised: None,
+pub fn state_to_wire(state: mttx_depot::DeviceState) -> DeviceState {
+    match state {
+        mttx_depot::DeviceState::Enrolling => DeviceState::Enrolling,
+        mttx_depot::DeviceState::Enrolled => DeviceState::Enrolled,
+        mttx_depot::DeviceState::Unenrolling => DeviceState::Unenrolling,
+        mttx_depot::DeviceState::Unenrolled => DeviceState::Unenrolled,
+        mttx_depot::DeviceState::UnenrollUnconfirmed => DeviceState::UnenrollUnconfirmed,
+        mttx_depot::DeviceState::Revoked => DeviceState::Revoked,
     }
 }
 
-pub fn apple_capabilities(device: &AppleDeviceRecord) -> ActionCapabilities {
-    ActionCapabilities {
-        platform: DevicePlatform::Apple,
-        state: match device.state {
-            mttx_depot::AppleDeviceState::Enrolling => DeviceState::Enrolling,
-            mttx_depot::AppleDeviceState::Enrolled => DeviceState::Enrolled,
-            mttx_depot::AppleDeviceState::Unenrolling => DeviceState::Unenrolling,
-            mttx_depot::AppleDeviceState::Unenrolled => DeviceState::Unenrolled,
-            mttx_depot::AppleDeviceState::Revoked => DeviceState::Revoked,
+pub fn capabilities(device: &Device) -> ActionCapabilities {
+    let state = state_to_wire(device.state);
+    match &device.platform {
+        Platform::Android(android) => ActionCapabilities {
+            platform: DevicePlatform::Android,
+            state,
+            mode: Some(match android.mode {
+                android_dm_policy::ManagementMode::DeviceOwner => DeviceMode::DeviceOwner,
+                android_dm_policy::ManagementMode::WorkProfile => DeviceMode::WorkProfile,
+            }),
+            os: None,
+            has_unlock_token: false,
+            supervised: None,
         },
-        mode: None,
-        os: apple_os(device),
-        has_unlock_token: device.unlock_token.is_some(),
-        supervised: device.supervised,
+        Platform::Apple(apple) => ActionCapabilities {
+            platform: DevicePlatform::Apple,
+            state,
+            mode: None,
+            os: apple_os(apple),
+            has_unlock_token: apple.unlock_token.is_some(),
+            supervised: apple.facts.supervised,
+        },
     }
 }
 
-pub fn apple_os(device: &AppleDeviceRecord) -> Option<Os> {
-    let facts = crate::apple_deploy::facts_from_record(device);
-    if let Some(value) = facts.os.as_deref() {
-        if let Ok(os) = Os::parse(value) {
-            return Some(os);
-        }
-        if let Some(os) = Os::from_product_name(value) {
-            return Some(os);
-        }
+pub fn apple_os(apple: &Apple) -> Option<Os> {
+    if let Some(os) = crate::apple_deploy::policy_facts(apple).os_value() {
+        return Some(os);
     }
-    let name = facts
+    let name = apple
+        .facts
         .product_name
         .as_deref()
-        .or(device.product_name.as_deref())
-        .or(device.model.as_deref())?;
+        .or(apple.facts.model.as_deref())?;
     let lower = name.to_ascii_lowercase();
     if lower.contains("ipad") {
         Some(Os::Ipados)

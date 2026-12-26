@@ -1,15 +1,11 @@
 use mttx_domain::{SystemEntropy, Timestamp};
 use mttx_machine::{Coverage, Cx, Kind, drive, run};
 
-use super::device::{
-    Device, Effect as DeviceEffect, Event as DeviceEvent, PlatformChannel, State as DeviceState,
-};
+use super::device::{Event as DeviceEvent, Lifecycle, State as DeviceState};
 use super::device_action::{DeviceAction, Event as ActionEvent, State as ActionState};
 use super::tenant::{Event as TenantEvent, Tenant, TenantState};
 use super::{DomainEntropy, machine_now};
 use crate::lifecycle::CommandState;
-use crate::machines::device::Resume;
-use crate::sql::{AndroidPlatformState, ApplePlatformState};
 use android_dm_protocol::CommandOutcome;
 
 fn at(seconds: i64) -> Timestamp {
@@ -307,247 +303,166 @@ fn device_action_terminal_states_refuse_moves() {
 #[test]
 fn device_transitions_cover_the_table() {
     let cx = cx(at(0));
-    let apple = |last_woken_at: Option<Timestamp>| ApplePlatformState {
-        last_woken_at,
-        ..ApplePlatformState::default()
-    };
-    let android = || AndroidPlatformState::default();
     let scripts: Vec<Vec<DeviceEvent>> = vec![
-        vec![DeviceEvent::EnrollAndroid { data: android() }],
-        vec![DeviceEvent::AuthenticateApple { apple: apple(None) }],
+        vec![DeviceEvent::EnrollAndroid],
+        vec![DeviceEvent::AuthenticateApple],
         vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::AuthenticateApple,
         ],
         vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::TokenUpdate,
+            DeviceEvent::AuthenticateApple,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::TokenUpdate {
-                at: at(1),
-                topic: "topic".to_owned(),
-                token: vec![1],
-                push_magic: "magic".to_owned(),
-                unlock_token: Some(vec![2]),
-            },
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::TokenUpdate {
-                at: at(1),
-                topic: "topic".to_owned(),
-                token: vec![1],
-                push_magic: "magic".to_owned(),
-                unlock_token: None,
-            },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::ClearPush,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::ClearPush,
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::SetBootstrapToken {
-                token: Some(vec![1]),
-            },
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::SetBootstrapToken {
-                token: Some(vec![1]),
-            },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::Woken { at: at(1) },
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::Woken { at: at(1) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
+            DeviceEvent::AuthenticateApple,
             DeviceEvent::StartUnenroll,
+            DeviceEvent::AuthenticateApple,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::UnenrollCompleted,
+            DeviceEvent::AuthenticateApple,
+        ],
+        vec![
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::Revoke,
+            DeviceEvent::AuthenticateApple,
+        ],
+        vec![DeviceEvent::AuthenticateApple, DeviceEvent::TokenUpdate],
+        vec![
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::TokenUpdate,
+            DeviceEvent::TokenUpdate,
+        ],
+        vec![
+            DeviceEvent::AuthenticateApple,
             DeviceEvent::StartUnenroll,
+            DeviceEvent::TokenUpdate,
         ],
+        vec![DeviceEvent::AuthenticateApple, DeviceEvent::StartUnenroll],
+        vec![DeviceEvent::EnrollAndroid, DeviceEvent::StartUnenroll],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
             DeviceEvent::StartUnenroll,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
             DeviceEvent::UnenrollReverted,
         ],
         vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
+            DeviceEvent::AuthenticateApple,
             DeviceEvent::StartUnenroll,
             DeviceEvent::UnenrollReverted,
         ],
+        vec![DeviceEvent::AuthenticateApple, DeviceEvent::MarkEnrolled],
+        vec![DeviceEvent::EnrollAndroid, DeviceEvent::MarkEnrolled],
         vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::MarkEnrolled,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::MarkEnrolled,
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::UnenrollCompleted,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::UnenrollCompleted,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::UnenrollCompleted,
-            DeviceEvent::UnenrollCompleted,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
-            DeviceEvent::UnenrollUnconfirmed,
+            DeviceEvent::MarkEnrolled,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::UnenrollCompleted,
+        ],
+        vec![DeviceEvent::EnrollAndroid, DeviceEvent::UnenrollCompleted],
+        vec![
+            DeviceEvent::EnrollAndroid,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::UnenrollCompleted,
+        ],
+        vec![
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
             DeviceEvent::UnenrollUnconfirmed,
             DeviceEvent::UnenrollCompleted,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::Revoke,
+            DeviceEvent::EnrollAndroid,
+            DeviceEvent::UnenrollCompleted,
+            DeviceEvent::UnenrollCompleted,
+        ],
+        vec![DeviceEvent::AuthenticateApple, DeviceEvent::Checkout],
+        vec![
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::TokenUpdate,
+            DeviceEvent::Checkout,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::Checkout,
+        ],
+        vec![
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::Checkout,
+            DeviceEvent::Checkout,
+        ],
+        vec![
+            DeviceEvent::EnrollAndroid,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::UnenrollUnconfirmed,
+        ],
+        vec![DeviceEvent::AuthenticateApple, DeviceEvent::Revoke],
+        vec![DeviceEvent::EnrollAndroid, DeviceEvent::Revoke],
+        vec![
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
             DeviceEvent::Revoke,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::StartUnenroll,
             DeviceEvent::UnenrollUnconfirmed,
             DeviceEvent::Revoke,
         ],
         vec![
-            DeviceEvent::EnrollAndroid { data: android() },
+            DeviceEvent::EnrollAndroid,
             DeviceEvent::Revoke,
-            DeviceEvent::Revoke,
-        ],
-        vec![
-            DeviceEvent::EnrollAndroid { data: android() },
-            DeviceEvent::StartUnenroll,
-            DeviceEvent::MarkEnrolled,
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::StartUnenroll,
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::UnenrollCompleted,
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::TokenUpdate {
-                at: at(1),
-                topic: "topic".to_owned(),
-                token: vec![1],
-                push_magic: "magic".to_owned(),
-                unlock_token: None,
-            },
-            DeviceEvent::TokenUpdate {
-                at: at(2),
-                topic: "topic2".to_owned(),
-                token: vec![2],
-                push_magic: "magic2".to_owned(),
-                unlock_token: None,
-            },
-            DeviceEvent::ClearPush,
-            DeviceEvent::SetBootstrapToken {
-                token: Some(vec![3]),
-            },
-            DeviceEvent::Woken { at: at(3) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::StartUnenroll,
-            DeviceEvent::TokenUpdate {
-                at: at(1),
-                topic: "topic".to_owned(),
-                token: vec![1],
-                push_magic: "magic".to_owned(),
-                unlock_token: None,
-            },
-            DeviceEvent::ClearPush,
-            DeviceEvent::SetBootstrapToken {
-                token: Some(vec![3]),
-            },
-            DeviceEvent::Woken { at: at(3) },
-            DeviceEvent::UnenrollCompleted,
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::Revoke,
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::Checkout { at: at(1) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::TokenUpdate {
-                at: at(1),
-                topic: "topic".to_owned(),
-                token: vec![1],
-                push_magic: "magic".to_owned(),
-                unlock_token: None,
-            },
-            DeviceEvent::Checkout { at: at(2) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::StartUnenroll,
-            DeviceEvent::Checkout { at: at(2) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
-            DeviceEvent::Checkout { at: at(1) },
-            DeviceEvent::Checkout { at: at(2) },
-        ],
-        vec![
-            DeviceEvent::AuthenticateApple { apple: apple(None) },
             DeviceEvent::Revoke,
         ],
     ];
-    let mut coverage = Coverage::new::<Device>();
+    let mut coverage = Coverage::new::<Lifecycle>();
     for script in scripts {
-        drive::<Device>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
+        drive::<Lifecycle>(script, &cx.as_cx(), &mut coverage, |_| {}).expect("row");
     }
     assert_eq!(coverage.missing(), Vec::new());
-    let _ = Resume::Enrolled;
-    let _ = DeviceEffect::SendPush;
-    let _ = PlatformChannel::Android(AndroidPlatformState::default());
-    let _ = DeviceState::Enrolled(PlatformChannel::Android(AndroidPlatformState::default()));
+}
+
+fn reached(events: &[DeviceEvent]) -> Option<DeviceState> {
+    let cx = cx(at(0));
+    let mut state = None;
+    for event in events {
+        state = run::<Lifecycle>(state.as_ref(), *event, &cx.as_cx())
+            .expect("allowed")
+            .to()
+            .copied();
+    }
+    state
+}
+
+#[test]
+fn a_reverted_unenroll_returns_to_the_state_it_began_in() {
+    assert_eq!(
+        reached(&[
+            DeviceEvent::AuthenticateApple,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::UnenrollReverted,
+        ]),
+        Some(DeviceState::Enrolling)
+    );
+    assert_eq!(
+        reached(&[
+            DeviceEvent::EnrollAndroid,
+            DeviceEvent::StartUnenroll,
+            DeviceEvent::UnenrollReverted,
+        ]),
+        Some(DeviceState::Enrolled)
+    );
 }
 
 #[test]
@@ -569,11 +484,6 @@ fn migration_check_lists_match_stored_states() {
                 rest = &rest[end..];
             }
         }
-        assert!(
-            crate::AppleDeviceState::STORED
-                .iter()
-                .all(|value| crate::DeviceState::STORED.contains(value))
-        );
         let expected = [crate::DeviceState::STORED, CommandState::STORED];
         for values in expected {
             let values: BTreeSet<String> = values.iter().map(|value| (*value).to_owned()).collect();

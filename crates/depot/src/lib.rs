@@ -17,6 +17,7 @@ pub mod actions;
 mod admission;
 pub mod android;
 pub mod apple;
+pub mod device;
 pub mod lifecycle;
 pub mod machines;
 pub use lifecycle::CommandState;
@@ -32,16 +33,17 @@ pub use actions::{
 };
 pub use admission::admit;
 pub use android::{
-    CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord, DeviceState,
-    DeviceSyncOutcome, DeviceSyncUpdate, DeviceWake, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice,
+    CommandRow, DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome,
+    DeviceSyncUpdate, DeviceWake, NewDeviceEnrollment, PkiStateRecord,
 };
 pub use apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState,
-    AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
     AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate,
     NewAppleUserChannel,
+};
+pub use device::{
+    Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,
 };
 
 /// A tenant to create.

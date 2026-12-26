@@ -13,7 +13,7 @@ use android_dm_protocol::{
 };
 use bytes::Bytes;
 use http::{Response, StatusCode};
-use mttx_depot::{DeviceRecord, DeviceState, DeviceSyncUpdate};
+use mttx_depot::{Device, DeviceState, DeviceSyncUpdate};
 use ruse::Body;
 use serde::Serialize;
 

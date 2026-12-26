@@ -15,7 +15,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use mttx_api_backend::state::ApiState;
-use mttx_depot::{DeviceListFilter, DevicePlatform, StoredDevice};
+use mttx_depot::{DeviceListFilter, DevicePlatform};
 use mttx_domain::{Clock, EntropyRng, TenantId, Timestamp};
 use mttx_egress::{Egress, Policy, Request, Response, SendFuture};
 use mttx_testkit::{Credential, TestRequest};
@@ -1606,13 +1606,14 @@ impl World {
             .map_err(|error| failure("setup", error.to_string()))?
             .items
             .into_iter()
-            .find_map(|stored| match stored {
-                StoredDevice::Apple(record) if record.udid == device.udid => Some(*record),
-                _ => None,
+            .find(|stored| {
+                stored
+                    .apple()
+                    .is_some_and(|apple| apple.udid == device.udid)
             })
             .ok_or_else(|| failure("apple-enrollment", "an authenticated device has no row"))?;
         if let Some(previous) = &device.id {
-            if *previous != record.id {
+            if *previous != record.id.to_string() {
                 return Err(failure(
                     "one-device-per-udid",
                     format!(
@@ -1624,7 +1625,7 @@ impl World {
             self.coverage.insert("apple-reenrolled");
         }
         let stored = self.apple_device_mut(tenant, index);
-        stored.id = Some(record.id);
+        stored.id = Some(record.id.to_string());
         stored.state = DeviceState::Enrolling;
         stored.registered_push = false;
         stored.supervised = None;

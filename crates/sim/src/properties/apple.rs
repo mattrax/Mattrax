@@ -170,7 +170,7 @@ impl World {
         let overdue = self
             .shared
             .depot
-            .apple_push_due(at, at.add_seconds(-REPUSH_SECONDS), 100)
+            .apple_push_due(at.add_seconds(-REPUSH_SECONDS), 100)
             .await
             .map_err(|error| failure("setup", error.to_string()))?;
         if let Some((tenant, device)) = overdue.first() {
@@ -178,7 +178,8 @@ impl World {
                 "no-convergence",
                 format!(
                     "Apple device {} in {tenant} is due a push and was last woken at {:?} (now {now})",
-                    device.id, device.last_woken_at
+                    device.id,
+                    device.apple().and_then(|apple| apple.last_woken_at)
                 ),
             ));
         }

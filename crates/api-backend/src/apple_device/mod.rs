@@ -12,9 +12,9 @@ use base64::Engine as _;
 use http::{HeaderMap, Response, StatusCode};
 use mttx_api::DeviceActionType;
 use mttx_depot::{
-    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding, AppleDeviceRecord,
-    AppleDeviceState, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
-    DeviceActionCreateOutcome, NewAppleUserChannel, NewDeviceAction,
+    AppleAuthenticateInput, AppleAuthenticateOutcome, AppleCertificateBinding,
+    AppleIssuedCertificateRecord, AppleTokenUpdateInput, Device, DeviceActionCreateOutcome,
+    NewAppleUserChannel, NewDeviceAction,
 };
 use mttx_domain::{TenantId, Timestamp, percent_decode, percent_encode};
 use ruse::{Body, Endpoint, ErasedEndpoint, Input, Responses, status};
@@ -22,8 +22,7 @@ use ruse_openapi::OpenAPI;
 use serde::Deserialize;
 
 use crate::apple_deploy::{
-    active_manifest_for_device, asset_key, build_manifest, device_facts_from_auth,
-    facts_from_record, facts_from_status_items, supervised_from_status_items,
+    active_manifest_for_device, asset_key, build_manifest, facts_from_status_items,
 };
 use crate::apple_push;
 use crate::crypto;
@@ -121,7 +120,7 @@ pub(super) struct VerifiedMdm {
     tenant: TenantId,
     certificate: AppleIssuedCertificateRecord,
     /// The device this certificate authenticated, once it has.
-    device: Option<AppleDeviceRecord>,
+    device: Option<Device>,
 }
 
 pub(super) async fn verify_mdm(
@@ -191,7 +190,7 @@ pub(super) async fn verify_mdm(
         })?;
     let device = state
         .depot
-        .apple_device_get_by_certificate(&issuance.id)
+        .device_by_certificate(&issuance.id)
         .await
         .map_err(|error| {
             problem(

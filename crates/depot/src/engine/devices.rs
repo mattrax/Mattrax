@@ -1,201 +1,221 @@
+use super::apple::apple_fields;
 use super::*;
-use crate::machines::device::Device;
+use crate::device::{
+    Android, Apple, AppleFacts, Device, DeviceChange, DeviceState, EnrolledUser, Platform, Resume,
+};
+use crate::machines::device as machine;
 use crate::machines::device_action::DeviceAction;
-use crate::machines::{Stored, step};
+use crate::machines::step;
 
 sql_row! {
     pub(super) struct DeviceRow {
         tenant_id: TenantId,
         id: String,
         platform: DevicePlatform,
-        state: String,
+        state: DeviceState,
+        unenroll_resume: Option<Text<Resume>>,
         version: u64,
-        request_sequence: Option<u64>,
         manifest_token: Option<Sha256>,
+        enrolled_user: Option<Json<EnrolledUser>>,
+        enrolled_at: Timestamp,
+        last_check_in_at: Option<Timestamp>,
+        request_sequence: Option<u64>,
         approval_id: Option<String>,
         mode: Option<Text<ManagementMode>>,
         hardware_id: Option<String>,
         public_key_spki: Option<Vec<u8>>,
-        serial_number: Option<String>,
-        name: Option<String>,
-        model: Option<String>,
         certificate_id: Option<String>,
-        enrolled_user: Option<Json<EnrolledUser>>,
-        enrolled_at: Timestamp,
-        last_check_in_at: Option<Timestamp>,
         facts: String,
         platform_state: String,
     }
 }
 
-impl TryFrom<DeviceRow> for DeviceRecord {
+impl TryFrom<DeviceRow> for Device {
     type Error = Error;
 
     fn try_from(row: DeviceRow) -> Result<Self, Error> {
-        if row.platform != DevicePlatform::Android {
-            return Err(Error::data("expected an Android device row"));
+        let unenroll_resume = row.unenroll_resume.map(|resume| resume.0);
+        if (row.state == DeviceState::Unenrolling) != unenroll_resume.is_some() {
+            return Err(Error::data("device resume does not match its state"));
         }
-        let mode = row
-            .mode
-            .ok_or_else(|| Error::data("Android device has no management mode"))?
-            .0;
-        let state = DeviceState::parse(&row.state)
-            .ok_or_else(|| Error::data(format!("invalid device state '{}'", row.state)))?;
-        let facts = serde_json::from_str(&row.facts)?;
-        let platform_state = AndroidPlatformState::decode(&row.platform_state)?;
-        let public_key_spki = row
-            .public_key_spki
-            .ok_or_else(|| Error::data("Android device has no public key"))?;
-        let public_key_spki = String::from_utf8(public_key_spki)
-            .map_err(|_| Error::data("Android device public key is not UTF-8"))?;
-        let created_at = platform_state.created_at.unwrap_or(row.enrolled_at);
-        Ok(DeviceRecord {
-            id: DeviceId::new(row.id),
+        let platform = match row.platform {
+            DevicePlatform::Android => {
+                let mode = row
+                    .mode
+                    .ok_or_else(|| Error::data("Android device has no management mode"))?
+                    .0;
+                let public_key_spki = row
+                    .public_key_spki
+                    .ok_or_else(|| Error::data("Android device has no public key"))?;
+                let public_key_spki = String::from_utf8(public_key_spki)
+                    .map_err(|_| Error::data("Android device public key is not UTF-8"))?;
+                let stored = AndroidPlatformState::decode(&row.platform_state)?;
+                Platform::Android(Android {
+                    mode,
+                    public_key_spki,
+                    approval_id: row.approval_id.unwrap_or_default(),
+                    request_sequence: row.request_sequence.unwrap_or(0),
+                    facts: serde_json::from_str(&row.facts)?,
+                    last_status_token: stored.last_status_token,
+                    statuses: stored.statuses,
+                    last_error: stored.last_error,
+                })
+            }
+            DevicePlatform::Apple => {
+                let udid = row
+                    .hardware_id
+                    .ok_or_else(|| Error::data("Apple device has no UDID"))?;
+                let stored = ApplePlatformState::decode(&row.platform_state)?;
+                Platform::Apple(Apple {
+                    udid,
+                    certificate_id: row.certificate_id,
+                    facts: serde_json::from_str::<AppleFacts>(&row.facts)?,
+                    topic: stored.topic,
+                    push_token: stored.push_token,
+                    push_magic: stored.push_magic,
+                    unlock_token: stored.unlock_token,
+                    bootstrap_token: stored.bootstrap_token,
+                    last_woken_at: stored.last_woken_at,
+                })
+            }
+        };
+        Ok(Device {
             tenant_id: row.tenant_id,
-            mode,
-            state,
-            facts,
+            id: DeviceId::new(row.id),
+            state: row.state,
+            unenroll_resume,
+            version: row.version,
             manifest_token: row.manifest_token,
-            last_status_token: platform_state.last_status_token,
-            statuses: platform_state.statuses,
-            last_error: platform_state.last_error,
-            device_public_key_spki: public_key_spki,
-            approval_id: row.approval_id.unwrap_or_default(),
-            request_sequence: row.request_sequence.unwrap_or(0),
             enrolled_user: row.enrolled_user.map(|Json(user)| user),
             enrolled_at: row.enrolled_at,
             last_check_in_at: row.last_check_in_at,
-            created_at,
-            version: row.version,
+            platform,
         })
     }
 }
 
-impl TryFrom<DeviceRow> for AppleDeviceRecord {
-    type Error = Error;
-
-    fn try_from(row: DeviceRow) -> Result<Self, Error> {
-        if row.platform != DevicePlatform::Apple {
-            return Err(Error::data("expected an Apple device row"));
-        }
-        let facts_value: serde_json::Value = serde_json::from_str(&row.facts)?;
-        if !facts_value.is_object() {
-            return Err(Error::data("Apple device facts must be a JSON object"));
-        }
-        let state = AppleDeviceState::parse(&row.state)
-            .ok_or_else(|| Error::data(format!("invalid Apple device state '{}'", row.state)))?;
-        let platform_state = ApplePlatformState::decode(&row.platform_state)?;
-        let udid = row
-            .hardware_id
-            .ok_or_else(|| Error::data("Apple device has no UDID"))?;
-        let created_at = platform_state.created_at.unwrap_or(row.enrolled_at);
-        Ok(AppleDeviceRecord {
-            id: row.id,
-            tenant_id: row.tenant_id,
-            udid,
-            serial_number: row.serial_number,
-            device_name: row.name,
-            model: row.model,
-            model_identifier: json_opt_str(&facts_value, "model_identifier"),
-            product_name: json_opt_str(&facts_value, "product_name"),
-            os_version: json_opt_str(&facts_value, "os_version"),
-            build_version: json_opt_str(&facts_value, "build_version"),
-            supervised: json_opt_bool(&facts_value, "supervised"),
-            enrolled_user: row.enrolled_user.map(|Json(user)| user),
-            state,
-            certificate_id: row.certificate_id,
-            topic: platform_state.topic,
-            push_token: platform_state.push_token,
-            push_magic: platform_state.push_magic,
-            unlock_token: platform_state.unlock_token,
-            bootstrap_token: platform_state.bootstrap_token,
-            facts: row.facts,
-            manifest_token: row.manifest_token,
-            last_check_in_at: row.last_check_in_at,
-            enrolled_at: Some(row.enrolled_at),
-            unenrolled_at: platform_state.unenrolled_at,
-            created_at,
-            last_woken_at: platform_state.last_woken_at,
-            version: row.version,
-        })
-    }
+/// The platform columns of a device row, derived from the device.
+struct PlatformColumns {
+    platform: DevicePlatform,
+    request_sequence: Option<u64>,
+    approval_id: Option<String>,
+    mode: Option<Text<ManagementMode>>,
+    hardware_id: Option<String>,
+    public_key_spki: Option<Vec<u8>>,
+    certificate_id: Option<String>,
+    facts: String,
+    platform_state: String,
 }
 
-impl TryFrom<DeviceRow> for StoredDevice {
-    type Error = Error;
-
-    fn try_from(row: DeviceRow) -> Result<Self, Error> {
-        match row.platform {
-            DevicePlatform::Android => Ok(StoredDevice::Android(row.try_into()?)),
-            DevicePlatform::Apple => Ok(StoredDevice::Apple(Box::new(row.try_into()?))),
-        }
-    }
+fn platform_columns(device: &Device) -> Result<PlatformColumns, Error> {
+    Ok(match &device.platform {
+        Platform::Android(android) => PlatformColumns {
+            platform: DevicePlatform::Android,
+            request_sequence: Some(android.request_sequence),
+            approval_id: Some(android.approval_id.clone()),
+            mode: Some(Text(android.mode)),
+            hardware_id: None,
+            public_key_spki: Some(android.public_key_spki.clone().into_bytes()),
+            certificate_id: None,
+            facts: serde_json::to_string(&android.facts)?,
+            platform_state: AndroidPlatformState {
+                last_status_token: android.last_status_token.clone(),
+                statuses: android.statuses.clone(),
+                last_error: android.last_error.clone(),
+            }
+            .encode()?,
+        },
+        Platform::Apple(apple) => PlatformColumns {
+            platform: DevicePlatform::Apple,
+            request_sequence: None,
+            approval_id: None,
+            mode: None,
+            hardware_id: Some(apple.udid.clone()),
+            public_key_spki: None,
+            certificate_id: apple.certificate_id.clone(),
+            facts: serde_json::to_string(&apple.facts)?,
+            platform_state: ApplePlatformState {
+                topic: apple.topic.clone(),
+                push_token: apple.push_token.clone(),
+                push_magic: apple.push_magic.clone(),
+                unlock_token: apple.unlock_token.clone(),
+                bootstrap_token: apple.bootstrap_token.clone(),
+                last_woken_at: apple.last_woken_at,
+            }
+            .encode()?,
+        },
+    })
 }
 
-pub(super) async fn insert_device<E>(executor: E, device: &DeviceRecord) -> Result<(), Error>
+/// Inserts a new device. Its identity columns (platform, UDID, public key, mode,
+/// approval and request sequence) are set here and never written again.
+pub(super) async fn insert_device<E>(executor: E, device: &Device) -> Result<(), Error>
 where
     E: mttx_sql::Executor,
 {
-    let facts = serde_json::to_string(&device.facts)?;
-    let platform_state = encode_android_platform_state(device)?;
+    let columns = platform_columns(device)?;
     mttx_sql::query(
         "INSERT INTO devices
-            (tenant_id, id, platform, state, version, request_sequence, manifest_token,
-             approval_id, mode, hardware_id, public_key_spki, serial_number, name, model,
-             certificate_id, enrolled_user, enrolled_at, last_check_in_at, facts, platform_state)
-         VALUES (?, ?, 'android', ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)",
+            (tenant_id, id, platform, state, unenroll_resume, version, request_sequence,
+             manifest_token, approval_id, mode, hardware_id, public_key_spki, certificate_id,
+             enrolled_user, enrolled_at, last_check_in_at, facts, platform_state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&device.tenant_id)
     .bind(Text(device.id.clone()))
+    .bind(columns.platform)
     .bind(device.state)
+    .bind(device.unenroll_resume.map(Text))
     .bind(device.version)
-    .bind(device.request_sequence)
+    .bind(columns.request_sequence)
     .bind(device.manifest_token.clone())
-    .bind(device.approval_id.as_str())
-    .bind(Text(device.mode))
-    .bind(device.device_public_key_spki.as_bytes())
+    .bind(columns.approval_id)
+    .bind(columns.mode)
+    .bind(columns.hardware_id)
+    .bind(columns.public_key_spki)
+    .bind(columns.certificate_id)
     .bind(device.enrolled_user.clone().map(Json))
     .bind(device.enrolled_at)
     .bind(device.last_check_in_at)
-    .bind(facts)
-    .bind(platform_state)
+    .bind(columns.facts)
+    .bind(columns.platform_state)
     .execute(executor)
-    .await
-    ?;
+    .await?;
     Ok(())
 }
 
-pub(super) async fn write_device_mutable<E>(
-    executor: E,
-    device: &mut DeviceRecord,
-) -> Result<(), Error>
+/// Writes a device's mutable state if it is still at the version it was read at,
+/// then advances its version.
+pub(super) async fn write_device<E>(executor: E, device: &mut Device) -> Result<(), Error>
 where
     E: mttx_sql::Executor,
 {
+    let columns = platform_columns(device)?;
     let expected_version = device.version;
-    let facts = serde_json::to_string(&device.facts)?;
-    let platform_state = encode_android_platform_state(device)?;
-    let result = mttx_sql::query(
+    let changed = mttx_sql::query(
         "UPDATE devices SET
-            state = ?, version = version + 1, manifest_token = ?, enrolled_at = ?,
-            last_check_in_at = ?, facts = ?, platform_state = ?
-         WHERE tenant_id = ? AND id = ? AND platform = 'android' AND version = ?",
+            state = ?, unenroll_resume = ?, version = version + 1, manifest_token = ?,
+            certificate_id = ?, enrolled_user = ?, enrolled_at = ?, last_check_in_at = ?,
+            facts = ?, platform_state = ?
+         WHERE tenant_id = ? AND id = ? AND version = ?",
     )
     .bind(device.state)
+    .bind(device.unenroll_resume.map(Text))
     .bind(device.manifest_token.clone())
+    .bind(columns.certificate_id)
+    .bind(device.enrolled_user.clone().map(Json))
     .bind(device.enrolled_at)
     .bind(device.last_check_in_at)
-    .bind(facts)
-    .bind(platform_state)
+    .bind(columns.facts)
+    .bind(columns.platform_state)
     .bind(&device.tenant_id)
     .bind(Text(device.id.clone()))
     .bind(expected_version)
     .execute(executor)
-    .await?;
-    if result.rows_affected() == 0 {
-        return Err(Error::data(
-            "Android device changed concurrently".to_owned(),
-        ));
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(Error::data("device changed concurrently"));
     }
     device.version = expected_version + 1;
     Ok(())
@@ -217,22 +237,42 @@ where
     .0)
 }
 
-pub(super) fn classify_existing_device(
-    device: DeviceRecord,
-    approval_id: &str,
-) -> DeviceEnrollOutcome {
-    if device.state == DeviceState::Enrolled && device.approval_id == approval_id {
+pub(super) fn classify_existing_device(device: Device, approval_id: &str) -> DeviceEnrollOutcome {
+    let same_approval = device
+        .android()
+        .is_some_and(|android| android.approval_id == approval_id);
+    if device.state == DeviceState::Enrolled && same_approval {
         DeviceEnrollOutcome::Existing(device)
     } else {
         DeviceEnrollOutcome::Retired(device)
     }
 }
 
+pub(super) async fn load_device<E>(
+    executor: E,
+    tenant: &TenantId,
+    id: &DeviceId,
+) -> Result<Option<Device>, Error>
+where
+    E: mttx_sql::Executor,
+{
+    mttx_sql::query(format!(
+        "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?",
+        DeviceRow::COLUMNS
+    ))
+    .bind(tenant)
+    .bind(Text(id.clone()))
+    .fetch_optional::<DeviceRow>(executor)
+    .await?
+    .map(Device::try_from)
+    .transpose()
+}
+
 pub(super) async fn load_device_by_key<E>(
     executor: E,
     tenant: &TenantId,
     public_key_spki: &str,
-) -> Result<Option<DeviceRecord>, Error>
+) -> Result<Option<Device>, Error>
 where
     E: mttx_sql::Executor,
 {
@@ -244,48 +284,58 @@ where
     .bind(public_key_spki.as_bytes())
     .fetch_optional::<DeviceRow>(executor)
     .await?
-    .map(DeviceRecord::try_from)
+    .map(Device::try_from)
     .transpose()
 }
 
-pub(super) async fn load_device<E>(
+pub(super) async fn load_device_by_udid<E>(
     executor: E,
     tenant: &TenantId,
-    id: &DeviceId,
-) -> Result<Option<DeviceRecord>, Error>
+    udid: &str,
+) -> Result<Option<Device>, Error>
 where
     E: mttx_sql::Executor,
 {
     mttx_sql::query(format!(
-        "SELECT {} FROM devices WHERE tenant_id = ? AND id = ? AND platform = 'android'",
+        "SELECT {} FROM devices WHERE tenant_id = ? AND hardware_id = ? AND platform = 'apple'",
         DeviceRow::COLUMNS
     ))
     .bind(tenant)
-    .bind(Text(id.clone()))
+    .bind(udid)
     .fetch_optional::<DeviceRow>(executor)
     .await?
-    .map(DeviceRecord::try_from)
+    .map(Device::try_from)
     .transpose()
 }
 
-pub(super) async fn load_any_device<E>(
-    executor: E,
-    tenant: &TenantId,
-    id: &str,
-) -> Result<Option<StoredDevice>, Error>
-where
-    E: mttx_sql::Executor,
-{
-    mttx_sql::query(format!(
-        "SELECT {} FROM devices WHERE tenant_id = ? AND id = ?",
-        DeviceRow::COLUMNS
-    ))
-    .bind(tenant)
-    .bind(id)
-    .fetch_optional::<DeviceRow>(executor)
-    .await?
-    .map(StoredDevice::try_from)
-    .transpose()
+/// Applies a data-only change. Changes never move the lifecycle state.
+pub(super) fn apply_change(
+    device: &mut Device,
+    change: DeviceChange,
+    now: Timestamp,
+) -> Result<(), Error> {
+    match change {
+        DeviceChange::AppleFacts(facts) => {
+            apple_fields(device)?.facts = facts;
+            device.last_check_in_at = Some(now);
+        }
+        DeviceChange::Manifest(token) => {
+            device.manifest_token = Some(token);
+            device.last_check_in_at = Some(now);
+        }
+        DeviceChange::BootstrapToken(token) => {
+            apple_fields(device)?.bootstrap_token = token;
+            device.last_check_in_at = Some(now);
+        }
+        DeviceChange::ClearPush => {
+            let apple = apple_fields(device)?;
+            apple.topic = None;
+            apple.push_token = None;
+            apple.push_magic = None;
+        }
+        DeviceChange::Woken => apple_fields(device)?.last_woken_at = Some(now),
+    }
+    Ok(())
 }
 
 impl Depot {
@@ -298,24 +348,24 @@ impl Depot {
         .await
     }
 
-    /// Any device on either platform from the merged devices table.
-    pub async fn device_get_any(
+    /// A device on either platform.
+    pub async fn device_get(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
-    ) -> Result<Option<StoredDevice>, Error> {
+    ) -> Result<Option<Device>, Error> {
         op("get device", async {
-            load_any_device(&self.pool, tenant, id.as_str()).await
+            load_device(&self.pool, tenant, id).await
         })
         .await
     }
 
-    /// The device that holds this public key in the tenant, if any.
+    /// The Android device that holds this public key in the tenant, if any.
     pub async fn device_by_key(
         &self,
         tenant: &TenantId,
         public_key_spki: &str,
-    ) -> Result<Option<DeviceRecord>, Error> {
+    ) -> Result<Option<Device>, Error> {
         op("get device by key", async {
             load_device_by_key(&self.pool, tenant, public_key_spki).await
         })
@@ -353,54 +403,33 @@ impl Depot {
                     return Ok(DeviceEnrollOutcome::LimitReached);
                 }
             }
-            let mut device = DeviceRecord {
-                id: enrollment.device_id,
+            let (state, unenroll_resume) =
+                machine::start(machine::Event::EnrollAndroid, enrollment.now)
+                    .map_err(|_| Error::data("Android enrollment was refused"))?;
+            let device = Device {
                 tenant_id: enrollment.tenant_id,
-                mode: enrollment.mode,
-                state: DeviceState::Enrolled,
-                facts: DeviceFacts::default(),
+                id: enrollment.device_id,
+                state,
+                unenroll_resume,
+                version: 0,
                 manifest_token: None,
-                last_status_token: None,
-                statuses: Vec::new(),
-                last_error: None,
-                device_public_key_spki: enrollment.device_public_key_spki,
-                approval_id: enrollment.approval_id,
-                request_sequence: 0,
                 enrolled_user: enrollment.enrolled_user,
                 enrolled_at: enrollment.now,
                 last_check_in_at: None,
-                created_at: enrollment.now,
-                version: 0,
+                platform: Platform::Android(Android {
+                    mode: enrollment.mode,
+                    public_key_spki: enrollment.device_public_key_spki,
+                    approval_id: enrollment.approval_id,
+                    request_sequence: 0,
+                    facts: DeviceFacts::default(),
+                    last_status_token: None,
+                    statuses: Vec::new(),
+                    last_error: None,
+                }),
             };
-            let cx = crate::machines::machine_cx(enrollment.now);
-            let transition = crate::machines::machine_run::<Device>(
-                None,
-                crate::machines::device::Event::EnrollAndroid {
-                    data: AndroidPlatformState {
-                        created_at: Some(enrollment.now),
-                        ..AndroidPlatformState::default()
-                    },
-                },
-                &cx,
-            )
-            .map_err(|_| Error::data("Android enrollment was refused"))?;
-            if let Some(state) = transition.to() {
-                <Device as Stored<DeviceRecord>>::store(&mut device, state)?;
-            }
             insert_device(&mut tx, &device).await?;
             tx.commit().await?;
             Ok(DeviceEnrollOutcome::Enrolled(device))
-        })
-        .await
-    }
-
-    pub async fn device_get(
-        &self,
-        tenant: &TenantId,
-        id: &DeviceId,
-    ) -> Result<Option<DeviceRecord>, Error> {
-        op("get Android device", async {
-            load_device(&self.pool, tenant, id).await
         })
         .await
     }
@@ -424,12 +453,9 @@ impl Depot {
             .filter_n(
                 " AND (INSTR(LOWER(id), LOWER(?)) > 0
                 OR INSTR(LOWER(COALESCE(hardware_id, '')), LOWER(?)) > 0
-                OR INSTR(LOWER(COALESCE(serial_number, '')), LOWER(?)) > 0
-                OR INSTR(LOWER(COALESCE(name, '')), LOWER(?)) > 0
-                OR INSTR(LOWER(COALESCE(model, '')), LOWER(?)) > 0
                 OR INSTR(LOWER(facts), LOWER(?)) > 0)",
                 filter.search.as_ref(),
-                6,
+                3,
             )
             .filter(" AND id > ?", filter.cursor.map(Text));
             let rows = query
@@ -439,12 +465,9 @@ impl Depot {
                 .await?;
             let devices = rows
                 .into_iter()
-                .map(StoredDevice::try_from)
+                .map(Device::try_from)
                 .collect::<Result<Vec<_>, Error>>()?;
-            let (items, next_cursor) = split_page(devices, limit, |device| match device {
-                StoredDevice::Android(device) => device.id.clone(),
-                StoredDevice::Apple(device) => DeviceId::new(device.id.clone()),
-            });
+            let (items, next_cursor) = split_page(devices, limit, |device| device.id.clone());
             Ok(DeviceListPage { items, next_cursor })
         })
         .await
@@ -456,8 +479,9 @@ impl Depot {
     ) -> Result<Option<DeviceSyncOutcome>, Error> {
         op("sync Android device", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) =
-                load_device(&mut tx, &update.tenant_id, &update.device_id).await?
+            let Some(mut device) = load_device(&mut tx, &update.tenant_id, &update.device_id)
+                .await?
+                .filter(|device| device.android().is_some())
             else {
                 return Ok(None);
             };
@@ -485,43 +509,18 @@ impl Depot {
                 };
                 write_device_action_state(&mut tx, &mut next).await?;
                 if matches!(record.action_type.as_str(), "unenroll" | "wipe") {
-                    match ack.outcome {
-                        CommandOutcome::Received => {
-                            if device.state == DeviceState::Enrolled
-                                && let Some(next) = step::<Device, _>(
-                                    &device,
-                                    crate::machines::device::Event::StartUnenroll,
-                                    update.now,
-                                )?
-                            {
-                                device = next;
-                            }
-                        }
-                        CommandOutcome::Completed => {
-                            if let Some(next) = step::<Device, _>(
-                                &device,
-                                crate::machines::device::Event::UnenrollCompleted,
-                                update.now,
-                            )? {
-                                device = next;
-                            }
-                        }
+                    let lifecycle = match ack.outcome {
+                        CommandOutcome::Received => machine::Event::StartUnenroll,
+                        CommandOutcome::Completed => machine::Event::UnenrollCompleted,
                         CommandOutcome::Failed | CommandOutcome::Unsupported => {
-                            if device.state == DeviceState::Unenrolling
-                                && let Some(next) = step::<Device, _>(
-                                    &device,
-                                    crate::machines::device::Event::UnenrollReverted,
-                                    update.now,
-                                )?
-                            {
-                                device = next;
-                            }
+                            machine::Event::UnenrollReverted
                         }
-                    }
+                    };
+                    let _ = machine::step(&mut device, lifecycle, update.now);
                 }
             }
 
-            apply_sync_metadata(&mut device, &update);
+            apply_sync_metadata(&mut device, &update)?;
 
             let command_records: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
@@ -560,8 +559,10 @@ impl Depot {
                 commands.push(command);
             }
 
-            let stored_status_token = device.last_status_token.clone();
-            write_device_mutable(&mut tx, &mut device).await?;
+            let stored_status_token = device
+                .android()
+                .and_then(|android| android.last_status_token.clone());
+            write_device(&mut tx, &mut device).await?;
             tx.commit().await?;
             Ok(Some(DeviceSyncOutcome {
                 device,
@@ -580,7 +581,7 @@ impl Depot {
     ) -> Result<DeviceDeleteOutcome, Error> {
         op("delete device", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let row: Option<(DevicePlatform, String)> = mttx_sql::query(
+            let row: Option<(DevicePlatform, DeviceState)> = mttx_sql::query(
                 "SELECT platform, state FROM devices WHERE tenant_id = ? AND id = ?",
             )
             .bind(tenant)
@@ -591,24 +592,14 @@ impl Depot {
                 return Ok(DeviceDeleteOutcome::NotFound);
             };
             let still_managed = match platform {
-                DevicePlatform::Android => {
-                    let state = DeviceState::parse(&state)
-                        .ok_or_else(|| Error::data(format!("invalid device state '{state}'")))?;
-                    !matches!(
-                        state,
-                        DeviceState::Unenrolled
-                            | DeviceState::UnenrollUnconfirmed
-                            | DeviceState::Revoked
-                    )
-                }
+                DevicePlatform::Android => !matches!(
+                    state,
+                    DeviceState::Unenrolled
+                        | DeviceState::UnenrollUnconfirmed
+                        | DeviceState::Revoked
+                ),
                 DevicePlatform::Apple => {
-                    let state = AppleDeviceState::parse(&state).ok_or_else(|| {
-                        Error::data(format!("invalid Apple device state '{state}'"))
-                    })?;
-                    matches!(
-                        state,
-                        AppleDeviceState::Enrolled | AppleDeviceState::Unenrolling
-                    )
+                    matches!(state, DeviceState::Enrolled | DeviceState::Unenrolling)
                 }
             };
             if still_managed {
@@ -647,28 +638,25 @@ impl Depot {
         .await
     }
 
-    /// Record that a device has left management, completing its pending unenroll and wipe actions.
+    /// Record that an Android device has left management, completing its pending unenroll and wipe actions.
     pub async fn device_unenrolled(
         &self,
         tenant: &TenantId,
         id: &DeviceId,
         now: Timestamp,
-    ) -> Result<Option<DeviceRecord>, Error> {
+    ) -> Result<Option<Device>, Error> {
         op("record device unenrolled", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(device) = load_device(&mut tx, tenant, id).await? else {
+            let Some(mut device) = load_device(&mut tx, tenant, id)
+                .await?
+                .filter(|device| device.android().is_some())
+            else {
                 return Ok(None);
             };
-            let Some(mut device) = step::<Device, _>(
-                &device,
-                crate::machines::device::Event::UnenrollCompleted,
-                now,
-            )?
-            else {
-                let current = load_device(&mut tx, tenant, id).await?;
+            if machine::step(&mut device, machine::Event::UnenrollCompleted, now).is_err() {
                 tx.commit().await?;
-                return Ok(current);
-            };
+                return Ok(Some(device));
+            }
             let actions: Vec<DeviceActionRecord> = mttx_sql::query(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
@@ -689,14 +677,60 @@ impl Depot {
                     write_device_action_state(&mut tx, &mut next).await?;
                 }
             }
-            write_device_mutable(&mut tx, &mut device).await?;
+            write_device(&mut tx, &mut device).await?;
             tx.commit().await?;
             Ok(Some(device))
         })
         .await
     }
 
-    /// Atomically advance a device's last accepted request sequence.
+    /// Moves a device through a lifecycle event. Returns the device after the move,
+    /// or `None` when the device is missing or the event is refused in its state.
+    pub async fn device_lifecycle(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        event: machine::Event,
+        now: Timestamp,
+    ) -> Result<Option<Device>, Error> {
+        op("move device lifecycle", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let Some(mut device) = load_device(&mut tx, tenant, id).await? else {
+                return Ok(None);
+            };
+            if machine::step(&mut device, event, now).is_err() {
+                return Ok(None);
+            }
+            write_device(&mut tx, &mut device).await?;
+            tx.commit().await?;
+            Ok(Some(device))
+        })
+        .await
+    }
+
+    /// Applies a data-only change to a device. Returns the device after the change,
+    /// or `None` when the device does not exist.
+    pub async fn device_change(
+        &self,
+        tenant: &TenantId,
+        id: &DeviceId,
+        change: DeviceChange,
+        now: Timestamp,
+    ) -> Result<Option<Device>, Error> {
+        op("change device", async {
+            let mut tx = begin_tx(&self.pool).await?;
+            let Some(mut device) = load_device(&mut tx, tenant, id).await? else {
+                return Ok(None);
+            };
+            apply_change(&mut device, change, now)?;
+            write_device(&mut tx, &mut device).await?;
+            tx.commit().await?;
+            Ok(Some(device))
+        })
+        .await
+    }
+
+    /// Atomically advance an Android device's last accepted request sequence.
     ///
     /// Returns `true` when `sequence` is greater than the stored sequence.
     pub async fn device_advance_request_sequence(

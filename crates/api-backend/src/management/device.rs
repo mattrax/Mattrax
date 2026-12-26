@@ -5,7 +5,7 @@ use mttx_domain::EntropyRng;
 
 /// An authenticated, decrypted device request.
 pub(super) struct AuthenticatedRequest {
-    device: DeviceRecord,
+    device: Device,
     payload: Vec<u8>,
     opened: envelope::OpenedRequest,
 }
@@ -49,7 +49,12 @@ pub(super) async fn authenticate_envelope(
             "the device is no longer enrolled",
         ));
     }
-    let public_key = device.device_public_key_spki.clone();
+    let Some(public_key) = device
+        .android()
+        .map(|android| android.public_key_spki.clone())
+    else {
+        return Err(forbidden("device-not-found", "the device does not exist"));
+    };
     let opened = envelope::open_device_request(&secret, &public_key, method, path, request)
         .map_err(|error| unauthorized("invalid-envelope", error.to_string()))?;
     let fresh = state
@@ -189,7 +194,7 @@ pub(super) async fn sync_device(
     seal_http_response(state, &authenticated.opened, result).await
 }
 
-async fn sync_inner(state: &ApiState, device: &DeviceRecord, body: &[u8]) -> ApiResult {
+async fn sync_inner(state: &ApiState, device: &Device, body: &[u8]) -> ApiResult {
     let request: SyncRequest = decode_json(body)?;
     let tenant = device.tenant_id.clone();
     let desired = desired_manifest(state, &tenant)

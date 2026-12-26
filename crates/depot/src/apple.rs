@@ -1,69 +1,9 @@
 //! Apple MDM depot records and operations.
 
-use mttx_domain::{Actor, Sha256, TenantId, Timestamp};
+use mttx_domain::{Actor, TenantId, Timestamp};
 use mttx_sql::sql_row;
 
-use crate::android::EnrolledUser;
-use serde::{Deserialize, Serialize};
-
-/// Lifecycle state of an Apple device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, mttx_machine::StoredState)]
-#[serde(rename_all = "snake_case")]
-pub enum AppleDeviceState {
-    Enrolling,
-    Enrolled,
-    Unenrolling,
-    Unenrolled,
-    Revoked,
-}
-
-impl AppleDeviceState {
-    /// Devices in these states count as managed and may be unenrolled.
-    pub fn is_active(self) -> bool {
-        matches!(self, Self::Enrolling | Self::Enrolled)
-    }
-}
-
-/// The outcome of setting an Apple device's lifecycle state.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppleDeviceStateUpdate {
-    Updated(AppleDeviceRecord),
-    NotFound,
-    InvalidTransition(AppleDeviceRecord),
-}
-
-/// A managed Apple device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppleDeviceRecord {
-    pub id: String,
-    pub tenant_id: TenantId,
-    pub udid: String,
-    pub serial_number: Option<String>,
-    pub device_name: Option<String>,
-    pub model: Option<String>,
-    pub model_identifier: Option<String>,
-    pub product_name: Option<String>,
-    pub os_version: Option<String>,
-    pub build_version: Option<String>,
-    pub supervised: Option<bool>,
-    /// The person the device was enrolled for, from the certificate it authenticated with.
-    pub enrolled_user: Option<EnrolledUser>,
-    pub state: AppleDeviceState,
-    pub certificate_id: Option<String>,
-    pub topic: Option<String>,
-    pub push_token: Option<Vec<u8>>,
-    pub push_magic: Option<String>,
-    pub unlock_token: Option<Vec<u8>>,
-    pub bootstrap_token: Option<Vec<u8>>,
-    pub facts: String,
-    pub manifest_token: Option<Sha256>,
-    pub last_check_in_at: Option<Timestamp>,
-    pub enrolled_at: Option<Timestamp>,
-    pub unenrolled_at: Option<Timestamp>,
-    pub created_at: Timestamp,
-    pub last_woken_at: Option<Timestamp>,
-    pub version: u64,
-}
+use crate::device::{Device, EnrolledUser};
 
 /// Input to an MDM Authenticate message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,9 +28,9 @@ pub struct AppleAuthenticateInput {
 }
 
 /// The outcome of an MDM Authenticate message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AppleAuthenticateOutcome {
-    Authenticated(Box<AppleDeviceRecord>),
+    Authenticated(Box<Device>),
     /// The certificate has already authenticated a different device.
     CertificateBoundToAnotherDevice,
     /// The device is known with a different serial number.

@@ -64,12 +64,7 @@ impl World {
                 .await
                 .map_err(|error| fail(error.to_string()))?;
         for (id, platform, state) in devices {
-            let parses = match platform.as_str() {
-                "android" => mttx_depot::DeviceState::parse(&state).is_some(),
-                "apple" => mttx_depot::AppleDeviceState::parse(&state).is_some(),
-                _ => false,
-            };
-            if !parses {
+            if mttx_depot::DeviceState::parse(&state).is_none() {
                 return Err(fail(format!(
                     "device {id} ({platform}) is stored as {state:?}"
                 )));

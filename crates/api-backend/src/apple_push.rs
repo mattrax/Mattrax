@@ -11,8 +11,7 @@ use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use mttx_depot::{
-    AppleApnsRequestRecord, AppleDeviceRecord, DeviceListFilter, DevicePlatform, DeviceState,
-    StoredDevice,
+    AppleApnsRequestRecord, Device, DeviceChange, DeviceListFilter, DevicePlatform, DeviceState,
 };
 use mttx_domain::TenantId;
 use mttx_egress::{ClientIdentity, Policy, Request};
@@ -190,11 +189,9 @@ async fn send_with_retries(
 pub async fn push_device(
     state: &ApiState,
     tenant: &TenantId,
-    device: &AppleDeviceRecord,
+    device: &Device,
 ) -> Result<(), String> {
-    let (Some(token), Some(push_magic)) =
-        (device.push_token.as_deref(), device.push_magic.as_deref())
-    else {
+    let Some((token, push_magic)) = device.apple().and_then(|apple| apple.push()) else {
         return Err("the device has not registered an APNs push token".to_owned());
     };
     let credentials = match active_credentials(state, tenant).await {
@@ -213,7 +210,7 @@ pub async fn push_device(
             let now = state.now();
             if let Err(error) = state
                 .depot
-                .apple_device_mark_woken(tenant, &device.id, now)
+                .device_change(tenant, &device.id, DeviceChange::Woken, now)
                 .await
             {
                 tracing::error!(%tenant, device = %device.id, %error, "apple push: could not record wake time");
@@ -222,9 +219,10 @@ pub async fn push_device(
         }
         Err(error @ PushError::Rejected(_)) => {
             tracing::warn!(%tenant, device = %device.id, %error, "apple push: clearing rejected token");
+            let now = state.now();
             if let Err(error) = state
                 .depot
-                .apple_device_clear_push(tenant, &device.id)
+                .device_change(tenant, &device.id, DeviceChange::ClearPush, now)
                 .await
             {
                 tracing::error!(%tenant, device = %device.id, %error, "apple push: could not clear push token");
@@ -240,19 +238,14 @@ pub async fn push_device(
 
 /// Wake a device for an administrator sync: push the device channel and its
 /// user channels, then record whether the device-channel push was accepted.
-pub async fn push_sync(
-    state: &ApiState,
-    tenant: &TenantId,
-    device: &AppleDeviceRecord,
-    action_id: &str,
-) {
+pub async fn push_sync(state: &ApiState, tenant: &TenantId, device: &Device, action_id: &str) {
     let result = push_device(state, tenant, device).await;
     let now = state.now();
     let recorded = match &result {
         Ok(()) => {
             state
                 .depot
-                .device_action_mark_delivered(tenant, &device.id, action_id, now)
+                .device_action_mark_delivered(tenant, device.id.as_str(), action_id, now)
                 .await
         }
         Err(error) => {
@@ -260,7 +253,7 @@ pub async fn push_sync(
                 .depot
                 .device_action_fail(
                     tenant,
-                    &device.id,
+                    device.id.as_str(),
                     action_id,
                     &format!("could not wake the device: {error}"),
                     now,
@@ -274,7 +267,7 @@ pub async fn push_sync(
     if result.is_err() {
         return;
     }
-    push_user_channels(state, tenant, &device.id).await;
+    push_user_channels(state, tenant, device.id.as_str()).await;
 }
 
 /// Push every user channel on a device.
@@ -345,11 +338,11 @@ pub async fn push_all(state: std::sync::Arc<ApiState>, tenant: TenantId) {
             }
         };
         for device in &page.items {
-            let StoredDevice::Apple(device) = device else {
+            if device.apple().is_none() {
                 continue;
-            };
+            }
             let _ = push_device(&state, &tenant, device).await;
-            push_user_channels(&state, &tenant, &device.id).await;
+            push_user_channels(&state, &tenant, device.id.as_str()).await;
         }
         cursor = page.next_cursor;
         if cursor.is_none() {

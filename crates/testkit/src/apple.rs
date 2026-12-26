@@ -8,10 +8,7 @@ use std::sync::OnceLock;
 use base64::Engine as _;
 use http::StatusCode;
 use mttx_config_schema::ResolvedConfig;
-use mttx_depot::{
-    AppleApnsImport, AppleDeviceRecord, DeviceListFilter, DevicePlatform, NewAppleApnsRequest,
-    StoredDevice,
-};
+use mttx_depot::{AppleApnsImport, Device, DeviceListFilter, DevicePlatform, NewAppleApnsRequest};
 use mttx_domain::{Actor, TenantId};
 use ruse::test::TestResponse;
 
@@ -882,7 +879,7 @@ impl<'s> AppleDevice<'s> {
         .assert_status(StatusCode::OK);
     }
 
-    pub async fn record(&self) -> AppleDeviceRecord {
+    pub async fn record(&self) -> Device {
         self.server
             .depot()
             .device_list_all(
@@ -900,15 +897,12 @@ impl<'s> AppleDevice<'s> {
             .expect("load device")
             .items
             .into_iter()
-            .find_map(|device| match device {
-                StoredDevice::Apple(device) if device.udid == self.udid => Some(*device),
-                _ => None,
-            })
+            .find(|device| device.apple().is_some_and(|apple| apple.udid == self.udid))
             .expect("device exists")
     }
 
     /// The device's ID, once it has authenticated.
     pub async fn id(&self) -> String {
-        self.record().await.id
+        self.record().await.id.to_string()
     }
 }

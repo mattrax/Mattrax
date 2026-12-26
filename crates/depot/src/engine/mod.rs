@@ -1,13 +1,11 @@
 use crate::SessionClaimsUpdate;
 use crate::android::{
-    DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceRecord, DeviceState,
-    DeviceSyncOutcome, DeviceSyncUpdate, DeviceWake, EnrolledUser, NewDeviceEnrollment,
-    PkiStateRecord, StoredDevice,
+    DeviceEnrollOutcome, DeviceListFilter, DeviceListPage, DeviceSyncOutcome, DeviceSyncUpdate,
+    DeviceWake, NewDeviceEnrollment, PkiStateRecord,
 };
 use crate::apple::{
     AppleApnsImport, AppleApnsRequestRecord, AppleAuthenticateInput, AppleAuthenticateOutcome,
-    AppleCaRecord, AppleCertificateBinding, AppleDeviceRecord, AppleDeviceState,
-    AppleDeviceStateUpdate, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
+    AppleCaRecord, AppleCertificateBinding, AppleIssuedCertificateRecord, AppleTokenUpdateInput,
     AppleUserChannelRecord, NewAppleApnsRequest, NewAppleCa, NewAppleIssuedCertificate,
     NewAppleUserChannel,
 };

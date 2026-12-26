@@ -10,8 +10,7 @@ use mttx_sql::{Encode, FromValue, Value};
 
 use crate::Error;
 use crate::actions::DevicePlatform;
-use crate::android::DeviceState;
-use crate::apple::AppleDeviceState;
+use crate::device::{DeviceState, Resume};
 use crate::lifecycle::CommandState;
 
 /// Runs a depot method's body as one unit, naming `operation` on any error it returns.
@@ -42,7 +41,7 @@ macro_rules! sql_text_enum {
     )*};
 }
 
-sql_text_enum!(CommandState, DeviceState, AppleDeviceState, DevicePlatform);
+sql_text_enum!(CommandState, DeviceState, DevicePlatform);
 
 /// A type from another crate that is stored as text.
 pub trait TextCode: Sized {
@@ -118,6 +117,23 @@ impl TextCode for DeviceId {
     }
 }
 
+impl TextCode for Resume {
+    fn to_code(&self) -> String {
+        match self {
+            Self::Enrolling => "enrolling".to_owned(),
+            Self::Enrolled => "enrolled".to_owned(),
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "enrolling" => Some(Self::Enrolling),
+            "enrolled" => Some(Self::Enrolled),
+            _ => None,
+        }
+    }
+}
+
 pub fn placeholders(count: usize) -> String {
     let mut out = String::with_capacity(count * 3);
     for index in 0..count {
@@ -179,8 +195,6 @@ pub fn stale_base_warning(
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AndroidPlatformState {
     #[serde(default)]
-    pub created_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_status_token: Option<Sha256>,
     #[serde(default)]
     pub statuses: Vec<DeclarationStatus>,
@@ -201,8 +215,6 @@ impl AndroidPlatformState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplePlatformState {
     #[serde(default)]
-    pub created_at: Option<Timestamp>,
-    #[serde(default)]
     pub topic: Option<String>,
     #[serde(default)]
     pub push_token: Option<Vec<u8>>,
@@ -212,8 +224,6 @@ pub struct ApplePlatformState {
     pub unlock_token: Option<Vec<u8>>,
     #[serde(default)]
     pub bootstrap_token: Option<Vec<u8>>,
-    #[serde(default)]
-    pub unenrolled_at: Option<Timestamp>,
     #[serde(default)]
     pub last_woken_at: Option<Timestamp>,
 }
