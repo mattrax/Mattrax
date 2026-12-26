@@ -1,4 +1,6 @@
 use super::*;
+use crate::machines::device_action::DeviceAction;
+use crate::machines::{Stored, step};
 
 sql_row! {
     pub(super) struct DeviceActionRow {
@@ -70,111 +72,111 @@ where
     Ok(row.map(DeviceActionRecord::from))
 }
 
-pub(super) fn device_action_machine_state(
-    record: &DeviceActionRecord,
-) -> Result<crate::machines::device_action::State, Error> {
-    use crate::machines::device_action::State;
-    match record.state {
-        CommandState::Queued => Ok(State::Queued),
-        CommandState::Delivered => Ok(State::Delivered {
-            at: record.delivered_at.unwrap_or(record.requested_at),
-        }),
-        CommandState::Acknowledged => Ok(State::Acknowledged {
-            delivered_at: record.delivered_at,
-            at: record.acknowledged_at.unwrap_or(record.requested_at),
-        }),
-        CommandState::Completed => Ok(State::Completed {
-            delivered_at: record.delivered_at,
-            acknowledged_at: record.acknowledged_at,
-            at: record
-                .completed_at
-                .or(record.acknowledged_at)
-                .unwrap_or(record.requested_at),
-        }),
-        CommandState::Failed => {
-            let fallback = serde_json::from_str::<serde_json::Value>(&record.state_data)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("error")
-                        .and_then(|error| error.as_str())
-                        .map(str::to_owned)
-                });
-            Ok(State::Failed {
-                code: record.error.clone().or(fallback).unwrap_or_default(),
-                at: record.failed_at.unwrap_or(record.requested_at),
-            })
+impl Stored<DeviceActionRecord> for DeviceAction {
+    fn load(record: &DeviceActionRecord) -> Result<crate::machines::device_action::State, Error> {
+        use crate::machines::device_action::State;
+        match record.state {
+            CommandState::Queued => Ok(State::Queued),
+            CommandState::Delivered => Ok(State::Delivered {
+                at: record.delivered_at.unwrap_or(record.requested_at),
+            }),
+            CommandState::Acknowledged => Ok(State::Acknowledged {
+                delivered_at: record.delivered_at,
+                at: record.acknowledged_at.unwrap_or(record.requested_at),
+            }),
+            CommandState::Completed => Ok(State::Completed {
+                delivered_at: record.delivered_at,
+                acknowledged_at: record.acknowledged_at,
+                at: record
+                    .completed_at
+                    .or(record.acknowledged_at)
+                    .unwrap_or(record.requested_at),
+            }),
+            CommandState::Failed => {
+                let fallback = serde_json::from_str::<serde_json::Value>(&record.state_data)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("error")
+                            .and_then(|error| error.as_str())
+                            .map(str::to_owned)
+                    });
+                Ok(State::Failed {
+                    code: record.error.clone().or(fallback).unwrap_or_default(),
+                    at: record.failed_at.unwrap_or(record.requested_at),
+                })
+            }
+            CommandState::Cancelled => Ok(State::Cancelled {
+                at: record.cancelled_at.unwrap_or(record.requested_at),
+            }),
         }
-        CommandState::Cancelled => Ok(State::Cancelled {
-            at: record.cancelled_at.unwrap_or(record.requested_at),
-        }),
     }
-}
 
-pub(super) fn step_device_action(
-    record: &DeviceActionRecord,
-    event: crate::machines::device_action::Event,
-    now: Timestamp,
-) -> Result<
-    Option<crate::machines::MachineTransition<crate::machines::device_action::DeviceAction>>,
-    Error,
-> {
-    let state = device_action_machine_state(record)?;
-    let cx = crate::machines::machine_cx(now);
-    match crate::machines::machine_run::<crate::machines::device_action::DeviceAction>(
-        Some(&state),
-        event,
-        &cx,
-    ) {
-        Ok(transition) => Ok(Some(transition)),
-        Err(_) => Ok(None),
+    fn store(
+        record: &mut DeviceActionRecord,
+        state: &crate::machines::device_action::State,
+    ) -> Result<(), Error> {
+        use crate::machines::device_action::State;
+        let (delivered, acknowledged, completed, cancelled, failed, error) = match state {
+            State::Queued => (None, None, None, None, None, None),
+            State::Delivered { at } => (Some(*at), None, None, None, None, None),
+            State::Acknowledged { delivered_at, at } => {
+                (*delivered_at, Some(*at), None, None, None, None)
+            }
+            State::Completed {
+                delivered_at,
+                acknowledged_at,
+                at,
+            } => (*delivered_at, *acknowledged_at, Some(*at), None, None, None),
+            State::Failed { code, at } => (None, None, None, None, Some(*at), Some(code.as_str())),
+            State::Cancelled { at } => (None, None, None, Some(*at), None, None),
+        };
+        record.state = state.status();
+        record.state_data = state.encode_data();
+        if let Some(at) = delivered {
+            record.delivered_at = Some(at);
+        }
+        if let Some(at) = acknowledged {
+            record.acknowledged_at = Some(at);
+        }
+        if let Some(at) = completed {
+            record.completed_at = Some(at);
+        }
+        if let Some(at) = cancelled {
+            record.cancelled_at = Some(at);
+        }
+        if let Some(at) = failed {
+            record.failed_at = Some(at);
+        }
+        if let Some(code) = error {
+            record.error = Some(code.to_owned());
+        }
+        Ok(())
     }
 }
 
 pub(super) async fn write_device_action_state<E>(
     executor: E,
-    record: &DeviceActionRecord,
-    state: &crate::machines::device_action::State,
+    record: &mut DeviceActionRecord,
 ) -> Result<(), Error>
 where
     E: mttx_sql::Executor,
 {
-    use crate::machines::device_action::State;
-    let (delivered, acknowledged, completed, cancelled, failed, error) = match state {
-        State::Queued => (None, None, None, None, None, None),
-        State::Delivered { at } => (Some(*at), None, None, None, None, None),
-        State::Acknowledged { delivered_at, at } => {
-            (*delivered_at, Some(*at), None, None, None, None)
-        }
-        State::Completed {
-            delivered_at,
-            acknowledged_at,
-            at,
-        } => (*delivered_at, *acknowledged_at, Some(*at), None, None, None),
-        State::Failed { code, at } => (None, None, None, None, Some(*at), Some(code.as_str())),
-        State::Cancelled { at } => (None, None, None, Some(*at), None, None),
-    };
-    let state_data = state.encode_data();
-    let status = state.status().as_str();
     let result = mttx_sql::query(
         "UPDATE device_actions SET
             state = ?, state_data = ?, version = version + 1,
-            delivered_at = COALESCE(?, delivered_at),
-            acknowledged_at = COALESCE(?, acknowledged_at),
-            completed_at = COALESCE(?, completed_at),
-            cancelled_at = COALESCE(?, cancelled_at),
-            failed_at = COALESCE(?, failed_at),
-            error = COALESCE(?, error)
+            delivered_at = ?, acknowledged_at = ?, completed_at = ?,
+            cancelled_at = ?, failed_at = ?, error = ?
          WHERE tenant_id = ? AND device_id = ? AND id = ? AND version = ?",
     )
-    .bind(status)
-    .bind(state_data.as_str())
-    .bind(delivered)
-    .bind(acknowledged)
-    .bind(completed)
-    .bind(cancelled)
-    .bind(failed)
-    .bind(error)
+    .bind(record.state.as_str())
+    .bind(record.state_data.as_str())
+    .bind(record.delivered_at)
+    .bind(record.acknowledged_at)
+    .bind(record.completed_at)
+    .bind(record.cancelled_at)
+    .bind(record.failed_at)
+    .bind(record.error.as_deref())
     .bind(&record.tenant_id)
     .bind(record.device_id.as_str())
     .bind(record.id.as_str())
@@ -187,6 +189,7 @@ where
             record.id
         )));
     }
+    record.version += 1;
     Ok(())
 }
 
@@ -236,9 +239,11 @@ impl Depot {
                 return Ok(DeviceActionCreateOutcome::AlreadyPending(row.into()));
             }
             let cx = crate::machines::machine_cx(requested_at);
-            let created = crate::machines::machine_run::<
-                crate::machines::device_action::DeviceAction,
-            >(None, crate::machines::device_action::Event::Create, &cx)
+            let created = crate::machines::machine_run::<DeviceAction>(
+                None,
+                crate::machines::device_action::Event::Create,
+                &cx,
+            )
             .map_err(|_| Error::data("device action creation was refused"))?;
             let created_state = created
                 .to()
@@ -412,14 +417,10 @@ impl Depot {
                 return Ok(DeviceActionCancelOutcome::NotFound);
             };
             let event = crate::machines::device_action::Event::Cancel { at: now };
-            let Some(transition) = step_device_action(&record, event, now)? else {
+            let Some(mut updated) = step::<DeviceAction, _>(&record, event, now)? else {
                 return Ok(DeviceActionCancelOutcome::InvalidState(record));
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("cancel produced no state"))?
-                .clone();
-            write_device_action_state(&mut tx, &record, &next).await?;
+            write_device_action_state(&mut tx, &mut updated).await?;
             if record.platform == DevicePlatform::Apple {
                 let commands = mttx_sql::query_as::<AppleCommandRecord>(format!(
                     "SELECT {} FROM apple_commands
@@ -457,9 +458,6 @@ impl Depot {
                     }
                 }
             }
-            let updated = load_device_action(&mut tx, tenant, device_id, id)
-                .await?
-                .ok_or_else(|| Error::data("cancelled device action disappeared"))?;
             tx.commit().await?;
             Ok(DeviceActionCancelOutcome::Cancelled(updated))
         })
@@ -492,22 +490,15 @@ impl Depot {
             .into_iter()
             .map(DeviceActionRecord::from)
             .collect();
-            let mut ids = Vec::with_capacity(records.len());
-            for record in &records {
+            let mut updated = Vec::with_capacity(records.len());
+            for record in records {
                 let event = crate::machines::device_action::Event::CheckedIn { at: now };
-                if let Some(transition) = step_device_action(record, event, now)? {
-                    let next = transition
-                        .to()
-                        .ok_or_else(|| Error::data("check-in produced no state"))?
-                        .clone();
-                    write_device_action_state(&mut tx, record, &next).await?;
-                }
-                ids.push(record.id.clone());
-            }
-            let mut updated = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(record) = load_device_action(&mut tx, tenant, device_id, &id).await? {
-                    updated.push(record);
+                match step::<DeviceAction, _>(&record, event, now)? {
+                    Some(mut next) => {
+                        write_device_action_state(&mut tx, &mut next).await?;
+                        updated.push(next);
+                    }
+                    None => updated.push(record),
                 }
             }
             tx.commit().await?;
@@ -530,14 +521,13 @@ impl Depot {
                 return Ok(None);
             };
             let event = crate::machines::device_action::Event::Delivered { at: now };
-            if let Some(transition) = step_device_action(&record, event, now)? {
-                let next = transition
-                    .to()
-                    .ok_or_else(|| Error::data("delivery produced no state"))?
-                    .clone();
-                write_device_action_state(&mut tx, &record, &next).await?;
-            }
-            let updated = load_device_action(&mut tx, tenant, device_id, id).await?;
+            let updated = match step::<DeviceAction, _>(&record, event, now)? {
+                Some(mut next) => {
+                    write_device_action_state(&mut tx, &mut next).await?;
+                    Some(next)
+                }
+                None => Some(record),
+            };
             tx.commit().await?;
             Ok(updated)
         })
@@ -562,14 +552,13 @@ impl Depot {
                 code: error.to_owned(),
                 at: now,
             };
-            if let Some(transition) = step_device_action(&record, event, now)? {
-                let next = transition
-                    .to()
-                    .ok_or_else(|| Error::data("failure produced no state"))?
-                    .clone();
-                write_device_action_state(&mut tx, &record, &next).await?;
-            }
-            let updated = load_device_action(&mut tx, tenant, device_id, id).await?;
+            let updated = match step::<DeviceAction, _>(&record, event, now)? {
+                Some(mut next) => {
+                    write_device_action_state(&mut tx, &mut next).await?;
+                    Some(next)
+                }
+                None => Some(record),
+            };
             tx.commit().await?;
             Ok(updated)
         })

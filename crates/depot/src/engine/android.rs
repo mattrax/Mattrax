@@ -1,4 +1,6 @@
 use super::*;
+use crate::machines::device::Device;
+use crate::machines::{Stored, step};
 use crate::sql::Text;
 
 sql_row! {
@@ -42,70 +44,52 @@ pub(super) fn android_platform_state_of(device: &DeviceRecord) -> AndroidPlatfor
     }
 }
 
-pub(super) fn android_device_machine_state(
-    device: &DeviceRecord,
-) -> Result<crate::machines::device::State, Error> {
-    use crate::machines::device::{PlatformChannel, Resume, State};
-    let data = android_platform_state_of(device);
-    match device.state {
-        DeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Android(data))),
-        DeviceState::Unenrolling => Ok(State::Unenrolling {
-            data: PlatformChannel::Android(data),
-            resume: Resume::Enrolled,
-        }),
-        DeviceState::UnenrollUnconfirmed => Ok(State::UnenrollUnconfirmed(data)),
-        DeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Android(data))),
-        DeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Android(data))),
-        DeviceState::Enrolling => Err(Error::data(
-            "an Android device cannot be enrolling".to_owned(),
-        )),
-    }
-}
-
-pub(super) fn apply_android_machine_state(
-    device: &mut DeviceRecord,
-    state: &crate::machines::device::State,
-) -> Result<(), Error> {
-    use crate::machines::device::State;
-    device.state = match state {
-        State::Enrolled(channel) if channel.as_android().is_some() => DeviceState::Enrolled,
-        State::Unenrolling { data, .. } if data.as_android().is_some() => DeviceState::Unenrolling,
-        State::UnenrollUnconfirmed(_) => DeviceState::UnenrollUnconfirmed,
-        State::Unenrolled(channel) if channel.as_android().is_some() => DeviceState::Unenrolled,
-        State::Revoked(channel) if channel.as_android().is_some() => DeviceState::Revoked,
-        _ => {
-            return Err(Error::data("machine returned another platform"));
+impl Stored<DeviceRecord> for Device {
+    fn load(device: &DeviceRecord) -> Result<crate::machines::device::State, Error> {
+        use crate::machines::device::{PlatformChannel, Resume, State};
+        let data = android_platform_state_of(device);
+        match device.state {
+            DeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Android(data))),
+            DeviceState::Unenrolling => Ok(State::Unenrolling {
+                data: PlatformChannel::Android(data),
+                resume: Resume::Enrolled,
+            }),
+            DeviceState::UnenrollUnconfirmed => Ok(State::UnenrollUnconfirmed(data)),
+            DeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Android(data))),
+            DeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Android(data))),
+            DeviceState::Enrolling => Err(Error::data(
+                "an Android device cannot be enrolling".to_owned(),
+            )),
         }
-    };
-    let data = state
-        .android()
-        .ok_or_else(|| Error::data("missing Android platform state"))?;
-    device.last_status_token = data.last_status_token.clone();
-    device.statuses = data.statuses.clone();
-    device.last_error = data.last_error.clone();
-    if let Some(created_at) = data.created_at {
-        device.created_at = created_at;
     }
-    Ok(())
-}
 
-pub(super) fn step_android_device_state(
-    device: &mut DeviceRecord,
-    event: crate::machines::device::Event,
-    now: Timestamp,
-) -> Result<bool, Error> {
-    let state = android_device_machine_state(device)?;
-    let cx = crate::machines::machine_cx(now);
-    match crate::machines::machine_run::<crate::machines::device::Device>(Some(&state), event, &cx)
-    {
-        Ok(transition) => {
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("device machine deleted a live device"))?;
-            apply_android_machine_state(device, next)?;
-            Ok(true)
+    fn store(
+        device: &mut DeviceRecord,
+        state: &crate::machines::device::State,
+    ) -> Result<(), Error> {
+        use crate::machines::device::State;
+        device.state = match state {
+            State::Enrolled(channel) if channel.as_android().is_some() => DeviceState::Enrolled,
+            State::Unenrolling { data, .. } if data.as_android().is_some() => {
+                DeviceState::Unenrolling
+            }
+            State::UnenrollUnconfirmed(_) => DeviceState::UnenrollUnconfirmed,
+            State::Unenrolled(channel) if channel.as_android().is_some() => DeviceState::Unenrolled,
+            State::Revoked(channel) if channel.as_android().is_some() => DeviceState::Revoked,
+            _ => {
+                return Err(Error::data("machine returned another platform"));
+            }
+        };
+        let data = state
+            .android()
+            .ok_or_else(|| Error::data("missing Android platform state"))?;
+        device.last_status_token = data.last_status_token.clone();
+        device.statuses = data.statuses.clone();
+        device.last_error = data.last_error.clone();
+        if let Some(created_at) = data.created_at {
+            device.created_at = created_at;
         }
-        Err(_) => Ok(false),
+        Ok(())
     }
 }
 
@@ -230,16 +214,15 @@ impl Depot {
             .await?;
             for (tenant, device_id) in due {
                 let device_id = DeviceId::new(device_id);
-                let Some(mut device) = load_device(&mut tx, &tenant, &device_id).await? else {
+                let Some(device) = load_device(&mut tx, &tenant, &device_id).await? else {
                     continue;
                 };
-                let expected_version = device.version;
-                if step_android_device_state(
-                    &mut device,
+                if let Some(mut next) = step::<Device, _>(
+                    &device,
                     crate::machines::device::Event::UnenrollUnconfirmed,
                     now,
                 )? {
-                    write_device_mutable(&mut tx, &device, expected_version).await?;
+                    write_device_mutable(&mut tx, &mut next).await?;
                 }
             }
 

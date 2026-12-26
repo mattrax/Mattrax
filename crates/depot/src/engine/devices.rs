@@ -1,4 +1,7 @@
 use super::*;
+use crate::machines::device::Device;
+use crate::machines::device_action::DeviceAction;
+use crate::machines::{Stored, step};
 
 sql_row! {
     pub(super) struct DeviceRow {
@@ -164,12 +167,12 @@ where
 
 pub(super) async fn write_device_mutable<E>(
     executor: E,
-    device: &DeviceRecord,
-    expected_version: u64,
+    device: &mut DeviceRecord,
 ) -> Result<(), Error>
 where
     E: mttx_sql::Executor,
 {
+    let expected_version = device.version;
     let facts = serde_json::to_string(&device.facts)?;
     let platform_state = encode_android_platform_state(device)?;
     let result = mttx_sql::query(
@@ -194,6 +197,7 @@ where
             "Android device changed concurrently".to_owned(),
         ));
     }
+    device.version = expected_version + 1;
     Ok(())
 }
 
@@ -368,7 +372,7 @@ impl Depot {
                 version: 0,
             };
             let cx = crate::machines::machine_cx(enrollment.now);
-            let transition = crate::machines::machine_run::<crate::machines::device::Device>(
+            let transition = crate::machines::machine_run::<Device>(
                 None,
                 crate::machines::device::Event::EnrollAndroid {
                     data: AndroidPlatformState {
@@ -380,7 +384,7 @@ impl Depot {
             )
             .map_err(|_| Error::data("Android enrollment was refused"))?;
             if let Some(state) = transition.to() {
-                apply_android_machine_state(&mut device, state)?;
+                <Device as Stored<DeviceRecord>>::store(&mut device, state)?;
             }
             insert_device(&mut tx, &device).await?;
             tx.commit().await?;
@@ -488,8 +492,6 @@ impl Depot {
             else {
                 return Ok(None);
             };
-            let expected_version = device.version;
-
             for ack in &update.command_acks {
                 let Some(record) = load_device_action(
                     &mut tx,
@@ -509,39 +511,41 @@ impl Depot {
                     detail: ack.detail.clone(),
                     at: update.now,
                 };
-                let Some(transition) = step_device_action(&record, event, update.now)? else {
+                let Some(mut next) = step::<DeviceAction, _>(&record, event, update.now)? else {
                     continue;
                 };
-                let next = transition
-                    .to()
-                    .ok_or_else(|| Error::data("acknowledgement produced no state"))?
-                    .clone();
-                write_device_action_state(&mut tx, &record, &next).await?;
+                write_device_action_state(&mut tx, &mut next).await?;
                 if matches!(record.action_type.as_str(), "unenroll" | "wipe") {
                     match ack.outcome {
                         CommandOutcome::Received => {
-                            if device.state == DeviceState::Enrolled {
-                                let _ = step_android_device_state(
-                                    &mut device,
+                            if device.state == DeviceState::Enrolled
+                                && let Some(next) = step::<Device, _>(
+                                    &device,
                                     crate::machines::device::Event::StartUnenroll,
                                     update.now,
-                                )?;
+                                )?
+                            {
+                                device = next;
                             }
                         }
                         CommandOutcome::Completed => {
-                            let _ = step_android_device_state(
-                                &mut device,
+                            if let Some(next) = step::<Device, _>(
+                                &device,
                                 crate::machines::device::Event::UnenrollCompleted,
                                 update.now,
-                            )?;
+                            )? {
+                                device = next;
+                            }
                         }
                         CommandOutcome::Failed | CommandOutcome::Unsupported => {
-                            if device.state == DeviceState::Unenrolling {
-                                let _ = step_android_device_state(
-                                    &mut device,
+                            if device.state == DeviceState::Unenrolling
+                                && let Some(next) = step::<Device, _>(
+                                    &device,
                                     crate::machines::device::Event::UnenrollReverted,
                                     update.now,
-                                )?;
+                                )?
+                            {
+                                device = next;
                             }
                         }
                     }
@@ -572,12 +576,8 @@ impl Depot {
             for record in &command_records {
                 if record.state == CommandState::Queued {
                     let event = crate::machines::device_action::Event::Delivered { at: update.now };
-                    if let Some(transition) = step_device_action(record, event, update.now)? {
-                        let next = transition
-                            .to()
-                            .ok_or_else(|| Error::data("delivery produced no state"))?
-                            .clone();
-                        write_device_action_state(&mut tx, record, &next).await?;
+                    if let Some(mut next) = step::<DeviceAction, _>(record, event, update.now)? {
+                        write_device_action_state(&mut tx, &mut next).await?;
                     }
                 }
                 let id = CommandId::new(record.id.clone());
@@ -593,7 +593,7 @@ impl Depot {
             }
 
             let stored_status_token = device.last_status_token.clone();
-            write_device_mutable(&mut tx, &device, expected_version).await?;
+            write_device_mutable(&mut tx, &mut device).await?;
             tx.commit().await?;
             Ok(Some(DeviceSyncOutcome {
                 device,
@@ -698,19 +698,19 @@ impl Depot {
     ) -> Result<Option<DeviceRecord>, Error> {
         op("record device unenrolled", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut device) = load_device(&mut tx, tenant, id).await? else {
+            let Some(device) = load_device(&mut tx, tenant, id).await? else {
                 return Ok(None);
             };
-            let expected_version = device.version;
-            if !step_android_device_state(
-                &mut device,
+            let Some(mut device) = step::<Device, _>(
+                &device,
                 crate::machines::device::Event::UnenrollCompleted,
                 now,
-            )? {
+            )?
+            else {
                 let current = load_device(&mut tx, tenant, id).await?;
                 tx.commit().await?;
                 return Ok(current);
-            }
+            };
             let actions: Vec<DeviceActionRecord> = mttx_sql::query_as::<DeviceActionRow>(format!(
                 "SELECT {} FROM device_actions
          WHERE tenant_id = ? AND device_id = ?
@@ -727,18 +727,13 @@ impl Depot {
             .collect();
             for action in &actions {
                 let event = crate::machines::device_action::Event::CheckedIn { at: now };
-                if let Some(transition) = step_device_action(action, event, now)? {
-                    let next = transition
-                        .to()
-                        .ok_or_else(|| Error::data("check-in produced no state"))?
-                        .clone();
-                    write_device_action_state(&mut tx, action, &next).await?;
+                if let Some(mut next) = step::<DeviceAction, _>(action, event, now)? {
+                    write_device_action_state(&mut tx, &mut next).await?;
                 }
             }
-            write_device_mutable(&mut tx, &device, expected_version).await?;
-            let updated = load_device(&mut tx, tenant, id).await?;
+            write_device_mutable(&mut tx, &mut device).await?;
             tx.commit().await?;
-            Ok(updated)
+            Ok(Some(device))
         })
         .await
     }

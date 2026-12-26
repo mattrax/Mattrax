@@ -1,4 +1,7 @@
 use super::*;
+use crate::machines::device::Device;
+use crate::machines::device_action::DeviceAction;
+use crate::machines::{Stored, step};
 
 pub(super) fn apple_facts_with_metadata(record: &AppleDeviceRecord) -> Result<String, Error> {
     let mut value: serde_json::Value = if record.facts.trim().is_empty() {
@@ -57,54 +60,56 @@ pub(super) fn apple_platform_state_of(record: &AppleDeviceRecord) -> ApplePlatfo
     }
 }
 
-pub(super) fn apple_device_machine_state(
-    record: &AppleDeviceRecord,
-) -> Result<crate::machines::device::State, Error> {
-    use crate::machines::device::{PlatformChannel, Resume, State};
-    let data = apple_platform_state_of(record);
-    match record.state {
-        AppleDeviceState::Enrolling => Ok(State::Enrolling(data)),
-        AppleDeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Apple(data))),
-        AppleDeviceState::Unenrolling => Ok(State::Unenrolling {
-            data: PlatformChannel::Apple(data),
-            resume: Resume::Enrolled,
-        }),
-        AppleDeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Apple(data))),
-        AppleDeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Apple(data))),
+impl Stored<AppleDeviceRecord> for Device {
+    fn load(record: &AppleDeviceRecord) -> Result<crate::machines::device::State, Error> {
+        use crate::machines::device::{PlatformChannel, Resume, State};
+        let data = apple_platform_state_of(record);
+        match record.state {
+            AppleDeviceState::Enrolling => Ok(State::Enrolling(data)),
+            AppleDeviceState::Enrolled => Ok(State::Enrolled(PlatformChannel::Apple(data))),
+            AppleDeviceState::Unenrolling => Ok(State::Unenrolling {
+                data: PlatformChannel::Apple(data),
+                resume: Resume::Enrolled,
+            }),
+            AppleDeviceState::Unenrolled => Ok(State::Unenrolled(PlatformChannel::Apple(data))),
+            AppleDeviceState::Revoked => Ok(State::Revoked(PlatformChannel::Apple(data))),
+        }
     }
-}
 
-pub(super) fn apply_apple_machine_state(
-    record: &mut AppleDeviceRecord,
-    state: &crate::machines::device::State,
-) -> Result<(), Error> {
-    use crate::machines::device::State;
-    record.state = match state {
-        State::Enrolling(_) => AppleDeviceState::Enrolling,
-        State::Enrolled(channel) if channel.as_apple().is_some() => AppleDeviceState::Enrolled,
-        State::Unenrolling { data, .. } if data.as_apple().is_some() => {
-            AppleDeviceState::Unenrolling
+    fn store(
+        record: &mut AppleDeviceRecord,
+        state: &crate::machines::device::State,
+    ) -> Result<(), Error> {
+        use crate::machines::device::State;
+        record.state = match state {
+            State::Enrolling(_) => AppleDeviceState::Enrolling,
+            State::Enrolled(channel) if channel.as_apple().is_some() => AppleDeviceState::Enrolled,
+            State::Unenrolling { data, .. } if data.as_apple().is_some() => {
+                AppleDeviceState::Unenrolling
+            }
+            State::Unenrolled(channel) if channel.as_apple().is_some() => {
+                AppleDeviceState::Unenrolled
+            }
+            State::Revoked(channel) if channel.as_apple().is_some() => AppleDeviceState::Revoked,
+            _ => {
+                return Err(Error::data("machine returned another platform"));
+            }
+        };
+        let data = state
+            .apple()
+            .ok_or_else(|| Error::data("missing Apple platform state"))?;
+        record.topic = data.topic.clone();
+        record.push_token = data.push_token.clone();
+        record.push_magic = data.push_magic.clone();
+        record.unlock_token = data.unlock_token.clone();
+        record.bootstrap_token = data.bootstrap_token.clone();
+        record.unenrolled_at = data.unenrolled_at;
+        record.last_woken_at = data.last_woken_at;
+        if let Some(created_at) = data.created_at {
+            record.created_at = created_at;
         }
-        State::Unenrolled(channel) if channel.as_apple().is_some() => AppleDeviceState::Unenrolled,
-        State::Revoked(channel) if channel.as_apple().is_some() => AppleDeviceState::Revoked,
-        _ => {
-            return Err(Error::data("machine returned another platform"));
-        }
-    };
-    let data = state
-        .apple()
-        .ok_or_else(|| Error::data("missing Apple platform state"))?;
-    record.topic = data.topic.clone();
-    record.push_token = data.push_token.clone();
-    record.push_magic = data.push_magic.clone();
-    record.unlock_token = data.unlock_token.clone();
-    record.bootstrap_token = data.bootstrap_token.clone();
-    record.unenrolled_at = data.unenrolled_at;
-    record.last_woken_at = data.last_woken_at;
-    if let Some(created_at) = data.created_at {
-        record.created_at = created_at;
+        Ok(())
     }
-    Ok(())
 }
 
 pub(super) fn apple_command_machine_state(
@@ -195,13 +200,14 @@ where
 
 pub(super) async fn write_apple_device_cas<E>(
     executor: E,
-    record: &AppleDeviceRecord,
-    expected_version: u64,
-) -> Result<u64, Error>
+    record: &mut AppleDeviceRecord,
+) -> Result<bool, Error>
 where
     E: mttx_sql::Executor,
 {
-    let facts = apple_facts_with_metadata(record)?;
+    record.facts = apple_facts_with_metadata(record)?;
+    record.enrolled_at = Some(record.enrolled_at.unwrap_or(record.created_at));
+    let expected_version = record.version;
     let platform_state = encode_apple_platform_state(record)?;
     let result = mttx_sql::query(
         "UPDATE devices SET
@@ -220,7 +226,7 @@ where
     .bind(record.enrolled_user.clone().map(Json))
     .bind(record.enrolled_at.unwrap_or(record.created_at))
     .bind(record.last_check_in_at)
-    .bind(facts)
+    .bind(record.facts.as_str())
     .bind(platform_state)
     .bind(&record.tenant_id)
     .bind(&record.id)
@@ -228,7 +234,11 @@ where
     .execute(executor)
     .await?
     .rows_affected();
-    Ok(result)
+    if result == 0 {
+        return Ok(false);
+    }
+    record.version = expected_version + 1;
+    Ok(true)
 }
 
 pub(super) async fn write_apple_device<E>(
@@ -604,8 +614,6 @@ impl Depot {
                 }
             }
             let device_id = if let Some(mut record) = existing {
-                let previous_version = record.version;
-                let machine_state = apple_device_machine_state(&record)?;
                 record.serial_number = input.serial_number.clone();
                 record.device_name = input.device_name.clone();
                 record.model = input.model.clone();
@@ -624,22 +632,13 @@ impl Depot {
                     created_at: Some(record.created_at),
                     ..ApplePlatformState::default()
                 };
-                let cx = crate::machines::machine_cx(input.now);
-                let transition = crate::machines::machine_run::<crate::machines::device::Device>(
-                    Some(&machine_state),
-                    crate::machines::device::Event::AuthenticateApple { apple },
-                    &cx,
-                )
-                .map_err(|_| Error::data("Apple re-authentication was refused"))?;
-                let next = transition
-                    .to()
-                    .ok_or_else(|| Error::data("re-authentication produced no state"))?;
-                apply_apple_machine_state(&mut record, next)?;
-                let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-                if changed == 0 {
+                let event = crate::machines::device::Event::AuthenticateApple { apple };
+                let mut next = step::<Device, _>(&record, event, input.now)?
+                    .ok_or_else(|| Error::data("Apple re-authentication was refused"))?;
+                if !write_apple_device_cas(&mut tx, &mut next).await? {
                     return Err(Error::data("Apple device changed concurrently"));
                 }
-                record.id
+                next.id
             } else {
                 let mut record = AppleDeviceRecord {
                     id: input.new_device_id.clone(),
@@ -671,7 +670,7 @@ impl Depot {
                     version: 0,
                 };
                 let cx = crate::machines::machine_cx(input.now);
-                let transition = crate::machines::machine_run::<crate::machines::device::Device>(
+                let transition = crate::machines::machine_run::<Device>(
                     None,
                     crate::machines::device::Event::AuthenticateApple {
                         apple: ApplePlatformState {
@@ -685,7 +684,7 @@ impl Depot {
                 let next = transition
                     .to()
                     .ok_or_else(|| Error::data("authentication produced no state"))?;
-                apply_apple_machine_state(&mut record, next)?;
+                <Device as Stored<AppleDeviceRecord>>::store(&mut record, next)?;
                 insert_apple_device(&mut tx, &record).await?;
                 input.new_device_id.clone()
             };
@@ -716,13 +715,10 @@ impl Depot {
         op("update Apple device token", async {
             let _ = input.awaiting_configuration;
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut record) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(record) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(None);
             };
-            let previous_version = record.version;
-            let machine_state = apple_device_machine_state(&record)?;
             let was_enrolling = record.state == AppleDeviceState::Enrolling;
-            let cx = crate::machines::machine_cx(input.now);
             let event = crate::machines::device::Event::TokenUpdate {
                 at: input.now,
                 topic: input.topic,
@@ -730,31 +726,18 @@ impl Depot {
                 push_magic: input.push_magic,
                 unlock_token: input.unlock_token,
             };
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                event,
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(None);
-                }
+            let Some(mut next) = step::<Device, _>(&record, event, input.now)? else {
+                return Ok(None);
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("token update produced no state"))?;
-            apply_apple_machine_state(&mut record, next)?;
             if was_enrolling {
-                record.enrolled_at = Some(input.now);
+                next.enrolled_at = Some(input.now);
             }
-            record.last_check_in_at = Some(input.now);
-            let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-            if changed == 0 {
+            next.last_check_in_at = Some(input.now);
+            if !write_apple_device_cas(&mut tx, &mut next).await? {
                 return Err(Error::data("Apple device changed concurrently"));
             }
-            let record = load_apple_device(&mut tx, tenant, device_id).await?;
             tx.commit().await?;
-            Ok(record)
+            Ok(Some(next))
         })
         .await
     }
@@ -767,34 +750,19 @@ impl Depot {
     ) -> Result<Option<AppleDeviceRecord>, Error> {
         op("checkout Apple device", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut record) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(record) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(None);
             };
-            let previous_version = record.version;
-            let machine_state = apple_device_machine_state(&record)?;
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                crate::machines::device::Event::Checkout { at: now },
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(None);
-                }
+            let event = crate::machines::device::Event::Checkout { at: now };
+            let Some(mut next) = step::<Device, _>(&record, event, now)? else {
+                return Ok(None);
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("checkout produced no state"))?;
-            apply_apple_machine_state(&mut record, next)?;
-            record.last_check_in_at = Some(now);
-            let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-            if changed == 0 {
+            next.last_check_in_at = Some(now);
+            if !write_apple_device_cas(&mut tx, &mut next).await? {
                 return Err(Error::data("Apple device changed concurrently"));
             }
-            let record = load_apple_device(&mut tx, tenant, device_id).await?;
             tx.commit().await?;
-            Ok(record)
+            Ok(Some(next))
         })
         .await
     }
@@ -808,29 +776,15 @@ impl Depot {
     ) -> Result<bool, Error> {
         op("set Apple bootstrap token", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut record) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(record) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(false);
             };
-            let previous_version = record.version;
-            let machine_state = apple_device_machine_state(&record)?;
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                crate::machines::device::Event::SetBootstrapToken { token },
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(false);
-                }
+            let event = crate::machines::device::Event::SetBootstrapToken { token };
+            let Some(mut next) = step::<Device, _>(&record, event, now)? else {
+                return Ok(false);
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("bootstrap token update produced no state"))?;
-            apply_apple_machine_state(&mut record, next)?;
-            record.last_check_in_at = Some(now);
-            let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-            if changed == 0 {
+            next.last_check_in_at = Some(now);
+            if !write_apple_device_cas(&mut tx, &mut next).await? {
                 return Ok(false);
             }
             tx.commit().await?;
@@ -917,29 +871,15 @@ impl Depot {
     ) -> Result<bool, Error> {
         op("clear Apple device push", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut record) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(record) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(false);
             };
-            let previous_version = record.version;
-            let machine_state = apple_device_machine_state(&record)?;
-            let cx =
-                crate::machines::machine_cx(record.last_check_in_at.unwrap_or(record.created_at));
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                crate::machines::device::Event::ClearPush,
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(false);
-                }
+            let at = record.last_check_in_at.unwrap_or(record.created_at);
+            let event = crate::machines::device::Event::ClearPush;
+            let Some(mut next) = step::<Device, _>(&record, event, at)? else {
+                return Ok(false);
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("clearing push produced no state"))?;
-            apply_apple_machine_state(&mut record, next)?;
-            let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-            if changed == 0 {
+            if !write_apple_device_cas(&mut tx, &mut next).await? {
                 return Ok(false);
             }
             tx.commit().await?;
@@ -978,7 +918,7 @@ impl Depot {
     ) -> Result<AppleDeviceStateUpdate, Error> {
         op("set Apple device state", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut existing) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(existing) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(AppleDeviceStateUpdate::NotFound);
             };
             if existing.state == state && state == AppleDeviceState::Enrolling {
@@ -993,28 +933,13 @@ impl Depot {
                 AppleDeviceState::Unenrolled => crate::machines::device::Event::UnenrollCompleted,
                 AppleDeviceState::Revoked => crate::machines::device::Event::Revoke,
             };
-            let previous_version = existing.version;
-            let machine_state = apple_device_machine_state(&existing)?;
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                event,
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(AppleDeviceStateUpdate::InvalidTransition(existing));
-                }
+            let Some(mut updated) = step::<Device, _>(&existing, event, now)? else {
+                return Ok(AppleDeviceStateUpdate::InvalidTransition(existing));
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("state update produced no state"))?;
-            apply_apple_machine_state(&mut existing, next)?;
             if state == AppleDeviceState::Unenrolled {
-                existing.unenrolled_at = Some(now);
+                updated.unenrolled_at = Some(now);
             }
-            let updated = write_apple_device_cas(&mut tx, &existing, previous_version).await?;
-            if updated == 0 {
+            if !write_apple_device_cas(&mut tx, &mut updated).await? {
                 drop(tx);
                 let fresh = load_apple_device(&self.pool, tenant, device_id).await?;
                 return Ok(match fresh {
@@ -1025,11 +950,8 @@ impl Depot {
                     Some(record) => AppleDeviceStateUpdate::InvalidTransition(record),
                 });
             }
-            let record = load_apple_device(&mut tx, tenant, device_id)
-                .await?
-                .ok_or_else(|| Error::data("Apple device disappeared"))?;
             tx.commit().await?;
-            Ok(AppleDeviceStateUpdate::Updated(record))
+            Ok(AppleDeviceStateUpdate::Updated(updated))
         })
         .await
     }
@@ -1043,33 +965,18 @@ impl Depot {
     ) -> Result<Option<AppleDeviceRecord>, Error> {
         op("mark Apple device woken", async {
             let mut tx = begin_tx(&self.pool).await?;
-            let Some(mut record) = load_apple_device(&mut tx, tenant, device_id).await? else {
+            let Some(record) = load_apple_device(&mut tx, tenant, device_id).await? else {
                 return Ok(None);
             };
-            let previous_version = record.version;
-            let machine_state = apple_device_machine_state(&record)?;
-            let cx = crate::machines::machine_cx(now);
-            let transition = match crate::machines::machine_run::<crate::machines::device::Device>(
-                Some(&machine_state),
-                crate::machines::device::Event::Woken { at: now },
-                &cx,
-            ) {
-                Ok(transition) => transition,
-                Err(_) => {
-                    return Ok(Some(record));
-                }
+            let event = crate::machines::device::Event::Woken { at: now };
+            let Some(mut next) = step::<Device, _>(&record, event, now)? else {
+                return Ok(Some(record));
             };
-            let next = transition
-                .to()
-                .ok_or_else(|| Error::data("marking woken produced no state"))?;
-            apply_apple_machine_state(&mut record, next)?;
-            let changed = write_apple_device_cas(&mut tx, &record, previous_version).await?;
-            if changed == 0 {
+            if !write_apple_device_cas(&mut tx, &mut next).await? {
                 return Err(Error::data("Apple device changed concurrently"));
             }
-            let record = load_apple_device(&mut tx, tenant, device_id).await?;
             tx.commit().await?;
-            Ok(record)
+            Ok(Some(next))
         })
         .await
     }
@@ -1453,15 +1360,10 @@ impl Depot {
                             at: now,
                         }
                     };
-                    if let Some(action_transition) = step_device_action(&action, action_event, now)?
+                    if let Some(mut action_next) =
+                        step::<DeviceAction, _>(&action, action_event, now)?
                     {
-                        let action_next = action_transition
-                            .to()
-                            .ok_or_else(|| {
-                                Error::data("Apple action completion produced no state")
-                            })?
-                            .clone();
-                        write_device_action_state(&mut tx, &action, &action_next).await?;
+                        write_device_action_state(&mut tx, &mut action_next).await?;
                     }
                 }
             }
@@ -1651,12 +1553,8 @@ pub(super) async fn backend_apple_command_next(
             && !action.state.is_terminal()
         {
             let event = crate::machines::device_action::Event::Delivered { at: now };
-            if let Some(action_transition) = step_device_action(&action, event, now)? {
-                let action_next = action_transition
-                    .to()
-                    .ok_or_else(|| Error::data("device action delivery produced no state"))?
-                    .clone();
-                write_device_action_state(&mut tx, &action, &action_next).await?;
+            if let Some(mut action_next) = step::<DeviceAction, _>(&action, event, now)? {
+                write_device_action_state(&mut tx, &mut action_next).await?;
             }
         }
         let record = load_apple_command(&mut tx, tenant, &command.id).await?;
