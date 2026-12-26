@@ -6,7 +6,7 @@ use mttx_api_backend::crypto::SecretCrypto;
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::{ApiState, Seams};
 use mttx_api_backend::tls;
-use mttx_api_backend::{apple_device, install_tls_provider, sessions};
+use mttx_api_backend::{apple_device, install_tls_provider, sessions, windows_discovery};
 use mttx_depot::Depot;
 use mttx_depot_sqlite::SqliteDepot;
 use mttx_domain::{Clock, Email, SystemClock, TenantId};
@@ -237,6 +237,9 @@ fn app_router(state: &Arc<ApiState>) -> ruse::Router {
         .nest("/api/v1", mttx_api_backend::router(Arc::clone(state)))
         .merge(mttx_api_backend::root_auth_router(Arc::clone(state)));
     for endpoint in apple_device::routes(Arc::clone(state)) {
+        router = router.with(endpoint);
+    }
+    for endpoint in windows_discovery::routes(Arc::clone(state)) {
         router = router.with(endpoint);
     }
     router.with(tls::ask_endpoint(Arc::clone(state)))

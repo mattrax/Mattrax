@@ -11,7 +11,8 @@ use mttx_api_backend::hosts::{Hosts, allows_path};
 use mttx_api_backend::settings::Settings;
 use mttx_api_backend::state::Seams;
 use mttx_api_backend::{
-    ApiState, apple_device, management, purge, router, sweep, tls, validate_access_control, worker,
+    ApiState, apple_device, management, purge, router, sweep, tls, validate_access_control,
+    windows_discovery, worker,
 };
 use mttx_depot::Depot;
 use mttx_egress::ReqwestEgress;
@@ -456,6 +457,9 @@ async fn serve(state: Arc<ApiState>, listen: &str, restart_state_dir: &Path) -> 
         .with(tls::ask_endpoint(Arc::clone(&state)))
         .with(root());
     for endpoint in apple_device::routes(Arc::clone(&state)) {
+        router = router.with(endpoint);
+    }
+    for endpoint in windows_discovery::routes(Arc::clone(&state)) {
         router = router.with(endpoint);
     }
     let android_state = Arc::clone(&state);

@@ -55,6 +55,7 @@ pub mod sweep;
 pub mod system;
 pub mod tls;
 pub mod warnings;
+pub mod windows_discovery;
 pub mod worker;
 
 pub use crypto::SecretCrypto;
