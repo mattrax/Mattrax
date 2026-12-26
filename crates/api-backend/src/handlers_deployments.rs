@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use mttx_api::{
-    APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, ConfigFormat,
-    CreateDeploymentRequest, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
+    APPROVE_DEPLOYMENT, ApproveDeploymentRequest, CREATE_DEPLOYMENT, CreateDeploymentRequest,
+    DeploymentConfigBody, DeploymentList, DeploymentPath, Deployments, DeploymentsRead,
     DeploymentsWrite, GET_DEPLOYMENT, GET_DEPLOYMENT_CONFIG, Issue, LIST_DEPLOYMENTS,
     ListDeploymentsQuery, TenantCaller,
 };
 use mttx_config_schema::{PolicyEntry, ResolvedConfig};
 use mttx_depot::{ActivationPlan, DeploymentApprove, DeploymentCreate, NewDeployment, Page};
 use mttx_domain::{FileInfo, SecretName, SecretRef, Sha256, TenantId};
+use ruse::one_of::Two;
 use ruse::{Errors, Group, Handled, Responses, StatusCode};
 use ruse_openapi::OpenAPI;
 use serde_json::Value;
@@ -489,7 +490,6 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
         let state = Arc::clone(&state);
         async move {
             let DeploymentPath { tenant, version } = &req.path;
-            let format = req.query.format.unwrap_or_default();
             let config = state
                 .active_config(tenant, *version)
                 .await
@@ -501,31 +501,27 @@ fn get_deployment_config(state: Arc<ApiState>) -> Handled<Deployments> {
                         "deployment configuration not found",
                     )
                 })?;
-            match format {
-                ConfigFormat::Json => Ok(Responses::new(config.config.clone())),
-                ConfigFormat::Yaml => {
+            match req.negotiated::<DeploymentConfigBody>().index() {
+                0 => Ok(Responses::new(Two::A(config.config.clone()))),
+                _ => {
                     let yaml = render_yaml(&config.config).map_err(internal)?;
-                    Ok(Responses::raw(crate::http_util::build(
-                        StatusCode::OK,
-                        &[("content-type", "text/yaml; charset=utf-8")],
-                        yaml,
-                    )))
+                    Ok(Responses::new(Two::B(yaml)))
                 }
             }
         }
     })
 }
 
-/// Lists the deployment's configuration as YAML: defaults and empty values left out, and
-/// `tenant.id` and `tenant.server` removed, since the client writes those.
-pub fn render_yaml(config: &ResolvedConfig) -> Result<String, String> {
+/// The deployment's configuration as the YAML a tenant repository holds: defaults and empty values
+/// left out, and `tenant.id` and `tenant.server` removed, since the client writes those.
+pub fn render_yaml(config: &ResolvedConfig) -> Result<Value, String> {
     let mut value = serde_json::to_value(config).map_err(|error| error.to_string())?;
     if let Some(tenant) = value.get_mut("tenant").and_then(Value::as_object_mut) {
         tenant.remove("id");
         tenant.remove("server");
     }
     prune(&mut value);
-    serde_norway::to_string(&value).map_err(|error| error.to_string())
+    Ok(value)
 }
 
 fn prune(value: &mut Value) {

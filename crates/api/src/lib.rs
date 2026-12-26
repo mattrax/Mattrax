@@ -15,8 +15,8 @@ use mttx_domain::{
     UploadTarget,
 };
 use ruse::{
-    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Response, StatusCode, With,
-    codec, response,
+    Accepts, Body, Bytes, Endpoint, GroupDef, HttpStatus, Input, Json, Representations, Response,
+    StatusCode, With, Yaml, codec, response,
 };
 use ruse_openapi::OpenAPI;
 use serde::{Deserialize, Serialize};
@@ -653,27 +653,13 @@ pub const GET_DEPLOYMENT: OkRoute<
     "The deployment.",
 );
 
-/// How a deployment's configuration is rendered.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
-pub enum ConfigFormat {
-    /// The resolved configuration as JSON.
-    #[default]
-    Json,
-    /// The `mattrax.yaml` a tenant repository holds, as `text/yaml`.
-    Yaml,
-}
-
-/// Which rendering of a deployment's configuration to return.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
-pub struct DeploymentConfigQuery {
-    /// `json` (the default) or `yaml`.
-    pub format: Option<ConfigFormat>,
-}
+/// A deployment's configuration as JSON, or as the YAML a tenant repository holds when the request
+/// accepts `application/yaml`.
+pub type DeploymentConfigBody = Representations<(Json<ResolvedConfig>, Yaml<serde_json::Value>)>;
 
 pub const GET_DEPLOYMENT_CONFIG: OkRoute<
-    Input<DeploymentPath, DeploymentConfigQuery>,
-    ResolvedConfig,
+    Input<DeploymentPath>,
+    DeploymentConfigBody,
     With<Deployments, (TenantPermission<DeploymentsRead>,)>,
 > = described(
     Endpoint::get(
@@ -681,8 +667,8 @@ pub const GET_DEPLOYMENT_CONFIG: OkRoute<
         "/tenants/:tenant/deployments/:version/config",
     ),
     "Get a deployment's configuration",
-    "Returns the resolved configuration stored in a deployment. With `format=yaml` it returns the `mattrax.yaml` a tenant repository holds, as `text/yaml`, instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
-    "The resolved configuration, as JSON or, with `format=yaml`, as YAML.",
+    "Returns the resolved configuration stored in a deployment as JSON. With `Accept: application/yaml` it returns the `mattrax.yaml` a tenant repository holds instead: defaults and empty values are left out, and `tenant.id` and `tenant.server` are removed, since the client writes those.",
+    "The resolved configuration, as JSON or, with `Accept: application/yaml`, as YAML.",
 );
 
 pub const APPROVE_DEPLOYMENT: OkRoute<

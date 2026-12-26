@@ -969,7 +969,7 @@ impl World {
         let replica = self.replica(replica);
         let url = format!("{PUBLIC_URL}{path}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method.clone(), path);
+            TestRequest::new(&*self.replicas[replica].router, method.clone(), path);
         let label = format!("{method} {path} on replica {replica}");
         match auth {
             Auth::Bearer(credential) => {
@@ -1008,7 +1008,7 @@ impl World {
         let replica = self.replica(replica);
         let label = format!("{method} {path} on replica {replica}");
         let mut request: TestRequest<'_> =
-            TestRequest::new(&self.replicas[replica].router, method, path);
+            TestRequest::new(&*self.replicas[replica].router, method, path);
         for (name, value) in headers {
             request = request.header(name, value.clone());
         }

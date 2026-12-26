@@ -62,7 +62,7 @@ mttx-storage-s3 = { path = "crates/storage-s3" }
 mttx-testkit = { path = "crates/testkit" }
 mttx-version = { path = "crates/version" }
 
-ruse = { version = "0.2.11", default-features = false }
+ruse = { version = "0.2.11", default-features = false, features = ["yaml"] }
 ruse-hyper = { version = "0.2.11", default-features = false }
 ruse-openapi = { version = "0.2.11", features = ["scalar-bundled"] }
 ruse-restart = "0.2.11"
@@ -71,6 +71,14 @@ ruse-static-build = "0.2.11"
 ruse-tracing = "0.2.11"
 
 [patch.crates-io]
+# Ruse main 09bb723: Representations, for the deployment configuration served as JSON or YAML by Accept. Drop once 0.2.12 is on crates.io.
+ruse = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-hyper = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-openapi = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-restart = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-static = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-static-build = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
+ruse-tracing = { git = "https://github.com/specta-rs/ruse", rev = "09bb723992b6557b1cf4d6fbe3c26a24b0ec958a" }
 # Specta main + syn 3 update for specta-macros.
 specta = { git = "https://github.com/specta-rs/specta", rev = "f47039c3d23083f76d25843cc3237a5af496c2e0" }
 # Upstream PR #3103: upgrade wasm-streams to 0.7 (no source changes vs 0.13.5).

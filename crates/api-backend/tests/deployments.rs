@@ -660,19 +660,39 @@ async fn an_approval_cannot_lock_its_approver_out_even_with_force() {
 }
 
 #[tokio::test]
-async fn deployment_exports_as_yaml_without_tenant_identity_or_empty_values() {
+async fn deployment_config_is_json_unless_yaml_is_accepted() {
+    let server = TestServer::new().await;
+    let tenant = server.tenant().await;
+    let path = format!("{}/1/config", deployments_path(&tenant));
+
+    let response = server
+        .get_as(&path, &tenant.token)
+        .send()
+        .await
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(
+        response.json_value()["tenant"]["id"],
+        json!(tenant.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn deployment_config_exports_as_yaml_without_tenant_identity_or_empty_values() {
     let server = TestServer::new().await;
     let tenant = server.tenant().await;
 
-    let yaml = server
+    let response = server
         .get_as(
-            format!("{}/1/config?format=yaml", deployments_path(&tenant)),
+            format!("{}/1/config", deployments_path(&tenant)),
             &tenant.token,
         )
+        .header("accept", "application/yaml")
         .send()
         .await
-        .assert_status(StatusCode::OK)
-        .text();
+        .assert_status(StatusCode::OK);
+    assert_eq!(response.header("content-type"), Some("application/yaml"));
+    let yaml = response.text();
 
     assert!(yaml.contains("name: Acme"), "{yaml}");
     assert!(!yaml.contains(tenant.id.as_str()), "{yaml}");

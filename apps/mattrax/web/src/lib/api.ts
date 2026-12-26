@@ -199,13 +199,13 @@ async function request<T>(
   options: {
     method?: string;
     body?: unknown;
-    text?: boolean;
+    accept?: "text/plain" | "application/yaml";
     bodyOn?: number[];
     renew?: boolean;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
-    accept: options.text ? "text/plain" : "application/json",
+    accept: options.accept ?? "application/json",
   };
   if (options.body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(path, {
@@ -221,7 +221,7 @@ async function request<T>(
     if (options.renew !== false && renewSession(error)) return new Promise<T>(() => {});
     throw error;
   }
-  if (options.text) return text as T;
+  if (options.accept) return text as T;
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
@@ -257,7 +257,7 @@ export const api = {
     config?: unknown;
   }) => request<Tenant>("/api/v1/tenants", { method: "POST", body }),
   genesisYaml: (id: string) =>
-    request<string>(`${tenantPath(id)}/deployments/1/config?format=yaml`, { text: true }),
+    request<string>(`${tenantPath(id)}/deployments/1/config`, { accept: "application/yaml" }),
   enrollmentSettings: (id: string) => request<Enrollment>(`${tenantPath(id)}/enrollment`),
   rotateEnrollment: (id: string) =>
     request<Enrollment>(`${tenantPath(id)}/enrollment/rotate`, { method: "POST" }),

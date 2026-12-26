@@ -670,16 +670,23 @@ impl Client {
         tenant: &TenantId,
         version: DeploymentVersion,
     ) -> Result<ResolvedConfig, Error> {
-        api!(
-            self,
-            GET_DEPLOYMENT_CONFIG,
-            GetDeploymentConfigError,
-            deployment_path(tenant, version),
-            DeploymentConfigQuery::default(),
-            ruse::NoPayload
-        )
-        .and_then(take)
-        .map_err(CallError::into_error)
+        let auth = self.current_auth().await?;
+        let transport = RuseTransport {
+            context: self.context.clone(),
+            auth,
+        };
+        let client = platform_ruse_client!(transport, self.api_base());
+        GET_DEPLOYMENT_CONFIG
+            .call(
+                &client,
+                Args::new(deployment_path(tenant, version), (), (), ruse::NoPayload)
+                    .accept::<ruse::codec::Json>(),
+            )
+            .await
+            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)
+            .map_err(CallError::into_error)?
+            .take_representation::<ruse::codec::Json, _>()
+            .map_err(|_| Error::Other("the server returned an unexpected response".to_owned()))
     }
 
     /// The deployment's configuration as the YAML a tenant repository holds.
@@ -695,28 +702,29 @@ impl Client {
             auth,
         };
         let client = platform_ruse_client!(transport, self.api_base());
-        let query = DeploymentConfigQuery {
-            format: Some(ConfigFormat::Yaml),
-        };
-        let response = GET_DEPLOYMENT_CONFIG
-            .call_raw(
+        let value = GET_DEPLOYMENT_CONFIG
+            .call(
                 &client,
-                Args::new(deployment_path(tenant, version), query, (), ruse::NoPayload),
+                Args::new(deployment_path(tenant, version), (), (), ruse::NoPayload)
+                    .accept::<ruse::codec::Yaml>(),
             )
             .await
-            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)?;
-        let status = response.status();
-        let body = response.into_body().collect().await.map_err(|error| {
+            .map_err(map_ruse_error::<GetDeploymentConfigError, _>)?
+            .take_representation::<ruse::codec::Yaml, _>()
+            .map_err(|_| {
+                CallError::Other(Error::Other(
+                    "the server returned an unexpected response".to_owned(),
+                ))
+            })?;
+        let bytes = <ruse::codec::Yaml as ruse::codec::Encoder<serde_json::Value>>::encode(value)
+            .map_err(|error| {
             CallError::Other(Error::Other(format!(
-                "could not read the response: {error}"
+                "could not write the configuration as YAML: {error}"
             )))
         })?;
-        if !status.is_success() {
-            return Err(typed_failure(status, &body));
-        }
-        String::from_utf8(body.to_vec()).map_err(|_| {
+        String::from_utf8(bytes.to_vec()).map_err(|_| {
             CallError::Other(Error::Other(
-                "the server returned YAML that is not UTF-8".to_owned(),
+                "the configuration YAML is not UTF-8".to_owned(),
             ))
         })
     }
@@ -1133,6 +1141,9 @@ fn map_ruse_error_other<L: ruse::ResponseSet, E>(
             Ok(error) => CallError::Other(Error::Http(*error)),
             Err(error) => CallError::Other(Error::Other(format!("request failed: {error}"))),
         },
+        ClientError::Layer(error) => {
+            CallError::Other(Error::Other(format!("request failed: {error}")))
+        }
         ClientError::Encode(message)
         | ClientError::Decode(message)
         | ClientError::Route(message) => CallError::Other(Error::Other(message)),

@@ -509,7 +509,7 @@ impl World {
         }
         let index = self.replica(replica);
         let response = TestRequest::new(
-            &self.replicas[index].router,
+            &*self.replicas[index].router,
             Method::GET,
             "/auth/sso/metadata",
         )
@@ -536,12 +536,13 @@ impl World {
         binding: &str,
     ) -> Result<Reply, Failure> {
         let index = self.replica(replica);
-        let request = TestRequest::new(&self.replicas[index].router, Method::POST, "/auth/sso/acs")
-            .header(
-                "cookie",
-                format!("{}={binding}", mttx_api_backend::sso::BINDING_COOKIE),
-            )
-            .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
+        let request =
+            TestRequest::new(&*self.replicas[index].router, Method::POST, "/auth/sso/acs")
+                .header(
+                    "cookie",
+                    format!("{}={binding}", mttx_api_backend::sso::BINDING_COOKIE),
+                )
+                .form(&[("SAMLResponse", response), ("RelayState", relay_state)]);
         self.finish(&format!("POST /auth/sso/acs on replica {index}"), request)
             .await
     }
